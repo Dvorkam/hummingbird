@@ -2911,6 +2911,30 @@ void QuickJSScriptEngine::install_failsoft_stubs() {
       hardwareConcurrency: 1,
       maxTouchPoints: 0
     };
+    // Story 10.9.3's instrument, narrowed by evidence rather than guessed. The
+    // live sweep's 41 `'indexOf' of undefined` deaths fire from timers and
+    // handlers immediately after `navigator.userAgent` is read, so the property
+    // is very likely one of navigator's — but the log proves the SYMPTOM, not
+    // WHICH property, and adding plausible-looking properties until the errors
+    // stop is the "defensive check for a non-bug" mistake already on record.
+    //
+    // So: report reads of names this stub does not define, and let the next
+    // sweep name it. Deliberately scoped to `navigator` — the same trap on
+    // `document`/`window` is a much riskier change (every miss on a hot object)
+    // and the evidence does not point there. The stub's own properties resolve
+    // normally, so nothing that works today changes.
+    if (typeof g.Proxy !== 'undefined') {
+      g.navigator = new Proxy(g.navigator, {
+        get: function (target, prop) {
+          if (!(prop in target) && typeof prop === 'string') {
+            report('navigator.' + prop + ' (undefined property read)');
+          }
+          return target[prop];
+        }
+      });
+    } else {
+      report('Proxy (navigator property telemetry unavailable)');
+    }
   }
 
   if (typeof g.alert === 'undefined') {

@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <string>
 #include <vector>
 
@@ -1022,6 +1023,46 @@ TEST(ScriptEngineTest, UrlResolutionMatchesTheEngineResolver) {
         "true;",
         "inline");
     EXPECT_TRUE(result.ok) << result.error;
+}
+
+// Story 10.9.3's instrument. The sweep proves 41 scripts die on
+// `'indexOf' of undefined` and that it fires right after `navigator.userAgent`
+// is read — but not WHICH property is undefined. This reports the read instead
+// of guessing the property, which is the whole point of filing that story as an
+// investigation.
+TEST(ScriptEngineTest, ReadingAnUnknownNavigatorPropertyIsReported) {
+    Hummingbird::Core::ArenaAllocator arena(4096, 4);
+    auto root = Hummingbird::DOM::Element::create(arena, "div");
+    Hummingbird::Engine::DocumentScriptHost host;
+    host.reset(root.get(), &arena);
+    auto engine = Hummingbird::create_script_engine();
+    ASSERT_NE(engine, nullptr);
+    engine->bind_host(&host);
+
+    auto result = engine->eval(
+        "function check(n, c) { if (!c) throw new Error('failed: ' + n); }"
+        // The properties the stub does define must still resolve normally — the
+        // trap must not change anything that works today.
+        "check('language', navigator.language === 'en-US');"
+        "check('appName', navigator.appName === 'Netscape');"
+        "check('vendor', typeof navigator.vendor === 'string');"
+        // An unknown read still yields undefined (the trap observes, it does not
+        // fabricate a value a page could branch on wrongly).
+        "check('unknown-undefined', navigator.webkitTemporaryStorage === undefined);"
+        "true;",
+        "inline");
+    ASSERT_TRUE(result.ok) << result.error;
+
+    const auto& missing = engine->missing_apis();
+    const bool reported = std::find(missing.begin(), missing.end(),
+                                    "navigator.webkitTemporaryStorage (undefined property read)") != missing.end();
+    EXPECT_TRUE(reported) << "the unknown read should be named in the telemetry";
+
+    // A property the stub defines must NOT be reported as missing, or the signal
+    // drowns in noise the moment any page touches navigator at all.
+    for (const auto& name : missing) {
+        EXPECT_EQ(name.find("navigator.language"), std::string::npos) << "false positive: " << name;
+    }
 }
 
 TEST(ScriptEngineTest, RequestAnimationFrameFiresOncePerFrameWithTimestamp) {

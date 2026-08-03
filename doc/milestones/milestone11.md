@@ -265,7 +265,7 @@ than merely possible.
 ### 11.4 - Text Rendering Reality Check
 
 * **Story 11.4.1: Emoji + Font-Fallback Chain Baseline** *(new story — roadmap
-  headline)*
+  headline)* [**P1** — promoted 2026-08-03]
 * **Goal:** render emoji and fall back through the font chain instead of dropping to
   a single family.
 * **Scope:** font-fallback chain in the text pipeline; colour emoji rendering.
@@ -274,6 +274,26 @@ than merely possible.
 * **Acceptance:** a comment containing emoji and mixed scripts renders without
   tofu boxes for the covered ranges.
 * **Tests:** text shaping/fallback tests + glyph telemetry.
+* **Promoted to P1 on 2026-08-03, and the framing was too narrow.** The engine ships
+  one font (`assets/fonts/Roboto-Regular.ttf`) with no fallback, so **every codepoint
+  outside its coverage is a replacement box** — and the common case is not emoji. It
+  is **punctuation and symbols**: `←` `→` (U+2190/U+2192), and by inspection the same
+  applies to arrows, math and dingbats generally. Found when the engine's own demo
+  homepage rendered boxes for `&larr;`/`&rarr;` in its keyboard-shortcut help; those
+  two entities are in the 32-name table, decoded correctly, and *then* had no glyph.
+  So the gap is not "comment sections look plain", it is "a page using an arrow
+  character shows the user a box", which is far more widespread than emoji.
+  **Sequence the plain-text fallback before colour emoji** — it is the cheaper half
+  and it fixes the more common failure. On Windows the system already ships fonts
+  covering these ranges (Segoe UI Symbol, Arial), so the baseline chain is a font
+  *selection* problem before it is a rendering one.
+* *The demo homepage was changed on 2026-08-03 to say `Alt+Left` instead of
+  `Alt+&larr;`. That is not a workaround for this bug: the engine still warns, the
+  gap is still open, and any real page using an arrow still shows a box. It is the
+  demo page tracking what the engine can actually render, per the standing rule that
+  those pages document current state — a keyboard-shortcut help line is not a
+  glyph-coverage demo, and leaving it visibly broken taught nothing except that the
+  homepage looks broken.*
 
 * **Story 11.4.2: `word-break` / `overflow-wrap` / `line-clamp` / `hyphens`
   (T-CSS-TEXT-WRAP-2)** [P3]
