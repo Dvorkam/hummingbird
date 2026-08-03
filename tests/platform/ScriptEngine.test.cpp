@@ -1095,6 +1095,51 @@ TEST(ScriptEngineTest, ConsoleErrorWithAnErrorObjectLogsItsStack) {
     EXPECT_NE(logged.find("a plain string"), std::string::npos);
 }
 
+// Story 10.9.3, root cause. `a.href` was undefined, so Cloudflare's
+// email-decode.min.js — which runs on a large share of the web — threw on
+// `a.href.indexOf(...)` once per anchor.
+TEST(ScriptEngineTest, ElementsReflectTheirContentAttributes) {
+    Hummingbird::Core::ArenaAllocator arena(4096, 4);
+    auto root = Hummingbird::DOM::Element::create(arena, "div");
+    Hummingbird::Engine::DocumentScriptHost host;
+    host.reset(root.get(), &arena);
+    auto engine = Hummingbird::create_script_engine();
+    ASSERT_NE(engine, nullptr);
+    engine->bind_host(&host);
+    engine->set_location("https://site.test/blog/post");
+
+    auto result = engine->eval(
+        "function check(n, c) { if (!c) throw new Error('failed: ' + n); }"
+        "var a = document.createElement('a');"
+        "a.setAttribute('href', '/cdn-cgi/l/email-protection#abc');"
+        "a.setAttribute('id', 'lnk');"
+        // The exact call that was throwing.
+        "check('indexOf-works', a.href.indexOf('/cdn-cgi/l/email-protection') >= 0);"
+        // href reflects the RESOLVED absolute URL; getAttribute keeps the raw one.
+        "check('href-absolute', a.href === 'https://site.test/cdn-cgi/l/email-protection#abc');"
+        "check('getAttribute-raw', a.getAttribute('href') === '/cdn-cgi/l/email-protection#abc');"
+        "check('id', a.id === 'lnk');"
+        // An absent reflected attribute is "" — never undefined, which is the
+        // whole point: undefined throws at the use site, "" degrades.
+        "var p = document.createElement('p');"
+        "check('absent-href', p.href === '');"
+        "check('absent-id', p.id === '');"
+        "check('absent-title', p.title === '');"
+        "check('absent-not-undefined', typeof p.href === 'string');"
+        // Writing stores the raw value; reading resolves it.
+        "var i = document.createElement('img');"
+        "i.src = 'pic.png';"
+        "check('src-raw-stored', i.getAttribute('src') === 'pic.png');"
+        "check('src-resolved', i.src === 'https://site.test/blog/pic.png');"
+        // An empty href must not resolve to the document URL.
+        "var e = document.createElement('a');"
+        "e.setAttribute('href', '');"
+        "check('empty-href', e.href === '');"
+        "true;",
+        "inline");
+    EXPECT_TRUE(result.ok) << result.error;
+}
+
 TEST(ScriptEngineTest, RequestAnimationFrameFiresOncePerFrameWithTimestamp) {
     TimerFixture fx;
     auto r = fx.engine->eval(

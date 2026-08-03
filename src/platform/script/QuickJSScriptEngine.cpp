@@ -634,6 +634,104 @@ JSValue QuickJSScriptEngine::js_element_remove_attribute(JSContext* ctx, JSValue
     return JS_UNDEFINED;
 }
 
+// Reflected content attributes (story 10.9.3). `a.href` was `undefined`, so
+// Cloudflare's email-decode.min.js — which runs on a large share of the web —
+// died on `a.href.indexOf(...)` once per anchor: 41 identical console.errors
+// from one page. This is the "the object exists, the members do not" shape that
+// has now bitten three times (document.body, window.console, location.pathname).
+//
+// URL-valued attributes reflect the RESOLVED absolute URL, not the raw markup.
+// That is what the DOM specifies and what calling code assumes: `a.href` on
+// `<a href="/x">` is "https://site/x" in every browser, and returning "/x" here
+// would be a differently-wrong answer rather than a right one — the same
+// wrong-shape trap this story exists to close. `getAttribute('href')` still
+// returns the raw value, which is the documented way to ask for it.
+JSValue QuickJSScriptEngine::js_node_get_reflected_attr(JSContext* ctx, JSValueConst this_val, int magic) {
+    auto* engine = engine_from_context(ctx);
+    if (!engine || !engine->host_) return JS_NewString(ctx, "");
+    auto* node = engine->node_from_value(this_val);
+    if (!node) return JS_NewString(ctx, "");
+
+    const auto part = static_cast<ReflectedAttr>(magic);
+    const char* name = "";
+    bool is_url = false;
+    switch (part) {
+        case ReflectedAttr::Id:
+            name = "id";
+            break;
+        case ReflectedAttr::Title:
+            name = "title";
+            break;
+        case ReflectedAttr::Name:
+            name = "name";
+            break;
+        case ReflectedAttr::Type:
+            name = "type";
+            break;
+        case ReflectedAttr::Alt:
+            name = "alt";
+            break;
+        case ReflectedAttr::Href:
+            name = "href";
+            is_url = true;
+            break;
+        case ReflectedAttr::Src:
+            name = "src";
+            is_url = true;
+            break;
+    }
+
+    // An absent reflected string attribute is "" — never undefined. That is the
+    // whole point: `undefined` throws at the use site, "" degrades.
+    if (!engine->host_->has_attribute(node, name)) {
+        return JS_NewString(ctx, "");
+    }
+    std::string value = engine->host_->get_attribute(node, name);
+    if (is_url && !value.empty()) {
+        value = Core::resolve_url(engine->location_url_, value);
+    }
+    return JS_NewStringLen(ctx, value.data(), value.size());
+}
+
+JSValue QuickJSScriptEngine::js_node_set_reflected_attr(JSContext* ctx, JSValueConst this_val, JSValueConst value,
+                                                        int magic) {
+    auto* engine = engine_from_context(ctx);
+    if (!engine || !engine->host_) return JS_UNDEFINED;
+    auto* node = engine->node_from_value(this_val);
+    if (!node) return JS_UNDEFINED;
+    const char* text = JS_ToCString(ctx, value);
+    if (!text) return JS_UNDEFINED;
+    const auto part = static_cast<ReflectedAttr>(magic);
+    const char* name = "";
+    switch (part) {
+        case ReflectedAttr::Id:
+            name = "id";
+            break;
+        case ReflectedAttr::Title:
+            name = "title";
+            break;
+        case ReflectedAttr::Name:
+            name = "name";
+            break;
+        case ReflectedAttr::Type:
+            name = "type";
+            break;
+        case ReflectedAttr::Alt:
+            name = "alt";
+            break;
+        case ReflectedAttr::Href:
+            name = "href";
+            break;
+        case ReflectedAttr::Src:
+            name = "src";
+            break;
+    }
+    // Writing stores the raw value, per spec: reflection resolves on read only.
+    engine->host_->set_attribute(node, name, text);
+    JS_FreeCString(ctx, text);
+    return JS_UNDEFINED;
+}
+
 JSValue QuickJSScriptEngine::js_node_get_class_name(JSContext* ctx, JSValueConst this_val, int /*argc*/,
                                                     JSValueConst* /*argv*/) {
     auto* engine = engine_from_context(ctx);
@@ -1794,6 +1892,27 @@ void QuickJSScriptEngine::install_node_prototype() {
     define_getter(element_proto, "previousElementSibling", js_node_get_previous_element_sibling);
     define_getter(element_proto, "children", js_node_get_children);
     define_accessor(element_proto, "className", js_node_get_class_name, js_node_set_class_name);
+    // Reflected content attributes. `id` is on Element; the rest are strictly
+    // per-interface in the DOM (href on HTMLAnchorElement, src on HTMLImageElement,
+    // …), but this engine has no per-tag interface hierarchy — the same deliberate
+    // simplification already recorded for `value`/`checked` below. Reflecting them
+    // on Element is one level too low and enormously closer than absent: an
+    // undefined property throws at the use site, which is how a single missing
+    // `a.href` killed Cloudflare's email decoder 41 times on one page.
+    define_accessor_magic(element_proto, "id", js_node_get_reflected_attr, js_node_set_reflected_attr,
+                          static_cast<int>(ReflectedAttr::Id));
+    define_accessor_magic(element_proto, "title", js_node_get_reflected_attr, js_node_set_reflected_attr,
+                          static_cast<int>(ReflectedAttr::Title));
+    define_accessor_magic(element_proto, "name", js_node_get_reflected_attr, js_node_set_reflected_attr,
+                          static_cast<int>(ReflectedAttr::Name));
+    define_accessor_magic(element_proto, "type", js_node_get_reflected_attr, js_node_set_reflected_attr,
+                          static_cast<int>(ReflectedAttr::Type));
+    define_accessor_magic(element_proto, "alt", js_node_get_reflected_attr, js_node_set_reflected_attr,
+                          static_cast<int>(ReflectedAttr::Alt));
+    define_accessor_magic(element_proto, "href", js_node_get_reflected_attr, js_node_set_reflected_attr,
+                          static_cast<int>(ReflectedAttr::Href));
+    define_accessor_magic(element_proto, "src", js_node_get_reflected_attr, js_node_set_reflected_attr,
+                          static_cast<int>(ReflectedAttr::Src));
     define_accessor(element_proto, "innerHTML", js_node_get_inner_html, js_node_set_inner_html);
     define_getter(element_proto, "classList", js_node_get_class_list);
     define_method(element_proto, "setAttribute", js_element_set_attribute, 2);
@@ -1941,6 +2060,17 @@ void QuickJSScriptEngine::define_getter_magic(JSValueConst target, const char* n
     JSValue getter_fn = JS_NewCFunctionMagic(context_, reinterpret_cast<JSCFunctionMagic*>(getter), name, 0,
                                              JS_CFUNC_getter_magic, magic);
     JS_DefinePropertyGetSet(context_, target, atom, getter_fn, JS_UNDEFINED, JS_PROP_CONFIGURABLE);
+    JS_FreeAtom(context_, atom);
+}
+
+void QuickJSScriptEngine::define_accessor_magic(JSValueConst target, const char* name, JSCFunctionMagicGetter* getter,
+                                                JSCFunctionMagicSetter* setter, int magic) {
+    JSAtom atom = JS_NewAtom(context_, name);
+    JSValue getter_fn = JS_NewCFunctionMagic(context_, reinterpret_cast<JSCFunctionMagic*>(getter), name, 0,
+                                             JS_CFUNC_getter_magic, magic);
+    JSValue setter_fn = JS_NewCFunctionMagic(context_, reinterpret_cast<JSCFunctionMagic*>(setter), name, 1,
+                                             JS_CFUNC_setter_magic, magic);
+    JS_DefinePropertyGetSet(context_, target, atom, getter_fn, setter_fn, JS_PROP_CONFIGURABLE);
     JS_FreeAtom(context_, atom);
 }
 

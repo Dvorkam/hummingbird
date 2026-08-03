@@ -33,6 +33,29 @@
         then clicking the button sets it to <code>Clicked!</code>. The full demo lives at
         <a href="https://example.dev/m4">example.dev/m4</a>.</p>
       </div>
+
+      <div class="section">
+        <p><strong>Reflected attributes</strong> &mdash; added in M10.
+        <code>a.href</code>, <code>img.src</code>, <code>el.id</code>, <code>title</code>,
+        <code>name</code>, <code>type</code> and <code>alt</code> read as properties, not just
+        through <code>getAttribute</code>. URL-valued ones resolve to an absolute URL on read,
+        which is what real pages assume when they do <code>a.href.indexOf(...)</code>.</p>
+        <p><a id="reflect-link" href="pages/link-target.html">a link with a relative href</a></p>
+        <p id="reflect-out">Waiting for script...</p>
+        <script>
+          var link = document.getElementById("reflect-link");
+          var out = document.getElementById("reflect-out");
+          if (link && out) {
+            // The raw attribute and the reflected property differ on purpose.
+            var lines =
+              "id: " + link.id +
+              " | getAttribute('href'): " + link.getAttribute("href") +
+              " | .href (resolved): " + link.href +
+              " | absent .title is empty string: " + (link.title === "");
+            out.textContent = lines;
+          }
+        </script>
+      </div>
     </div>
   </body>
 </html>

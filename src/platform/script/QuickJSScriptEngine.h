@@ -146,6 +146,13 @@ private:
     // an IScriptHost::DocumentPart.
     static JSValue js_document_get_part(JSContext* ctx, JSValueConst this_val, int magic);
     // The URL components read off `location`; magic selects which.
+    // Content attributes reflected as element properties (10.9.3). `Href`/`Src`
+    // reflect the RESOLVED absolute URL on read, per the DOM; the rest are the
+    // raw string. Absent means "", never undefined.
+    enum class ReflectedAttr { Id = 0, Title, Name, Type, Alt, Href, Src };
+    static JSValue js_node_get_reflected_attr(JSContext* ctx, JSValueConst this_val, int magic);
+    static JSValue js_node_set_reflected_attr(JSContext* ctx, JSValueConst this_val, JSValueConst value, int magic);
+
     enum class LocationPart { Protocol = 0, Host, Hostname, Port, Pathname, Search, Origin };
     static JSValue js_location_get_part(JSContext* ctx, JSValueConst this_val, int magic);
     static JSValue js_location_get_href(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv);
@@ -264,11 +271,17 @@ private:
     // Signature of a quickjs magic getter: (ctx, this, magic). Named so the
     // reinterpret_cast in define_getter_magic has something honest to cast from.
     using JSCFunctionMagicGetter = JSValue(JSContext*, JSValueConst, int);
+    // Signature of a quickjs magic setter: (ctx, this, value, magic).
+    using JSCFunctionMagicSetter = JSValue(JSContext*, JSValueConst, JSValueConst, int);
 
     void define_getter(JSValueConst proto, const char* name, JSCFunction* getter);
     // A read-only property whose getter carries `magic`, so several related
     // properties can share one callback.
     void define_getter_magic(JSValueConst target, const char* name, JSCFunctionMagicGetter* getter, int magic);
+    // Read/write version of the above — one callback pair serving a family of
+    // properties that differ only in which attribute they reflect.
+    void define_accessor_magic(JSValueConst target, const char* name, JSCFunctionMagicGetter* getter,
+                               JSCFunctionMagicSetter* setter, int magic);
     void define_accessor(JSValueConst proto, const char* name, JSCFunction* getter, JSCFunction* setter);
     // Builds a Web Storage object (localStorage/sessionStorage) whose six members
     // carry `magic` so they route to the right area. Caller owns the returned ref.
