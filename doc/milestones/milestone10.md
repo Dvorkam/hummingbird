@@ -1055,7 +1055,16 @@ point. They are listed here because this milestone touches the files in question
       2026-08-03.** File sink only; monotonic seconds since process start, with the
       absolute time anchored once in a session header line. Console stays terse, and
       that is asserted so it remains a decision rather than a detail.
-- [ ] 10.9.3: JS undefined-property spike *(time-boxed; check 10.10.2 first)*
+- [~] 10.9.3: JS undefined-property spike *(time-boxed; check 10.10.2 first)* —
+      **10.10.2 done 2026-08-03**, which removes one candidate cause: the JS `URL`
+      had no `origin`/`port`/`toString`, so `u.origin.indexOf(...)` was exactly the
+      reported shape. **Whether it was *the* cause needs a live sweep** — the
+      sandbox cannot launch the app. Next step is a repeat sweep of the sites in
+      `logs/log-260802-080143.log` on this build, comparing the error count.
+- [x] 10.10.2: JS `URL` polyfill divergence — **DONE 2026-08-03.** Resolution now
+      goes through `Core::resolve_url`; `origin`, `port`, `username`, `password`,
+      `toString` and `toJSON` added (all were `undefined`, which throws at the use
+      site rather than degrading).
 - [ ] Record a baseline sweep over the "Real-world validation set" table
 
 **Phase 1 — foundational (everything downstream gets simpler or more trustworthy)**
