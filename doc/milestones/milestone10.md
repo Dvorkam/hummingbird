@@ -1051,7 +1051,10 @@ point. They are listed here because this milestone touches the files in question
 ## Execution Order Checklist
 
 **Phase 0 — tooling and truth (days, not weeks; unblocks measurement)**
-- [ ] 10.0.3: Timestamps On Log Lines *(first; 10.9.1 needs it)*
+- [x] 10.0.3: Timestamps On Log Lines *(first; 10.9.1 needs it)* — **DONE
+      2026-08-03.** File sink only; monotonic seconds since process start, with the
+      absolute time anchored once in a session header line. Console stays terse, and
+      that is asserted so it remains a decision rather than a detail.
 - [ ] 10.9.3: JS undefined-property spike *(time-boxed; check 10.10.2 first)*
 - [ ] Record a baseline sweep over the "Real-world validation set" table
 

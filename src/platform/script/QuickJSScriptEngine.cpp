@@ -2718,6 +2718,30 @@ void QuickJSScriptEngine::record_missing_api(std::string name) {
     missing_apis_.push_back(std::move(name));
 }
 
+// Resolution only. The component split stays in JS below, because splitting an
+// already-absolute URL is mechanical and low-risk; RESOLUTION is where the two
+// implementations diverged, and where a wrong answer sends a request somewhere
+// the engine would not have gone (`new URL('#frag', base)` dropped the base
+// query — the exact bug the native path fixed in 05efc9e).
+JSValue QuickJSScriptEngine::js_resolve_url(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
+    if (argc < 2) {
+        return JS_UNDEFINED;
+    }
+    const char* href = JS_ToCString(ctx, argv[0]);
+    if (!href) {
+        return JS_UNDEFINED;
+    }
+    // A missing/null base is not an error here: the caller only routes through
+    // this function when it has one, and an absolute href needs no base at all.
+    const char* base = JS_IsUndefined(argv[1]) || JS_IsNull(argv[1]) ? nullptr : JS_ToCString(ctx, argv[1]);
+    std::string resolved = Core::resolve_url(base ? std::string_view(base) : std::string_view{}, href);
+    JS_FreeCString(ctx, href);
+    if (base) {
+        JS_FreeCString(ctx, base);
+    }
+    return JS_NewStringLen(ctx, resolved.data(), resolved.size());
+}
+
 void QuickJSScriptEngine::install_failsoft_stubs() {
     if (failsoft_ready_ || !context_) {
         return;
@@ -2725,6 +2749,8 @@ void QuickJSScriptEngine::install_failsoft_stubs() {
     JSValue global = JS_GetGlobalObject(context_);
     JS_SetPropertyStr(context_, global, "__hb_reportMissingApi",
                       JS_NewCFunction(context_, js_report_missing_api, "__hb_reportMissingApi", 1));
+    JS_SetPropertyStr(context_, global, "__hb_resolveUrl",
+                      JS_NewCFunction(context_, js_resolve_url, "__hb_resolveUrl", 2));
     JS_FreeValue(context_, global);
 
     // Define benign stand-ins for high-value APIs a page may touch that we do not
@@ -2937,16 +2963,15 @@ void QuickJSScriptEngine::install_failsoft_stubs() {
   }
   function URLImpl(url, base) {
     url = String(url);
-    var abs = /^[a-zA-Z][a-zA-Z0-9+.\-]*:/.test(url);
+    // Resolution goes through the SAME native resolver the engine navigates and
+    // fetches with. A second implementation here is how `new URL('#frag', base)`
+    // came to drop the base query long after the native path had been fixed
+    // (T-URL-POLYFILL-DIVERGENCE-1); the divergence was the defect, not any one
+    // of its symptoms.
     var full = url;
-    if (!abs && base != null) {
-      base = String(base);
-      var bm = base.match(/^([a-zA-Z][a-zA-Z0-9+.\-]*:\/\/[^\/?#]*)([^?#]*)/);
-      var origin = bm ? bm[1] : '';
-      var path = bm ? (bm[2] || '/') : '/';
-      if (url.charAt(0) === '/') full = origin + url;
-      else if (url.charAt(0) === '#' || url.charAt(0) === '?') full = origin + path + url;
-      else full = origin + path.replace(/[^\/]*$/, '') + url;
+    if (base != null && g.__hb_resolveUrl) {
+      var resolved = g.__hb_resolveUrl(url, String(base));
+      if (typeof resolved === 'string' && resolved) full = resolved;
     }
     var m = full.match(/^([a-zA-Z][a-zA-Z0-9+.\-]*:)(\/\/([^\/?#]*))?([^?#]*)(\?[^#]*)?(#.*)?$/);
     this.href = full;
@@ -2954,15 +2979,28 @@ void QuickJSScriptEngine::install_failsoft_stubs() {
       this.protocol = m[1];
       this.host = m[3] || '';
       this.hostname = this.host.split(':')[0];
+      this.port = this.host.indexOf(':') >= 0 ? this.host.split(':')[1] : '';
       this.pathname = m[4] || '';
       this.search = m[5] || '';
       this.hash = m[6] || '';
+      // Every component below was MISSING, and a missing property is not a
+      // missing feature — it is `undefined`, so `u.origin.indexOf(...)` throws
+      // and takes the whole handler with it. That failure shape is the subject
+      // of T-JS-UNDEFINED-PROPERTY-SWEEP-1.
+      this.origin = this.host ? this.protocol + '//' + this.host : 'null';
     } else {
-      this.protocol = ''; this.host = ''; this.hostname = '';
-      this.pathname = full; this.search = ''; this.hash = '';
+      this.protocol = ''; this.host = ''; this.hostname = ''; this.port = '';
+      this.pathname = full; this.search = ''; this.hash = ''; this.origin = 'null';
     }
+    // Opaque in this engine, but present: pages read them, and reading them must
+    // yield a string rather than blow up.
+    this.username = ''; this.password = '';
     this.searchParams = makeSearchParams(this.search.replace(/^\?/, ''));
   }
+  // Without these, String(new URL(...)) is "[object Object]" and the URL silently
+  // becomes that text wherever a page concatenates one into a request.
+  URLImpl.prototype.toString = function () { return this.href; };
+  URLImpl.prototype.toJSON = function () { return this.href; };
   if (typeof g.URL === 'undefined') { g.URL = URLImpl; }
   if (typeof g.URLSearchParams === 'undefined') {
     g.URLSearchParams = function (init) { return makeSearchParams(String(init == null ? '' : init).replace(/^\?/, '')); };

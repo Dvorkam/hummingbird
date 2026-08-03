@@ -7,6 +7,7 @@
 #include "core/dom/Element.h"
 #include "core/dom/Text.h"
 #include "core/platform_api/ScriptEngineFactory.h"
+#include "core/utils/Url.h"
 #include "engine/script/DocumentScriptHost.h"
 
 TEST(ScriptEngineTest, EvalSucceedsInQuickJsEngine) {
@@ -969,6 +970,55 @@ TEST(ScriptEngineTest, UrlPolyfillParsesAndNeverThrows) {
         "var g = new URL('%%% not a url @@@', base);"
         "check('garbage-params', g.searchParams.get('x') === null);"
         "check('URLSearchParams', new URLSearchParams('a=1&b=2').get('b') === '2');"
+        "true;",
+        "inline");
+    EXPECT_TRUE(result.ok) << result.error;
+}
+
+// T-URL-POLYFILL-DIVERGENCE-1 (story 10.10.2). The polyfill used to resolve URLs
+// with its own regex, so it carried a bug the native `Core::resolve_url` had
+// already fixed in 05efc9e. Two resolvers with diverging behaviour is the defect;
+// these assert the JS side now answers whatever the engine itself would.
+TEST(ScriptEngineTest, UrlResolutionMatchesTheEngineResolver) {
+    Hummingbird::Core::ArenaAllocator arena(4096, 4);
+    auto root = Hummingbird::DOM::Element::create(arena, "div");
+    Hummingbird::Engine::DocumentScriptHost host;
+    host.reset(root.get(), &arena);
+    auto engine = Hummingbird::create_script_engine();
+    ASSERT_NE(engine, nullptr);
+    engine->bind_host(&host);
+
+    // The regression the native resolver fixed: a bare fragment keeps the base's
+    // query. The old JS path rebuilt the URL from origin+path and dropped `?id=9`,
+    // so a page following such a link lost its item id.
+    const std::string base = "https://news.ycombinator.com/item?id=9";
+    EXPECT_EQ(Hummingbird::Core::resolve_url(base, "#frag"), "https://news.ycombinator.com/item?id=9#frag")
+        << "guards the native behaviour this test pins the JS side to";
+
+    auto result = engine->eval(
+        "function check(n, c) { if (!c) throw new Error('failed: ' + n); }"
+        "var base = 'https://news.ycombinator.com/item?id=9';"
+        "check('frag-keeps-query', new URL('#frag', base).href === base + '#frag');"
+        // Components that did not exist at all. `undefined` is not a missing
+        // feature — `u.origin.indexOf(...)` throws and takes the handler with it,
+        // which is the shape T-JS-UNDEFINED-PROPERTY-SWEEP-1 is chasing.
+        "var u = new URL('https://x.test:8443/a/b?k=1#f');"
+        "check('origin', u.origin === 'https://x.test:8443');"
+        "check('port', u.port === '8443');"
+        "check('no-port', new URL('https://x.test/a').port === '');"
+        "check('username', u.username === '');"
+        "check('password', u.password === '');"
+        // Without toString, String(url) is "[object Object]" — and that text is
+        // what a page concatenating a URL into a request would actually send.
+        "check('toString', String(u) === 'https://x.test:8443/a/b?k=1#f');"
+        "check('concat', ('' + u) === u.href);"
+        "check('toJSON', JSON.stringify({u: u}) === '{\"u\":\"' + u.href + '\"}');"
+        // Every component must be a string, never undefined, even for garbage.
+        "var g = new URL('%%% not a url @@@', base);"
+        "var names = ['href','protocol','host','hostname','port','pathname','search','hash','origin'];"
+        "for (var i = 0; i < names.length; i++) {"
+        "  check('string-' + names[i], typeof g[names[i]] === 'string');"
+        "}"
         "true;",
         "inline");
     EXPECT_TRUE(result.ok) << result.error;

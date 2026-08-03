@@ -193,6 +193,10 @@ private:
     // Missing-API telemetry (7.5.2): the fail-soft stubs call this to record a
     // touched-but-unimplemented API name.
     static JSValue js_report_missing_api(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv);
+    // Hands the JS `URL` polyfill the SAME resolver the engine navigates and
+    // fetches with (T-URL-POLYFILL-DIVERGENCE-1). Two resolvers with diverging
+    // behaviour is the risk being retired here, not any one of their bugs.
+    static JSValue js_resolve_url(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv);
 
     // Registers the Node/DOMTokenList/DOMStringMap class IDs and defs. Class IDs
     // are per-RUNTIME, so this runs once in the constructor and survives every
