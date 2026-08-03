@@ -1065,6 +1065,36 @@ TEST(ScriptEngineTest, ReadingAnUnknownNavigatorPropertyIsReported) {
     }
 }
 
+// A page that catches its own errors and logs them produced lines naming the
+// failure with no way to locate it. An Error stringifies to its message alone,
+// so `console.error(err)` said WHAT broke and never WHERE.
+TEST(ScriptEngineTest, ConsoleErrorWithAnErrorObjectLogsItsStack) {
+    Hummingbird::Core::ArenaAllocator arena(4096, 4);
+    auto root = Hummingbird::DOM::Element::create(arena, "div");
+    Hummingbird::Engine::DocumentScriptHost host;
+    host.reset(root.get(), &arena);
+    auto engine = Hummingbird::create_script_engine();
+    ASSERT_NE(engine, nullptr);
+    engine->bind_host(&host);
+
+    testing::internal::CaptureStderr();
+    auto result = engine->eval(
+        "function inner() { var u; return u.indexOf('x'); }"
+        "function outer() { inner(); }"
+        "try { outer(); } catch (e) { console.error(e); }"
+        "console.error('a plain string');",
+        "the-script.js");
+    const std::string logged = testing::internal::GetCapturedStderr();
+    ASSERT_TRUE(result.ok) << result.error;
+
+    EXPECT_NE(logged.find("cannot read property 'indexOf' of undefined"), std::string::npos);
+    // The frames are the point: they name the function and the script.
+    EXPECT_NE(logged.find("inner"), std::string::npos) << "no stack frames in: " << logged;
+    EXPECT_NE(logged.find("the-script.js"), std::string::npos) << "the stack must name the script: " << logged;
+    // A non-Error argument must not grow a stack it never had.
+    EXPECT_NE(logged.find("a plain string"), std::string::npos);
+}
+
 TEST(ScriptEngineTest, RequestAnimationFrameFiresOncePerFrameWithTimestamp) {
     TimerFixture fx;
     auto r = fx.engine->eval(

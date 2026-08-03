@@ -917,12 +917,35 @@ shipped row wrap and a font-metric baseline approximation and deferred the rest.
 * **Scope:** the 2026-08-02 sweep produced **41** identical
   `[error] [js] TypeError: cannot read property 'indexOf' of undefined`, plus siblings
   (`'charAt' of undefined`, `'getAttribute' of undefined`, `'0' of undefined`). They
-  arrive as `[error] [js]` rather than `[warn] [script] eval failed`, so they fire from
-  **timers and event handlers**, not top-level script — which is why the page
-  half-works and then stops. `navigator` is not the culprit: its stub already returns
-  strings for `userAgent`/`appVersion`/`vendor`/`platform`. Reproduce with a logged
-  property-access trap (or bisect against the sites in `logs/log-260802-080143.log`),
-  then fix the shape.
+  arrive as `[error] [js]`.
+
+  **Investigation log — 2026-08-03. Two of this story's own premises were wrong.
+  They are corrected here rather than deleted, because each one cost a round trip.**
+
+  - ~~"They arrive as `[error] [js]` rather than `[warn] [script] eval failed`, so
+    they fire from **timers and event handlers**, not top-level script — which is
+    why the page half-works and then stops."~~ **Wrong, and it was the load-bearing
+    inference.** `[error] [js]` is `js_console_log` at `ConsoleLevel::Error` — it is
+    the **page's own `console.error`**. The page catches these itself and logs them.
+    They are not engine-reported uncaught exceptions, and nothing about the tag
+    implies a timer.
+  - ~~"`navigator` is not the culprit."~~ The conclusion held, but it was an
+    assumption and is now *evidence*: a reporting trap on unknown `navigator`
+    property reads (added 2026-08-03) fires **twice**, for `webdriver` alone — not
+    41 times. Navigator is excluded.
+  - **Timing, from the timestamps 10.0.3 added:** all 41 land between 3.803s and
+    3.807s — **5 milliseconds**, inside a single `deferred run_scripts ms=7.8964`
+    pass. That is one loop erroring per iteration, not a retry over time, and it
+    contradicts the "timers and handlers" reading on its own.
+  - **Reproduction is exact:** `https://www.wafer.ai/blog/kimi-k3-mi355x`. The
+    2026-08-02 sweep reached it; the 2026-08-03 sweep did not. **Any count compared
+    across those two logs is meaningless** — a number that fell because the page was
+    never loaded says nothing, and it briefly looked like a fix.
+
+  **Next step:** `console.error` now appends an Error's `stack` (2026-08-03), so the
+  next load of that page names the script and the function. Read that before
+  changing anything: the property is still unidentified, and it is still not worth
+  guessing.
 * **Acceptance:** the error count for a repeat sweep of the same sites drops to zero or
   names a genuinely-absent API instead.
 * **Tests:** a binding test per property corrected.

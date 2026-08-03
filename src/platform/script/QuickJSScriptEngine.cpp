@@ -100,6 +100,24 @@ JSValue QuickJSScriptEngine::js_console_log(JSContext* ctx, JSValueConst /*this_
             message.append(text);
             JS_FreeCString(ctx, text);
         }
+        // An Error stringifies to its message alone, which names the failure but
+        // not its origin. A page that catches and logs its own errors therefore
+        // produced lines that said WHAT broke and gave no way to find WHERE —
+        // 41 identical `console.error(TypeError)` lines from one page, with
+        // nothing to distinguish or locate them (T-JS-UNDEFINED-PROPERTY-SWEEP-1,
+        // where this cost two diagnostic round trips).
+        if (JS_IsError(argv[i])) {
+            JSValue stack = JS_GetPropertyStr(ctx, argv[i], "stack");
+            if (!JS_IsUndefined(stack) && !JS_IsException(stack)) {
+                if (const char* trace = JS_ToCString(ctx, stack)) {
+                    if (*trace) {
+                        message.append("\n    ").append(trace);
+                    }
+                    JS_FreeCString(ctx, trace);
+                }
+            }
+            JS_FreeValue(ctx, stack);
+        }
     }
     // Severity is carried in `magic` so a page's own console.error survives a
     // build that only logs errors — routing everything through INFO meant the
