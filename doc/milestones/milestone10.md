@@ -942,10 +942,35 @@ shipped row wrap and a font-metric baseline approximation and deferred the rest.
     across those two logs is meaningless** — a number that fell because the page was
     never loaded says nothing, and it briefly looked like a fix.
 
-  **Next step:** `console.error` now appends an Error's `stack` (2026-08-03), so the
-  next load of that page names the script and the function. Read that before
-  changing anything: the property is still unidentified, and it is still not worth
-  guessing.
+  **ROOT CAUSE FOUND AND FIXED 2026-08-03; verified live.** Adding the stack to
+  `console.error` named it on the first load:
+
+  ```
+  TypeError: cannot read property 'indexOf' of undefined
+      at c (/cdn-cgi/scripts/.../cloudflare-static/email-decode.min.js:1:538)
+  ```
+
+  Cloudflare's email decoder walks the page's anchors and tests
+  `a.href.indexOf('/cdn-cgi/l/email-protection')`. **There was no reflected `href`
+  property on elements** — only `getAttribute` — so `a.href` was `undefined` and
+  every anchor threw. 41 anchors, 41 errors, one `run_scripts` pass. Fixed by
+  reflecting `id`/`title`/`name`/`type`/`alt`/`href`/`src` on Element, with
+  `href`/`src` resolving to an absolute URL on read per the DOM. **Verified on the
+  reproduction page: 41 → 0.** That script runs on a large share of the web, so this
+  was never one site's problem.
+
+  **This is the fourth instance of one shape** — `document.body`, `window.console`,
+  `location.pathname`, now reflected attributes. The object exists, the members do
+  not. Worth stating as a standing lesson: *an undefined property is not a degraded
+  feature; it throws at the use site and takes the caller with it.* The engine has no
+  telemetry that can see it (the fail-soft stubs observe globals that get CALLED),
+  which is why all four were found by reading logs rather than by the instrument
+  built to find them. **A property-level equivalent is still unbuilt and still
+  wanted** — see the note on `T-DOM-DOCUMENT-BODY-1`.
+
+  **Left open, filed separately** — same family, different causes, and deliberately
+  not folded in because this story's subject was the 41:
+  `T-JS-UNDEFINED-PROPERTY-RESIDUE-1`.
 * **Acceptance:** the error count for a repeat sweep of the same sites drops to zero or
   names a genuinely-absent API instead.
 * **Tests:** a binding test per property corrected.
@@ -1078,7 +1103,11 @@ point. They are listed here because this milestone touches the files in question
       2026-08-03.** File sink only; monotonic seconds since process start, with the
       absolute time anchored once in a session header line. Console stays terse, and
       that is asserted so it remains a decision rather than a detail.
-- [~] 10.9.3: JS undefined-property spike *(time-boxed; check 10.10.2 first)* —
+- [x] 10.9.3: JS undefined-property spike — **DONE 2026-08-03, verified live (41 →
+      0).** Root cause: no reflected `href` on elements, so Cloudflare's email
+      decoder threw once per anchor. Residue filed as
+      `T-JS-UNDEFINED-PROPERTY-RESIDUE-1`.
+- [x] ~~10.9.3 (earlier state):~~
       **10.10.2 done 2026-08-03**, which removes one candidate cause: the JS `URL`
       had no `origin`/`port`/`toString`, so `u.origin.indexOf(...)` was exactly the
       reported shape. **Whether it was *the* cause needs a live sweep** — the

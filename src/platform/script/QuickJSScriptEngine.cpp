@@ -36,6 +36,37 @@ public:
 private:
     int& depth_;
 };
+
+// An Error stringifies to its message alone, so an uncaught exception reported
+// by the engine named the failure and gave no way to locate it. That cost two
+// diagnostic round trips on T-JS-UNDEFINED-PROPERTY-SWEEP-1: 41 identical
+// `'indexOf' of undefined` lines whose origin (Cloudflare's email decoder,
+// reading `a.href`) only became visible once the frames were printed.
+//
+// Callers hand over an exception value they already own; this only reads it.
+std::string describe_exception(JSContext* ctx, JSValueConst exception) {
+    std::string described;
+    if (const char* message = JS_ToCString(ctx, exception)) {
+        described = message;
+        JS_FreeCString(ctx, message);
+    } else {
+        described = "Unknown JS exception";
+    }
+    if (!JS_IsError(exception)) {
+        return described;  // a thrown string/number has no stack to add
+    }
+    JSValue stack = JS_GetPropertyStr(ctx, exception, "stack");
+    if (!JS_IsUndefined(stack) && !JS_IsException(stack)) {
+        if (const char* trace = JS_ToCString(ctx, stack)) {
+            if (*trace) {
+                described.append("\n    ").append(trace);
+            }
+            JS_FreeCString(ctx, trace);
+        }
+    }
+    JS_FreeValue(ctx, stack);
+    return described;
+}
 }  // namespace
 
 QuickJSScriptEngine* QuickJSScriptEngine::engine_from_context(JSContext* ctx) {
@@ -1201,9 +1232,7 @@ void QuickJSScriptEngine::invoke_listeners(DOM::Node* node, const std::string& t
             JSValue ret = JS_Call(context_, callback, current_target, 1, &event);
             if (JS_IsException(ret)) {
                 JSValue exc = JS_GetException(context_);
-                const char* message = JS_ToCString(context_, exc);
-                HB_LOG_WARN("[js] event listener threw: " << (message ? message : "unknown"));
-                if (message) JS_FreeCString(context_, message);
+                HB_LOG_WARN("[js] event listener threw: " << describe_exception(context_, exc));
                 JS_FreeValue(context_, exc);
             }
             JS_FreeValue(context_, ret);
@@ -1543,9 +1572,7 @@ bool QuickJSScriptEngine::settle_fetch(const ScriptFetchResponse& response) {
         JSValue ret = JS_Call(context_, resolve ? pending.resolve : pending.reject, JS_UNDEFINED, 1, &argument);
         if (JS_IsException(ret)) {
             JSValue exc = JS_GetException(context_);
-            const char* message = JS_ToCString(context_, exc);
-            HB_LOG_WARN("[js] fetch settle threw: " << (message ? message : "unknown"));
-            if (message) JS_FreeCString(context_, message);
+            HB_LOG_WARN("[js] fetch settle threw: " << describe_exception(context_, exc));
             JS_FreeValue(context_, exc);
         }
         JS_FreeValue(context_, ret);
@@ -1699,11 +1726,7 @@ ScriptEvalResult QuickJSScriptEngine::eval(std::string_view source, std::string_
         JSValue result = JS_Eval(context_, source.data(), source.size(), filename_str.c_str(), JS_EVAL_TYPE_GLOBAL);
         if (JS_IsException(result)) {
             JSValue exception = JS_GetException(context_);
-            const char* message = JS_ToCString(context_, exception);
-            error = message ? message : "Unknown JS exception";
-            if (message) {
-                JS_FreeCString(context_, message);
-            }
+            error = describe_exception(context_, exception);
             JS_FreeValue(context_, exception);
             threw = true;
         }
@@ -2843,6 +2866,14 @@ JSValue QuickJSScriptEngine::js_report_missing_api(JSContext* ctx, JSValueConst,
 void QuickJSScriptEngine::record_missing_api_from_error(std::string_view error) {
     constexpr std::string_view kPrefix = "ReferenceError: ";
     constexpr std::string_view kSuffix = " is not defined";
+    // The report now carries the stack on following lines (added 2026-08-03 for
+    // T-JS-UNDEFINED-PROPERTY-SWEEP-1), so match against the MESSAGE line alone.
+    // Matching the whole string silently harvested nothing the moment frames
+    // appeared — the telemetry would have gone quiet rather than wrong, which is
+    // the harder failure to notice.
+    if (const auto newline = error.find('\n'); newline != std::string_view::npos) {
+        error = error.substr(0, newline);
+    }
     if (!error.starts_with(kPrefix) || !error.ends_with(kSuffix)) {
         return;
     }

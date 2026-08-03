@@ -1140,6 +1140,34 @@ TEST(ScriptEngineTest, ElementsReflectTheirContentAttributes) {
     EXPECT_TRUE(result.ok) << result.error;
 }
 
+// The engine's own uncaught-exception report had the same blind spot
+// console.error did: an Error stringifies to its message, so `eval failed`
+// named the failure and never its origin.
+TEST(ScriptEngineTest, AnUncaughtExceptionIsReportedWithItsStack) {
+    Hummingbird::Core::ArenaAllocator arena(4096, 4);
+    auto root = Hummingbird::DOM::Element::create(arena, "div");
+    Hummingbird::Engine::DocumentScriptHost host;
+    host.reset(root.get(), &arena);
+    auto engine = Hummingbird::create_script_engine();
+    ASSERT_NE(engine, nullptr);
+    engine->bind_host(&host);
+
+    auto result = engine->eval("function deep() { var u; return u.length; } function shallow() { deep(); } shallow();",
+                               "broken.js");
+    ASSERT_FALSE(result.ok);
+    EXPECT_NE(result.error.find("cannot read property 'length' of undefined"), std::string::npos) << result.error;
+    EXPECT_NE(result.error.find("deep"), std::string::npos) << "no frames: " << result.error;
+    EXPECT_NE(result.error.find("broken.js"), std::string::npos) << "no script name: " << result.error;
+
+    // A thrown non-Error has no stack and must not grow a bogus one.
+    auto thrown = engine->eval("throw 'just a string';", "plain.js");
+    ASSERT_FALSE(thrown.ok);
+    EXPECT_NE(thrown.error.find("just a string"), std::string::npos);
+    // No stack at all, not merely a differently-shaped one: a thrown string has
+    // nothing to report, so the message must stay a single line.
+    EXPECT_EQ(thrown.error.find('\n'), std::string::npos) << "invented a stack: " << thrown.error;
+}
+
 TEST(ScriptEngineTest, RequestAnimationFrameFiresOncePerFrameWithTimestamp) {
     TimerFixture fx;
     auto r = fx.engine->eval(
@@ -1332,7 +1360,8 @@ TEST(ScriptEngineTest, ReferenceErrorsAreHarvestedAsMissingApis) {
     // working: it pins the harvesting MECHANISM, and the mechanism must keep
     // being demonstrated against something real rather than against a name we
     // have since implemented.
-    EXPECT_FALSE(engine->eval("HTMLInputElement.prototype.foo = function () {};", "index.js").ok);
+    auto threw = engine->eval("HTMLInputElement.prototype.foo = function () {};", "index.js");
+    EXPECT_FALSE(threw.ok);
 
     const auto reported = engine->missing_apis();
     ASSERT_EQ(reported.size(), 1u);
@@ -1340,6 +1369,14 @@ TEST(ScriptEngineTest, ReferenceErrorsAreHarvestedAsMissingApis) {
     // feature, this means the script DIED and nothing after it ran. A triage
     // that merged the two would rank a fatal gap alongside a handled one.
     EXPECT_EQ(reported[0], "HTMLInputElement (ReferenceError)");
+
+    // Harvesting reads the MESSAGE line, which now has a stack after it. This
+    // pairing is a real regression that reached the suite on 2026-08-03: adding
+    // frames broke the whole-string suffix match and the telemetry went SILENT
+    // rather than wrong — the harder failure to notice, and the reason this
+    // assertion is spelled out rather than left implicit above.
+    EXPECT_NE(threw.error.find("index.js"), std::string::npos)
+        << "the stack must be present for this to be guarding anything: " << threw.error;
 }
 
 // Minified bundles throw on their own mangled locals. `aa is not defined` was
