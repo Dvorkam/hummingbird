@@ -1,6 +1,7 @@
 #include "core/utils/Log.h"
 
 #include <chrono>
+#include <cstdio>
 #include <cstdlib>
 #include <ctime>
 #include <filesystem>
@@ -42,11 +43,7 @@ std::string env_or_empty(const char* name) {
 #endif
 }
 
-// log-YYMMDD-HHMMSS.log. Seconds are included deliberately: two runs in the
-// same minute are entirely normal while chasing a bug, and the second one
-// silently truncating the first is exactly the data loss this file exists to
-// prevent.
-std::string timestamped_name() {
+std::string format_local_time(const char* format) {
     const auto now = std::chrono::system_clock::now();
     const std::time_t as_time = std::chrono::system_clock::to_time_t(now);
     std::tm parts{};
@@ -56,7 +53,40 @@ std::string timestamped_name() {
     localtime_r(&as_time, &parts);
 #endif
     char buffer[64];
-    std::strftime(buffer, sizeof(buffer), "log-%y%m%d-%H%M%S.log", &parts);
+    std::strftime(buffer, sizeof(buffer), format, &parts);
+    return std::string(buffer);
+}
+
+// log-YYMMDD-HHMMSS.log. Seconds are included deliberately: two runs in the
+// same minute are entirely normal while chasing a bug, and the second one
+// silently truncating the first is exactly the data loss this file exists to
+// prevent.
+std::string timestamped_name() {
+    return format_local_time("log-%y%m%d-%H%M%S.log");
+}
+
+// Monotonic, not wall-clock: the question a log answers is "how long was that
+// gap", and a steady clock cannot be walked backwards by an NTP correction or a
+// DST boundary mid-session. The absolute time is recorded once in the session
+// header instead, which is enough to convert any offset back to wall-clock
+// without paying for the field on every line.
+std::chrono::steady_clock::time_point session_start() {
+    static const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+    return start;
+}
+
+// Starts the clock at process load rather than at the first log line, so the
+// first line's offset is honest about how long startup took to say anything.
+[[maybe_unused]] const std::chrono::steady_clock::time_point kSessionStartInit = session_start();
+
+// "[   12.483s] ". Width 9 keeps the column aligned for the first ~28 hours of
+// a session, well past any run anyone will read. Built with snprintf rather
+// than stream manipulators so it cannot leave formatting state on the sink.
+std::string elapsed_stamp() {
+    const auto elapsed = std::chrono::steady_clock::now() - session_start();
+    const double seconds = std::chrono::duration<double>(elapsed).count();
+    char buffer[32];
+    std::snprintf(buffer, sizeof(buffer), "[%9.3fs] ", seconds);
     return std::string(buffer);
 }
 
@@ -69,7 +99,12 @@ void emit(const char* level, const std::string& message) {
     if (file.is_open()) {
         // Flushed per line rather than buffered: a log whose tail is missing is
         // least useful in the one case it is most needed, which is a crash.
-        file << level << message << std::endl;
+        //
+        // The timestamp goes on the file sink only. The console is read live, so
+        // its reader already knows when a line arrived and the 13 extra columns
+        // cost more than they carry; a log file read afterwards has no other
+        // time axis at all (T-LOG-TIMESTAMPS-1).
+        file << elapsed_stamp() << level << message << std::endl;
     }
 }
 
@@ -100,6 +135,14 @@ std::string start_file_logging() {
         std::cerr << "[warn] [log] could not open log file " << path.string() << "; console only" << std::endl;
         return {};
     }
+
+    // Every line carries a monotonic offset; this one line carries the absolute
+    // time those offsets are relative to. Recording it once is what lets a
+    // reader correlate the log with an external event (a crash report, a server
+    // log) without spending the field on all several-thousand other lines.
+    file << elapsed_stamp() << "[info] [log] session started " << format_local_time("%Y-%m-%d %H:%M:%S")
+         << " local; line times are seconds since process start" << std::endl;
+
     return std::filesystem::absolute(path, ec).string();
 }
 

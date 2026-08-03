@@ -2,6 +2,7 @@
 
 #include <gtest/gtest.h>
 
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -57,6 +58,34 @@ std::string read_all(const std::filesystem::path& path) {
     std::ostringstream ss;
     ss << file.rdbuf();
     return ss.str();
+}
+
+// File lines are "[   12.483s] [level] [tag] message". Returns the seconds, or
+// -1.0 if the line does not carry a stamp at all.
+double stamp_seconds(const std::string& line) {
+    if (line.empty() || line.front() != '[') return -1.0;
+    const auto close = line.find("s] ");
+    if (close == std::string::npos) return -1.0;
+    const std::string digits = line.substr(1, close - 1);
+    // strtod, not stod: the constitution builds without exceptions, so a parse
+    // failure must be a return value rather than a throw.
+    char* end = nullptr;
+    const double seconds = std::strtod(digits.c_str(), &end);
+    if (end == digits.c_str()) return -1.0;
+    return seconds;
+}
+
+std::vector<std::string> read_lines(const std::filesystem::path& path) {
+    std::istringstream stream(read_all(path));
+    std::vector<std::string> lines;
+    std::string line;
+    while (std::getline(stream, line)) {
+        // The file is opened in text mode, so std::endl became CRLF on Windows
+        // and getline leaves the CR behind.
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (!line.empty()) lines.push_back(line);
+    }
+    return lines;
 }
 }  // namespace
 
@@ -118,21 +147,93 @@ TEST(LogTest, AMultiPartLineIsEmittedWhole) {
     std::cerr.rdbuf(old);
     set_env("HB_LOG_FILE", nullptr);
 
-    // Every line must be intact: prefix, all three fields, nothing spliced in.
-    std::istringstream lines(read_all(path));
-    std::string line;
+    // Every line must be intact: stamp, prefix, all three fields, nothing
+    // spliced in.
     int counted = 0;
-    while (std::getline(lines, line)) {
-        // The file is opened in text mode, so std::endl became CRLF on Windows
-        // and getline leaves the CR behind.
-        if (!line.empty() && line.back() == '\r') line.pop_back();
-        if (line.empty()) continue;
+    for (const auto& line : read_lines(path)) {
+        if (line.find("[log] session started") != std::string::npos) continue;
         ++counted;
-        EXPECT_EQ(line.rfind("[error] thread=", 0), 0u) << "spliced line: " << line;
+        EXPECT_GE(stamp_seconds(line), 0.0) << "missing timestamp: " << line;
+        EXPECT_NE(line.find("] [error] thread="), std::string::npos) << "spliced line: " << line;
         EXPECT_TRUE(line.size() > 4 && line.compare(line.size() - 4, 4, " end") == 0)
             << "truncated or merged line: " << line;
     }
     EXPECT_EQ(counted, kThreads * kLines);
+
+    std::filesystem::remove(path);
+}
+
+// --- timestamps (T-LOG-TIMESTAMPS-1, story 10.0.3) --------------------------
+// The log is the primary diagnostic surface for anything involving the running
+// app, and a diagnostic surface with no time axis costs a round trip every time
+// duration matters. "It hung for a moment" has to be subtractable.
+
+TEST(LogTest, FileLinesCarryAMonotonicTimestampAndTheConsoleStaysTerse) {
+    const auto path = std::filesystem::temp_directory_path() / "hb_log_stamp_test.log";
+    std::filesystem::remove(path);
+    set_env("HB_LOG_FILE", path.string().c_str());
+
+    std::stringstream console;
+    auto* old = std::cerr.rdbuf(console.rdbuf());
+
+    Hummingbird::Core::Log::start_file_logging();
+    HB_LOG_ERROR("first");
+    // A real gap, so the assertion below tests ordering rather than clock
+    // resolution. Short enough not to slow the suite noticeably.
+    std::this_thread::sleep_for(std::chrono::milliseconds(15));
+    HB_LOG_ERROR("second");
+    Hummingbird::Core::Log::stop_file_logging();
+
+    std::cerr.rdbuf(old);
+    set_env("HB_LOG_FILE", nullptr);
+
+    const auto lines = read_lines(path);
+    ASSERT_GE(lines.size(), 3u) << "expected the session header plus two lines";
+
+    // Any two lines can be subtracted to get a duration — the acceptance
+    // criterion, stated directly.
+    double previous = -1.0;
+    for (const auto& line : lines) {
+        const double seconds = stamp_seconds(line);
+        EXPECT_GE(seconds, 0.0) << "unstamped line: " << line;
+        EXPECT_GE(seconds, previous) << "time went backwards: " << line;
+        previous = seconds;
+    }
+    const double first = stamp_seconds(lines[lines.size() - 2]);
+    const double second = stamp_seconds(lines[lines.size() - 1]);
+    EXPECT_GE(second - first, 0.010) << "the 15ms gap should be visible in the log";
+
+    // The console is deliberately NOT stamped: it is read live, so its reader
+    // already knows when a line arrived, and the columns cost more than they
+    // carry. Changing this is a decision, not a detail — hence the assertion.
+    EXPECT_NE(console.str().find("[error] first"), std::string::npos);
+    EXPECT_EQ(console.str().find("s] [error] first"), std::string::npos) << "the console must stay terse";
+
+    std::filesystem::remove(path);
+}
+
+// The per-line stamps are monotonic and therefore say nothing about absolute
+// time. Recording the wall clock once is what lets a reader line the log up
+// against an external event; without it the offsets are unanchored.
+TEST(LogTest, TheSessionHeaderAnchorsTheOffsetsToWallClockTime) {
+    const auto path = std::filesystem::temp_directory_path() / "hb_log_header_test.log";
+    std::filesystem::remove(path);
+    set_env("HB_LOG_FILE", path.string().c_str());
+
+    std::stringstream console;
+    auto* old = std::cerr.rdbuf(console.rdbuf());
+    Hummingbird::Core::Log::start_file_logging();
+    Hummingbird::Core::Log::stop_file_logging();
+    std::cerr.rdbuf(old);
+    set_env("HB_LOG_FILE", nullptr);
+
+    const auto lines = read_lines(path);
+    ASSERT_FALSE(lines.empty());
+    const std::string& header = lines.front();
+    EXPECT_NE(header.find("[log] session started"), std::string::npos);
+    EXPECT_NE(header.find("seconds since process start"), std::string::npos);
+    // A date the reader can actually use: "YYYY-MM-DD HH:MM:SS".
+    EXPECT_NE(header.find("20"), std::string::npos) << "no absolute date in: " << header;
 
     std::filesystem::remove(path);
 }

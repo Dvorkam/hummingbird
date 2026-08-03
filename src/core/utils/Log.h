@@ -8,6 +8,14 @@ namespace Hummingbird::Core::Log {
 // Writes one already-formatted line to every active sink. `level` is the
 // bracketed tag ("[warn] ").
 //
+// The two sinks are deliberately not identical. The console gets
+// `[level] [tag] message`; the file gets a monotonic timestamp in front of it,
+// `[   12.483s] [level] [tag] message`, so any two lines in a session log can be
+// subtracted to get a duration. A console is read live and its reader already
+// knows when a line arrived; a log file read afterwards has no other time axis.
+// The absolute time the offsets are relative to is written once, by
+// start_file_logging.
+//
 // The whole line is emitted under one lock, which is why the macros below build
 // it into a string first rather than streaming straight at the sink: the
 // network thread pool logs from its own threads, and a chain of `<<` calls
