@@ -433,11 +433,13 @@
 
         <div class="grid-minmax">
           <div class="grid-cell">minmax(80px, 1fr)</div>
-          <div class="grid-cell grid-cell-b">fit-content(120px)</div>
+          <div class="grid-cell grid-cell-b">capped</div>
         </div>
-        <p class="note"><strong>Added in M10.</strong> <code>minmax()</code> and <code>fit-content()</code> parse.
-        Both are approximations for now &mdash; there is no track-sizing algorithm that can honour a range, so
-        <code>minmax()</code> takes its maximum, which is the size a track gets whenever there is room.</p>
+        <p class="note"><strong>Added in M10.</strong> <code>minmax(80px, 1fr)</code> and
+        <code>fit-content(120px)</code> parse &mdash; the second track is 120px wide. Both are approximations for
+        now: there is no track-sizing algorithm that can honour a range, so <code>minmax()</code> takes its maximum,
+        which is the size a track gets whenever there is room. (The label here is short on purpose &mdash; a word
+        wider than 120px would simply spill out of the track, which is what browsers do too.)</p>
       </div>
     </div>
   </body>
