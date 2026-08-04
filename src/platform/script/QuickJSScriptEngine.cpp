@@ -3090,30 +3090,6 @@ void QuickJSScriptEngine::install_failsoft_stubs() {
       hardwareConcurrency: 1,
       maxTouchPoints: 0
     };
-    // Story 10.9.3's instrument, narrowed by evidence rather than guessed. The
-    // live sweep's 41 `'indexOf' of undefined` deaths fire from timers and
-    // handlers immediately after `navigator.userAgent` is read, so the property
-    // is very likely one of navigator's — but the log proves the SYMPTOM, not
-    // WHICH property, and adding plausible-looking properties until the errors
-    // stop is the "defensive check for a non-bug" mistake already on record.
-    //
-    // So: report reads of names this stub does not define, and let the next
-    // sweep name it. Deliberately scoped to `navigator` — the same trap on
-    // `document`/`window` is a much riskier change (every miss on a hot object)
-    // and the evidence does not point there. The stub's own properties resolve
-    // normally, so nothing that works today changes.
-    if (typeof g.Proxy !== 'undefined') {
-      g.navigator = new Proxy(g.navigator, {
-        get: function (target, prop) {
-          if (!(prop in target) && typeof prop === 'string') {
-            report('navigator.' + prop + ' (undefined property read)');
-          }
-          return target[prop];
-        }
-      });
-    } else {
-      report('Proxy (navigator property telemetry unavailable)');
-    }
   }
 
   if (typeof g.alert === 'undefined') {
@@ -3207,6 +3183,57 @@ void QuickJSScriptEngine::install_failsoft_stubs() {
   if (typeof g.URL === 'undefined') { g.URL = URLImpl; }
   if (typeof g.URLSearchParams === 'undefined') {
     g.URLSearchParams = function (init) { return makeSearchParams(String(init == null ? '' : init).replace(/^\?/, '')); };
+  }
+
+  // --- property-level missing-API telemetry (story 10.0.4) ------------------
+  // The stubs above can only see a missing GLOBAL that gets CALLED. A missing
+  // PROPERTY reads as undefined and throws at the use site with nothing
+  // reported — and that is the shape that has actually been costing us:
+  // document.body, window.console, location.pathname and `a.href` were four
+  // separate hand-run log investigations, none of which this telemetry could
+  // see. The roadmap's guardrail has said "JS API / DOM property" since M7;
+  // only the global half was ever built. This is the other half.
+  //
+  // The trick is WHERE the observer sits: at the END of a prototype chain, so
+  // it is reached only after a read has missed everything real. A successful
+  // property access never touches it, so the hot path is untouched — which is
+  // what makes this safe to put behind every DOM node.
+  if (typeof g.Proxy !== 'undefined' && typeof Reflect !== 'undefined') {
+    // Probes that are machinery rather than page intent. `then` is read by
+    // promise resolution on any value that gets awaited; `splice` and `nodeType`
+    // are duck-type checks libraries make to classify an object. Reporting them
+    // would bury the real signal in noise the instrument itself generated.
+    var quiet = { then: 1, toJSON: 1, splice: 1, callee: 1, inspect: 1 };
+    function missTrap(label) {
+      return new Proxy(Object.prototype, {
+        get: function (target, prop, receiver) {
+          // Symbols are internal protocol (iterator, toPrimitive, hasInstance);
+          // Object.prototype's own members are found, not missing.
+          if (typeof prop === 'string' && !(prop in target) && !quiet[prop]) {
+            report(label + prop + ' (undefined property read)');
+          }
+          return Reflect.get(target, prop, receiver);
+        }
+      });
+    }
+    function watchTail(obj, label) {
+      // Walk to the end of the chain and splice the sentinel in there, so the
+      // object's real members keep resolving exactly as before.
+      if (!obj) return;
+      var last = obj;
+      var next = Object.getPrototypeOf(last);
+      while (next && next !== Object.prototype) { last = next; next = Object.getPrototypeOf(last); }
+      if (next === Object.prototype) Object.setPrototypeOf(last, missTrap(label));
+    }
+    // One install covers every DOM node: EventTarget.prototype is the base of
+    // the Node -> Element -> HTMLElement chain, so `el.anythingMissing` lands
+    // here regardless of the node's interface.
+    if (g.EventTarget && g.EventTarget.prototype) watchTail(g.EventTarget.prototype, 'Element.');
+    watchTail(g.document, 'document.');
+    watchTail(g.location, 'location.');
+    watchTail(g.navigator, 'navigator.');
+  } else {
+    report('Proxy (property-level telemetry unavailable)');
   }
 })(globalThis);
 )JS";

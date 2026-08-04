@@ -1621,19 +1621,27 @@ TEST(DocumentPipelineTest, MissingApiTelemetryIsReadableAtDocumentEnd) {
     EXPECT_EQ(touched, (std::vector<std::string>{"XMLHttpRequest", "matchMedia"}));
 }
 
-// The counters' blind spot, pinned so it cannot be forgotten when M12 reads
-// them: the fail-soft prelude stubs GLOBALS THAT GET CALLED. A missing
-// *property* is invisible — it reads as undefined and throws at the use site
-// with nothing reported. `document.body` was exactly this shape, and a fixture
-// author found it while the telemetry did not. Any count these produce is a
-// lower bound (T-DOM-DOCUMENT-BODY-1, story 9.5.2).
-TEST(DocumentPipelineTest, MissingApiTelemetryCannotSeeAbsentProperties) {
+// This test used to pin the counters' BLIND SPOT — the fail-soft prelude stubs
+// globals that get CALLED, so a missing *property* read as undefined and threw
+// at the use site with nothing reported. Its failure message said: "if this ever
+// reports something, property-level telemetry has been added and 9.5.2's 'lower
+// bound' caveat can be relaxed."
+//
+// Story 10.0.4 added it, and this test failed exactly as instructed. Inverted
+// rather than deleted, because the capability is worth pinning in the same place
+// the gap was: a sentinel at the END of each watched object's prototype chain
+// reports reads that missed everything real. Four gaps of this shape
+// (document.body, window.console, location.pathname, a.href) were each found by
+// hand-reading logs before it existed.
+TEST(DocumentPipelineTest, MissingApiTelemetrySeesAbsentProperties) {
     const std::string html = R"HTML(
 <html><body>
   <script>
-    // A property this engine does not implement. Nothing is reported, and the
-    // page silently takes the wrong branch instead.
+    // A property this engine does not implement, read off `document` and off an
+    // ordinary element. Both are now named rather than silently undefined.
     if (typeof document.hbNotARealProperty === 'undefined') { var noted = true; }
+    var el = document.createElement('div');
+    var w = el.hbAlsoNotReal;
   </script>
 </body></html>
 )HTML";
@@ -1649,9 +1657,13 @@ TEST(DocumentPipelineTest, MissingApiTelemetryCannotSeeAbsentProperties) {
     pipeline.apply_styles_and_layout(graphics, viewport, "https://telemetry.test/props");
     pipeline.run_scripts();
 
-    EXPECT_TRUE(pipeline.missing_apis().empty())
-        << "if this ever reports something, property-level telemetry has been added "
-           "and 9.5.2's 'lower bound' caveat can be relaxed";
+    const auto touched = pipeline.missing_apis();
+    EXPECT_NE(std::find(touched.begin(), touched.end(), "document.hbNotARealProperty (undefined property read)"),
+              touched.end())
+        << "a missing document property must be named";
+    EXPECT_NE(std::find(touched.begin(), touched.end(), "Element.hbAlsoNotReal (undefined property read)"),
+              touched.end())
+        << "a missing element property must be named";
 }
 
 // T-RESOURCE-REF-1 / T-CRASH-IMAGE-HEAVY-PAGE-1: the regression test for the

@@ -259,6 +259,50 @@ a gate.*
   surface with no time axis costs a round trip every time duration matters — which,
   for a performance story, is every time.*
 
+* **Story 10.0.4: Property-Level Missing-API Telemetry
+  (T-JS-MISSING-PROPERTY-TELEMETRY-1)** [P1] — **instrument, not a feature**
+* **Goal:** make the missing-API telemetry able to see a missing *property*, not
+  only a missing global that gets called.
+* **Why now, and why this is not new scope:** the roadmap's standing guardrail has
+  said, since M7, "once-per-page logging of every JS API / **DOM property** a proof
+  target touches that we don't implement… this list *is* the backlog generator for
+  M12 and M16." Only the *global* half was ever built. The fail-soft stubs observe
+  globals that get **called**, so a missing property reads as `undefined` and throws
+  at the use site with nothing reported.
+* **The evidence that this is the dominant failure shape:** four separate
+  investigations, none found by the instrument built to find them, all found by
+  reading logs by hand — `document.body` (9.x), `window.console` (9.x),
+  `location.pathname` (9.x), and reflected attributes / `a.href` (10.9.3, which cost
+  three diagnostic round trips and was killing Cloudflare's email decoder on a large
+  share of the web). A fifth is already filed
+  (`T-JS-UNDEFINED-PROPERTY-RESIDUE-1`). **The pattern is not that these are hard to
+  fix — each was small — it is that they are invisible until a user reports a broken
+  page.**
+* **Scope:** a reporting sentinel at the **end** of a prototype chain, so it is
+  consulted only when a read has missed everything else and costs nothing on the
+  hot path. Install one behind `EventTarget.prototype` (covering every DOM node, and
+  therefore the whole `el.someProperty` surface), and on `document`, `location` and
+  `navigator`. Report through the existing `record_missing_api`, which already
+  dedupes per document, with a distinct `(undefined property read)` suffix so triage
+  never merges a property gap with a called-global stub — the same reasoning that
+  gave ReferenceErrors their own suffix. Must never throw, must not fire for
+  `Object.prototype` members or for internal probes (`then`, `toJSON`, symbols), and
+  must not change any value a page observes.
+* **Acceptance:** reading an unimplemented property on an element, on `document` or
+  on `location` produces one `[missing-api]` line naming it; implemented properties
+  produce none; every existing test stays green.
+* **Tests:** binding tests for a hit on each trapped object, a no-false-positive
+  case per object, and one asserting the trap does not alter the returned value.
+* **Deliberately NOT in scope:** reporting *writes* to unknown properties (pages set
+  their own expandos on elements constantly — that is legitimate and would be pure
+  noise), and any behaviour change. This story adds an observer and nothing else.
+* *Filed 2026-08-04 at the user's prompting — "it kind of feels we might want to
+  create the mechanism for capturing these shortcomings sooner rather than later."
+  Correct, and the roadmap already agreed: M12's scope is meant to be **derived**
+  from this telemetry at kickoff, and an instrument blind to properties cannot carry
+  that. Doing it in M10 means M11 and M12 are scoped from data rather than from
+  whichever gap happened to break a page someone looked at.*
+
 ### 10.1 - Positioning
 
 * **Story 10.1.1: `position: fixed` and `sticky`** *(the roadmap's headline item)*
@@ -1117,7 +1161,13 @@ point. They are listed here because this milestone touches the files in question
       goes through `Core::resolve_url`; `origin`, `port`, `username`, `password`,
       `toString` and `toJSON` added (all were `undefined`, which throws at the use
       site rather than degrading).
+- [x] 10.0.4: Property-level missing-API telemetry — **DONE 2026-08-04.** Sentinel
+      at the end of the prototype chain of `EventTarget.prototype`, `document`,
+      `location` and `navigator`; reads that miss everything real are named. The
+      existing test that *pinned the blind spot* was inverted rather than deleted.
 - [ ] Record a baseline sweep over the "Real-world validation set" table
+      *(do this AFTER 10.0.4 — a sweep taken before it is a lower bound and not
+      comparable with later ones)*
 
 **Phase 1 — foundational (everything downstream gets simpler or more trustworthy)**
 - [ ] 10.5.2: Tokenize Parentheses *(promoted to P2; blocks 10.5.1 and 10.6.2)*

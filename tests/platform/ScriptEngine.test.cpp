@@ -1025,11 +1025,84 @@ TEST(ScriptEngineTest, UrlResolutionMatchesTheEngineResolver) {
     EXPECT_TRUE(result.ok) << result.error;
 }
 
-// Story 10.9.3's instrument. The sweep proves 41 scripts die on
-// `'indexOf' of undefined` and that it fires right after `navigator.userAgent`
-// is read — but not WHICH property is undefined. This reports the read instead
-// of guessing the property, which is the whole point of filing that story as an
-// investigation.
+// Story 10.0.4 — the property half of the missing-API guardrail the roadmap has
+// specified since M7. The fail-soft stubs can only see a missing GLOBAL that
+// gets CALLED; a missing PROPERTY reads as undefined and throws at the use site
+// with nothing reported. Four separate gaps (document.body, window.console,
+// location.pathname, a.href) were found by hand-reading logs because of it.
+TEST(ScriptEngineTest, UnknownPropertyReadsAreReportedOnEveryWatchedObject) {
+    Hummingbird::Core::ArenaAllocator arena(4096, 4);
+    auto root = Hummingbird::DOM::Element::create(arena, "div");
+    Hummingbird::Engine::DocumentScriptHost host;
+    host.reset(root.get(), &arena);
+    auto engine = Hummingbird::create_script_engine();
+    ASSERT_NE(engine, nullptr);
+    engine->bind_host(&host);
+    engine->set_location("https://site.test/");
+
+    auto result = engine->eval(
+        "var el = document.createElement('div');"
+        // The gap this instrument exists to have caught on its own: a DOM
+        // property nobody implemented, read off an ordinary element.
+        "var a = el.offsetWidth;"
+        "var b = document.cookieJar;"
+        "var c = location.notAPart;"
+        "var d = navigator.webkitTemporaryStorage;"
+        // Observing must not change what the read returns.
+        "if (a !== undefined || b !== undefined || c !== undefined || d !== undefined)"
+        "  { throw new Error('the trap altered a returned value'); }"
+        "true;",
+        "inline");
+    ASSERT_TRUE(result.ok) << result.error;
+
+    const auto& missing = engine->missing_apis();
+    auto reported = [&](const std::string& name) {
+        return std::find(missing.begin(), missing.end(), name) != missing.end();
+    };
+    EXPECT_TRUE(reported("Element.offsetWidth (undefined property read)")) << "element miss not reported";
+    EXPECT_TRUE(reported("document.cookieJar (undefined property read)")) << "document miss not reported";
+    EXPECT_TRUE(reported("location.notAPart (undefined property read)")) << "location miss not reported";
+    EXPECT_TRUE(reported("navigator.webkitTemporaryStorage (undefined property read)")) << "navigator miss";
+}
+
+// An instrument that fires on things that DO exist is worse than none: the real
+// signal drowns. This is the half that keeps the telemetry readable.
+TEST(ScriptEngineTest, PropertyTelemetryDoesNotFireOnPropertiesThatExist) {
+    Hummingbird::Core::ArenaAllocator arena(4096, 4);
+    auto root = Hummingbird::DOM::Element::create(arena, "div");
+    Hummingbird::Engine::DocumentScriptHost host;
+    host.reset(root.get(), &arena);
+    auto engine = Hummingbird::create_script_engine();
+    ASSERT_NE(engine, nullptr);
+    engine->bind_host(&host);
+    engine->set_location("https://site.test/a");
+
+    auto result = engine->eval(
+        "function check(n, c) { if (!c) throw new Error('failed: ' + n); }"
+        "var el = document.createElement('a');"
+        "el.setAttribute('href', '/x');"
+        // Real members, across all three prototype levels plus Object.prototype.
+        "check('href', el.href === 'https://site.test/x');"
+        "check('tagName', el.tagName === 'A');"
+        "check('appendChild', typeof el.appendChild === 'function');"
+        "check('addEventListener', typeof el.addEventListener === 'function');"
+        "check('toString', typeof el.toString === 'function');"
+        "check('hasOwnProperty', typeof el.hasOwnProperty === 'function');"
+        "check('location', location.pathname === '/a');"
+        "check('navigator', navigator.language === 'en-US');"
+        // instanceof still works — the sentinel sits at the chain's end, so the
+        // real interfaces above it are untouched.
+        "check('instanceof', el instanceof Element && el instanceof EventTarget);"
+        "true;",
+        "inline");
+    ASSERT_TRUE(result.ok) << result.error;
+
+    for (const auto& name : engine->missing_apis()) {
+        EXPECT_EQ(name.find("(undefined property read)"), std::string::npos) << "false positive: " << name;
+    }
+}
+
+// Story 10.9.3's instrument, now served by the shared 10.0.4 mechanism.
 TEST(ScriptEngineTest, ReadingAnUnknownNavigatorPropertyIsReported) {
     Hummingbird::Core::ArenaAllocator arena(4096, 4);
     auto root = Hummingbird::DOM::Element::create(arena, "div");

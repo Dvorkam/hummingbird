@@ -634,6 +634,12 @@ networks redirect constantly, so the argument transfers verbatim.
   `T-DOM-DOCUMENT-BODY-1` was found by a fixture author, not by the counters that
   exist to find exactly that. So the triage output is a **lower bound**, and the
   story should say so rather than let M12 read the number as complete.
+  **CLOSED by M10 story 10.0.4 (2026-08-04):** property-level telemetry now
+  exists — a reporting sentinel at the end of the prototype chain of
+  `EventTarget.prototype`, `document`, `location` and `navigator`. The blind spot
+  had by then cost four hand-run log investigations (`document.body`,
+  `window.console`, `location.pathname`, `a.href`). Counts taken **before** that
+  date remain lower bounds and should not be compared with later ones.
 * **Acceptance:** a written triage in `doc/TODOs.md` or `milestone12.md`, and a
   yes/no on 9.1.2 with the count behind it.
 * **Tests:** none — this is an analysis story.
@@ -675,6 +681,9 @@ above).
   kickoff" cannot hold while the instrument sees two names. Filed
   `T-JS-MISSING-API-COVERAGE-1` to broaden the stub list before that kickoff;
   until it lands, any triage output is a **lower bound** and must be labelled one.
+  *(Both halves have since landed: the stub list in M9, and the property half as
+  M10 story 10.0.4 on 2026-08-04. M12's kickoff can read the counts as real —
+  provided it uses a sweep taken after that date.)*
 
 #### The live sweep ran (2026-07-30, user-supplied log over wikipedia.org + hn.algolia.com)
 
