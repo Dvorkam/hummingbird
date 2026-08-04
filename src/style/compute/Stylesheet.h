@@ -142,6 +142,12 @@ struct SelectorPart {
         Active,
         Focus,
         Visited,
+        // Matches the document element. Implemented on purpose since story
+        // 10.5.1 — it previously "worked" only because a selector starting with
+        // ':' fell through the parser's recovery path and the remainder parsed
+        // as a TAG selector named `root`, which happened to be the name of the
+        // HTML parser's synthetic wrapper element.
+        Root,
     };
 
     std::string tag;
@@ -169,6 +175,12 @@ struct Selector {
 
     std::vector<SelectorPart> parts;
     std::vector<Combinator> combinators;
+    // False when the selector contains something this engine cannot faithfully
+    // evaluate (an unknown pseudo-class, a pseudo-element, a functional pseudo).
+    // CSS requires such a rule to match NOTHING; before story 10.5.1 the unknown
+    // part was silently discarded and the rest of the compound kept, so the rule
+    // matched MORE than the author wrote — `div:first-child` styled every div.
+    bool valid = true;
 
     int specificity() const {
         int spec = 0;

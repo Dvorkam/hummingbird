@@ -50,8 +50,14 @@ void Parser::skip_whitespace_tokens() {
 }
 
 static bool is_selector_start(TokenType type) {
+    // Colon belongs here since story 10.5.1. Without it a selector beginning
+    // with a pseudo-class (`:root { }`, `:hover { }`) was not recognized as a
+    // selector at all: it fell through the recovery path, the bare ':' was
+    // consumed, and the remainder parsed as a TAG selector. That is the accident
+    // by which `:root` used to "work" — it matched the HTML parser's synthetic
+    // wrapper element, which happens to be named `root`.
     return type == TokenType::Identifier || type == TokenType::Dot || type == TokenType::Hash ||
-           type == TokenType::Star;
+           type == TokenType::Star || type == TokenType::Colon;
 }
 
 Selector Parser::parse_selector() {
@@ -61,7 +67,7 @@ Selector Parser::parse_selector() {
         return selector;
     }
 
-    selector.parts.push_back(parse_simple_selector());
+    selector.parts.push_back(parse_simple_selector(selector.valid));
     while (true) {
         bool saw_whitespace = false;
         while (peek().type == TokenType::Whitespace) {
@@ -85,7 +91,7 @@ Selector Parser::parse_selector() {
                 break;
             }
             selector.combinators.push_back(*explicit_combinator);
-            selector.parts.push_back(parse_simple_selector());
+            selector.parts.push_back(parse_simple_selector(selector.valid));
             continue;
         }
 
@@ -93,12 +99,12 @@ Selector Parser::parse_selector() {
             break;
         }
         selector.combinators.push_back(Selector::Combinator::Descendant);
-        selector.parts.push_back(parse_simple_selector());
+        selector.parts.push_back(parse_simple_selector(selector.valid));
     }
     return selector;
 }
 
-SelectorPart Parser::parse_simple_selector() {
+SelectorPart Parser::parse_simple_selector(bool& valid) {
     SelectorPart selector;
     if (match(TokenType::Star)) {
         selector.tag = "*";
@@ -121,20 +127,42 @@ SelectorPart Parser::parse_simple_selector() {
             break;
         }
         if (match(TokenType::Colon)) {
-            if (peek().type == TokenType::Identifier) {
-                auto pseudo = Core::Utils::to_lower(std::string(advance().lexeme));
-                if (pseudo == "hover") {
-                    selector.pseudo_classes.push_back(SelectorPart::PseudoClass::Hover);
-                } else if (pseudo == "active") {
-                    selector.pseudo_classes.push_back(SelectorPart::PseudoClass::Active);
-                } else if (pseudo == "focus") {
-                    selector.pseudo_classes.push_back(SelectorPart::PseudoClass::Focus);
-                } else if (pseudo == "visited") {
-                    selector.pseudo_classes.push_back(SelectorPart::PseudoClass::Visited);
-                }
+            // A second ':' means a PSEUDO-ELEMENT (`::before`). None are
+            // implemented, and degrading `p::before` to `p` put declarations
+            // meant for a generated box onto the real element.
+            const bool pseudo_element = match(TokenType::Colon);
+            if (peek().type != TokenType::Identifier) {
+                valid = false;  // a bare ':' is not a selector
+                break;
+            }
+            auto pseudo = Core::Utils::to_lower(std::string(advance().lexeme));
+            // A functional pseudo (`:not(...)`, `:nth-child(2n+1)`). Consume the
+            // whole argument group so the rule's `{` is still found and the block
+            // is consumed as a unit; only the RULE is dropped, never the parse.
+            const bool functional = peek().type == TokenType::LParen;
+            if (functional) {
+                skip_parenthesized_group();
+            }
+            if (pseudo_element || functional) {
+                note_unsupported_selector(pseudo_element ? "::" + pseudo : pseudo + "()");
+                valid = false;
                 continue;
             }
-            break;
+            if (pseudo == "hover") {
+                selector.pseudo_classes.push_back(SelectorPart::PseudoClass::Hover);
+            } else if (pseudo == "active") {
+                selector.pseudo_classes.push_back(SelectorPart::PseudoClass::Active);
+            } else if (pseudo == "focus") {
+                selector.pseudo_classes.push_back(SelectorPart::PseudoClass::Focus);
+            } else if (pseudo == "visited") {
+                selector.pseudo_classes.push_back(SelectorPart::PseudoClass::Visited);
+            } else if (pseudo == "root") {
+                selector.pseudo_classes.push_back(SelectorPart::PseudoClass::Root);
+            } else {
+                note_unsupported_selector(pseudo);
+                valid = false;
+            }
+            continue;
         }
         break;
     }
@@ -157,7 +185,25 @@ std::vector<Selector> Parser::parse_selectors() {
         selectors.push_back(parse_selector());
         skip_whitespace_tokens();
     }
+    // Per CSS Syntax, ONE invalid selector invalidates the whole rule, not just
+    // its own branch of the list — `a, p::before { color: red }` styles no `a`
+    // either. Returning an empty list is how the rule gets dropped; the caller
+    // still consumes the block, so parsing continues normally from the next rule.
+    for (const auto& selector : selectors) {
+        if (!selector.valid) {
+            return {};
+        }
+    }
     return selectors;
+}
+
+// Unsupported selector syntax is a real compatibility gap, so it is reported
+// like one rather than silently dropped — the whole point of this story is that
+// the engine stops PRETENDING to understand these.
+void Parser::note_unsupported_selector(std::string_view text) {
+    if (m_unsupported_selectors.should_log(text)) {
+        HB_LOG_WARN("[parser] Unsupported CSS selector, rule dropped: " << text);
+    }
 }
 
 static std::optional<Color> parse_named_color(std::string_view value) {

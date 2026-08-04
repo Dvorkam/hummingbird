@@ -27,7 +27,7 @@ private:
 
     void skip_whitespace_tokens();
     Selector parse_selector();
-    SelectorPart parse_simple_selector();
+    SelectorPart parse_simple_selector(bool& valid);
     std::vector<Selector> parse_selectors();
     Property parse_property();
     Value parse_value();
@@ -52,6 +52,8 @@ private:
     bool consume_raw_value_declaration(PropertyRegistry::ParserHook hook, Property property,
                                        std::vector<Declaration>& decls);
     bool consume_custom_property_declaration(std::string_view property_name, std::vector<Declaration>& decls);
+    // Reports selector syntax the engine cannot evaluate (deduped).
+    void note_unsupported_selector(std::string_view text);
     std::string read_one_grid_track();
     // Steps over a balanced (...) group the cursor is sitting on.
     void skip_parenthesized_group();
@@ -67,6 +69,7 @@ private:
     std::vector<Token> m_tokens;
     size_t m_pos = 0;
     Core::Utils::WarnOnce m_unknown_properties;
+    Core::Utils::WarnOnce m_unsupported_selectors;
 };
 
 }  // namespace Hummingbird::Css

@@ -11,6 +11,7 @@
 #include "core/dom/Node.h"
 #include "core/utils/StringUtils.h"
 #include "html/HtmlAttributeNames.h"
+#include "html/HtmlTagNames.h"
 #include "style/compute/Stylesheet.h"
 
 namespace Hummingbird::Css {
@@ -63,6 +64,25 @@ const DOM::Node* previous_element_sibling(const DOM::Node* node) {
     }
     return nullptr;
 }
+// `:root` is the DOCUMENT ELEMENT — <html>. The tree handed to the style engine
+// is wrapped in the HTML parser's synthetic `root` element (see
+// Html::Parser::parse), which is not a real element and must not be confused
+// with the document element, so the test is "my parent is that wrapper, or I
+// have no element parent at all".
+//
+// Before story 10.5.1 `:root` matched the WRAPPER, and only by accident: the
+// selector parser could not start a selector with ':', so `:root` degraded to a
+// tag selector that happened to share the wrapper's name. It reached the whole
+// tree by inheritance either way, which is why nobody noticed.
+bool is_document_element(const DOM::Element* element) {
+    if (!element) return false;
+    const DOM::Node* parent = element->get_parent();
+    if (!parent) return true;
+    const auto* parent_element = dynamic_cast<const DOM::Element*>(parent);
+    if (!parent_element) return true;
+    return parent_element->get_tag_name() == Hummingbird::Html::TagNames::Root;
+}
+
 }  // namespace
 
 bool matches_simple_selector(const DOM::Node* node, const SelectorPart& selector) {
@@ -95,6 +115,9 @@ bool matches_simple_selector(const DOM::Node* node, const SelectorPart& selector
                 break;
             case SelectorPart::PseudoClass::Visited:
                 matches = element->has_pseudo_state(DOM::Element::PseudoState::Visited);
+                break;
+            case SelectorPart::PseudoClass::Root:
+                matches = is_document_element(element);
                 break;
         }
         if (!matches) {

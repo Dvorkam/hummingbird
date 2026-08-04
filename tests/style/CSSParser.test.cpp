@@ -1097,3 +1097,66 @@ TEST(CSSParserTest, AnUnsupportedFunctionalPseudoNoLongerInvertsTheMatch) {
         }
     }
 }
+
+// --- T-CSS-SELECTOR-UNSUPPORTED-DROP-1 / story 10.5.1 -----------------------
+// A selector the engine cannot faithfully evaluate must match NOTHING, as CSS
+// requires. Before this, the unknown part was silently discarded and the rest
+// of the compound kept, so the rule matched MORE than the author wrote.
+
+TEST(CSSParserTest, AnUnknownPseudoClassDropsTheWholeRule) {
+    // Over-match: `div:first-child` became plain `div` and styled EVERY div.
+    Parser parser("div:first-child { color: red; }");
+    auto sheet = parser.parse();
+    EXPECT_TRUE(sheet.rules.empty()) << "the rule must be dropped, not widened to `div`";
+}
+
+TEST(CSSParserTest, APseudoElementDropsTheWholeRule) {
+    // Leakage: `p::before` became `p`, so declarations meant for a generated box
+    // landed on the real element.
+    Parser parser("p::before { content: 'x'; color: red; }");
+    auto sheet = parser.parse();
+    EXPECT_TRUE(sheet.rules.empty()) << "the rule must be dropped, not applied to every `p`";
+}
+
+TEST(CSSParserTest, AFunctionalPseudoDropsTheWholeRuleAndParsingContinues) {
+    // Inversion: `a:not(.hidden)` parsed as `a.hidden` and styled exactly the
+    // elements the author EXCLUDED. Dropping the rule is the correct failure.
+    // The rule AFTER it must still parse — a dropped rule must not desync the
+    // stylesheet, which is what makes this safe to do at all.
+    Parser parser("a:not(.hidden) { color: red; } .after { color: blue; }");
+    auto sheet = parser.parse();
+    ASSERT_EQ(sheet.rules.size(), 1u);
+    ASSERT_EQ(sheet.rules[0].selectors.size(), 1u);
+    ASSERT_EQ(sheet.rules[0].selectors[0].parts.size(), 1u);
+    ASSERT_EQ(sheet.rules[0].selectors[0].parts[0].classes.size(), 1u);
+    EXPECT_EQ(sheet.rules[0].selectors[0].parts[0].classes[0], "after");
+}
+
+TEST(CSSParserTest, OneInvalidSelectorInAListInvalidatesTheWholeRule) {
+    // Per CSS Syntax the whole rule goes, not just the offending branch — so
+    // the `a` here is not styled either.
+    Parser parser("a, p::before { color: red; }");
+    auto sheet = parser.parse();
+    EXPECT_TRUE(sheet.rules.empty());
+}
+
+TEST(CSSParserTest, TheFourSupportedPseudoClassesAreUnaffected) {
+    Parser parser("a:hover { color: red; } a:active { color: red; } a:focus { color: red; } a:visited { color: red; }");
+    auto sheet = parser.parse();
+    EXPECT_EQ(sheet.rules.size(), 4u) << "supported pseudo-classes must keep working";
+}
+
+TEST(CSSParserTest, RootIsARealPseudoClassNotATagSelector) {
+    // `:root` used to work by ACCIDENT: ':' could not start a selector, so the
+    // recovery path ate it and `root` parsed as a TAG — which happened to be the
+    // name of the HTML parser's synthetic wrapper. It is now a pseudo-class.
+    Parser parser(":root { color: red; }");
+    auto sheet = parser.parse();
+    ASSERT_EQ(sheet.rules.size(), 1u);
+    ASSERT_EQ(sheet.rules[0].selectors.size(), 1u);
+    ASSERT_EQ(sheet.rules[0].selectors[0].parts.size(), 1u);
+    const auto& part = sheet.rules[0].selectors[0].parts[0];
+    EXPECT_TRUE(part.tag.empty()) << "still parsing as a tag selector named `root`";
+    ASSERT_EQ(part.pseudo_classes.size(), 1u);
+    EXPECT_EQ(part.pseudo_classes[0], SelectorPart::PseudoClass::Root);
+}

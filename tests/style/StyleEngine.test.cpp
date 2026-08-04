@@ -2473,3 +2473,59 @@ TEST(StyleEngineTest, RootPseudoClassStillReachesEveryElementByInheritance) {
     ASSERT_TRUE(style);
     EXPECT_EQ(style->color.r, 255) << ":root stopped reaching the tree";
 }
+
+// `:root` now matches the DOCUMENT ELEMENT (<html>), not the parser's synthetic
+// wrapper. This is the assertion that tells the two apart: `body`'s parent is
+// `html`, so `:root > body` matches only if `:root` really is `html`. Under the
+// old accident `:root` was the wrapper, whose child is `html` — so this rule
+// would not have matched at all.
+TEST(StyleEngineTest, RootMatchesTheDocumentElementNotTheSyntheticWrapper) {
+    Hummingbird::Core::ArenaAllocator arena(8192, 4);
+    Hummingbird::Html::Parser parser(arena, "<p>text</p>");
+    auto parsed = parser.parse();
+    ASSERT_NE(parsed.dom, nullptr);
+
+    Parser css(":root > body { color: red; }");
+    auto sheet = css.parse();
+    StyleEngine engine;
+    engine.apply(sheet, parsed.dom.get());
+
+    auto* html = dynamic_cast<Hummingbird::DOM::Element*>(parsed.dom->get_children()[0].get());
+    ASSERT_NE(html, nullptr);
+    auto* body = dynamic_cast<Hummingbird::DOM::Element*>(html->get_children()[1].get());
+    ASSERT_NE(body, nullptr);
+
+    auto style = body->get_computed_style();
+    ASSERT_TRUE(style);
+    EXPECT_EQ(style->color.r, 255) << ":root did not resolve to the <html> element";
+}
+
+// The visible cost of correctness, asserted so it is a decision rather than a
+// surprise: a rule the engine cannot evaluate now styles nothing, where before
+// it styled too much. Some pages WILL look worse for this, and that is the
+// right trade (see feedback_prefer_correctness_over_compat).
+TEST(StyleEngineTest, AnUnsupportedSelectorNowStylesNothingInsteadOfEverything) {
+    Hummingbird::Core::ArenaAllocator arena(8192, 4);
+    Hummingbird::Html::Parser parser(arena, "<div>one</div><div>two</div>");
+    auto parsed = parser.parse();
+    ASSERT_NE(parsed.dom, nullptr);
+
+    Parser css("div:first-child { color: red; }");
+    auto sheet = css.parse();
+    StyleEngine engine;
+    engine.apply(sheet, parsed.dom.get());
+
+    auto* html = dynamic_cast<Hummingbird::DOM::Element*>(parsed.dom->get_children()[0].get());
+    ASSERT_NE(html, nullptr);
+    auto* body = dynamic_cast<Hummingbird::DOM::Element*>(html->get_children()[1].get());
+    ASSERT_NE(body, nullptr);
+    ASSERT_EQ(body->get_children().size(), 2u);
+
+    for (const auto& child : body->get_children()) {
+        auto* div = dynamic_cast<Hummingbird::DOM::Element*>(child.get());
+        ASSERT_NE(div, nullptr);
+        auto style = div->get_computed_style();
+        ASSERT_TRUE(style);
+        EXPECT_NE(style->color.r, 255) << "the second div used to receive the rule too";
+    }
+}

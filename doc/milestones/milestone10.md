@@ -1186,8 +1186,14 @@ point. They are listed here because this milestone touches the files in question
       binding was always right; the tree was the gap). Two real bugs the change
       surfaced and fixed: innerHTML needed a genuine fragment mode, and a
       frameset document must drop the implied body. `:root` re-tested and pinned.
-- [ ] 10.5.1: Unsupported Selectors Must Drop The Rule *(adjacent to 10.0.1; re-test
-      `:root` after each; re-baseline snapshots immediately)*
+- [x] 10.5.1: Unsupported Selectors Must Drop The Rule — **DONE 2026-08-04**, done
+      adjacently with 10.0.1 as instructed. `:root` is now a real pseudo-class
+      matching the document element, pinned by a test (`:root > body`) that tells
+      it apart from the old accident. **No snapshot re-baseline was needed: our own
+      demo pages and UA stylesheet use none of the affected selectors**, so the
+      visible cost lands entirely on real sites. Follow-up filed as
+      `T-CSS-STRUCTURAL-PSEUDO-1` (P1, in-milestone) — it converts this story's
+      correct-but-visible regression into a net gain.
 - [ ] 10.4.1: A Real Intrinsic-Sizing Signal
 - [ ] 10.10.7: Binding boilerplate *(promoted; before 10.2.2 adds ten more)*
 
