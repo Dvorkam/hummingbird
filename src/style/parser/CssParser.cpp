@@ -289,10 +289,15 @@ Value Parser::parse_identifier_value() {
     return Value::identifier(std::move(ident));
 }
 
-// Parses the argument list of rgb()/rgba(). The tokenizer drops parentheses,
-// so "rgba(0, 0, 0, .15)" arrives as [0][,][0][,][0][,][.15]. Channels may be
-// fractional (DDG uses rgba(137.5,...)); alpha is 0..1 and scales to 0..255.
+// Parses the argument list of rgb()/rgba(), delimiters included: since
+// T-CSS-PAREN-TOKENS-1 the '(' and ')' are real tokens and must be consumed
+// rather than ignored. Channels may be fractional (DDG uses rgba(137.5,...));
+// alpha is 0..1 and scales to 0..255.
 std::optional<Color> Parser::parse_color_function() {
+    skip_whitespace_tokens();
+    if (!match(TokenType::LParen)) {
+        return std::nullopt;
+    }
     auto read_number = [&]() -> std::optional<float> {
         skip_whitespace_tokens();
         if (peek().type != TokenType::Number) {
@@ -343,23 +348,52 @@ std::optional<Color> Parser::parse_color_function() {
     if (alpha < 0.0f) alpha = 0.0f;
     if (alpha > 1.0f) alpha = 1.0f;
     color.a = static_cast<uint8_t>(alpha * 255.0f + 0.5f);
+    skip_whitespace_tokens();
+    if (!match(TokenType::RParen)) {
+        return std::nullopt;  // unbalanced: reject rather than guess where it ended
+    }
     return color;
 }
 
 // Parses the additive subset of calc(): px and % terms joined by +/- (CSS
 // requires whitespace around the operators, so `-` arrives as its own token).
-// The tokenizer drops parentheses, so the expression simply runs to the end of
-// the value. Anything outside the subset (multiplication, nested calc, other
-// units, var()) fails and returns nullopt so the declaration is dropped. Called
-// with the leading `calc` identifier already consumed.
+// Since T-CSS-PAREN-TOKENS-1 the expression has real bounds — it ends at its
+// own ')' instead of running to the end of the value — so `margin: calc(1px +
+// 2px) auto` no longer swallows the `auto`. Anything outside the subset
+// (multiplication, nested calc, other units, var()) fails and returns nullopt
+// so the declaration is dropped. Called with the leading `calc` identifier
+// already consumed.
 std::optional<Value::Calc> Parser::parse_calc() {
     Value::Calc sum;
     float sign = 1.0f;
     bool expect_term = true;
     bool ok = true;
     bool any_term = false;
+    skip_whitespace_tokens();
+    if (!match(TokenType::LParen)) {
+        return std::nullopt;
+    }
+    bool closed = false;
     while (!eof()) {
         TokenType type = peek().type;
+        if (type == TokenType::RParen) {
+            advance();
+            closed = true;
+            break;
+        }
+        // A nested group is outside the supported subset. Bail rather than
+        // mis-total it — but keep consuming to the matching ')' so the caller
+        // resumes at a sane place instead of mid-expression.
+        if (type == TokenType::LParen) {
+            ok = false;
+            int depth = 0;
+            do {
+                if (peek().type == TokenType::LParen) ++depth;
+                if (peek().type == TokenType::RParen) --depth;
+                advance();
+            } while (!eof() && depth > 0);
+            continue;
+        }
         if (type == TokenType::Semicolon || type == TokenType::RBrace || type == TokenType::Bang ||
             type == TokenType::End) {
             break;
@@ -410,7 +444,7 @@ std::optional<Value::Calc> Parser::parse_calc() {
         ok = false;
         advance();
     }
-    if (!ok || !any_term || expect_term) {
+    if (!ok || !any_term || expect_term || !closed) {
         return std::nullopt;
     }
     return sum;
@@ -479,6 +513,21 @@ std::string Parser::parse_font_family_list(bool* important) {
 // canonical text: "Npx" | "Nem" | "N%" | "Nfr" | "auto". The tokenizer splits
 // "100px" into Number + Identifier and "50%" into Number + Percent, so we peek
 // the unit that follows a number. Unknown/unsupported sizes collapse to "auto".
+// Consumes a balanced parenthesized group, assuming the cursor is on its '('.
+// Used to step over function arguments this parser does not model, so the
+// caller resumes at the token after the group rather than inside it.
+void Parser::skip_parenthesized_group() {
+    if (peek().type != TokenType::LParen) {
+        return;
+    }
+    int depth = 0;
+    do {
+        if (peek().type == TokenType::LParen) ++depth;
+        if (peek().type == TokenType::RParen) --depth;
+        advance();
+    } while (!eof() && depth > 0);
+}
+
 std::string Parser::read_one_grid_track() {
     skip_whitespace_tokens();
     if (peek().type == TokenType::Identifier) {
@@ -486,7 +535,37 @@ std::string Parser::read_one_grid_track() {
         if (id == ValueNames::Auto || id == "min-content" || id == "max-content") {
             return "auto";
         }
-        return {};  // unsupported keyword (minmax/fit-content/etc.) -> skip
+        // minmax(min, max): the track is at least `min` and at most `max`. This
+        // engine has no track-sizing algorithm that can honour a range, so it
+        // takes the MAX — which is the size the track gets whenever there is
+        // room, and therefore the common case. Recorded as a deliberate
+        // approximation rather than a silent one; a real implementation belongs
+        // with the grid sizing algorithm, not the parser.
+        if (id == "minmax" && peek().type == TokenType::LParen) {
+            advance();  // "("
+            std::string min_track = read_one_grid_track();
+            skip_whitespace_tokens();
+            match(TokenType::Comma);
+            std::string max_track = read_one_grid_track();
+            skip_whitespace_tokens();
+            match(TokenType::RParen);
+            if (!max_track.empty()) return max_track;
+            return min_track;
+        }
+        // fit-content(x) clamps to x when there is room; approximate as x.
+        if (id == "fit-content" && peek().type == TokenType::LParen) {
+            advance();  // "("
+            std::string track = read_one_grid_track();
+            skip_whitespace_tokens();
+            match(TokenType::RParen);
+            return track;
+        }
+        // Some other function (or an unsupported keyword): step over its whole
+        // argument group so its contents are never mistaken for sibling tracks.
+        if (peek().type == TokenType::LParen) {
+            skip_parenthesized_group();
+        }
+        return {};  // unsupported -> skip
     }
     if (peek().type == TokenType::Number) {
         std::string num(advance().lexeme);
@@ -523,13 +602,18 @@ std::string Parser::parse_grid_track_list_text(bool* important) {
         }
         if (peek().type == TokenType::Identifier &&
             Core::Utils::to_lower(std::string(peek().lexeme)) == ValueNames::Repeat) {
-            // repeat(<count>, <track-list>). The tokenizer drops the parentheses,
-            // so we cannot see where the group ends: MVP treats the repeat as
-            // consuming the remainder of the track list (repeat() must be the last
-            // component). Common forms — `repeat(3, 1fr)`, `100px repeat(2, 1fr)` —
-            // work; `repeat(...) 100px` (trailing tracks) does not.
-            // Fixed centrally by T-CSS-PAREN-TOKENS-1 (tokenize parens).
+            // repeat(<count>, <track-list>). This used to have to swallow the
+            // REST of the track list, because with parens dropped there was no
+            // way to see where the group ended — so `repeat(2, 1fr) 100px` lost
+            // its trailing track and repeat() had to come last. Real paren
+            // tokens (T-CSS-PAREN-TOKENS-1) give the group a boundary, so it can
+            // now appear anywhere in the list.
             advance();  // "repeat"
+            skip_whitespace_tokens();
+            if (peek().type != TokenType::LParen) {
+                continue;  // not a function call after all; nothing to expand
+            }
+            advance();  // "("
             skip_whitespace_tokens();
             int count = 0;
             if (peek().type == TokenType::Number) {
@@ -538,7 +622,8 @@ std::string Parser::parse_grid_track_list_text(bool* important) {
             skip_whitespace_tokens();
             if (peek().type == TokenType::Comma) advance();
             std::vector<std::string> repeated;
-            while (!eof() && peek().type != TokenType::Semicolon && peek().type != TokenType::RBrace) {
+            while (!eof() && peek().type != TokenType::RParen && peek().type != TokenType::Semicolon &&
+                   peek().type != TokenType::RBrace) {
                 if (peek().type == TokenType::Whitespace || peek().type == TokenType::Comma) {
                     advance();
                     continue;
@@ -551,12 +636,13 @@ std::string Parser::parse_grid_track_list_text(bool* important) {
                 std::string track = read_one_grid_track();
                 if (!track.empty()) repeated.push_back(std::move(track));
             }
+            match(TokenType::RParen);
             if (count > 0 && count <= 1000) {
                 for (int i = 0; i < count; ++i) {
                     tracks.insert(tracks.end(), repeated.begin(), repeated.end());
                 }
             }
-            break;  // repeat consumed the remainder
+            continue;  // tracks may follow the group
         }
         std::string track = read_one_grid_track();
         if (!track.empty()) tracks.push_back(std::move(track));
@@ -1241,6 +1327,17 @@ std::optional<MediaCondition> Parser::parse_media_prelude() {
             advance();
             continue;
         }
+        // `@media (min-width: 768px)` — the parens group a media feature and
+        // carry no meaning of their own here. They arrive as real tokens since
+        // T-CSS-PAREN-TOKENS-1; before that the tokenizer dropped them, so this
+        // loop never saw one. Skipping them is not cosmetic: every unhandled
+        // token below returns nullopt, which SKIPS THE WHOLE BLOCK — so without
+        // this, every responsive stylesheet on the web would silently lose all
+        // of its media rules.
+        if (peek().type == TokenType::LParen || peek().type == TokenType::RParen) {
+            advance();
+            continue;
+        }
         if (peek().type == TokenType::Identifier) {
             std::string_view word = peek().lexeme;
             if (word == "only" || word == "screen" || word == "all" || word == "and") {
@@ -1439,11 +1536,17 @@ void Parser::parse_font_face(Stylesheet& sheet) {
                            Core::Utils::to_lower(std::string(peek().lexeme)) == "format") {
                     advance();  // consume "format"
                     skip_whitespace_tokens();
-                    // The parenthesized string tokenizes as a bare identifier
-                    // (parens/quotes are dropped); attribute it to the last url.
+                    // `format("woff2")`. Quotes are still dropped by the
+                    // tokenizer, but the parens are real tokens since
+                    // T-CSS-PAREN-TOKENS-1 and must be stepped over — the hint
+                    // is attributed to the last url seen.
+                    match(TokenType::LParen);
+                    skip_whitespace_tokens();
                     if (peek().type == TokenType::Identifier && !rule.sources.empty()) {
                         rule.sources.back().format = Core::Utils::to_lower(std::string(advance().lexeme));
                     }
+                    skip_whitespace_tokens();
+                    match(TokenType::RParen);
                 } else {
                     advance();
                 }

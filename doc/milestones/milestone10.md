@@ -1170,7 +1170,12 @@ point. They are listed here because this milestone touches the files in question
       comparable with later ones)*
 
 **Phase 1 — foundational (everything downstream gets simpler or more trustworthy)**
-- [ ] 10.5.2: Tokenize Parentheses *(promoted to P2; blocks 10.5.1 and 10.6.2)*
+- [x] 10.5.2: Tokenize Parentheses — **DONE 2026-08-04.** `repeat()` may now appear
+      anywhere; `minmax()`/`fit-content()` parse; `calc()` ends at its own paren.
+      **Unblocks 10.5.1 and 10.6.2.** Note the side effect: `a:not(.hidden)` no
+      longer parses as `a.hidden`, so the inverted-match half of 10.5.1 is already
+      closed — that story's remaining work is the over-match and pseudo-element
+      halves plus `:root`.
 - [ ] 10.5.4: Route `consume_declaration` Through The Registry *(riskiest refactor;
       **before** M10's eleven new value grammars, never near a release)*
 - [ ] 10.0.1: Synthesize the `html`/`head`/`body` skeleton

@@ -1001,3 +1001,99 @@ TEST(CSSParserTest, FontShorthandSlashLineHeightDoesNotLeakToFamily) {
         }
     }
 }
+
+// --- T-CSS-PAREN-TOKENS-1 / story 10.5.2 ------------------------------------
+// The tokenizer used to DROP '(' and ')', so functional notation had no
+// boundaries. Everything below either was impossible before, or is a guard on
+// something that could have broken silently when the parens became real.
+
+TEST(CSSParserTest, MediaQueryFeaturesStillParseWithRealParenTokens) {
+    // The catastrophic case. parse_media_prelude returns nullopt for any token
+    // it does not expect, and nullopt SKIPS THE WHOLE BLOCK — so an unhandled
+    // '(' would have silently dropped every media rule on the web. Guarded
+    // explicitly because the failure is invisible: no warning, no error, just a
+    // stylesheet that quietly loses its responsive half.
+    Parser parser("@media (min-width: 768px) { .a { color: red; } }");
+    auto sheet = parser.parse();
+    ASSERT_EQ(sheet.rules.size(), 1u) << "the media block was skipped";
+    ASSERT_TRUE(sheet.rules[0].media.has_value());
+    EXPECT_FLOAT_EQ(*sheet.rules[0].media->min_width, 768.0f);
+}
+
+TEST(CSSParserTest, RepeatMayAppearBeforeOtherGridTracks) {
+    // Previously impossible: repeat() greedily consumed the rest of the track
+    // list, so the trailing 100px was lost and repeat() had to come last.
+    Parser parser(".g { grid-template-columns: repeat(2, 1fr) 100px; }");
+    auto sheet = parser.parse();
+    ASSERT_EQ(sheet.rules.size(), 1u);
+    ASSERT_FALSE(sheet.rules[0].declarations.empty());
+    EXPECT_EQ(sheet.rules[0].declarations[0].value.ident, "1fr 1fr 100px");
+}
+
+TEST(CSSParserTest, MinmaxAndFitContentResolveToATrack) {
+    // minmax() takes the MAX: this engine has no track-sizing algorithm that
+    // can honour a range, and the max is the size the track gets whenever there
+    // is room. A deliberate approximation, asserted so it stays deliberate.
+    Parser parser(".g { grid-template-columns: minmax(100px, 1fr) fit-content(200px) 50px; }");
+    auto sheet = parser.parse();
+    ASSERT_EQ(sheet.rules.size(), 1u);
+    ASSERT_FALSE(sheet.rules[0].declarations.empty());
+    EXPECT_EQ(sheet.rules[0].declarations[0].value.ident, "1fr 200px 50px");
+}
+
+TEST(CSSParserTest, CalcEndsAtItsOwnParenInsteadOfEatingTheRestOfTheValue) {
+    // calc() used to run to the end of the declaration, so a following keyword
+    // was swallowed. Two values must survive here.
+    Parser parser(".a { margin: calc(10px + 5px) auto; }");
+    auto sheet = parser.parse();
+    ASSERT_EQ(sheet.rules.size(), 1u);
+    const auto& decls = sheet.rules[0].declarations;
+    bool saw_auto = false;
+    for (const auto& decl : decls) {
+        if (decl.value.type == Value::Type::Identifier && decl.value.ident == "auto") saw_auto = true;
+    }
+    EXPECT_TRUE(saw_auto) << "calc() swallowed the trailing `auto`";
+}
+
+TEST(CSSParserTest, ColorFunctionsStillParseWithRealParenTokens) {
+    // A guard, not a new capability: rgb()/rgba() read their arguments
+    // positionally and would have broken outright on an unconsumed '('.
+    Parser parser(".a { color: rgb(1, 2, 3); background-color: rgba(0, 0, 0, 0.5); }");
+    auto sheet = parser.parse();
+    ASSERT_EQ(sheet.rules.size(), 1u);
+    const auto& decls = sheet.rules[0].declarations;
+    ASSERT_GE(decls.size(), 2u);
+    EXPECT_EQ(decls[0].value.color.r, 1);
+    EXPECT_EQ(decls[0].value.color.g, 2);
+    EXPECT_EQ(decls[0].value.color.b, 3);
+    EXPECT_EQ(decls[1].value.color.a, 128);
+}
+
+TEST(CSSParserTest, CustomPropertyValueKeepsItsParentheses) {
+    // A latent bug the tokenizer change fixes for free: the raw-text capture
+    // appends token lexemes, so with parens dropped `--x: rgba(0,0,0,.5)` was
+    // stored as `rgba0,0,0,.5` — unusable wherever the var was substituted.
+    Parser parser(":root { --shadow: rgba(0, 0, 0, 0.5); }");
+    auto sheet = parser.parse();
+    ASSERT_EQ(sheet.rules.size(), 1u);
+    ASSERT_FALSE(sheet.rules[0].declarations.empty());
+    EXPECT_EQ(sheet.rules[0].declarations[0].value.ident, "rgba(0, 0, 0, 0.5)");
+}
+
+TEST(CSSParserTest, AnUnsupportedFunctionalPseudoNoLongerInvertsTheMatch) {
+    // Not this story's job — 10.5.1 owns selector validity — but worth pinning
+    // as a side effect. `a:not(.hidden)` used to parse as `a.hidden`, styling
+    // exactly the elements the author EXCLUDED. With real parens the rule is
+    // discarded instead, which is what CSS requires of a selector we cannot
+    // evaluate. Matching nothing is the correct failure; matching the inverse
+    // was not.
+    Parser parser("a:not(.hidden) { color: red; }");
+    auto sheet = parser.parse();
+    for (const auto& rule : sheet.rules) {
+        for (const auto& selector : rule.selectors) {
+            for (const auto& part : selector.parts) {
+                EXPECT_TRUE(part.classes.empty()) << "the excluded class became a match target";
+            }
+        }
+    }
+}

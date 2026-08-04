@@ -149,6 +149,8 @@
       .grid-equal { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
       .grid-sidebar { display: grid; grid-template-columns: 160px 1fr; gap: 12px; margin-top: 12px; }
       .grid-areas { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-top: 12px; }
+      .grid-functions { display: grid; grid-template-columns: repeat(2, 1fr) 100px; gap: 8px; margin-top: 12px; }
+      .grid-minmax { display: grid; grid-template-columns: minmax(80px, 1fr) fit-content(120px); gap: 8px; margin-top: 12px; }
       .grid-areas .span-2 { grid-column: span 2; }
       .grid-areas .span-all { grid-column: 1 / 5; background-color: #14213d; color: #ffffff; border-color: #14213d; }
     </style>
@@ -416,8 +418,26 @@
           <div class="grid-cell grid-cell-c">6</div>
         </div>
         <p class="note">Line/span placement over a 4-column grid: the header uses <code>grid-column: 1 / 5</code>,
-        the amber cell <code>grid-column: span 2</code>; the rest auto-place row by row and wrap. Not in this MVP:
-        <code>minmax()</code>, <code>auto-fill/fit</code>, named areas, and column-direction auto-flow.</p>
+        the amber cell <code>grid-column: span 2</code>; the rest auto-place row by row and wrap. Not yet:
+        <code>auto-fill/fit</code>, named areas, and column-direction auto-flow.</p>
+
+        <div class="grid-functions">
+          <div class="grid-cell">repeat 1fr</div>
+          <div class="grid-cell grid-cell-b">repeat 1fr</div>
+          <div class="grid-cell grid-cell-c">100px</div>
+        </div>
+        <p class="note"><strong>Added in M10.</strong>
+        <code>grid-template-columns: repeat(2, 1fr) 100px</code> &mdash; <code>repeat()</code> may now appear
+        <em>before</em> other tracks. Until the CSS tokenizer emitted real parentheses it could not tell where the
+        repeat ended, so it swallowed the rest of the list and had to come last.</p>
+
+        <div class="grid-minmax">
+          <div class="grid-cell">minmax(80px, 1fr)</div>
+          <div class="grid-cell grid-cell-b">fit-content(120px)</div>
+        </div>
+        <p class="note"><strong>Added in M10.</strong> <code>minmax()</code> and <code>fit-content()</code> parse.
+        Both are approximations for now &mdash; there is no track-sizing algorithm that can honour a range, so
+        <code>minmax()</code> takes its maximum, which is the size a track gets whenever there is room.</p>
       </div>
     </div>
   </body>

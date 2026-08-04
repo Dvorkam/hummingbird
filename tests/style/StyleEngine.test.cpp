@@ -201,8 +201,10 @@ TEST(StyleEngineTest, GridTemplateAndPlacementComputed) {
     child->set_attribute(Attr::Class, "cell");
     root->append_child(std::move(child));
 
-    // repeat() must be the last track-list component in this MVP (the tokenizer
-    // drops the parens, so a trailing track can't be told apart from the repeat).
+    // repeat() used to have to be the LAST track-list component, because with
+    // parens dropped a trailing track could not be told apart from the repeat's
+    // own contents. T-CSS-PAREN-TOKENS-1 gave the group a boundary; the
+    // repeat-anywhere case is covered by its own test below.
     Parser parser(
         ".grid { display: grid; grid-template-columns: 100px repeat(2, 1fr); gap: 12px 8px; } "
         ".cell { grid-column: 1 / 3; }");

@@ -14,6 +14,12 @@ enum class TokenType {
     Number,
     LBrace,
     RBrace,
+    // Real paren tokens (T-CSS-PAREN-TOKENS-1). They used to be DROPPED, which
+    // meant functional notation had no boundaries: `repeat()` had to greedily
+    // consume the rest of a track list, and `var(--x), georgia` was
+    // indistinguishable from `var(--x, georgia)`.
+    LParen,
+    RParen,
     Comma,
     Colon,
     Semicolon,
