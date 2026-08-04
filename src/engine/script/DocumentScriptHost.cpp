@@ -395,10 +395,12 @@ void DocumentScriptHost::set_inner_html(DOM::Node* node, std::string_view html) 
     auto* element = dynamic_cast<DOM::Element*>(node);
     if (!element || !arena_) return;
 
-    // Reuse the document parser on the fragment: it appends top-level tags under
-    // a synthetic root without synthesizing <html>/<body>, so the root's children
-    // are exactly the fragment's nodes.
-    Html::Parser parser(*arena_, html);
+    // Fragment mode: no html/head/body skeleton is synthesized, so the root's
+    // children are exactly the fragment's nodes. Since T-HTML-TREE-SKELETON-1 a
+    // DOCUMENT parse builds that skeleton, and inserting one into the middle of
+    // an existing tree would be nonsense — this is the same split the spec makes
+    // between its two parsing entry points.
+    Html::Parser parser(*arena_, html, Html::Parser::Mode::Fragment);
     auto parsed = parser.parse();
 
     detach_children(node);

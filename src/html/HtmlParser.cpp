@@ -21,7 +21,8 @@
 
 namespace Hummingbird::Html {
 
-Parser::Parser(Core::ArenaAllocator& arena, std::string_view html) : m_tokenizer(html), m_arena(arena) {}
+Parser::Parser(Core::ArenaAllocator& arena, std::string_view html, Mode mode)
+    : m_tokenizer(html), m_arena(arena), m_mode(mode) {}
 
 Parser::Result Parser::parse() {
     m_style_blocks.clear();
@@ -37,6 +38,12 @@ Parser::Result Parser::parse() {
     }
     ParseState state;
     state.open_elements.push_back(root.get());
+    if (m_mode == Mode::Document) {
+        build_skeleton(root.get(), state);
+        if (m_failed) {
+            return {};
+        }
+    }
 
     while (true) {
         if (m_failed) break;
@@ -82,6 +89,38 @@ Parser::Result Parser::parse() {
 
 void Parser::handle_start_tag(const StartTagToken& tag_data, ParseState& state) {
     std::string lowered_name = Core::Utils::to_lower(tag_data.name);
+    // <html>/<head>/<body> merge into the skeleton instead of being appended.
+    if (handle_skeleton_start_tag(tag_data, lowered_name, state)) {
+        return;
+    }
+    // A frameset document has NO body — the spec's "in frameset" mode replaces
+    // it. Leaving the synthesized body in place would make `document.body`
+    // return an empty body instead of the frameset, which reads as "this
+    // document has nothing in it" rather than "this is a different kind of
+    // document". Only valid while the body is still empty, which is exactly
+    // when a frameset is legal.
+    if (lowered_name == "frameset" && state.body_element && state.body_element->get_children().empty() &&
+        state.html_element) {
+        state.html_element->remove_child_node(state.body_element);
+        state.body_element = nullptr;
+        state.in_head_phase = false;
+        state.open_elements.resize(2);  // {root, html}
+    }
+    // Head-only content written before anything body-ish goes to head; anything
+    // else ends the head phase. This stands in for the spec's
+    // before-head/in-head/after-head insertion modes. Note the limit, since it
+    // IS a deviation: a <meta> written half-way down the body stays in the body,
+    // where the spec would also keep it, but a <title> there stays in the body
+    // too, where the spec would move it to head. Nothing reads title out of the
+    // tree (the parser collects it separately), so the divergence is inert —
+    // recorded rather than silently accepted.
+    if (state.in_head_phase && state.open_elements.back() == state.body_element) {
+        if (TagMetadata::is_head_only_tag(lowered_name)) {
+            state.open_elements.back() = state.head_element;
+        } else {
+            state.in_head_phase = false;
+        }
+    }
     maybe_close_list_item(state, lowered_name);
     maybe_close_paragraph(state, lowered_name);
 
@@ -157,6 +196,20 @@ void Parser::handle_end_tag(const EndTagToken& end_data, ParseState& state) {
     if (lowered_end == Hummingbird::Html::TagNames::Style) {
         state.in_style = false;
     }
+    // The skeleton elements are never popped — they must outlive any `</body>`
+    // the document happens to contain, and a stray one must not unwind the
+    // stack past them. `</head>` moves the insertion point to the body, which
+    // is what the following content wants.
+    if (lowered_end == Hummingbird::Html::TagNames::Head) {
+        state.in_head_phase = false;
+        if (state.open_elements.back() == state.head_element) {
+            state.open_elements.back() = state.body_element;
+        }
+        return;
+    }
+    if (lowered_end == Hummingbird::Html::TagNames::Body || lowered_end == Hummingbird::Html::TagNames::Html) {
+        return;
+    }
     pop_to_matching_ancestor(state, lowered_end);
 }
 
@@ -165,6 +218,14 @@ void Parser::handle_character_data(const CharacterDataToken& char_data, ParseSta
     if (state.in_style && !m_style_blocks.empty()) {
         m_style_blocks.back().append(char_data.data);
         return;
+    }
+    // Text ends the head phase — but only real text. Inter-tag whitespace is
+    // everywhere in formatted markup, and treating it as content would put the
+    // insertion point in the body before `<title>` had a chance to reach head.
+    if (state.in_head_phase && !Core::Utils::trim_ascii_whitespace(char_data.data).empty() &&
+        state.open_elements.back() == state.head_element) {
+        state.in_head_phase = false;
+        state.open_elements.back() = state.body_element;
     }
     DOM::Node* parent = state.open_elements.back();
     auto* parent_element = dynamic_cast<DOM::Element*>(parent);
@@ -206,6 +267,79 @@ void Parser::handle_character_data(const CharacterDataToken& char_data, ParseSta
     }
 
     append_text_node(parent, decoded);
+}
+
+// The HTML spec's tree construction guarantees every document has an `html`
+// element containing a `head` and a `body`, whether or not the author wrote the
+// tags — `<p>hi</p>` yields `html > head + body > p` in every real browser.
+// This parser used to append whatever tags appeared under its synthetic `root`
+// wrapper and nothing else, so such a document had NO html/head/body at all
+// (T-HTML-TREE-SKELETON-1). Two things broke because of it: `document.body` was
+// null, and a `body { }` rule — author or UA — matched nothing.
+//
+// Building them eagerly means the question is never "is there a body" but only
+// "where does this tag belong", which is the whole simplification.
+void Parser::build_skeleton(DOM::Node* root, ParseState& state) {
+    auto html = DOM::DomFactory::create_element(m_arena, Hummingbird::Html::TagNames::Html);
+    auto head = DOM::DomFactory::create_element(m_arena, Hummingbird::Html::TagNames::Head);
+    auto body = DOM::DomFactory::create_element(m_arena, Hummingbird::Html::TagNames::Body);
+    if (!html || !head || !body) {
+        m_failed = true;
+        return;
+    }
+    root->append_child(std::move(html));
+    state.html_element = dynamic_cast<DOM::Element*>(root->get_children().back().get());
+    if (!state.html_element) {
+        m_failed = true;
+        return;
+    }
+    state.html_element->append_child(std::move(head));
+    state.head_element = dynamic_cast<DOM::Element*>(state.html_element->get_children().back().get());
+    state.html_element->append_child(std::move(body));
+    state.body_element = dynamic_cast<DOM::Element*>(state.html_element->get_children().back().get());
+    if (!state.head_element || !state.body_element) {
+        m_failed = true;
+        return;
+    }
+    // The default insertion point is the body: that is where all ordinary
+    // content goes, and head content is redirected to head by the phase check
+    // in handle_start_tag rather than the other way round.
+    state.open_elements.push_back(state.html_element);
+    state.open_elements.push_back(state.body_element);
+}
+
+// An explicit <html>/<head>/<body> must not create a SECOND element — the
+// skeleton already has one. Per the spec such a tag merges its attributes into
+// the existing element (that is how `<body class="x">` reaches the body a UA
+// stylesheet already matched) and moves the insertion point.
+bool Parser::handle_skeleton_start_tag(const StartTagToken& tag_data, std::string_view lowered_name,
+                                       ParseState& state) {
+    DOM::Element* target = nullptr;
+    if (lowered_name == Hummingbird::Html::TagNames::Html) {
+        target = state.html_element;
+    } else if (lowered_name == Hummingbird::Html::TagNames::Head) {
+        target = state.head_element;
+    } else if (lowered_name == Hummingbird::Html::TagNames::Body) {
+        target = state.body_element;
+    } else {
+        return false;
+    }
+    if (!target) {
+        return false;
+    }
+    apply_attributes(*target, tag_data);
+    if (lowered_name == Hummingbird::Html::TagNames::Head) {
+        state.in_head_phase = true;
+        if (state.open_elements.back() == state.body_element) {
+            state.open_elements.back() = state.head_element;
+        }
+    } else if (lowered_name == Hummingbird::Html::TagNames::Body) {
+        state.in_head_phase = false;
+        if (state.open_elements.back() == state.head_element) {
+            state.open_elements.back() = state.body_element;
+        }
+    }
+    return true;
 }
 
 DOM::Node* Parser::select_parent(const ParseState& state, std::string_view tag_name) const {

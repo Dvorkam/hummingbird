@@ -1181,7 +1181,11 @@ point. They are listed here because this milestone touches the files in question
       against a target of ~40. `CssParser.cpp` is no longer the tree's worst
       hotspot; `FlexBox::layout` (CCN 117) now is, exactly as the story predicted.
       Behaviour-preserving: no test changed, 1109 green.
-- [ ] 10.0.1: Synthesize the `html`/`head`/`body` skeleton
+- [x] 10.0.1: Synthesize the `html`/`head`/`body` skeleton — **DONE 2026-08-04.**
+      `document.body` now works for any document with no binding change (the
+      binding was always right; the tree was the gap). Two real bugs the change
+      surfaced and fixed: innerHTML needed a genuine fragment mode, and a
+      frameset document must drop the implied body. `:root` re-tested and pinned.
 - [ ] 10.5.1: Unsupported Selectors Must Drop The Rule *(adjacent to 10.0.1; re-test
       `:root` after each; re-baseline snapshots immediately)*
 - [ ] 10.4.1: A Real Intrinsic-Sizing Signal

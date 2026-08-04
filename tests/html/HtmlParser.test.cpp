@@ -11,6 +11,29 @@ using namespace Hummingbird::Html;
 namespace TagNames = Hummingbird::Html::TagNames;
 namespace PropertyNames = Hummingbird::Css::PropertyNames;
 
+namespace {
+// Since T-HTML-TREE-SKELETON-1 every parsed DOCUMENT is `root > html > head +
+// body`, whether or not the author wrote those tags — which is what the HTML
+// spec's tree construction guarantees and what `document.body` depends on.
+// Content tests navigate through this rather than indexing off the root, so
+// they assert what they are actually about.
+Hummingbird::DOM::Node* body_of(const Hummingbird::Html::Parser::Result& result) {
+    if (!result.dom) return nullptr;
+    for (const auto& child : result.dom->get_children()) {
+        auto* html = dynamic_cast<Hummingbird::DOM::Element*>(child.get());
+        if (!html || html->get_tag_name() != TagNames::Html) continue;
+        for (const auto& grandchild : html->get_children()) {
+            auto* element = dynamic_cast<Hummingbird::DOM::Element*>(grandchild.get());
+            if (element && element->get_tag_name() == TagNames::Body) {
+                return element;
+            }
+        }
+    }
+    return nullptr;
+}
+}  // namespace
+
+
 TEST(HtmlParserTest, SimpleTreeConstruction) {
     std::string_view html = "<html><body><p>Hello</p></body></html>";
     Hummingbird::Core::ArenaAllocator arena(1024);
@@ -19,8 +42,10 @@ TEST(HtmlParserTest, SimpleTreeConstruction) {
     ASSERT_NE(result.dom, nullptr);
     ASSERT_EQ(result.dom->get_children().size(), 1u);
     auto html_node = result.dom->get_children()[0].get();
-    ASSERT_EQ(html_node->get_children().size(), 1u);
-    auto body_node = html_node->get_children()[0].get();
+    // head is always present now, even when the markup omits it entirely.
+    ASSERT_EQ(html_node->get_children().size(), 2u);
+    auto* body_node = body_of(result);
+    ASSERT_NE(body_node, nullptr);
     ASSERT_EQ(body_node->get_children().size(), 1u);
 }
 
@@ -30,8 +55,8 @@ TEST(HtmlParserTest, CoalescesAdjacentTextNodes) {
     Parser parser(arena, html);
     auto result = parser.parse();
     ASSERT_NE(result.dom, nullptr);
-    ASSERT_EQ(result.dom->get_children().size(), 1u);
-    auto div_node = dynamic_cast<Hummingbird::DOM::Element*>(result.dom->get_children()[0].get());
+    ASSERT_EQ(body_of(result)->get_children().size(), 1u);
+    auto div_node = dynamic_cast<Hummingbird::DOM::Element*>(body_of(result)->get_children()[0].get());
     ASSERT_NE(div_node, nullptr);
     ASSERT_EQ(div_node->get_children().size(), 1u);
     auto text_node = dynamic_cast<Hummingbird::DOM::Text*>(div_node->get_children()[0].get());
@@ -45,7 +70,7 @@ TEST(HtmlParserTest, HandlesVoidAndSelfClosingTagsWithoutStackingChildren) {
     Parser parser(arena, html);
     auto result = parser.parse();
     ASSERT_NE(result.dom, nullptr);
-    auto div_node = dynamic_cast<Hummingbird::DOM::Element*>(result.dom->get_children()[0].get());
+    auto div_node = dynamic_cast<Hummingbird::DOM::Element*>(body_of(result)->get_children()[0].get());
     ASSERT_NE(div_node, nullptr);
     const auto& children = div_node->get_children();
     ASSERT_EQ(children.size(), 4u);
@@ -72,7 +97,7 @@ TEST(HtmlParserTest, TreatsMalformedTagsAsText) {
     Parser parser(arena, html);
     auto result = parser.parse();
     ASSERT_NE(result.dom, nullptr);
-    auto div_node = dynamic_cast<Hummingbird::DOM::Element*>(result.dom->get_children()[0].get());
+    auto div_node = dynamic_cast<Hummingbird::DOM::Element*>(body_of(result)->get_children()[0].get());
     ASSERT_NE(div_node, nullptr);
     const auto& children = div_node->get_children();
     ASSERT_EQ(children.size(), 1u);
@@ -214,7 +239,7 @@ TEST(HtmlParserTest, ScriptBodyKeepsCharacterReferencesLiteral) {
     auto result = parser.parse();
     ASSERT_NE(result.dom, nullptr);
 
-    auto* script = dynamic_cast<Hummingbird::DOM::Element*>(result.dom->get_children()[0].get());
+    auto* script = dynamic_cast<Hummingbird::DOM::Element*>(body_of(result)->get_children()[0].get());
     ASSERT_NE(script, nullptr);
     ASSERT_EQ(script->get_children().size(), 1u);
     auto* text = dynamic_cast<Hummingbird::DOM::Text*>(script->get_children()[0].get());
@@ -314,11 +339,11 @@ TEST(HtmlParserTest, AutoClosesParagraphBeforeBlockTags) {
     Parser parser(arena, html);
     auto result = parser.parse();
     ASSERT_NE(result.dom, nullptr);
-    ASSERT_EQ(result.dom->get_children().size(), 4u);
-    auto first = dynamic_cast<Hummingbird::DOM::Element*>(result.dom->get_children()[0].get());
-    auto second = dynamic_cast<Hummingbird::DOM::Element*>(result.dom->get_children()[1].get());
-    auto dl = dynamic_cast<Hummingbird::DOM::Element*>(result.dom->get_children()[2].get());
-    auto third = dynamic_cast<Hummingbird::DOM::Element*>(result.dom->get_children()[3].get());
+    ASSERT_EQ(body_of(result)->get_children().size(), 4u);
+    auto first = dynamic_cast<Hummingbird::DOM::Element*>(body_of(result)->get_children()[0].get());
+    auto second = dynamic_cast<Hummingbird::DOM::Element*>(body_of(result)->get_children()[1].get());
+    auto dl = dynamic_cast<Hummingbird::DOM::Element*>(body_of(result)->get_children()[2].get());
+    auto third = dynamic_cast<Hummingbird::DOM::Element*>(body_of(result)->get_children()[3].get());
     ASSERT_NE(first, nullptr);
     ASSERT_NE(second, nullptr);
     ASSERT_NE(dl, nullptr);
@@ -335,8 +360,8 @@ TEST(HtmlParserTest, HandlesUnclosedTags) {
     Parser parser(arena, html);
     auto result = parser.parse();
     ASSERT_NE(result.dom, nullptr);
-    ASSERT_EQ(result.dom->get_children().size(), 1u);
-    auto div_node = dynamic_cast<Hummingbird::DOM::Element*>(result.dom->get_children()[0].get());
+    ASSERT_EQ(body_of(result)->get_children().size(), 1u);
+    auto div_node = dynamic_cast<Hummingbird::DOM::Element*>(body_of(result)->get_children()[0].get());
     ASSERT_NE(div_node, nullptr);
     EXPECT_EQ(div_node->get_tag_name(), TagNames::Div);
     ASSERT_EQ(div_node->get_children().size(), 1u);
@@ -351,8 +376,8 @@ TEST(HtmlParserTest, IgnoresUnexpectedEndTags) {
     Parser parser(arena, html);
     auto result = parser.parse();
     ASSERT_NE(result.dom, nullptr);
-    ASSERT_EQ(result.dom->get_children().size(), 1u);
-    auto div_node = dynamic_cast<Hummingbird::DOM::Element*>(result.dom->get_children()[0].get());
+    ASSERT_EQ(body_of(result)->get_children().size(), 1u);
+    auto div_node = dynamic_cast<Hummingbird::DOM::Element*>(body_of(result)->get_children()[0].get());
     ASSERT_NE(div_node, nullptr);
     EXPECT_EQ(div_node->get_tag_name(), TagNames::Div);
     ASSERT_GE(div_node->get_children().size(), 2u);
@@ -367,7 +392,7 @@ TEST(HtmlParserTest, DecodesNamedEntities) {
     Parser parser(arena, html);
     auto result = parser.parse();
     ASSERT_NE(result.dom, nullptr);
-    auto p_node = dynamic_cast<Hummingbird::DOM::Element*>(result.dom->get_children()[0].get());
+    auto p_node = dynamic_cast<Hummingbird::DOM::Element*>(body_of(result)->get_children()[0].get());
     ASSERT_NE(p_node, nullptr);
     ASSERT_EQ(p_node->get_children().size(), 1u);
     auto text_node = dynamic_cast<Hummingbird::DOM::Text*>(p_node->get_children()[0].get());
@@ -384,7 +409,7 @@ TEST(HtmlParserTest, DecodesExtendedAndNumericEntities) {
     Parser parser(arena, html);
     auto result = parser.parse();
     ASSERT_NE(result.dom, nullptr);
-    auto p_node = dynamic_cast<Hummingbird::DOM::Element*>(result.dom->get_children()[0].get());
+    auto p_node = dynamic_cast<Hummingbird::DOM::Element*>(body_of(result)->get_children()[0].get());
     ASSERT_NE(p_node, nullptr);
     ASSERT_EQ(p_node->get_children().size(), 1u);
     auto text_node = dynamic_cast<Hummingbird::DOM::Text*>(p_node->get_children()[0].get());
@@ -402,9 +427,9 @@ TEST(HtmlParserTest, PopsToMatchingAncestorOnMismatchedEndTag) {
     auto result = parser.parse();
     ASSERT_NE(result.dom, nullptr);
 
-    ASSERT_EQ(result.dom->get_children().size(), 2u);
-    auto div_node = dynamic_cast<Hummingbird::DOM::Element*>(result.dom->get_children()[0].get());
-    auto trailing_p = dynamic_cast<Hummingbird::DOM::Element*>(result.dom->get_children()[1].get());
+    ASSERT_EQ(body_of(result)->get_children().size(), 2u);
+    auto div_node = dynamic_cast<Hummingbird::DOM::Element*>(body_of(result)->get_children()[0].get());
+    auto trailing_p = dynamic_cast<Hummingbird::DOM::Element*>(body_of(result)->get_children()[1].get());
     ASSERT_NE(div_node, nullptr);
     ASSERT_NE(trailing_p, nullptr);
     EXPECT_EQ(div_node->get_tag_name(), TagNames::Div);
@@ -430,7 +455,7 @@ TEST(HtmlParserTest, IsCaseInsensitiveForTags) {
     Parser parser(arena, html);
     auto result = parser.parse();
     ASSERT_NE(result.dom, nullptr);
-    auto div_node = dynamic_cast<Hummingbird::DOM::Element*>(result.dom->get_children()[0].get());
+    auto div_node = dynamic_cast<Hummingbird::DOM::Element*>(body_of(result)->get_children()[0].get());
     ASSERT_NE(div_node, nullptr);
     EXPECT_EQ(div_node->get_tag_name(), TagNames::Div);
     auto a_node = dynamic_cast<Hummingbird::DOM::Element*>(div_node->get_children()[0].get());
@@ -481,8 +506,8 @@ TEST(HtmlParserTest, AutoClosesListItems) {
     auto result = parser.parse();
 
     ASSERT_NE(result.dom, nullptr);
-    ASSERT_EQ(result.dom->get_children().size(), 1u);
-    auto* ul = dynamic_cast<Hummingbird::DOM::Element*>(result.dom->get_children()[0].get());
+    ASSERT_EQ(body_of(result)->get_children().size(), 1u);
+    auto* ul = dynamic_cast<Hummingbird::DOM::Element*>(body_of(result)->get_children()[0].get());
     ASSERT_NE(ul, nullptr);
     EXPECT_EQ(ul->get_tag_name(), TagNames::Ul);
     EXPECT_EQ(ul->get_children().size(), 2u);

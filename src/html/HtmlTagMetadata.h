@@ -16,6 +16,18 @@ inline bool is_raw_text_tag(std::string_view name) {
            Core::Utils::equals_ignore_case(name, Hummingbird::Html::TagNames::Style);
 }
 
+// Metadata content that belongs in <head> when it appears before any body
+// content (T-HTML-TREE-SKELETON-1). Deliberately excludes <script> and <style>:
+// both are legal in the body, both are common there, and a <script>'s position
+// in the tree is observable to the script itself — moving one would change
+// behaviour to buy tidiness.
+inline bool is_head_only_tag(std::string_view name) {
+    return Core::Utils::equals_ignore_case(name, Hummingbird::Html::TagNames::Title) ||
+           Core::Utils::equals_ignore_case(name, Hummingbird::Html::TagNames::Meta) ||
+           Core::Utils::equals_ignore_case(name, Hummingbird::Html::TagNames::Link) ||
+           Core::Utils::equals_ignore_case(name, "base");
+}
+
 // Escapable raw-text (RCDATA) elements: markup is likewise not recognized, but
 // character references ARE expanded, because the content is human-readable text
 // that had to escape `<` and `&` to survive serialization.

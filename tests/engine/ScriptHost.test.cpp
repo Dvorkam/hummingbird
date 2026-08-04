@@ -499,12 +499,18 @@ TEST(DocumentScriptHostTest, DocumentBodyFallsBackToFramesetPerTheSpec) {
     EXPECT_EQ(host.node_name(body), "FRAMESET");
 }
 
-// The honest null. This engine's parser does not synthesize the html/head/body
-// skeleton that a browser's tree construction would, so a document written
-// without those tags genuinely has none — and the binding says so rather than
-// substituting the root, which would make `document.body.tagName` a lie.
-// Tracked as T-HTML-TREE-SKELETON-1.
-TEST(DocumentScriptHostTest, DocumentPartsAreNullWhenTheMarkupOmitsThem) {
+// This test used to assert "the honest null": the parser did not synthesize the
+// html/head/body skeleton, so a document written without those tags genuinely
+// had none, and the binding said so rather than substituting the synthetic root
+// — which would have made `document.body.tagName === 'ROOT'` and misled every
+// page that checks. The null was correct FOR THAT PARSER, and the real gap was
+// tracked as T-HTML-TREE-SKELETON-1.
+//
+// Story 10.0.1 closed it: tree construction now builds the skeleton the HTML
+// spec guarantees, so the three parts exist for any document. Inverted rather
+// than deleted — the interesting assertion is still about markup that omits the
+// tags, only the right answer changed. The binding itself was never touched.
+TEST(DocumentScriptHostTest, DocumentPartsExistEvenWhenTheMarkupOmitsThem) {
     Hummingbird::Engine::DocumentModel model;
     ASSERT_TRUE(model.parse_html("<p>bare fragment</p>").ok);
 
@@ -512,9 +518,17 @@ TEST(DocumentScriptHostTest, DocumentPartsAreNullWhenTheMarkupOmitsThem) {
     DocumentScriptHost host;
     host.reset(model.dom_root(), &arena);
 
-    EXPECT_EQ(host.document_part(DocumentScriptHost::DocumentPart::DocumentElement), nullptr);
-    EXPECT_EQ(host.document_part(DocumentScriptHost::DocumentPart::Body), nullptr);
-    EXPECT_EQ(host.document_part(DocumentScriptHost::DocumentPart::Head), nullptr);
+    auto* document_element = host.document_part(DocumentScriptHost::DocumentPart::DocumentElement);
+    auto* body = host.document_part(DocumentScriptHost::DocumentPart::Body);
+    auto* head = host.document_part(DocumentScriptHost::DocumentPart::Head);
+    ASSERT_NE(document_element, nullptr);
+    ASSERT_NE(body, nullptr);
+    ASSERT_NE(head, nullptr);
+    EXPECT_EQ(host.node_name(document_element), "HTML");
+    EXPECT_EQ(host.node_name(body), "BODY");
+    EXPECT_EQ(host.node_name(head), "HEAD");
+    // The content went to the body, not to head and not to the synthetic root.
+    EXPECT_NE(host.get_text_content(body).find("bare fragment"), std::string::npos);
 }
 
 // No host bound at all: every part is null rather than a crash.

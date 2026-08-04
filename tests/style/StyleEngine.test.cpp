@@ -2409,3 +2409,67 @@ TEST(StyleEngineTest, EvaluatesMediaConditionsAgainstViewport) {
     }
 }
 
+
+// --- T-HTML-TREE-SKELETON-1 / story 10.0.1 ----------------------------------
+
+// The reason the skeleton story exists. Before it, a document written without
+// <html>/<body> had no such elements at all, so a `body { }` rule — author or
+// UA — matched nothing, and the page silently lost every style hung off it.
+TEST(StyleEngineTest, BodyRuleMatchesTheImpliedBodyOfATaglessDocument) {
+    Hummingbird::Core::ArenaAllocator arena(8192, 4);
+    Hummingbird::Html::Parser parser(arena, "<p>bare</p>");
+    auto parsed = parser.parse();
+    ASSERT_NE(parsed.dom, nullptr);
+
+    Parser css("body { color: red; } p { font-size: 20px; }");
+    auto sheet = css.parse();
+    StyleEngine engine;
+    engine.apply(sheet, parsed.dom.get());
+
+    // root > html > body
+    auto* html = dynamic_cast<Hummingbird::DOM::Element*>(parsed.dom->get_children()[0].get());
+    ASSERT_NE(html, nullptr);
+    auto* body = dynamic_cast<Hummingbird::DOM::Element*>(html->get_children()[1].get());
+    ASSERT_NE(body, nullptr);
+    ASSERT_EQ(body->get_tag_name(), "body");
+
+    auto style = body->get_computed_style();
+    ASSERT_TRUE(style);
+    EXPECT_EQ(style->color.r, 255) << "a body{} rule must reach the implied body";
+}
+
+// `:root` works BY COINCIDENCE, and this test exists to make that coincidence
+// impossible to break silently. A selector starting with ':' is not a
+// selector-start token, so the recovery path eats the bare ':' and the rest
+// parses as a TAG selector `root` — which happens to be the name of the
+// parser's synthetic wrapper element.
+//
+// Two separate stories threaten it from opposite directions: 10.0.1 changes
+// what the document tree looks like, and 10.5.1 changes what an unsupported
+// pseudo-class does. Whichever lands, `:root` must keep working — and when
+// 10.5.1 makes it a real pseudo-class matching the document element, this test
+// should keep passing without being edited, which is the point.
+TEST(StyleEngineTest, RootPseudoClassStillReachesEveryElementByInheritance) {
+    Hummingbird::Core::ArenaAllocator arena(8192, 4);
+    Hummingbird::Html::Parser parser(arena, "<p>text</p>");
+    auto parsed = parser.parse();
+    ASSERT_NE(parsed.dom, nullptr);
+
+    Parser css(":root { color: red; }");
+    auto sheet = css.parse();
+    StyleEngine engine;
+    engine.apply(sheet, parsed.dom.get());
+
+    // Inherited all the way down to the <p>, wherever the rule actually matched.
+    auto* html = dynamic_cast<Hummingbird::DOM::Element*>(parsed.dom->get_children()[0].get());
+    ASSERT_NE(html, nullptr);
+    auto* body = dynamic_cast<Hummingbird::DOM::Element*>(html->get_children()[1].get());
+    ASSERT_NE(body, nullptr);
+    ASSERT_FALSE(body->get_children().empty());
+    auto* paragraph = dynamic_cast<Hummingbird::DOM::Element*>(body->get_children()[0].get());
+    ASSERT_NE(paragraph, nullptr);
+
+    auto style = paragraph->get_computed_style();
+    ASSERT_TRUE(style);
+    EXPECT_EQ(style->color.r, 255) << ":root stopped reaching the tree";
+}

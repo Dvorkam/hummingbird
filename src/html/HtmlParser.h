@@ -28,7 +28,12 @@ namespace Hummingbird::Html {
 
 class Parser {
 public:
-    Parser(Core::ArenaAllocator& arena, std::string_view html);
+    // The HTML spec has two entry points, and they differ in exactly this:
+    // parsing a DOCUMENT synthesizes the html/head/body skeleton, parsing a
+    // FRAGMENT (innerHTML) must not — the caller is inserting the result into an
+    // existing tree and a second <body> in the middle of it would be nonsense.
+    enum class Mode { Document, Fragment };
+    Parser(Core::ArenaAllocator& arena, std::string_view html, Mode mode = Mode::Document);
     struct Result {
         Core::ArenaPtr<DOM::Node> dom;
         std::vector<std::string> style_blocks;
@@ -46,6 +51,17 @@ private:
         // Whether the currently open <textarea> has already absorbed a chunk of
         // content, so only the first one drops the spec's leading newline.
         bool textarea_has_value = false;
+
+        // The implied skeleton (T-HTML-TREE-SKELETON-1). These always exist, so
+        // they are pointers rather than optionals: the question is never
+        // "is there a body" but "where does this tag belong".
+        DOM::Element* html_element = nullptr;
+        DOM::Element* head_element = nullptr;
+        DOM::Element* body_element = nullptr;
+        // True until the first thing that can only belong in the body. Stands in
+        // for the spec's before-head/in-head/after-head insertion modes, which
+        // are a bigger machine than this parser has; see build_skeleton.
+        bool in_head_phase = true;
     };
 
     void handle_start_tag(const StartTagToken& tag_data, ParseState& state);
@@ -53,6 +69,13 @@ private:
     void handle_character_data(const CharacterDataToken& char_data, ParseState& state);
 
     DOM::Node* select_parent(const ParseState& state, std::string_view tag_name) const;
+    // Creates the html/head/body elements the HTML spec guarantees every
+    // document has, whether or not the author wrote the tags.
+    void build_skeleton(DOM::Node* root, ParseState& state);
+    Mode m_mode = Mode::Document;
+    // Handles <html>/<head>/<body> start tags, which must MERGE into the
+    // skeleton rather than create a second copy. Returns true when consumed.
+    bool handle_skeleton_start_tag(const StartTagToken& tag_data, std::string_view lowered_name, ParseState& state);
     void apply_attributes(DOM::Element& element, const StartTagToken& tag_data);
     void append_text_node(DOM::Node* parent, std::string_view text);
     void track_unsupported_tag(std::string_view tag_name);
