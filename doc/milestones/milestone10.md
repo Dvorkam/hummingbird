@@ -1176,8 +1176,11 @@ point. They are listed here because this milestone touches the files in question
       longer parses as `a.hidden`, so the inverted-match half of 10.5.1 is already
       closed — that story's remaining work is the over-match and pseudo-element
       halves plus `:root`.
-- [ ] 10.5.4: Route `consume_declaration` Through The Registry *(riskiest refactor;
-      **before** M10's eleven new value grammars, never near a release)*
+- [x] 10.5.4: Route `consume_declaration` Through The Registry — **DONE 2026-08-04.**
+      Measured with `scripts/health.ps1` (lizard): **CCN 206 -> 19**, NLOC 486 -> 53,
+      against a target of ~40. `CssParser.cpp` is no longer the tree's worst
+      hotspot; `FlexBox::layout` (CCN 117) now is, exactly as the story predicted.
+      Behaviour-preserving: no test changed, 1109 green.
 - [ ] 10.0.1: Synthesize the `html`/`head`/`body` skeleton
 - [ ] 10.5.1: Unsupported Selectors Must Drop The Rule *(adjacent to 10.0.1; re-test
       `:root` after each; re-baseline snapshots immediately)*

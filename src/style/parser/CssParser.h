@@ -10,6 +10,7 @@
 #include "core/utils/WarnOnce.h"
 #include "style/compute/Stylesheet.h"
 #include "style/parser/CssTokenizer.h"
+#include "style/registry/CssPropertyRegistry.h"
 
 namespace Hummingbird::Css {
 
@@ -46,6 +47,11 @@ private:
     std::string parse_grid_track_list_text(bool* important = nullptr);
     std::string parse_grid_placement_text(bool* important = nullptr);
     std::string parse_gap_text(bool* important = nullptr);
+    // Grammars that need the raw token stream rather than a parsed value list
+    // (font-family's comma list, the grid trio). Returns true when consumed.
+    bool consume_raw_value_declaration(PropertyRegistry::ParserHook hook, Property property,
+                                       std::vector<Declaration>& decls);
+    bool consume_custom_property_declaration(std::string_view property_name, std::vector<Declaration>& decls);
     std::string read_one_grid_track();
     // Steps over a balanced (...) group the cursor is sitting on.
     void skip_parenthesized_group();

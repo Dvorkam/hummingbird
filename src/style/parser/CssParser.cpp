@@ -762,13 +762,626 @@ std::string Parser::parse_custom_property_value(bool* important) {
     return std::string(trimmed);
 }
 
+namespace {
+
+// --- value expanders (story 10.5.4) ----------------------------------------
+// These were the bodies of one 33-case switch inside `consume_declaration`,
+// which measured CCN 206 / 486 NLOC - by far the worst hotspot in the tree (the
+// next was 117). Every new property's value grammar meant another branch in it.
+//
+// They are FREE functions, not members: none of them touches the token stream
+// or any parser state. They take a parsed value list and turn it into
+// declarations, which is a pure transformation, and saying so in the signature
+// is most of the value of the split. Anything that still needs the cursor
+// (font-family, the grid trio) stays a member - see
+// `consume_raw_value_declaration`.
+//
+// Bodies were moved VERBATIM apart from `push_decl(` -> `out.emit(`. This is a
+// behaviour-preserving refactor and was kept textually traceable on purpose.
+
+// Where an expander puts what it produces, plus the `!important` flag that
+// applies to every declaration coming from this one source declaration.
+struct ValueSink {
+    std::vector<Declaration>& decls;
+    bool important;
+
+    void emit(Property property, Value value) const {
+        Declaration decl;
+        decl.property = property;
+        decl.value = std::move(value);
+        decl.important = important;
+        decls.push_back(std::move(decl));
+    }
+
+    // The 1-4 value edge shorthand (margin/padding): one value applies to all
+    // four sides, two are vertical/horizontal, three leaves left mirroring
+    // right.
+    void emit_edges(const std::vector<Value>& values, Property top, Property right, Property bottom,
+                    Property left) const {
+        if (values.empty()) {
+            return;
+        }
+        const size_t count = values.size();
+        const Value& top_value = values[0];
+        const Value& right_value = count > 1 ? values[1] : values[0];
+        const Value& bottom_value = count > 2 ? values[2] : values[0];
+        const Value& left_value = count > 3 ? values[3] : (count > 1 ? values[1] : values[0]);
+        emit(top, top_value);
+        emit(right, right_value);
+        emit(bottom, bottom_value);
+        emit(left, left_value);
+    }
+};
+
+// An expander returns true when it has fully handled the declaration. Returning
+// false falls through to the default "emit the first value as-is", which is
+// what every plain longhand wants.
+using ValueExpander = bool (*)(Property property, std::vector<Value>& values, const ValueSink& out);
+
+bool expand_margin(Property, std::vector<Value>& values, const ValueSink& out) {
+    out.emit_edges(values, Property::MarginTop, Property::MarginRight, Property::MarginBottom, Property::MarginLeft);
+    return true;
+}
+
+bool expand_padding(Property, std::vector<Value>& values, const ValueSink& out) {
+    out.emit_edges(values, Property::PaddingTop, Property::PaddingRight, Property::PaddingBottom,
+                   Property::PaddingLeft);
+    return true;
+}
+
+bool expand_border_shorthand(Property property, std::vector<Value>& values, const ValueSink& out) {
+    auto border_width_property_for = [&](Property target) {
+        switch (target) {
+            case Property::BorderTop:
+                return Property::BorderTopWidth;
+            case Property::BorderRight:
+                return Property::BorderRightWidth;
+            case Property::BorderBottom:
+                return Property::BorderBottomWidth;
+            case Property::BorderLeft:
+                return Property::BorderLeftWidth;
+            default:
+                return Property::BorderWidth;
+        }
+    };
+    // `border: none` (or `0 none`) removes the border entirely.
+    for (const auto& value : values) {
+        if (value.type == Value::Type::Identifier && value.ident == ValueNames::None) {
+            out.emit(border_width_property_for(property), Value::length_value(0.0f, Unit::Px));
+            out.emit(Property::BorderStyle, Value::identifier(std::string(ValueNames::None)));
+            return true;
+        }
+    }
+    std::optional<Value> border_width;
+    std::optional<Value> border_style;
+    std::optional<Value> border_color;
+    for (const auto& value : values) {
+        if (!border_width && value.type == Value::Type::Length) {
+            border_width = value;
+            continue;
+        }
+        if (!border_color && value.type == Value::Type::Color) {
+            border_color = value;
+            continue;
+        }
+        if (!border_style && value.type == Value::Type::Identifier &&
+            (value.ident == ValueNames::Solid || value.ident == ValueNames::Outset ||
+             value.ident == ValueNames::Inset || value.ident == ValueNames::Ridge ||
+             value.ident == ValueNames::Groove)) {
+            border_style = value;
+        }
+    }
+    if (border_width) {
+        out.emit(border_width_property_for(property), *border_width);
+    }
+    if (border_style) out.emit(Property::BorderStyle, *border_style);
+    if (border_color) out.emit(Property::BorderColor, *border_color);
+    return true;
+    return true;
+}
+
+bool expand_border_radius(Property, std::vector<Value>& values, const ValueSink& out) {
+    // `border-radius` shorthand: 1-4 lengths mapped to the four corners.
+    // (The elliptical `/ <vertical>` syntax is not supported; DDG's
+    // controls use circular radii only.) Vendor-prefixed shorthands
+    // resolve to this same property, so they land here too.
+    std::vector<Value> radii;
+    for (const auto& value : values) {
+        if (value.type == Value::Type::Length || value.type == Value::Type::Number) {
+            radii.push_back(value);
+        } else if (value.type == Value::Type::Identifier && value.ident.starts_with("var(")) {
+            // Resolved per-corner at apply time (DDG: `border-radius:
+            // 0 var(--default-border-radius) var(--default-border-radius) 0`).
+            radii.push_back(value);
+        }
+        if (radii.size() == 4) {
+            break;
+        }
+    }
+    if (radii.empty()) {
+        return true;
+    }
+    const Value& tl = radii[0];
+    const Value& tr = radii.size() > 1 ? radii[1] : radii[0];
+    const Value& br = radii.size() > 2 ? radii[2] : radii[0];
+    const Value& bl = radii.size() > 3 ? radii[3] : (radii.size() > 1 ? radii[1] : radii[0]);
+    out.emit(Property::BorderTopLeftRadius, tl);
+    out.emit(Property::BorderTopRightRadius, tr);
+    out.emit(Property::BorderBottomRightRadius, br);
+    out.emit(Property::BorderBottomLeftRadius, bl);
+    return true;
+    return true;
+}
+
+bool expand_font_shorthand(Property, std::vector<Value>& values, const ValueSink& out) {
+    std::optional<Value> font_style;
+    std::optional<Value> font_weight;
+    std::optional<Value> font_size;
+    std::optional<Value> line_height;
+    std::vector<Value> font_family_tokens;
+
+    bool after_size = false;
+    for (const auto& value : values) {
+        // The `/` between font-size and line-height is a separator, not
+        // a family token.
+        if (value.type == Value::Type::Identifier && value.ident == "/") {
+            continue;
+        }
+        if (!after_size) {
+            if (value.type == Value::Type::Identifier &&
+                (value.ident == ValueNames::Italic || value.ident == ValueNames::Normal)) {
+                font_style = value;
+                continue;
+            }
+            if ((value.type == Value::Type::Identifier &&
+                 (value.ident == ValueNames::Bold || value.ident == ValueNames::Normal)) ||
+                value.type == Value::Type::Number) {
+                font_weight = value;
+                continue;
+            }
+            if (value.type == Value::Type::Length) {
+                font_size = value;
+                after_size = true;
+                continue;
+            }
+        } else if (!line_height && (value.type == Value::Type::Length || value.type == Value::Type::Number)) {
+            line_height = value;
+            continue;
+        }
+
+        if (after_size) {
+            font_family_tokens.push_back(value);
+        }
+    }
+
+    if (font_style) {
+        out.emit(Property::FontStyle, *font_style);
+    }
+    if (font_weight) {
+        out.emit(Property::FontWeight, *font_weight);
+    }
+    if (font_size) {
+        out.emit(Property::FontSize, *font_size);
+    }
+    if (line_height) {
+        out.emit(Property::LineHeight, *line_height);
+    }
+    if (!font_family_tokens.empty()) {
+        std::string family = join_value_list(font_family_tokens);
+        if (!family.empty()) {
+            out.emit(Property::FontFamily, Value::identifier(std::move(family)));
+        }
+    }
+    return true;
+    return true;
+}
+
+bool expand_background_image(Property, std::vector<Value>& values, const ValueSink& out) {
+    for (const auto& value : values) {
+        if (value.type == Value::Type::Url) {
+            out.emit(Property::BackgroundImage, value);
+            return true;
+        }
+        if (value.type == Value::Type::Identifier && value.ident == ValueNames::None) {
+            out.emit(Property::BackgroundImage, value);
+            return true;
+        }
+    }
+    return true;
+    return true;
+}
+
+// background-repeat/position/size, list-style and transform all keep their value
+// as text for the applier to decode.
+bool expand_joined_text(Property property, std::vector<Value>& values, const ValueSink& out) {
+    std::string text = join_value_list(values);
+    if (!text.empty()) {
+        out.emit(property, Value::identifier(std::move(text)));
+    }
+    return true;
+}
+
+// Recognized-but-inert properties (e.g. transition, transform-origin): consume
+// the whole value so it is not reported as unsupported. The applier ignores it
+// (static application, T-ANIM-1).
+bool expand_passthrough(Property property, std::vector<Value>& values, const ValueSink& out) {
+    out.emit(property, Value::identifier(join_value_list(values)));
+    return true;
+}
+
+bool expand_outline_shorthand(Property, std::vector<Value>& values, const ValueSink& out) {
+    std::optional<Value> outline_width;
+    std::optional<Value> outline_color;
+    for (const auto& value : values) {
+        if (!outline_width && value.type == Value::Type::Length) {
+            outline_width = value;
+            continue;
+        }
+        if (!outline_color && value.type == Value::Type::Color) {
+            outline_color = value;
+            continue;
+        }
+    }
+    if (outline_width) {
+        out.emit(Property::OutlineWidth, *outline_width);
+    }
+    if (outline_color) {
+        out.emit(Property::OutlineColor, *outline_color);
+    }
+    if (!outline_width && !outline_color) {
+        std::string text = join_value_list(values);
+        if (!text.empty()) {
+            out.emit(Property::Outline, Value::identifier(std::move(text)));
+        }
+    }
+    return true;
+    return true;
+}
+
+bool expand_clip(Property property, std::vector<Value>& values, const ValueSink& out) {
+    // Legacy `clip: rect(top, right, bottom, left)`. The tokenizer drops
+    // the parens and commas, so a rect arrives as [ident "rect"] followed
+    // by four edge tokens. `clip: auto` (or any non-rect) leaves it
+    // unclipped; emit the identifier so apply resets a prior clip.
+    if (values.empty()) {
+        return true;
+    }
+    if (values[0].type != Value::Type::Identifier || values[0].ident != "rect") {
+        out.emit(property, values[0]);
+        return true;
+    }
+    Value::Clip clip;
+    std::optional<Length>* edges[4] = {&clip.top, &clip.right, &clip.bottom, &clip.left};
+    size_t edge_index = 0;
+    for (size_t i = 1; i < values.size() && edge_index < 4; ++i) {
+        const Value& edge = values[i];
+        if (edge.type == Value::Type::Identifier && edge.ident == ValueNames::Auto) {
+            *edges[edge_index++] = std::nullopt;
+        } else if (edge.type == Value::Type::Length) {
+            *edges[edge_index++] = edge.length;
+        } else if (edge.type == Value::Type::Number) {
+            *edges[edge_index++] = Length{edge.number, Unit::Px};
+        }
+    }
+    if (edge_index == 4) {
+        out.emit(property, Value::clip_value(clip));
+    }
+    return true;
+    return true;
+}
+
+bool expand_box_shadow(Property property, std::vector<Value>& values, const ValueSink& out) {
+    if (values.size() == 1 && values[0].type == Value::Type::Identifier && values[0].ident == ValueNames::None) {
+        out.emit(property, values[0]);
+        return true;
+    }
+
+    std::vector<Length> lengths;
+    std::optional<Color> color;
+    for (const auto& value : values) {
+        if (value.type == Value::Type::Color && !color) {
+            color = value.color;
+            continue;
+        }
+        if (value.type == Value::Type::Length) {
+            lengths.push_back(value.length);
+            continue;
+        }
+        if (value.type == Value::Type::Number) {
+            Length length;
+            length.value = value.number;
+            length.unit = Unit::Px;
+            lengths.push_back(length);
+        }
+    }
+
+    if (lengths.size() < 2) {
+        return true;
+    }
+
+    Value::Shadow shadow;
+    shadow.offset_x = lengths[0];
+    shadow.offset_y = lengths[1];
+    if (lengths.size() >= 3) {
+        shadow.blur = lengths[2];
+    }
+    if (color) {
+        shadow.color = *color;
+    }
+
+    out.emit(property, Value::shadow_value(shadow));
+    return true;
+    return true;
+}
+
+bool expand_background_shorthand(Property, std::vector<Value>& values, const ValueSink& out) {
+    // A whole-value var() was already packaged into a single
+    // identifier above; treat it as the color layer (legacy behavior).
+    if (values.size() == 1 && values[0].type == Value::Type::Identifier && values[0].ident.starts_with("var(")) {
+        out.emit(Property::BackgroundColor, values[0]);
+        return true;
+    }
+
+    std::vector<Value> position_values;
+    std::vector<Value> size_values;
+    // In `<position> / <size>`, everything after the slash is the size.
+    bool after_slash = false;
+    for (const auto& value : values) {
+        if (value.type == Value::Type::Identifier && value.ident == "/") {
+            after_slash = true;
+            continue;
+        }
+        if (value.type == Value::Type::Color) {
+            out.emit(Property::BackgroundColor, value);
+            continue;
+        }
+        if (value.type == Value::Type::Url) {
+            out.emit(Property::BackgroundImage, value);
+            continue;
+        }
+        if (value.type == Value::Type::Identifier) {
+            if (value.ident == ValueNames::None) {
+                // `background: none` clears both color and image.
+                out.emit(Property::BackgroundColor, value);
+                out.emit(Property::BackgroundImage, Value::identifier(std::string(ValueNames::None)));
+                continue;
+            }
+            if (value.ident == ValueNames::Transparent) {
+                // `transparent` is a color layer only; it must never clear an
+                // image from the same shorthand (e.g. "url(x), linear-gradient
+                // (transparent, transparent)" keeps the url layer).
+                out.emit(Property::BackgroundColor, value);
+                continue;
+            }
+            if (value.ident == ValueNames::Repeat || value.ident == ValueNames::NoRepeat ||
+                value.ident == ValueNames::RepeatX || value.ident == ValueNames::RepeatY) {
+                out.emit(Property::BackgroundRepeat, value);
+                continue;
+            }
+            if (value.ident == ValueNames::Cover || value.ident == ValueNames::Contain) {
+                out.emit(Property::BackgroundSize, value);
+                continue;
+            }
+            if (value.ident == ValueNames::Auto) {
+                (after_slash ? size_values : position_values).push_back(value);
+                continue;
+            }
+            if (value.ident == ValueNames::Left || value.ident == ValueNames::Right ||
+                value.ident == ValueNames::Center || value.ident == ValueNames::Top ||
+                value.ident == ValueNames::Bottom) {
+                (after_slash ? size_values : position_values).push_back(value);
+                continue;
+            }
+        }
+        if (value.type == Value::Type::Length || value.type == Value::Type::Number) {
+            (after_slash ? size_values : position_values).push_back(value);
+        }
+    }
+    if (!position_values.empty()) {
+        std::string position_text = join_value_list(position_values);
+        if (!position_text.empty()) {
+            out.emit(Property::BackgroundPosition, Value::identifier(std::move(position_text)));
+        }
+    }
+    if (!size_values.empty()) {
+        std::string size_text = join_value_list(size_values);
+        if (!size_text.empty()) {
+            out.emit(Property::BackgroundSize, Value::identifier(std::move(size_text)));
+        }
+    }
+    return true;
+    return true;
+}
+
+bool expand_flex_shorthand(Property, std::vector<Value>& values, const ValueSink& out) {
+    // flex: none | auto | <grow> <shrink>? <basis>?
+    std::optional<Value> grow;
+    std::optional<Value> shrink;
+    std::optional<Value> basis;
+    if (values.size() == 1 && values[0].type == Value::Type::Identifier) {
+        if (values[0].ident == ValueNames::None) {
+            grow = Value::number_value(0.0f);
+            shrink = Value::number_value(0.0f);
+            basis = Value::identifier(std::string(ValueNames::Auto));
+        } else if (values[0].ident == ValueNames::Auto) {
+            grow = Value::number_value(1.0f);
+            shrink = Value::number_value(1.0f);
+            basis = Value::identifier(std::string(ValueNames::Auto));
+        }
+    }
+    if (!grow && !shrink && !basis) {
+        for (const auto& value : values) {
+            if (value.type == Value::Type::Number) {
+                if (!grow) {
+                    grow = value;
+                    continue;
+                }
+                if (!shrink) {
+                    shrink = value;
+                    continue;
+                }
+            } else if (!basis && (value.type == Value::Type::Length ||
+                                  (value.type == Value::Type::Identifier && value.ident == ValueNames::Auto))) {
+                basis = value;
+            }
+        }
+        // Unitless single-value form (`flex: 1`) implies basis 0.
+        if (grow && !basis) {
+            basis = Value::length_value(0.0f, Unit::Px);
+        }
+    }
+    if (grow) out.emit(Property::FlexGrow, *grow);
+    if (shrink) out.emit(Property::FlexShrink, *shrink);
+    if (basis) out.emit(Property::FlexBasis, *basis);
+    return true;
+    return true;
+}
+
+// The dispatch table. Adding a property's value grammar is now: write an
+// expander above, add one line here.
+//
+// Deliberately a switch rather than an array indexed by the enum, so -Wswitch
+// exhaustiveness applies: a new ParserHook cannot be added without the compiler
+// pointing at this function. That safety is worth more than an array lookup,
+// and the edit is one line either way.
+ValueExpander expander_for(PropertyRegistry::ParserHook hook) {
+    switch (hook) {
+        case PropertyRegistry::ParserHook::parse_margin_shorthand:
+            return expand_margin;
+        case PropertyRegistry::ParserHook::parse_padding_shorthand:
+            return expand_padding;
+        case PropertyRegistry::ParserHook::parse_border_shorthand:
+            return expand_border_shorthand;
+        case PropertyRegistry::ParserHook::parse_border_radius:
+            return expand_border_radius;
+        case PropertyRegistry::ParserHook::parse_font_shorthand:
+            return expand_font_shorthand;
+        case PropertyRegistry::ParserHook::parse_background_image:
+            return expand_background_image;
+        case PropertyRegistry::ParserHook::parse_background_repeat:
+        case PropertyRegistry::ParserHook::parse_background_position:
+        case PropertyRegistry::ParserHook::parse_background_size:
+        case PropertyRegistry::ParserHook::parse_list_style_shorthand:
+        case PropertyRegistry::ParserHook::parse_transform:
+            return expand_joined_text;
+        case PropertyRegistry::ParserHook::parse_passthrough:
+            return expand_passthrough;
+        case PropertyRegistry::ParserHook::parse_outline_shorthand:
+            return expand_outline_shorthand;
+        case PropertyRegistry::ParserHook::parse_clip:
+            return expand_clip;
+        case PropertyRegistry::ParserHook::parse_box_shadow:
+            return expand_box_shadow;
+        case PropertyRegistry::ParserHook::parse_background_shorthand:
+            return expand_background_shorthand;
+        case PropertyRegistry::ParserHook::parse_flex_shorthand:
+            return expand_flex_shorthand;
+        // No expander: the parsed value is emitted as-is. The grid trio and
+        // font-family never reach here at all - they read raw tokens and are
+        // intercepted before the value list is built.
+        case PropertyRegistry::ParserHook::Unknown:
+        case PropertyRegistry::ParserHook::parse_identifier:
+        case PropertyRegistry::ParserHook::parse_font_size:
+        case PropertyRegistry::ParserHook::parse_length_number:
+        case PropertyRegistry::ParserHook::parse_length_auto:
+        case PropertyRegistry::ParserHook::parse_length:
+        case PropertyRegistry::ParserHook::parse_number_auto:
+        case PropertyRegistry::ParserHook::parse_text_decoration:
+        case PropertyRegistry::ParserHook::parse_font_family:
+        case PropertyRegistry::ParserHook::parse_font_weight:
+        case PropertyRegistry::ParserHook::parse_color:
+        case PropertyRegistry::ParserHook::parse_opacity:
+        case PropertyRegistry::ParserHook::parse_grid_track_list:
+        case PropertyRegistry::ParserHook::parse_grid_placement:
+        case PropertyRegistry::ParserHook::parse_gap:
+        case PropertyRegistry::ParserHook::Count:
+            return nullptr;
+    }
+    return nullptr;
+}
+
+}  // namespace
+
+// Reads the value of a property whose grammar needs the RAW TOKEN STREAM rather
+// than a parsed value list - font-family's comma list, and the grid trio, whose
+// repeat()/fr/span forms need control the generic list cannot give. Returns
+// true when it consumed the declaration.
+bool Parser::consume_raw_value_declaration(PropertyRegistry::ParserHook hook, Property property,
+                                           std::vector<Declaration>& decls) {
+    bool important = false;
+    if (hook == PropertyRegistry::ParserHook::parse_font_family) {
+        // font-family has a dedicated list parser, but a whole-value var()
+        // expression must stay packaged so StyleEngine can substitute the custom
+        // property after cascade/inheritance. Without this branch,
+        // `var(--font-family)` was flattened into the literal family name
+        // "var --font-family" and warned on every text measurement.
+        skip_whitespace_tokens();
+        std::string text;
+        if (peek().type == TokenType::Identifier && peek().lexeme == "var") {
+            std::vector<Value> values = parse_value_list(&important);
+            text = build_var_expression(values);
+        } else {
+            text = parse_font_family_list(&important);
+        }
+        match(TokenType::Semicolon);  // consume if present
+        if (!text.empty()) {
+            ValueSink{decls, important}.emit(property, Value::identifier(std::move(text)));
+        }
+        return true;
+    }
+
+    // Grid values read raw tokens and canonicalize to a string the apply hook
+    // decodes.
+    std::string canonical;
+    if (hook == PropertyRegistry::ParserHook::parse_grid_track_list) {
+        canonical = parse_grid_track_list_text(&important);
+    } else if (hook == PropertyRegistry::ParserHook::parse_grid_placement) {
+        canonical = parse_grid_placement_text(&important);
+    } else if (hook == PropertyRegistry::ParserHook::parse_gap) {
+        canonical = parse_gap_text(&important);
+    } else {
+        return false;  // not a raw-token grammar
+    }
+    match(TokenType::Semicolon);  // consume if present
+    if (!canonical.empty()) {
+        ValueSink{decls, important}.emit(property, Value::identifier(std::move(canonical)));
+    }
+    return true;
+}
+
+// `--name: <anything>`. Custom properties keep their value as raw text; it is
+// substituted at apply time, so nothing here may interpret it.
+bool Parser::consume_custom_property_declaration(std::string_view property_name, std::vector<Declaration>& decls) {
+    bool important = false;
+    std::string raw_value = parse_custom_property_value(&important);
+    match(TokenType::Semicolon);  // consume if present
+    if (raw_value.empty()) {
+        return true;
+    }
+    Declaration decl;
+    decl.property = Property::Custom;
+    decl.custom_property = std::string(property_name);
+    decl.value = Value::identifier(std::move(raw_value));
+    decl.important = important;
+    decls.push_back(std::move(decl));
+    return true;
+}
+
+// Reads one `property: value` pair and appends the declarations it expands to.
+//
+// This used to carry every property's value grammar inline (CCN 206 / 486 NLOC,
+// the worst function in the tree). Story 10.5.4 moved that out: the shorthand
+// grammars are free functions above, reached through `expander_for`, and the
+// two grammars that need the raw token stream are the helpers just above. What
+// is left here is the shape shared by all of them - name, colon, value, var()
+// packaging - and the dispatch.
 bool Parser::consume_declaration(std::vector<Declaration>& decls) {
     std::string_view property_name;
     if (peek().type == TokenType::Identifier) {
         property_name = peek().lexeme;
     }
     Property property = parse_property();
-    bool is_custom_property = !property_name.empty() && property_name.starts_with("--");
+    const bool is_custom_property = !property_name.empty() && property_name.starts_with("--");
     if (is_custom_property) {
         property = Property::Custom;
     }
@@ -781,71 +1394,17 @@ bool Parser::consume_declaration(std::vector<Declaration>& decls) {
         return false;
     }
     skip_whitespace_tokens();
-    bool important = false;
-    auto push_decl = [&](Property decl_property, Value value) {
-        Declaration decl;
-        decl.property = decl_property;
-        decl.value = std::move(value);
-        decl.important = important;
-        decls.push_back(std::move(decl));
-    };
+
     if (property == Property::Custom) {
-        std::string raw_value = parse_custom_property_value(&important);
-        match(TokenType::Semicolon);  // consume if present
-        if (!raw_value.empty()) {
-            Declaration decl;
-            decl.property = Property::Custom;
-            decl.custom_property = std::string(property_name);
-            decl.value = Value::identifier(std::move(raw_value));
-            decl.important = important;
-            decls.push_back(std::move(decl));
-        }
+        return consume_custom_property_declaration(property_name, decls);
+    }
+
+    const PropertyRegistry::ParserHook parser_hook = PropertyRegistry::parser_hook(property);
+    if (consume_raw_value_declaration(parser_hook, property, decls)) {
         return true;
     }
 
-    PropertyRegistry::ParserHook parser_hook = PropertyRegistry::parser_hook(property);
-    if (parser_hook == PropertyRegistry::ParserHook::parse_font_family) {
-        // font-family has a dedicated list parser, but a whole-value var()
-        // expression must stay packaged so StyleEngine can substitute the custom
-        // property after cascade/inheritance. Without this branch,
-        // `var(--font-family)` was flattened into the literal family name
-        // "var --font-family" and warned on every text measurement.
-        skip_whitespace_tokens();
-        if (peek().type == TokenType::Identifier && peek().lexeme == "var") {
-            std::vector<Value> values = parse_value_list(&important);
-            std::string var_expr = build_var_expression(values);
-            match(TokenType::Semicolon);  // consume if present
-            if (!var_expr.empty()) {
-                push_decl(property, Value::identifier(std::move(var_expr)));
-            }
-            return true;
-        }
-        std::string list = parse_font_family_list(&important);
-        match(TokenType::Semicolon);  // consume if present
-        if (!list.empty()) {
-            push_decl(property, Value::identifier(std::move(list)));
-        }
-        return true;
-    }
-    // Grid values read raw tokens (repeat()/fr/spans need control the generic
-    // value list can't give) and canonicalize to a string the apply hook decodes.
-    if (parser_hook == PropertyRegistry::ParserHook::parse_grid_track_list ||
-        parser_hook == PropertyRegistry::ParserHook::parse_grid_placement ||
-        parser_hook == PropertyRegistry::ParserHook::parse_gap) {
-        std::string canonical;
-        if (parser_hook == PropertyRegistry::ParserHook::parse_grid_track_list) {
-            canonical = parse_grid_track_list_text(&important);
-        } else if (parser_hook == PropertyRegistry::ParserHook::parse_grid_placement) {
-            canonical = parse_grid_placement_text(&important);
-        } else {
-            canonical = parse_gap_text(&important);
-        }
-        match(TokenType::Semicolon);  // consume if present
-        if (!canonical.empty()) {
-            push_decl(property, Value::identifier(std::move(canonical)));
-        }
-        return true;
-    }
+    bool important = false;
     std::vector<Value> values = parse_value_list(&important);
     match(TokenType::Semicolon);  // consume if present
     if (values.empty()) {
@@ -875,451 +1434,17 @@ bool Parser::consume_declaration(std::vector<Declaration>& decls) {
         return true;
     }
 
-    auto emit_edges = [&](Property top, Property right, Property bottom, Property left) {
-        if (values.empty()) {
-            return;
-        }
-        const size_t count = values.size();
-        const Value& top_value = values[0];
-        const Value& right_value = count > 1 ? values[1] : values[0];
-        const Value& bottom_value = count > 2 ? values[2] : values[0];
-        const Value& left_value = count > 3 ? values[3] : (count > 1 ? values[1] : values[0]);
-        push_decl(top, top_value);
-        push_decl(right, right_value);
-        push_decl(bottom, bottom_value);
-        push_decl(left, left_value);
-    };
-
-    switch (parser_hook) {
-        case PropertyRegistry::ParserHook::parse_margin_shorthand:
-            emit_edges(Property::MarginTop, Property::MarginRight, Property::MarginBottom, Property::MarginLeft);
-            return true;
-        case PropertyRegistry::ParserHook::parse_padding_shorthand:
-            emit_edges(Property::PaddingTop, Property::PaddingRight, Property::PaddingBottom, Property::PaddingLeft);
-            return true;
-        case PropertyRegistry::ParserHook::parse_border_shorthand: {
-            auto border_width_property_for = [&](Property target) {
-                switch (target) {
-                    case Property::BorderTop:
-                        return Property::BorderTopWidth;
-                    case Property::BorderRight:
-                        return Property::BorderRightWidth;
-                    case Property::BorderBottom:
-                        return Property::BorderBottomWidth;
-                    case Property::BorderLeft:
-                        return Property::BorderLeftWidth;
-                    default:
-                        return Property::BorderWidth;
-                }
-            };
-            // `border: none` (or `0 none`) removes the border entirely.
-            for (const auto& value : values) {
-                if (value.type == Value::Type::Identifier && value.ident == ValueNames::None) {
-                    push_decl(border_width_property_for(property), Value::length_value(0.0f, Unit::Px));
-                    push_decl(Property::BorderStyle, Value::identifier(std::string(ValueNames::None)));
-                    return true;
-                }
-            }
-            std::optional<Value> border_width;
-            std::optional<Value> border_style;
-            std::optional<Value> border_color;
-            for (const auto& value : values) {
-                if (!border_width && value.type == Value::Type::Length) {
-                    border_width = value;
-                    continue;
-                }
-                if (!border_color && value.type == Value::Type::Color) {
-                    border_color = value;
-                    continue;
-                }
-                if (!border_style && value.type == Value::Type::Identifier &&
-                    (value.ident == ValueNames::Solid || value.ident == ValueNames::Outset ||
-                     value.ident == ValueNames::Inset || value.ident == ValueNames::Ridge ||
-                     value.ident == ValueNames::Groove)) {
-                    border_style = value;
-                }
-            }
-            if (border_width) {
-                push_decl(border_width_property_for(property), *border_width);
-            }
-            if (border_style) push_decl(Property::BorderStyle, *border_style);
-            if (border_color) push_decl(Property::BorderColor, *border_color);
-            return true;
-        }
-        case PropertyRegistry::ParserHook::parse_border_radius: {
-            // `border-radius` shorthand: 1-4 lengths mapped to the four corners.
-            // (The elliptical `/ <vertical>` syntax is not supported; DDG's
-            // controls use circular radii only.) Vendor-prefixed shorthands
-            // resolve to this same property, so they land here too.
-            std::vector<Value> radii;
-            for (const auto& value : values) {
-                if (value.type == Value::Type::Length || value.type == Value::Type::Number) {
-                    radii.push_back(value);
-                } else if (value.type == Value::Type::Identifier && value.ident.starts_with("var(")) {
-                    // Resolved per-corner at apply time (DDG: `border-radius:
-                    // 0 var(--default-border-radius) var(--default-border-radius) 0`).
-                    radii.push_back(value);
-                }
-                if (radii.size() == 4) {
-                    break;
-                }
-            }
-            if (radii.empty()) {
-                return true;
-            }
-            const Value& tl = radii[0];
-            const Value& tr = radii.size() > 1 ? radii[1] : radii[0];
-            const Value& br = radii.size() > 2 ? radii[2] : radii[0];
-            const Value& bl = radii.size() > 3 ? radii[3] : (radii.size() > 1 ? radii[1] : radii[0]);
-            push_decl(Property::BorderTopLeftRadius, tl);
-            push_decl(Property::BorderTopRightRadius, tr);
-            push_decl(Property::BorderBottomRightRadius, br);
-            push_decl(Property::BorderBottomLeftRadius, bl);
-            return true;
-        }
-        case PropertyRegistry::ParserHook::parse_font_shorthand: {
-            std::optional<Value> font_style;
-            std::optional<Value> font_weight;
-            std::optional<Value> font_size;
-            std::optional<Value> line_height;
-            std::vector<Value> font_family_tokens;
-
-            bool after_size = false;
-            for (const auto& value : values) {
-                // The `/` between font-size and line-height is a separator, not
-                // a family token.
-                if (value.type == Value::Type::Identifier && value.ident == "/") {
-                    continue;
-                }
-                if (!after_size) {
-                    if (value.type == Value::Type::Identifier &&
-                        (value.ident == ValueNames::Italic || value.ident == ValueNames::Normal)) {
-                        font_style = value;
-                        continue;
-                    }
-                    if ((value.type == Value::Type::Identifier &&
-                         (value.ident == ValueNames::Bold || value.ident == ValueNames::Normal)) ||
-                        value.type == Value::Type::Number) {
-                        font_weight = value;
-                        continue;
-                    }
-                    if (value.type == Value::Type::Length) {
-                        font_size = value;
-                        after_size = true;
-                        continue;
-                    }
-                } else if (!line_height && (value.type == Value::Type::Length || value.type == Value::Type::Number)) {
-                    line_height = value;
-                    continue;
-                }
-
-                if (after_size) {
-                    font_family_tokens.push_back(value);
-                }
-            }
-
-            if (font_style) {
-                push_decl(Property::FontStyle, *font_style);
-            }
-            if (font_weight) {
-                push_decl(Property::FontWeight, *font_weight);
-            }
-            if (font_size) {
-                push_decl(Property::FontSize, *font_size);
-            }
-            if (line_height) {
-                push_decl(Property::LineHeight, *line_height);
-            }
-            if (!font_family_tokens.empty()) {
-                std::string family = join_value_list(font_family_tokens);
-                if (!family.empty()) {
-                    push_decl(Property::FontFamily, Value::identifier(std::move(family)));
-                }
-            }
-            return true;
-        }
-        case PropertyRegistry::ParserHook::parse_background_image:
-            for (const auto& value : values) {
-                if (value.type == Value::Type::Url) {
-                    push_decl(Property::BackgroundImage, value);
-                    return true;
-                }
-                if (value.type == Value::Type::Identifier && value.ident == ValueNames::None) {
-                    push_decl(Property::BackgroundImage, value);
-                    return true;
-                }
-            }
-            return true;
-        case PropertyRegistry::ParserHook::parse_background_repeat:
-        case PropertyRegistry::ParserHook::parse_background_position:
-        case PropertyRegistry::ParserHook::parse_background_size:
-        case PropertyRegistry::ParserHook::parse_list_style_shorthand:
-        case PropertyRegistry::ParserHook::parse_transform: {
-            std::string text = join_value_list(values);
-            if (!text.empty()) {
-                push_decl(property, Value::identifier(std::move(text)));
-            }
-            return true;
-        }
-        case PropertyRegistry::ParserHook::parse_passthrough: {
-            // Recognized-but-inert properties (e.g. transition, transform-origin):
-            // consume the whole value so it is not reported as unsupported. The
-            // applier ignores it (static application, T-ANIM-1).
-            push_decl(property, Value::identifier(join_value_list(values)));
-            return true;
-        }
-        case PropertyRegistry::ParserHook::parse_outline_shorthand: {
-            std::optional<Value> outline_width;
-            std::optional<Value> outline_color;
-            for (const auto& value : values) {
-                if (!outline_width && value.type == Value::Type::Length) {
-                    outline_width = value;
-                    continue;
-                }
-                if (!outline_color && value.type == Value::Type::Color) {
-                    outline_color = value;
-                    continue;
-                }
-            }
-            if (outline_width) {
-                push_decl(Property::OutlineWidth, *outline_width);
-            }
-            if (outline_color) {
-                push_decl(Property::OutlineColor, *outline_color);
-            }
-            if (!outline_width && !outline_color) {
-                std::string text = join_value_list(values);
-                if (!text.empty()) {
-                    push_decl(Property::Outline, Value::identifier(std::move(text)));
-                }
-            }
-            return true;
-        }
-        case PropertyRegistry::ParserHook::parse_clip: {
-            // Legacy `clip: rect(top, right, bottom, left)`. The tokenizer drops
-            // the parens and commas, so a rect arrives as [ident "rect"] followed
-            // by four edge tokens. `clip: auto` (or any non-rect) leaves it
-            // unclipped; emit the identifier so apply resets a prior clip.
-            if (values.empty()) {
-                return true;
-            }
-            if (values[0].type != Value::Type::Identifier || values[0].ident != "rect") {
-                push_decl(property, values[0]);
-                return true;
-            }
-            Value::Clip clip;
-            std::optional<Length>* edges[4] = {&clip.top, &clip.right, &clip.bottom, &clip.left};
-            size_t edge_index = 0;
-            for (size_t i = 1; i < values.size() && edge_index < 4; ++i) {
-                const Value& edge = values[i];
-                if (edge.type == Value::Type::Identifier && edge.ident == ValueNames::Auto) {
-                    *edges[edge_index++] = std::nullopt;
-                } else if (edge.type == Value::Type::Length) {
-                    *edges[edge_index++] = edge.length;
-                } else if (edge.type == Value::Type::Number) {
-                    *edges[edge_index++] = Length{edge.number, Unit::Px};
-                }
-            }
-            if (edge_index == 4) {
-                push_decl(property, Value::clip_value(clip));
-            }
-            return true;
-        }
-        case PropertyRegistry::ParserHook::parse_box_shadow: {
-            if (values.size() == 1 && values[0].type == Value::Type::Identifier &&
-                values[0].ident == ValueNames::None) {
-                push_decl(property, values[0]);
-                return true;
-            }
-
-            std::vector<Length> lengths;
-            std::optional<Color> color;
-            for (const auto& value : values) {
-                if (value.type == Value::Type::Color && !color) {
-                    color = value.color;
-                    continue;
-                }
-                if (value.type == Value::Type::Length) {
-                    lengths.push_back(value.length);
-                    continue;
-                }
-                if (value.type == Value::Type::Number) {
-                    Length length;
-                    length.value = value.number;
-                    length.unit = Unit::Px;
-                    lengths.push_back(length);
-                }
-            }
-
-            if (lengths.size() < 2) {
-                return true;
-            }
-
-            Value::Shadow shadow;
-            shadow.offset_x = lengths[0];
-            shadow.offset_y = lengths[1];
-            if (lengths.size() >= 3) {
-                shadow.blur = lengths[2];
-            }
-            if (color) {
-                shadow.color = *color;
-            }
-
-            push_decl(property, Value::shadow_value(shadow));
-            return true;
-        }
-        case PropertyRegistry::ParserHook::parse_background_shorthand: {
-            // A whole-value var() was already packaged into a single
-            // identifier above; treat it as the color layer (legacy behavior).
-            if (values.size() == 1 && values[0].type == Value::Type::Identifier &&
-                values[0].ident.starts_with("var(")) {
-                push_decl(Property::BackgroundColor, values[0]);
-                return true;
-            }
-
-            std::vector<Value> position_values;
-            std::vector<Value> size_values;
-            // In `<position> / <size>`, everything after the slash is the size.
-            bool after_slash = false;
-            for (const auto& value : values) {
-                if (value.type == Value::Type::Identifier && value.ident == "/") {
-                    after_slash = true;
-                    continue;
-                }
-                if (value.type == Value::Type::Color) {
-                    push_decl(Property::BackgroundColor, value);
-                    continue;
-                }
-                if (value.type == Value::Type::Url) {
-                    push_decl(Property::BackgroundImage, value);
-                    continue;
-                }
-                if (value.type == Value::Type::Identifier) {
-                    if (value.ident == ValueNames::None) {
-                        // `background: none` clears both color and image.
-                        push_decl(Property::BackgroundColor, value);
-                        push_decl(Property::BackgroundImage, Value::identifier(std::string(ValueNames::None)));
-                        continue;
-                    }
-                    if (value.ident == ValueNames::Transparent) {
-                        // `transparent` is a color layer only; it must never clear an
-                        // image from the same shorthand (e.g. "url(x), linear-gradient
-                        // (transparent, transparent)" keeps the url layer).
-                        push_decl(Property::BackgroundColor, value);
-                        continue;
-                    }
-                    if (value.ident == ValueNames::Repeat || value.ident == ValueNames::NoRepeat ||
-                        value.ident == ValueNames::RepeatX || value.ident == ValueNames::RepeatY) {
-                        push_decl(Property::BackgroundRepeat, value);
-                        continue;
-                    }
-                    if (value.ident == ValueNames::Cover || value.ident == ValueNames::Contain) {
-                        push_decl(Property::BackgroundSize, value);
-                        continue;
-                    }
-                    if (value.ident == ValueNames::Auto) {
-                        (after_slash ? size_values : position_values).push_back(value);
-                        continue;
-                    }
-                    if (value.ident == ValueNames::Left || value.ident == ValueNames::Right ||
-                        value.ident == ValueNames::Center || value.ident == ValueNames::Top ||
-                        value.ident == ValueNames::Bottom) {
-                        (after_slash ? size_values : position_values).push_back(value);
-                        continue;
-                    }
-                }
-                if (value.type == Value::Type::Length || value.type == Value::Type::Number) {
-                    (after_slash ? size_values : position_values).push_back(value);
-                }
-            }
-            if (!position_values.empty()) {
-                std::string position_text = join_value_list(position_values);
-                if (!position_text.empty()) {
-                    push_decl(Property::BackgroundPosition, Value::identifier(std::move(position_text)));
-                }
-            }
-            if (!size_values.empty()) {
-                std::string size_text = join_value_list(size_values);
-                if (!size_text.empty()) {
-                    push_decl(Property::BackgroundSize, Value::identifier(std::move(size_text)));
-                }
-            }
-            return true;
-        }
-        case PropertyRegistry::ParserHook::parse_flex_shorthand: {
-            // flex: none | auto | <grow> <shrink>? <basis>?
-            std::optional<Value> grow;
-            std::optional<Value> shrink;
-            std::optional<Value> basis;
-            if (values.size() == 1 && values[0].type == Value::Type::Identifier) {
-                if (values[0].ident == ValueNames::None) {
-                    grow = Value::number_value(0.0f);
-                    shrink = Value::number_value(0.0f);
-                    basis = Value::identifier(std::string(ValueNames::Auto));
-                } else if (values[0].ident == ValueNames::Auto) {
-                    grow = Value::number_value(1.0f);
-                    shrink = Value::number_value(1.0f);
-                    basis = Value::identifier(std::string(ValueNames::Auto));
-                }
-            }
-            if (!grow && !shrink && !basis) {
-                for (const auto& value : values) {
-                    if (value.type == Value::Type::Number) {
-                        if (!grow) {
-                            grow = value;
-                            continue;
-                        }
-                        if (!shrink) {
-                            shrink = value;
-                            continue;
-                        }
-                    } else if (!basis && (value.type == Value::Type::Length ||
-                                          (value.type == Value::Type::Identifier && value.ident == ValueNames::Auto))) {
-                        basis = value;
-                    }
-                }
-                // Unitless single-value form (`flex: 1`) implies basis 0.
-                if (grow && !basis) {
-                    basis = Value::length_value(0.0f, Unit::Px);
-                }
-            }
-            if (grow) push_decl(Property::FlexGrow, *grow);
-            if (shrink) push_decl(Property::FlexShrink, *shrink);
-            if (basis) push_decl(Property::FlexBasis, *basis);
-            return true;
-        }
-        case PropertyRegistry::ParserHook::Unknown:
-        case PropertyRegistry::ParserHook::parse_identifier:
-        case PropertyRegistry::ParserHook::parse_font_size:
-        case PropertyRegistry::ParserHook::parse_length_number:
-        case PropertyRegistry::ParserHook::parse_length_auto:
-        case PropertyRegistry::ParserHook::parse_length:
-        case PropertyRegistry::ParserHook::parse_number_auto:
-        case PropertyRegistry::ParserHook::parse_text_decoration:
-        case PropertyRegistry::ParserHook::parse_font_family:
-        case PropertyRegistry::ParserHook::parse_font_weight:
-        case PropertyRegistry::ParserHook::parse_color:
-        case PropertyRegistry::ParserHook::parse_opacity:
-        // Grid hooks are handled before value-list parsing (see the interception
-        // near the top of consume_declaration); listed here for switch
-        // exhaustiveness.
-        case PropertyRegistry::ParserHook::parse_grid_track_list:
-        case PropertyRegistry::ParserHook::parse_grid_placement:
-        case PropertyRegistry::ParserHook::parse_gap:
-        case PropertyRegistry::ParserHook::Count:
-            break;
+    const ValueSink out{decls, important};
+    if (ValueExpander expand = expander_for(parser_hook); expand && expand(property, values, out)) {
+        return true;
     }
-
-    Value value = values.empty() ? Value::identifier("") : values.front();
-    push_decl(property, value);
+    out.emit(property, values.empty() ? Value::identifier("") : values.front());
     return true;
 }
 
 // Parses a @media prelude (tokens up to '{') into a width/height condition.
 // Returns nullopt for anything we cannot evaluate (print, not, comma lists,
 // non-px units, unknown features) so the caller skips the block conservatively.
-// Note: the tokenizer drops parentheses, so "(min-width: 590px)" arrives as
-// [min-width][:][590][px].
 std::optional<MediaCondition> Parser::parse_media_prelude() {
     MediaCondition condition;
     while (!eof() && peek().type != TokenType::LBrace && peek().type != TokenType::Semicolon) {
