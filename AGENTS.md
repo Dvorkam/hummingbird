@@ -55,6 +55,27 @@ refresh job would revert the edit anyway. Change the script instead.
   it now. Don't refactor mid-feature (keep the diff focused and mirror the
   established pattern), but don't let the observation evaporate either. Prefer
   paying the debt down at the next natural touch point.
+- **Check the shape of your own diff before committing.** If one self-contained
+  feature touched more than ~10 files, stop and look at *how* they changed:
+
+  ```sh
+  git show --numstat --format="" HEAD | grep -E '^[0-9]' |
+    awk '{ if ($1+$2 <= 4) s++; else b++ } END { print s" trivial, "b" substantive" }'
+  ```
+
+  A genuinely cross-cutting feature touches many files **and most of them carry
+  logic**. If instead most changed by only a line or two, that is not a big
+  feature — it is a **tax on an interface**, and the architecture is telling you
+  something. Ask whether the thing being threaded belongs in a parameter object,
+  a context struct, or a registry entry rather than in N signatures. Then either
+  fix it (if it is small and you are already in those files) or file it and say
+  so in the commit message.
+
+  *This rule exists because a one-parameter change to `RenderObject::layout`
+  produced a 30-file commit, 20 of them trivial, and the reviewer who spotted it
+  did so from the file count alone. Complexity metrics cannot see this class of
+  problem: they measure functions, and this is a defect in an interface.
+  `scripts/health.ps1` will look fine the whole time.*
 - Make a git commit after every self-contained change, in conventional format:
   `feat|fix|chore|docs|refactor|test: message`.
 
