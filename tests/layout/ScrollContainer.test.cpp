@@ -1,0 +1,175 @@
+// Story 10.2.1.0 — scroll containers exist in the render tree.
+//
+// Model only: nothing reads a scroll offset yet. These tests pin the two
+// questions every later substory depends on — which boxes ARE scroll containers,
+// and how far each one can scroll — so the plumbing swap in 10.2.1.1 is built on
+// something already under test rather than invented alongside it.
+
+#include <gtest/gtest.h>
+
+#include <functional>
+#include <memory>
+#include <string>
+
+#include "core/ArenaAllocator.h"
+#include "core/dom/DomFactory.h"
+#include "core/dom/Element.h"
+#include "layout/RenderObject.h"
+#include "layout/TreeBuilder.h"
+#include "style/compute/StyleEngine.h"
+#include "style/parser/CssParser.h"
+#include "test_utils/TestGraphicsContext.h"
+
+using namespace Hummingbird::Layout;
+using namespace Hummingbird::DOM;
+using Hummingbird::Css::Parser;
+using Hummingbird::Css::StyleEngine;
+
+namespace {
+
+// Builds `<body><div id=box>…</div></body>` under `css` and returns the render
+// tree, laid out in an 800x600 viewport.
+struct ScrollFixture {
+    Hummingbird::Core::ArenaAllocator arena{8192, 8};
+    Hummingbird::Test::TestGraphicsContext context;
+    Hummingbird::Core::ArenaPtr<Element> dom;
+    std::unique_ptr<RenderObject> root;
+
+    void build(const std::string& css, const std::string& inner_html_children) {
+        auto body = DomFactory::create_element(arena, "body");
+        auto box = DomFactory::create_element(arena, "div");
+        box->set_attribute("id", "box");
+        // Children are plain blocks; the caller sizes them through CSS.
+        for (int i = 0; i < std::stoi(inner_html_children); ++i) {
+            auto child = DomFactory::create_element(arena, "p");
+            child->set_attribute("class", "row");
+            box->append_child(std::move(child));
+        }
+        body->append_child(std::move(box));
+        dom = std::move(body);
+
+        Parser css_parser(css);
+        auto sheet = css_parser.parse();
+        StyleEngine engine;
+        engine.apply(sheet, dom.get());
+
+        TreeBuilder builder;
+        root = builder.build(dom.get());
+        root->layout(context, Rect{0, 0, 800, 600});
+    }
+
+    RenderObject* box() const {
+        RenderObject* found = nullptr;
+        std::function<void(RenderObject*)> visit = [&](RenderObject* node) {
+            if (!node || found) return;
+            if (const auto* element = dynamic_cast<const Element*>(node->get_dom_node())) {
+                if (const auto* id = element->find_attribute("id"); id && *id == "box") {
+                    found = node;
+                    return;
+                }
+            }
+            for (const auto& child : node->get_children()) visit(child.get());
+        };
+        visit(root.get());
+        return found;
+    }
+};
+
+const char* kBase = "body, div, p { margin: 0; padding: 0; } .row { height: 100px; } ";
+
+}  // namespace
+
+TEST(ScrollContainerTest, OverflowValuesDecideWhetherABoxIsAScrollContainer) {
+    struct Case {
+        const char* overflow;
+        bool container;
+    };
+    // `visible` is the only value that does not establish one. `hidden` does —
+    // it is a container the user cannot scroll, and the clipping is the
+    // container, not a separate mechanism.
+    const Case cases[] = {
+        {"visible", false},
+        {"hidden", true},
+        {"scroll", true},
+        {"auto", true},
+    };
+    for (const auto& test : cases) {
+        ScrollFixture fixture;
+        fixture.build(std::string(kBase) + "#box { height: 200px; overflow: " + test.overflow + "; }", "1");
+        auto* box = fixture.box();
+        ASSERT_NE(box, nullptr) << test.overflow;
+        EXPECT_EQ(box->is_scroll_container(), test.container) << "overflow: " << test.overflow;
+    }
+}
+
+TEST(ScrollContainerTest, ScrollRangeIsHowFarContentOverflowsTheContentBox) {
+    ScrollFixture fixture;
+    // 200px tall box, five 100px rows -> 500px of content, 300px of range.
+    fixture.build(std::string(kBase) + "#box { height: 200px; overflow: auto; }", "5");
+    auto* box = fixture.box();
+    ASSERT_NE(box, nullptr);
+
+    const auto range = box->scroll_range();
+    EXPECT_FLOAT_EQ(range.y, 300.0f);
+    EXPECT_TRUE(range.scrollable());
+}
+
+TEST(ScrollContainerTest, ContentThatFitsLeavesTheContainerInert) {
+    ScrollFixture fixture;
+    // One 100px row in a 200px box: still a scroll container by type, but there
+    // is nothing to scroll to, and a scrollbar must not appear for it (10.2.3).
+    fixture.build(std::string(kBase) + "#box { height: 200px; overflow: auto; }", "1");
+    auto* box = fixture.box();
+    ASSERT_NE(box, nullptr);
+
+    EXPECT_TRUE(box->is_scroll_container());
+    const auto range = box->scroll_range();
+    EXPECT_FLOAT_EQ(range.y, 0.0f);
+    EXPECT_FALSE(range.scrollable()) << "a box whose content fits must not be scrollable";
+}
+
+// Padding is space the content legitimately occupies, not overflow to scroll to.
+// Getting this wrong makes every padded container report a phantom scroll range
+// equal to its own padding, which is the kind of error that only shows up as a
+// scrollbar that will not go away.
+TEST(ScrollContainerTest, PaddingIsNotCountedAsScrollableOverflow) {
+    ScrollFixture fixture;
+    // Content box is 200px tall; two 100px rows fit it exactly.
+    fixture.build(std::string(kBase) + "#box { height: 200px; padding: 20px; overflow: auto; }", "2");
+    auto* box = fixture.box();
+    ASSERT_NE(box, nullptr);
+
+    EXPECT_FLOAT_EQ(box->scroll_range().y, 0.0f) << "padding was counted as overflow";
+}
+
+// Offsets are clamped to the range on the way in, so no later substory can put a
+// container somewhere it cannot be. They are positive distances FROM the origin,
+// matching scrollTop and the document scroll_y they will replace.
+TEST(ScrollContainerTest, ScrollOffsetIsClampedToTheRange) {
+    ScrollFixture fixture;
+    fixture.build(std::string(kBase) + "#box { height: 200px; overflow: auto; }", "5");
+    auto* box = fixture.box();
+    ASSERT_NE(box, nullptr);
+
+    EXPECT_FLOAT_EQ(box->scroll_offset().y, 0.0f) << "containers start unscrolled";
+
+    box->set_scroll_offset({0.0f, 120.0f});
+    EXPECT_FLOAT_EQ(box->scroll_offset().y, 120.0f);
+
+    box->set_scroll_offset({0.0f, 99999.0f});
+    EXPECT_FLOAT_EQ(box->scroll_offset().y, 300.0f) << "clamped to the bottom of the range";
+
+    box->set_scroll_offset({0.0f, -50.0f});
+    EXPECT_FLOAT_EQ(box->scroll_offset().y, 0.0f) << "clamped at the origin";
+}
+
+// The distinction 10.2.3 needs: `hidden` clips but the user cannot scroll it,
+// while `scroll` and `auto` both can. Keeping it in the model means the
+// scrollbar story reads one predicate instead of re-deriving the rule.
+TEST(ScrollContainerTest, HiddenClipsWithoutBeingUserScrollable) {
+    using Overflow = Hummingbird::Css::ComputedStyle::Overflow;
+    EXPECT_FALSE(Scroll::axis_is_user_scrollable(Overflow::Hidden));
+    EXPECT_FALSE(Scroll::axis_is_user_scrollable(Overflow::Visible));
+    EXPECT_TRUE(Scroll::axis_is_user_scrollable(Overflow::Scroll));
+    EXPECT_TRUE(Scroll::axis_is_user_scrollable(Overflow::Auto));
+}

@@ -394,6 +394,64 @@ threaded through nine engine types, and the script surface did not exist at all.
 * **Tests:** scroll-container layout, paint, and hit-test tests, plus a scroll-chaining
   input test.
 
+#### Substories (added 2026-08-05)
+
+*This is the largest story in the milestone and the only one that rewrites an
+engine-wide convention, so it lands in stages. Each substory builds, tests and
+ships on its own; none leaves the tree in a half-converted state. The order is
+chosen so the risky plumbing swap happens ONCE, against a model that is already
+tested, rather than being invented and plumbed at the same time.*
+
+* **10.2.1.0 — Scroll containers exist in the render tree (model only).**
+  Classify which boxes are scroll containers (`overflow` other than `visible` on
+  either axis, plus the viewport itself), compute each one's scrollable overflow
+  size, and give it a scroll offset that is always zero. **Nothing reads the
+  offset yet** — no paint, hit-test or input change. Purely additive, so it
+  cannot regress rendering, and it gives every later substory something already
+  under test to build on. *Tests: classification per overflow value, and overflow
+  size for content larger and smaller than the box.*
+
+* **10.2.1.1 — The viewport becomes a scroll container (plumbing swap).**
+  Replace the document-level `float scroll_y` with the viewport container's
+  offset, updating all nine engine consumers. **Behaviour must be identical** —
+  this substory is done when the existing scroll tests pass unchanged. Expect a
+  wide, shallow diff; that is the shape of a plumbing change and the AGENTS.md
+  diff-shape check should be run and its result stated in the commit rather than
+  waved through.
+
+* **10.2.1.2 — Paint and clip through the offset.**
+  Each container paints its subtree translated by its own offset and clips to its
+  padding box. This is where M8.5's deliberate boundary is finally crossed:
+  single-axis clipping and `overflow-x: hidden` become expressible, because an
+  unbounded axis is no longer the only way to say "do not clip here".
+  *Tests: paint/clip per overflow value and per axis.*
+
+* **10.2.1.3 — Hit-test through the offset.**
+  A click inside a scrolled container resolves against the element under the
+  cursor, not the one that was there before scrolling. **Must walk the same order
+  the painter does, in reverse** — if the two disagree, clicks land on the wrong
+  element, which is the classic way this feature ships half-broken.
+  *Tests: hit-test at a non-zero offset, and one asserting painter and hit-test
+  agree on the topmost element.*
+
+* **10.2.1.4 — Input routing and scroll chaining.**
+  The wheel scrolls the innermost scrollable container under the cursor, and
+  **chains to its ancestors once that container is at its limit** — without
+  chaining, a pane that has hit its end silently eats the gesture and the page
+  feels stuck. Keyboard scrolling (PgUp/PgDn/Home/End/arrows) targets the same
+  container. *Tests: routing to the innermost container, chaining at the limit,
+  and keyboard parity.*
+
+* **10.2.1.5 — `overflow` propagation from `html`/`body` to the viewport.**
+  The rule that makes `overflow: hidden` on `body` stop the *page* scrolling
+  rather than creating a scroll container around it. Now implementable because
+  10.0.1 guarantees those two elements exist. *Tests: propagation from each of
+  `html` and `body`, and the precedence between them.*
+
+*Deliberately NOT here: scrollbars and their layout gutter (10.2.3) and the
+script surface (10.2.2). Both are already separate stories, and keeping them out
+means 10.2.1 can be proven with wheel input alone.*
+
 * **Story 10.2.2: The Scroll Script Surface** *(new at the 2026-08-02 revalidation)*
   [P1]
 * **Goal:** let a page read, set, and react to scroll position — and let a fragment

@@ -1,13 +1,47 @@
 #include "layout/RenderObject.h"
 
+#include <algorithm>
 #include <optional>
 
 #include "core/platform_api/IGraphicsContext.h"
 #include "core/platform_api/IImageDecoder.h"
+#include "layout/geometry/metrics/LayoutMetricsUtils.h"
 #include "layout/paint/PaintUtils.h"
 #include "style/types/ComputedStyle.h"
 
 namespace Hummingbird::Layout {
+
+// Story 10.2.1.0. Children are positioned relative to this box's border-box
+// origin (see the paint loop below, which offsets by `m_rect.x/y` before
+// recursing), so the far edge of the content is simply the largest child edge in
+// that same space. Subtracting the container's own content box gives how far it
+// can scroll.
+//
+// Measured from the CONTENT box, not the border box: CSS scrollable overflow is
+// content that escapes the padding box, and a container's own padding is space
+// its content legitimately occupies rather than overflow to be scrolled to.
+Scroll::ScrollRange RenderObject::scroll_range() const {
+    const auto* style = get_computed_style();
+    const Metrics::Insets insets = Metrics::compute_insets(style);
+    const float content_width = std::max(0.0f, m_rect.width - insets.left - insets.right);
+    const float content_height = std::max(0.0f, m_rect.height - insets.top - insets.bottom);
+
+    float far_right = 0.0f;
+    float far_bottom = 0.0f;
+    for (const auto& child : m_children) {
+        if (!child) {
+            continue;
+        }
+        const Rect& child_rect = child->get_rect();
+        far_right = std::max(far_right, child_rect.x + child_rect.width);
+        far_bottom = std::max(far_bottom, child_rect.y + child_rect.height);
+    }
+    // Child positions include this box's leading insets, so take them back off to
+    // express the extent in content-box space.
+    const float scrollable_width = std::max(0.0f, far_right - insets.left);
+    const float scrollable_height = std::max(0.0f, far_bottom - insets.top);
+    return Scroll::range_from(content_width, content_height, scrollable_width, scrollable_height);
+}
 
 void RenderObject::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
     const Rect& bounds = input.bounds;

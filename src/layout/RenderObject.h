@@ -9,6 +9,7 @@
 #include "layout/flow/inline/IInlineParticipant.h"
 #include "layout/flow/inline/InlineRef.h"
 #include "layout/geometry/Geometry.h"
+#include "layout/geometry/ScrollContainer.h"
 #include "layout/geometry/SizeConstraint.h"
 #include "style/types/ComputedStyle.h"
 
@@ -82,6 +83,24 @@ public:
     // The pass this box was last laid out in. Read by sizing helpers that are
     // called too deep to be handed the constraint directly.
     SizeConstraint size_constraint() const { return m_size_constraint; }
+
+    // --- scroll containers (story 10.2.1.0) ---------------------------------
+    // True when this box scrolls or clips its own content rather than letting it
+    // spill. `overflow: hidden` counts — it is a scroll container the user
+    // cannot scroll, and the clipping IS the container.
+    bool is_scroll_container() const { return Scroll::establishes_scroll_container(get_computed_style()); }
+
+    // How far the content overflows this box's content box on each axis, never
+    // negative. Zero on both means the box is inert even if it is a scroll
+    // container by type.
+    Scroll::ScrollRange scroll_range() const;
+
+    // A POSITIVE distance scrolled from the origin, matching `scrollTop` and the
+    // document `scroll_y` it will replace, so painting subtracts it. Always zero
+    // until 10.2.1.1 moves the viewport onto this and 10.2.1.4 lets input move
+    // it; stored here now so the model is one thing rather than two.
+    const Point& scroll_offset() const { return m_scroll_offset; }
+    void set_scroll_offset(Point offset) { m_scroll_offset = Scroll::clamp_offset(offset, scroll_range()); }
     virtual void paint(IGraphicsContext& context, const Point& offset) const final;
     virtual void paint_self(IGraphicsContext& context, const Point& offset) const;
 
@@ -90,6 +109,7 @@ protected:
 
     virtual void layout_impl(IGraphicsContext& context, const LayoutInput& input);
     SizeConstraint m_size_constraint = SizeConstraint::Definite;
+    Point m_scroll_offset{};
 
     virtual IInlineParticipant* as_inline_participant() { return nullptr; }
     virtual const IInlineParticipant* as_inline_participant() const { return nullptr; }
