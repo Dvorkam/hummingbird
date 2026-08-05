@@ -3,20 +3,17 @@
 #include <optional>
 #include <utility>
 
+#include "layout/RenderObject.h"
 #include "layout/geometry/GeometryUtils.h"
 #include "layout/geometry/PositioningUtils.h"
 #include "layout/paint/RenderTreeTraversal.h"
 #include "style/types/ComputedStyle.h"
 
-namespace Hummingbird::Layout {
-class RenderObject;
-}  // namespace Hummingbird::Layout
-
 namespace Hummingbird::Engine::HitTest {
 
 template <typename ResultT, typename ResolveFn>
 std::optional<ResultT> hit_test_z_order(const Layout::RenderObject* render_tree, const Layout::Point& point,
-                                        const Layout::Rect& viewport, float scroll_y, ResolveFn&& resolve) {
+                                        const Layout::Rect& viewport, ResolveFn&& resolve) {
     if (!render_tree) {
         return std::nullopt;
     }
@@ -24,7 +21,10 @@ std::optional<ResultT> hit_test_z_order(const Layout::RenderObject* render_tree,
         return std::nullopt;
     }
 
-    Layout::Point offset{0.0f, -scroll_y};
+    // The root IS the viewport scroll container, so where the document is
+    // scrolled to is a property of the tree rather than something every caller
+    // has to carry down to here (story 10.2.1.1).
+    Layout::Point offset{-render_tree->scroll_offset().x, -render_tree->scroll_offset().y};
     std::optional<ResultT> result;
 
     Layout::Positioning::traverse_render_tree_z_order(

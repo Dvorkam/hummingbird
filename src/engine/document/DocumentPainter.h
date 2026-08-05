@@ -15,7 +15,7 @@ namespace Hummingbird::Engine {
 class DocumentPainter {
 public:
     void paint(const Layout::RenderObject* render_tree, IGraphicsContext& graphics, const Layout::Rect& viewport,
-               bool debug_outlines, float scroll_y, const DocumentInputController& input_controller);
+               bool debug_outlines, const DocumentInputController& input_controller);
     void invalidate_display_list();
     size_t display_list_generation() const { return display_list_generation_; }
 

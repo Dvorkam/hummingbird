@@ -15,7 +15,6 @@ namespace Hummingbird::Renderer {
 
 struct PaintOptions {
     bool debug_outlines = false;
-    float scroll_y = 0.0f;
     Layout::Rect viewport{0, 0, 0, 0};
 };
 

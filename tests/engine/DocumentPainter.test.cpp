@@ -70,11 +70,11 @@ TEST(DocumentPainterTest, ReusesDisplayListWhenInputsMatch) {
     TestGraphicsContext graphics;
     Rect viewport{0.0f, 0.0f, 200.0f, 50.0f};
 
-    painter.paint(render_root.get(), graphics, viewport, false, 0.0f, input);
+    painter.paint(render_root.get(), graphics, viewport, false, input);
     size_t gen = painter.display_list_generation();
     ASSERT_GT(gen, 0u);
 
-    painter.paint(render_root.get(), graphics, viewport, false, 0.0f, input);
+    painter.paint(render_root.get(), graphics, viewport, false, input);
     EXPECT_EQ(painter.display_list_generation(), gen);
 }
 
@@ -226,27 +226,36 @@ TEST(DocumentPainterTest, RebuildsDisplayListWhenInputsChange) {
     ArenaAllocator arena(1024);
     ArenaPtr<Element> root = Element::create(arena, "div");
     auto render_root = BlockBox::create(root.get());
-    render_root->set_rect(Rect{0.0f, 0.0f, 200.0f, 50.0f});
+    // Taller than the viewport, so the document is genuinely scrollable. A
+    // document that FITS clamps its offset to zero (story 10.2.1.0) — correct,
+    // and it would silently make the scroll case below a no-op.
+    render_root->set_rect(Rect{0.0f, 0.0f, 200.0f, 500.0f});
 
     DocumentPainter painter;
     DocumentInputController input;
     TestGraphicsContext graphics;
     Rect viewport{0.0f, 0.0f, 200.0f, 50.0f};
 
-    painter.paint(render_root.get(), graphics, viewport, false, 0.0f, input);
+    render_root->set_visible_size_override(viewport.width, viewport.height);
+    painter.paint(render_root.get(), graphics, viewport, false, input);
     size_t gen = painter.display_list_generation();
     ASSERT_GT(gen, 0u);
 
-    painter.paint(render_root.get(), graphics, viewport, false, 10.0f, input);
+    // Scrolling is a property of the tree since story 10.2.1.1, so the display
+    // list is invalidated by moving the container rather than by a paint
+    // argument. The list is still KEYED on the offset: one recorded at 0 cannot
+    // be replayed at 10.
+    render_root->set_scroll_offset({0.0f, 10.0f});
+    painter.paint(render_root.get(), graphics, viewport, false, input);
     EXPECT_GT(painter.display_list_generation(), gen);
     gen = painter.display_list_generation();
 
     Rect new_viewport{0.0f, 0.0f, 180.0f, 50.0f};
-    painter.paint(render_root.get(), graphics, new_viewport, false, 10.0f, input);
+    painter.paint(render_root.get(), graphics, new_viewport, false, input);
     EXPECT_GT(painter.display_list_generation(), gen);
     gen = painter.display_list_generation();
 
     painter.invalidate_display_list();
-    painter.paint(render_root.get(), graphics, new_viewport, false, 10.0f, input);
+    painter.paint(render_root.get(), graphics, new_viewport, false, input);
     EXPECT_GT(painter.display_list_generation(), gen);
 }

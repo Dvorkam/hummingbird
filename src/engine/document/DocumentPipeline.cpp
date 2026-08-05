@@ -20,6 +20,7 @@
 #include "engine/document/DocumentScripting.h"
 #include "engine/document/DocumentStyleCoordinator.h"
 #include "engine/resources/ResourceStore.h"
+#include "layout/RenderObject.h"
 
 namespace Hummingbird::Engine {
 
@@ -165,6 +166,21 @@ void DocumentPipeline::flush_missing_api_telemetry() {
 DocumentPipeline::~DocumentPipeline() {
     flush_missing_api_telemetry();
     model_->flush_compatibility_warnings(current_document_url_);
+}
+
+void DocumentPipeline::sync_viewport_scroll(const Layout::Rect& viewport, float scroll_y) {
+    auto* root = model_->render_tree();
+    if (!root) {
+        return;
+    }
+    root->set_visible_size_override(viewport.width, viewport.height);
+    root->set_scroll_offset({0.0f, scroll_y});
+}
+
+void DocumentPipeline::set_viewport_scroll_offset(float scroll_y) {
+    if (auto* root = model_->render_tree()) {
+        root->set_scroll_offset({0.0f, scroll_y});
+    }
 }
 
 void DocumentPipeline::reset() {

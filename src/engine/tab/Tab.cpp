@@ -585,6 +585,7 @@ std::optional<ResourceView> Tab::resource_view(std::string_view url, ResourceTyp
 
 void Tab::scroll_by(float delta_px, float viewport_height) {
     layout_state_.scroll_by(delta_px, viewport_height);
+    document_pipeline_->set_viewport_scroll_offset(layout_state_.scroll_y);
     mark_dirty();
     if (tab_dirty_debug_enabled()) {
         HB_LOG_WARN("[tab-debug] scroll_by delta_px=" << delta_px << " viewport_h=" << viewport_height
@@ -887,6 +888,7 @@ void Tab::update_layout_state(const Layout::Rect& viewport, std::string_view rea
     float old_content_height = layout_state_.content_height;
     float old_scroll_y = layout_state_.scroll_y;
     layout_state_.update(viewport, document_pipeline_->content_height());
+    document_pipeline_->sync_viewport_scroll(viewport, layout_state_.scroll_y);
     mark_dirty();
     if (layout_state_debug_enabled()) {
         const float max_scroll = std::max(0.0f, layout_state_.content_height - viewport.height);

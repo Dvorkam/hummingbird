@@ -12,9 +12,13 @@ bool rect_equals(const Layout::Rect& a, const Layout::Rect& b) {
 }  // namespace
 
 void DocumentPainter::paint(const Layout::RenderObject* render_tree, IGraphicsContext& graphics,
-                            const Layout::Rect& viewport, bool debug_outlines, float scroll_y,
+                            const Layout::Rect& viewport, bool debug_outlines,
                             const DocumentInputController& input_controller) {
     if (!render_tree) return;
+    // The document's scroll position is a property of the tree since story
+    // 10.2.1.1; the display list is still keyed on it, because a list recorded at
+    // one offset cannot be replayed at another.
+    const float scroll_y = render_tree->scroll_offset().y;
 
     graphics.set_viewport(viewport);
 
@@ -25,7 +29,6 @@ void DocumentPainter::paint(const Layout::RenderObject* render_tree, IGraphicsCo
 
         Renderer::PaintOptions opts;
         opts.debug_outlines = debug_outlines;
-        opts.scroll_y = scroll_y;
         opts.viewport = viewport;
 
         Renderer::DisplayListRecorder recorder(display_list_, graphics);

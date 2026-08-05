@@ -23,8 +23,12 @@ namespace Hummingbird::Layout {
 Scroll::ScrollRange RenderObject::scroll_range() const {
     const auto* style = get_computed_style();
     const Metrics::Insets insets = Metrics::compute_insets(style);
-    const float content_width = std::max(0.0f, m_rect.width - insets.left - insets.right);
-    const float content_height = std::max(0.0f, m_rect.height - insets.top - insets.bottom);
+    // The viewport's visible size is the window, not its own box — see
+    // set_visible_size_override. Every other container sees its own content box.
+    const float content_width = m_visible_size_override ? m_visible_size_override->width
+                                                        : std::max(0.0f, m_rect.width - insets.left - insets.right);
+    const float content_height = m_visible_size_override ? m_visible_size_override->height
+                                                         : std::max(0.0f, m_rect.height - insets.top - insets.bottom);
 
     float far_right = 0.0f;
     float far_bottom = 0.0f;
@@ -40,6 +44,13 @@ Scroll::ScrollRange RenderObject::scroll_range() const {
     // express the extent in content-box space.
     const float scrollable_width = std::max(0.0f, far_right - insets.left);
     const float scrollable_height = std::max(0.0f, far_bottom - insets.top);
+    if (m_visible_size_override) {
+        // The root's own box already spans the document, and a child may be
+        // shorter than it (the document height comes from the flow, not from any
+        // single child), so the box itself is the honest content extent.
+        return Scroll::range_from(content_width, content_height, std::max(scrollable_width, m_rect.width),
+                                  std::max(scrollable_height, m_rect.height));
+    }
     return Scroll::range_from(content_width, content_height, scrollable_width, scrollable_height);
 }
 

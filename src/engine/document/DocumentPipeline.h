@@ -88,6 +88,21 @@ public:
 
     void reset();
 
+    // Publishes the document's scroll position onto the render tree's root, which
+    // IS the viewport scroll container (story 10.2.1.1). Paint and hit-testing
+    // read it from there rather than being handed a float, so there is one place
+    // that knows where the document is scrolled to instead of nine.
+    //
+    // Must be re-applied after every render-tree rebuild: the tree is rebuilt on
+    // DOM mutation, and a fresh root starts unscrolled. Tab owns the
+    // authoritative value because it has to outlive those rebuilds.
+    void sync_viewport_scroll(const Layout::Rect& viewport, float scroll_y);
+    // Moves the viewport's scroll offset without restating its size. Scrolling
+    // knows how far it moved but not how wide the window is, and inventing a
+    // width here would give the root a bogus horizontal range that 10.2.1.4
+    // would then happily scroll.
+    void set_viewport_scroll_offset(float scroll_y);
+
     // Unimplemented APIs this document's scripts touched (7.5.2 telemetry,
     // surfaced by 9.5.2). Valid until the next reset() clears it.
     std::vector<std::string> missing_apis() const;

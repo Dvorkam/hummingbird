@@ -80,7 +80,9 @@ void Painter::paint(const Layout::RenderObject& root, IGraphicsContext& context,
     context.set_viewport(options.viewport);
     // Start the recursive paint process from the root with scroll offset applied.
     PaintContext paint_context;
-    paint_context.offset = {0, -options.scroll_y};
+    // The root IS the viewport scroll container (story 10.2.1.1), so the document
+    // scroll comes off the tree rather than being carried in through options.
+    paint_context.offset = {-root.scroll_offset().x, -root.scroll_offset().y};
     paint_context.viewport =
         (options.viewport.width > 0.0f && options.viewport.height > 0.0f) ? &options.viewport : nullptr;
     paint_context.debug_outlines = options.debug_outlines;

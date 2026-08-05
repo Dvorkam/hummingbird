@@ -1,6 +1,7 @@
 #pragma once
 
 #include <memory>
+#include <optional>
 #include <utility>
 #include <vector>
 
@@ -96,11 +97,21 @@ public:
     Scroll::ScrollRange scroll_range() const;
 
     // A POSITIVE distance scrolled from the origin, matching `scrollTop` and the
-    // document `scroll_y` it will replace, so painting subtracts it. Always zero
-    // until 10.2.1.1 moves the viewport onto this and 10.2.1.4 lets input move
-    // it; stored here now so the model is one thing rather than two.
+    // document `scroll_y` it replaced, so painting subtracts it.
     const Point& scroll_offset() const { return m_scroll_offset; }
     void set_scroll_offset(Point offset) { m_scroll_offset = Scroll::clamp_offset(offset, scroll_range()); }
+
+    // The VIEWPORT is a scroll container whose visible size is the window, not
+    // its own box: the root box grows to the document's height, so its own rect
+    // says nothing about how much of it you can see. Without this its scroll
+    // range computes to zero and the page cannot scroll at all (story 10.2.1.1).
+    //
+    // Set on the root only. An unset override means "visible size is my own
+    // content box", which is true of every other container.
+    void set_visible_size_override(float width, float height) {
+        m_visible_size_override = Rect{0.0f, 0.0f, width, height};
+    }
+    bool has_visible_size_override() const { return m_visible_size_override.has_value(); }
     virtual void paint(IGraphicsContext& context, const Point& offset) const final;
     virtual void paint_self(IGraphicsContext& context, const Point& offset) const;
 
@@ -110,6 +121,7 @@ protected:
     virtual void layout_impl(IGraphicsContext& context, const LayoutInput& input);
     SizeConstraint m_size_constraint = SizeConstraint::Definite;
     Point m_scroll_offset{};
+    std::optional<Rect> m_visible_size_override{};
 
     virtual IInlineParticipant* as_inline_participant() { return nullptr; }
     virtual const IInlineParticipant* as_inline_participant() const { return nullptr; }

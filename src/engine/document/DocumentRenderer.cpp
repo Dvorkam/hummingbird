@@ -68,7 +68,7 @@ void DocumentRenderer::paint(IGraphicsContext& graphics, const PaintContext& con
     if (!model_.render_tree()) return;
 
     const auto paint_start = Core::Clock::now();
-    painter_.paint(model_.render_tree(), graphics, context.viewport, context.debug_outlines, context.scroll_y,
+    painter_.paint(model_.render_tree(), graphics, context.viewport, context.debug_outlines,
                    interaction_.input_controller());
     const auto paint_end = Core::Clock::now();
     static int paint_log_counter = 0;

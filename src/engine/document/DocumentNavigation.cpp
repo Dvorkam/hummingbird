@@ -81,7 +81,7 @@ std::optional<std::string> DocumentNavigation::hit_test_link(const Layout::Rende
                                                              const Layout::Point& point, const Layout::Rect& viewport,
                                                              float scroll_y, std::string_view base_url) const {
     return HitTest::hit_test_z_order<std::string>(
-        render_tree, point, viewport, scroll_y,
+        render_tree, point, viewport,
         [&](const Layout::RenderObject& node) { return resolve_anchor_href(node.get_dom_node(), base_url); });
 }
 
@@ -90,7 +90,7 @@ std::optional<FormSubmission> DocumentNavigation::submit_form_at(const Layout::R
                                                                  const Layout::Rect& viewport, float scroll_y,
                                                                  std::string_view base_url) const {
     return HitTest::hit_test_z_order<FormSubmission>(
-        render_tree, point, viewport, scroll_y, [&](const Layout::RenderObject& node) -> std::optional<FormSubmission> {
+        render_tree, point, viewport, [&](const Layout::RenderObject& node) -> std::optional<FormSubmission> {
             const auto* submit = resolve_submit_element(node.get_dom_node());
             if (!submit) {
                 return std::nullopt;

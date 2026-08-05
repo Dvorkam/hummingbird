@@ -17,7 +17,7 @@ namespace {
 DOM::Element* hit_test_input(const Layout::RenderObject* render_tree, const Layout::Point& point,
                              const Layout::Rect& viewport, float scroll_y) {
     auto hit = HitTest::hit_test_z_order<DOM::Element*>(
-        render_tree, point, viewport, scroll_y, [&](const Layout::RenderObject& node) -> std::optional<DOM::Element*> {
+        render_tree, point, viewport, [&](const Layout::RenderObject& node) -> std::optional<DOM::Element*> {
             auto* element = dynamic_cast<const DOM::Element*>(node.get_dom_node());
             if (!is_editable_input_element(element)) {
                 return std::nullopt;
@@ -30,7 +30,7 @@ DOM::Element* hit_test_input(const Layout::RenderObject* render_tree, const Layo
 DOM::Element* hit_test_interactive_control(const Layout::RenderObject* render_tree, const Layout::Point& point,
                                            const Layout::Rect& viewport, float scroll_y) {
     auto hit = HitTest::hit_test_z_order<DOM::Element*>(
-        render_tree, point, viewport, scroll_y, [&](const Layout::RenderObject& node) -> std::optional<DOM::Element*> {
+        render_tree, point, viewport, [&](const Layout::RenderObject& node) -> std::optional<DOM::Element*> {
             auto* element = dynamic_cast<const DOM::Element*>(node.get_dom_node());
             if (!is_interactive_control_element(element)) {
                 return std::nullopt;
