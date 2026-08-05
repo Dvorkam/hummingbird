@@ -37,11 +37,11 @@ float layout_table_children(RenderTable& table, IGraphicsContext& context, const
 
 }  // namespace
 
-void RenderTable::layout(IGraphicsContext& context, const Rect& bounds) {
+void RenderTable::layout_impl(IGraphicsContext& context, const Rect& bounds, SizeConstraint constraint) {
     const auto* style = get_computed_style();
     Metrics::Insets insets = Metrics::compute_insets(style);
     float available_width = Metrics::compute_available_width(bounds, insets);
-    auto plan = compute_table_column_layout(*this, context, available_width);
+    auto plan = compute_table_column_layout(*this, context, available_width, constraint);
 
     m_rect.x = bounds.x;
     m_rect.y = bounds.y;
@@ -104,7 +104,7 @@ void RenderTableRow::layout_row(IGraphicsContext& context, const Rect& bounds,
 }
 
 float RenderTableCell::measure_intrinsic_width(IGraphicsContext& context) {
-    BlockBox::layout(context, {0.0f, 0.0f, kTableMeasureWidth, 0.0f});
+    BlockBox::layout_impl(context, {0.0f, 0.0f, kTableMeasureWidth, 0.0f}, SizeConstraint::MaxContent);
 
     const auto* style = get_computed_style();
     float padding_left = style ? style->padding.left : 0.0f;
@@ -135,8 +135,8 @@ float RenderTableCell::measure_intrinsic_width(IGraphicsContext& context) {
     return required_width;
 }
 
-void RenderTableCell::layout(IGraphicsContext& context, const Rect& bounds) {
-    BlockBox::layout(context, bounds);
+void RenderTableCell::layout_impl(IGraphicsContext& context, const Rect& bounds, SizeConstraint constraint) {
+    BlockBox::layout_impl(context, bounds, constraint);
 
     const auto* style = get_computed_style();
     if (!style || style->text_align == Css::ComputedStyle::TextAlign::Left) {

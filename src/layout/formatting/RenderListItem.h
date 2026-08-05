@@ -29,7 +29,7 @@ public:
         return std::unique_ptr<RenderListItem>(new RenderListItem(dom_node));
     }
 
-    void layout(IGraphicsContext& context, const Rect& bounds) override;
+    void layout_impl(IGraphicsContext& context, const Rect& bounds, SizeConstraint constraint) override;
     void paint_self(IGraphicsContext& context, const Point& offset) const override;
 
 private:
@@ -51,7 +51,7 @@ public:
         return std::unique_ptr<RenderMarker>(new RenderMarker(dom_node));
     }
 
-    void layout(IGraphicsContext& context, const Rect& bounds) override;
+    void layout_impl(IGraphicsContext& context, const Rect& bounds, SizeConstraint constraint) override;
     void paint_self(IGraphicsContext& context, const Point& offset) const override;
     void set_disc(float size);
     void set_text(std::string text, float width, float height);

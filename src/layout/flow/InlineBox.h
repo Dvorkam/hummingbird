@@ -22,7 +22,7 @@ public:
         return std::unique_ptr<InlineBox>(new InlineBox(dom_node));
     }
 
-    void layout(IGraphicsContext& context, const Rect& bounds) override;
+    void layout_impl(IGraphicsContext& context, const Rect& bounds, SizeConstraint constraint) override;
 
     IInlineParticipant* as_inline_participant() override { return this; }
     const IInlineParticipant* as_inline_participant() const override { return this; }

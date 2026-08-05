@@ -17,7 +17,7 @@ float resolve_axis(const Css::ComputedStyle::LengthValue& length, float referenc
 }
 }  // namespace
 
-void RenderRule::layout(IGraphicsContext& /*context*/, const Rect& bounds) {
+void RenderRule::layout_impl(IGraphicsContext& /*context*/, const Rect& bounds, SizeConstraint /*constraint*/) {
     const auto* style = get_computed_style();
     float width = bounds.width;
     if (style && style->width.has_value()) {

@@ -22,7 +22,7 @@ public:
         return std::unique_ptr<BlockBox>(new BlockBox(dom_node));
     }
 
-    void layout(IGraphicsContext& context, const Rect& bounds) override;
+    void layout_impl(IGraphicsContext& context, const Rect& bounds, SizeConstraint constraint) override;
 
 protected:
     explicit BlockBox(const DOM::Node* dom_node) : RenderObject(dom_node) {}
@@ -34,7 +34,7 @@ public:
         return std::unique_ptr<InlineBlockBox>(new InlineBlockBox(dom_node));
     }
 
-    void layout(IGraphicsContext& context, const Rect& bounds) override;
+    void layout_impl(IGraphicsContext& context, const Rect& bounds, SizeConstraint constraint) override;
     IInlineParticipant* as_inline_participant() override { return this; }
     const IInlineParticipant* as_inline_participant() const override { return this; }
 

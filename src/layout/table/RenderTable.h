@@ -20,7 +20,7 @@ public:
         return std::unique_ptr<RenderTable>(new RenderTable(dom_node));
     }
 
-    void layout(IGraphicsContext& context, const Rect& bounds) override;
+    void layout_impl(IGraphicsContext& context, const Rect& bounds, SizeConstraint constraint) override;
 
 private:
     explicit RenderTable(const DOM::Node* dom_node) : BlockBox(dom_node) {}
@@ -56,7 +56,7 @@ public:
         return std::unique_ptr<RenderTableCell>(new RenderTableCell(dom_node));
     }
 
-    void layout(IGraphicsContext& context, const Rect& bounds) override;
+    void layout_impl(IGraphicsContext& context, const Rect& bounds, SizeConstraint constraint) override;
     void paint_self(IGraphicsContext& context, const Point& offset) const override;
     float measure_intrinsic_width(IGraphicsContext& context);
 

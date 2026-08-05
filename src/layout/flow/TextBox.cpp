@@ -202,7 +202,7 @@ float compute_text_ascent(const TextMetrics& metrics, float line_height) {
 }
 }  // namespace
 
-void TextBox::layout(IGraphicsContext& context, const Rect& bounds) {
+void TextBox::layout_impl(IGraphicsContext& context, const Rect& bounds, SizeConstraint constraint) {
     m_rect.x = bounds.x;
     m_rect.y = bounds.y;
 

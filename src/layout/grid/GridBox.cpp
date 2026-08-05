@@ -51,7 +51,7 @@ float vertical_margins(const GridItem& item) {
 
 }  // namespace
 
-void GridBox::layout(IGraphicsContext& context, const Rect& bounds) {
+void GridBox::layout_impl(IGraphicsContext& context, const Rect& bounds, SizeConstraint constraint) {
     const auto* style = get_computed_style();
     Metrics::BoxMetrics metrics =
         Metrics::compute_box_metrics(style, bounds, m_rect, Metrics::BoxWidthPolicy::WidthAndMax);

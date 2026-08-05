@@ -36,7 +36,7 @@ const std::string& resolve_default_font_path() {
 }
 }  // namespace
 
-void RenderImage::layout(IGraphicsContext& context, const Rect& bounds) {
+void RenderImage::layout_impl(IGraphicsContext& context, const Rect& bounds, SizeConstraint constraint) {
     auto* element = static_cast<const DOM::Element*>(get_dom_node());
     const auto* style = get_computed_style();
     ReplacedSizing::IntrinsicSize intrinsic;
@@ -52,8 +52,14 @@ void RenderImage::layout(IGraphicsContext& context, const Rect& bounds) {
     // Resolve percentage dimensions against the containing block (story 8.5.1).
     // A non-positive extent is indefinite, so a percentage against it is treated
     // as auto — same guard as BlockBox::resolve_height_constraint.
-    const std::optional<float> cb_w = bounds.width > 0.0f ? std::optional<float>(bounds.width) : std::nullopt;
-    const std::optional<float> cb_h = bounds.height > 0.0f ? std::optional<float>(bounds.height) : std::nullopt;
+    // During an intrinsic pass `bounds` is a measurement probe, not a containing
+    // block, so there is no basis to resolve a percentage against — say so
+    // rather than handing down a number downstream has to second-guess.
+    const bool definite = !is_intrinsic_measurement(constraint);
+    const std::optional<float> cb_w =
+        definite && bounds.width > 0.0f ? std::optional<float>(bounds.width) : std::nullopt;
+    const std::optional<float> cb_h =
+        definite && bounds.height > 0.0f ? std::optional<float>(bounds.height) : std::nullopt;
     ReplacedElementUtils::LayoutSize size = ReplacedSizing::compute_layout_size(
         *element, style, kDefaultImageWidth, kDefaultImageHeight, intrinsic, cb_w, cb_h);
 

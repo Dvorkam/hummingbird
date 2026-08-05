@@ -38,16 +38,17 @@ inline std::optional<float> find_attribute_dimension(const DOM::Element& element
     return std::nullopt;
 }
 
-// A basis at or above this is an intrinsic-measurement probe, not a real
-// containing block: BlockBox/FlexBox lay children out at kInlineAtomicLayoutWidth
-// (100000) to measure max-content. A percentage against a probe is indefinite for
-// sizing, so we must NOT resolve `width:100%` to ~100000 there — that reintroduces
-// the shrink-to-fit ballooning bug (T-LAYOUT-SHRINK-TO-FIT-1) for replaced
-// elements. 20000 mirrors the table code's threshold.
-inline constexpr float kIntrinsicMeasureThreshold = 20000.0f;
-
+// A percentage needs a definite containing block to resolve against; without one
+// it is indefinite, and resolving it anyway is what produced the shrink-to-fit
+// ballooning bug (T-LAYOUT-SHRINK-TO-FIT-1).
+//
+// This used to ALSO test `*percent_basis < 20000`, because an intrinsic pass
+// handed it the 100000px measurement probe as though it were a real containing
+// block, and the threshold was the only way to tell them apart. Callers now pass
+// no basis at all during such a pass (SizeConstraint), so the optional says
+// exactly what it always meant and the magic number is gone.
 inline bool has_definite_percentage_basis(std::optional<float> percent_basis) {
-    return percent_basis.has_value() && *percent_basis < kIntrinsicMeasureThreshold;
+    return percent_basis.has_value();
 }
 
 // Resolve a computed length to pixels. With a definite `percent_basis` (the

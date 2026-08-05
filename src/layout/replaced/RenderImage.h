@@ -24,7 +24,7 @@ public:
         return std::unique_ptr<RenderImage>(new RenderImage(dom_node));
     }
 
-    void layout(IGraphicsContext& context, const Rect& bounds) override;
+    void layout_impl(IGraphicsContext& context, const Rect& bounds, SizeConstraint constraint) override;
     void paint_self(IGraphicsContext& context, const Point& offset) const override;
 
     // The image is named, not held (T-RESOURCE-REF-1). A render object outlives

@@ -150,6 +150,8 @@
       .grid-sidebar { display: grid; grid-template-columns: 160px 1fr; gap: 12px; margin-top: 12px; }
       .grid-areas { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-top: 12px; }
       .grid-functions { display: grid; grid-template-columns: repeat(2, 1fr) 100px; gap: 8px; margin-top: 12px; }
+      .ib-shrink { display: inline-block; background-color: #dbe4ff; border: 1px solid #9db2f0; padding: 4px 8px; }
+      .ib-full { display: inline-block; width: 100%; background-color: #ffe8c2; border: 1px solid #e0a94a; padding: 4px 8px; }
       .grid-minmax { display: grid; grid-template-columns: minmax(80px, 1fr) fit-content(120px); gap: 8px; margin-top: 12px; }
       .grid-areas .span-2 { grid-column: span 2; }
       .grid-areas .span-all { grid-column: 1 / 5; background-color: #14213d; color: #ffffff; border-color: #14213d; }
@@ -440,6 +442,20 @@
         now: there is no track-sizing algorithm that can honour a range, so <code>minmax()</code> takes its maximum,
         which is the size a track gets whenever there is room. (The label here is short on purpose &mdash; a word
         wider than 120px would simply spill out of the track, which is what browsers do too.)</p>
+      </div>
+
+      <div class="section">
+        <h2>Intrinsic sizing</h2>
+        <p class="note"><strong>Added in M10.</strong> A percentage width on a shrink-to-fit box now resolves
+        against its real containing block, or is treated as indefinite when there is nothing to resolve against.
+        The engine measures content by laying it out at a very wide probe width; a <code>width: 100%</code> inside
+        that probe used to resolve <em>against the probe</em>, so the box came out 100000px wide and shoved
+        everything after it off the page. It was reported from a live news site as "a rectangle shooting into
+        infinity".</p>
+        <p>Both boxes below are <code>display: inline-block</code>. The first shrinks to its text; the second asks
+        for <code>width: 100%</code> and gets the column, not the probe.</p>
+        <p><span class="ib-shrink">shrink-to-fit</span></p>
+        <p><span class="ib-full">width: 100%</span></p>
       </div>
     </div>
   </body>

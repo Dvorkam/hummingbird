@@ -95,7 +95,7 @@ void apply_explicit_height(RenderObject& box, const ComputedStyle* style,
 
 }  // namespace
 
-void FlexBox::layout(IGraphicsContext& context, const Rect& bounds) {
+void FlexBox::layout_impl(IGraphicsContext& context, const Rect& bounds, SizeConstraint constraint) {
     const auto* style = get_computed_style();
     Metrics::BoxMetrics metrics =
         Metrics::compute_box_metrics(style, bounds, m_rect, Metrics::BoxWidthPolicy::WidthAndMax);
@@ -169,7 +169,7 @@ void FlexBox::layout(IGraphicsContext& context, const Rect& bounds) {
                     item.box->layout(context, {0.0f, 0.0f, metrics.content_width, 0.0f});
                     basis = item.box->get_rect().width;
                 } else {
-                    item.box->layout(context, {0.0f, 0.0f, kIntrinsicMeasureWidth, 0.0f});
+                    item.box->layout(context, {0.0f, 0.0f, kIntrinsicMeasureWidth, 0.0f}, SizeConstraint::MaxContent);
                     // A display:block item stretches to fill this oversized probe
                     // box; derive its width from content instead, or it balloons
                     // to ~kIntrinsicMeasureWidth (T-LAYOUT-SHRINK-TO-FIT-1, same
@@ -287,7 +287,7 @@ void FlexBox::layout(IGraphicsContext& context, const Rect& bounds) {
                 float layout_width = cross_avail;
                 bool has_width = child_style && child_style->width.has_value();
                 if (align != ComputedStyle::AlignItems::Stretch && !has_width && !is_inline_level(*item.box)) {
-                    item.box->layout(context, {0.0f, 0.0f, kIntrinsicMeasureWidth, 0.0f});
+                    item.box->layout(context, {0.0f, 0.0f, kIntrinsicMeasureWidth, 0.0f}, SizeConstraint::MaxContent);
                     layout_width = std::min(cross_avail, Metrics::max_content_width(*item.box));
                 }
                 item.box->layout(context, {0.0f, 0.0f, layout_width, 0.0f});

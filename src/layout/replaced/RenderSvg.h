@@ -17,7 +17,7 @@ public:
         return std::unique_ptr<RenderSvg>(new RenderSvg(dom_node));
     }
 
-    void layout(IGraphicsContext& context, const Rect& bounds) override;
+    void layout_impl(IGraphicsContext& context, const Rect& bounds, SizeConstraint constraint) override;
     void paint_self(IGraphicsContext& context, const Point& offset) const override;
 
     bool set_image(std::unique_ptr<ImageBitmap> image);

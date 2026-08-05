@@ -46,7 +46,7 @@ void InlineBox::measure_inline(IGraphicsContext& context) {
 
     if (has_insets(style)) {
         m_inline_atomic = true;
-        layout(context, {0.0f, 0.0f, kInlineAtomicLayoutWidth, 0.0f});
+        layout(context, {0.0f, 0.0f, kInlineAtomicLayoutWidth, 0.0f}, SizeConstraint::MaxContent);
         m_inline_measured_width = m_rect.width;
         m_inline_measured_height = m_rect.height;
         return;
@@ -158,7 +158,7 @@ void InlineBox::finalize_inline_layout() {
     }
 }
 
-void InlineBox::layout(IGraphicsContext& context, const Rect& bounds) {
+void InlineBox::layout_impl(IGraphicsContext& context, const Rect& bounds, SizeConstraint constraint) {
     const auto* style = get_computed_style();
     Metrics::BoxMetrics metrics = Metrics::compute_box_metrics(style, bounds, m_rect, Metrics::BoxWidthPolicy::Ignore);
     float cursor_x = metrics.insets.left;

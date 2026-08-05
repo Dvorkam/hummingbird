@@ -1212,7 +1212,12 @@ point. They are listed here because this milestone touches the files in question
       visible cost lands entirely on real sites. Follow-up filed as
       `T-CSS-STRUCTURAL-PSEUDO-1` (P1, in-milestone) — it converts this story's
       correct-but-visible regression into a net gain.
-- [ ] 10.4.1: A Real Intrinsic-Sizing Signal
+- [x] 10.4.1: A Real Intrinsic-Sizing Signal — **DONE 2026-08-05.** `SizeConstraint`
+      threaded through layout via an NVI split (one default, one place). Both
+      `>= 20000` thresholds deleted; the probe width survives only as the working
+      width for a measurement pass, with nothing comparing against it. The
+      novinky.cz `c_bq` box is fixed and pinned by a regression test verified to
+      fail without the change.
 - [ ] 10.10.7: Binding boilerplate *(promoted; before 10.2.2 adds ten more)*
 
 **Phase 2 — P0 proof target (Wikipedia desktop + old.reddit)**

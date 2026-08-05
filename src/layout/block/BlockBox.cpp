@@ -75,7 +75,7 @@ void enforce_min_input_content_box(RenderObject& node, const Metrics::Insets& in
     node.set_rect(rect);
 }
 
-void BlockBox::layout(IGraphicsContext& context, const Rect& bounds) {
+void BlockBox::layout_impl(IGraphicsContext& context, const Rect& bounds, SizeConstraint constraint) {
     const auto* style = get_computed_style();
     Metrics::BoxMetrics metrics =
         Metrics::compute_box_metrics(style, bounds, m_rect, Metrics::BoxWidthPolicy::WidthAndMax);
@@ -144,7 +144,7 @@ void BlockBox::layout(IGraphicsContext& context, const Rect& bounds) {
         }
         auto align = style ? style->text_align : Css::ComputedStyle::TextAlign::Left;
         // Avoid using text-align during intrinsic measurement with oversized widths.
-        if (align != Css::ComputedStyle::TextAlign::Left && bounds.width >= kInlineAtomicLayoutWidth &&
+        if (align != Css::ComputedStyle::TextAlign::Left && is_intrinsic_measurement(constraint) &&
             !(style && style->width.has_value())) {
             align = Css::ComputedStyle::TextAlign::Left;
         }
@@ -214,7 +214,7 @@ void InlineBlockBox::reset_inline_layout() {
 
 void InlineBlockBox::measure_inline(IGraphicsContext& context) {
     m_inline_atomic = true;
-    layout(context, {0.0f, 0.0f, kInlineAtomicLayoutWidth, 0.0f});
+    layout(context, {0.0f, 0.0f, kInlineAtomicLayoutWidth, 0.0f}, SizeConstraint::MaxContent);
     m_inline_measured_width = m_rect.width;
     m_inline_measured_height = m_rect.height;
 }
@@ -251,8 +251,8 @@ void InlineBlockBox::finalize_inline_layout() {
     }
 }
 
-void InlineBlockBox::layout(IGraphicsContext& context, const Rect& bounds) {
-    BlockBox::layout(context, bounds);
+void InlineBlockBox::layout_impl(IGraphicsContext& context, const Rect& bounds, SizeConstraint constraint) {
+    BlockBox::layout_impl(context, bounds, constraint);
 
     const auto* style = get_computed_style();
     if (style && style->height.has_value()) {
@@ -281,7 +281,18 @@ void InlineBlockBox::layout(IGraphicsContext& context, const Rect& bounds) {
         }
     }
     Metrics::Insets insets = Metrics::compute_insets(style);
-    if (style && style->width.has_value()) {
+    // An author width is authoritative and skips shrink-to-fit — but only when
+    // it actually RESOLVED to something definite. A percentage width has no
+    // basis during an intrinsic pass, so it did not resolve; the box fell back
+    // to "fill available", and available is the 100000px probe. That is how
+    // novinky.cz produced a `<span>` 100000px wide
+    // (T-LAYOUT-INTRINSIC-SIZE-CONSTRAINT-1).
+    //
+    // The old check asked whether the STYLE had a width. The question is whether
+    // the WIDTH RESOLVED, and until SizeConstraint existed that was unaskable.
+    const bool width_is_definite =
+        style && style->width.has_value() && !(style->width->has_percent && is_intrinsic_measurement(constraint));
+    if (width_is_definite) {
         enforce_min_input_content_box(*this, insets);
         return;
     }

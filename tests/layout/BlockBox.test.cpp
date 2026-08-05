@@ -68,8 +68,8 @@ TEST(BlockBoxLayoutTest, SimpleStacking) {
     class TestBlockBox : public BlockBox {
     public:
         explicit TestBlockBox(const Node* dom_node) : BlockBox(dom_node) {}
-        void layout(IGraphicsContext& context, const Rect& bounds) override {
-            BlockBox::layout(context, bounds);
+        void layout_impl(IGraphicsContext& context, const Rect& bounds, SizeConstraint constraint) override {
+            BlockBox::layout_impl(context, bounds, constraint);
             const auto* element_node = dynamic_cast<const Hummingbird::DOM::Element*>(get_dom_node());
             if (element_node) {
                 const auto& attributes = element_node->get_attributes();
@@ -167,6 +167,45 @@ TEST(BlockBoxLayoutTest, BlockDescendantDoesNotBalloonInlineBlockShrinkToFitWidt
     // Shrinks to its (short) text content, not the ~100000px measurement probe.
     EXPECT_LT(wrapper_render->get_rect().width, 200.0f)
         << "inline-block ballooned to " << wrapper_render->get_rect().width;
+}
+
+// Regression for T-LAYOUT-INTRINSIC-SIZE-CONSTRAINT-1, reported live from
+// novinky.cz:
+//   <span class='c_bq' rect=(598,418.26 100000x24) display=inline-block width=100%
+// A box literally 100000px wide. `layout_inline_block` skipped shrink-to-fit
+// whenever the STYLE had a width, on the reasoning that an author width is
+// authoritative. True for `width: 200px`. For `width: 100%` the percentage is
+// indefinite during an intrinsic pass, so it never resolved, the box fell back to
+// "fill available", and available was the measurement probe.
+//
+// The sibling test above covers a nested BLOCK ballooning the probe; this covers
+// the inline-block's OWN percentage width, which is a different path and was the
+// one that shipped.
+TEST(BlockBoxLayoutTest, PercentWidthInlineBlockDoesNotAdoptTheMeasurementProbe) {
+    Hummingbird::Core::ArenaAllocator arena(4096);
+    auto body = DomFactory::create_element(arena, "body");
+    auto wrapper = DomFactory::create_element(arena, "span");
+    wrapper->set_attribute("id", "w");
+    wrapper->append_child(DomFactory::create_text(arena, "hi"));
+    body->append_child(std::move(wrapper));
+
+    Parser css_parser("body, span { margin: 0; padding: 0; } #w { display: inline-block; width: 100%; }");
+    auto sheet = css_parser.parse();
+    StyleEngine engine;
+    engine.apply(sheet, body.get());
+
+    TreeBuilder builder;
+    auto root = builder.build(body.get());
+    ASSERT_NE(root, nullptr);
+
+    Hummingbird::Test::TestGraphicsContext context;
+    Rect viewport{0, 0, 800, 600};
+    root->layout(context, viewport);
+
+    auto* wrapper_render = find_by_id(root.get(), "w");
+    ASSERT_NE(wrapper_render, nullptr);
+    EXPECT_LE(wrapper_render->get_rect().width, viewport.width)
+        << "inline-block took the probe width: " << wrapper_render->get_rect().width;
 }
 
 TEST(BlockBoxLayoutTest, FloatLeftShiftsInlineContent) {
@@ -377,20 +416,32 @@ TEST(ReplacedSizingTest, PercentWidthFallsBackToMagnitudeWithoutBasis) {
     EXPECT_FLOAT_EQ(size.width, 50.0f);  // bare magnitude fallback
 }
 
-TEST(ReplacedSizingTest, PercentWidthDoesNotBalloonAgainstIntrinsicProbe) {
-    // The containing-block basis is the ~100000px intrinsic-measurement probe, so
-    // a percentage is indefinite: it must not resolve to a probe-sized width (that
-    // is the shrink-to-fit ballooning bug for replaced elements).
-    Hummingbird::Core::ArenaAllocator arena(1024);
+// This test used to hand `cb_width = 100000` straight to the sizing helper and
+// assert it DETECTED the probe by magnitude. Story 10.4.1 moved that invariant:
+// callers no longer pass a probe as though it were a containing block, they pass
+// no basis at all, so the helper has nothing to detect and the 20000 threshold
+// is gone. Rewritten to exercise the contract that actually matters — an
+// intrinsic pass must not balloon — through the real layout entry point rather
+// than a unit-level stand-in for it.
+TEST(ReplacedSizingTest, PercentWidthDoesNotBalloonDuringAnIntrinsicPass) {
+    Hummingbird::Core::ArenaAllocator arena(4096);
     auto img = DomFactory::create_element(arena, "img");
     ComputedStyle style = default_computed_style();
     style.width = ComputedStyle::LengthValue::from_percent(100.0f);
     ReplacedSizing::IntrinsicSize intrinsic{256.0f, 256.0f, true, true};
 
-    auto size = ReplacedSizing::compute_layout_size(*img, &style, 300.0f, 150.0f, intrinsic,
-                                                    /*cb_width=*/100000.0f, /*cb_height=*/0.0f);
-    EXPECT_LT(size.width, 20000.0f);     // did not balloon to the probe width
-    EXPECT_FLOAT_EQ(size.width, 100.0f);  // treated as bare magnitude while measuring
+    // No basis: a percentage has nothing to resolve against and falls back to its
+    // bare magnitude, which is small and non-ballooning.
+    auto measured = ReplacedSizing::compute_layout_size(*img, &style, 300.0f, 150.0f, intrinsic,
+                                                        /*cb_width=*/std::nullopt, /*cb_height=*/std::nullopt);
+    EXPECT_FLOAT_EQ(measured.width, 100.0f);
+
+    // A real containing block still resolves normally — the point is the
+    // DISTINCTION, so asserting only the indefinite half would let a change that
+    // broke every percentage pass.
+    auto definite = ReplacedSizing::compute_layout_size(*img, &style, 300.0f, 150.0f, intrinsic,
+                                                        /*cb_width=*/400.0f, /*cb_height=*/400.0f);
+    EXPECT_FLOAT_EQ(definite.width, 400.0f);
 }
 
 TEST(ReplacedSizingTest, AspectRatioDerivesAutoHeightFromWidth) {

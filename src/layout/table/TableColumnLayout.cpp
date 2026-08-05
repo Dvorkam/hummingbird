@@ -31,7 +31,6 @@ struct ParsedWidth {
 // holds a `<table width="100%">`, which drove the cell to ~67000px and shoved the
 // logout link off-screen). Per CSS, a percentage width is treated as auto for
 // max-content sizing, so we shrink to content instead.
-constexpr float kIntrinsicMeasureThreshold = 20000.0f;
 
 std::optional<size_t> parse_span_value(std::string_view value) {
     auto parsed = Core::Utils::parse_long(value, Core::Utils::NumberParseMode::AllowTrailing);
@@ -67,7 +66,8 @@ std::optional<ParsedWidth> parse_width_value(std::string_view value) {
     return ParsedWidth{*parsed, is_percent};
 }
 
-float resolve_table_target_width(const DOM::Element& element, const Css::ComputedStyle* style, float available_width) {
+float resolve_table_target_width(const DOM::Element& element, const Css::ComputedStyle* style, float available_width,
+                                 SizeConstraint constraint) {
     if (style && style->width.has_value()) {
         // No percentage resolution here yet (matches prior single-float behavior).
         return std::max(0.0f, style->width->has_percent ? style->width->percent : style->width->px);
@@ -81,9 +81,11 @@ float resolve_table_target_width(const DOM::Element& element, const Css::Compute
         return 0.0f;
     }
     if (parsed->is_percent) {
-        // Treat the percentage as auto during an intrinsic-measurement probe so
-        // the table shrinks to content instead of filling the probe.
-        if (available_width >= kIntrinsicMeasureThreshold) {
+        // A percentage is auto during an intrinsic pass, so the table shrinks to
+        // content instead of filling the probe. This used to be inferred from
+        // `available_width >= 20000` — the probe width detected by threshold;
+        // the pass now says so directly.
+        if (is_intrinsic_measurement(constraint)) {
             return 0.0f;
         }
         return std::max(0.0f, available_width * (parsed->value / 100.0f));
@@ -333,7 +335,7 @@ size_t table_cell_colspan(const RenderTableCell& cell) {
 }
 
 TableColumnLayoutResult compute_table_column_layout(RenderTable& table, IGraphicsContext& context,
-                                                    float available_width) {
+                                                    float available_width, SizeConstraint constraint) {
     const auto* style = table.get_computed_style();
     auto* element = static_cast<const DOM::Element*>(table.get_dom_node());
 
@@ -342,7 +344,7 @@ TableColumnLayoutResult compute_table_column_layout(RenderTable& table, IGraphic
     size_t column_count = compute_column_count(rows);
     auto column_widths = compute_column_widths(context, rows, column_count);
     auto column_hints = collect_column_hints(rows, column_count);
-    float target_width = resolve_table_target_width(*element, style, available_width);
+    float target_width = resolve_table_target_width(*element, style, available_width, constraint);
     apply_column_absolute_min_widths(column_widths, column_hints.absolute);
     apply_column_percent_min_widths(column_widths, column_hints.percent, target_width);
     float content_width = sum_widths(column_widths);
