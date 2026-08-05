@@ -513,9 +513,27 @@ threaded through nine engine types, and the script surface did not exist at all.
   `SizeConstraint { Definite, MinContent, MaxContent }` through `RenderObject::layout`
   and the flow helpers so percentage and `auto` resolution branch on the real mode,
   and retire the magic constants.
+* **The probe now leaks into a USED value on a live page — this is the story's proof
+  case.** Reported 2026-08-05 from novinky.cz:
+  `<span class='c_bq' rect=(598,418.26 100000x24) display=inline-block width=100%`.
+  A box literally 100000px wide. The mechanism is exact and worth reading before
+  starting: `BlockBox::layout_inline_block` early-returns
+  `if (style && style->width.has_value())`, skipping the shrink-to-fit clamp on the
+  reasoning that an author width is authoritative. That holds for `width: 200px`.
+  It is catastrophic for `width: 100%`, because the percentage is indefinite under
+  an intrinsic pass, so the box falls back to "fill available" — and available *is*
+  the 100000px probe. **Note precisely what is wrong: the check asks whether the
+  STYLE has a width, when the question is whether the width RESOLVED to a definite
+  value.** That distinction is unaskable today and is exactly what `SizeConstraint`
+  makes expressible, which is why this is the root fix and not another threshold.
+  *Verified pre-existing, not a regression: no layout file changed on the
+  milestone/10 branch. Newly visible — the same pattern already recorded on
+  `T-CRASH-IMAGE-HEAVY-PAGE-1`, where making rendering more correct surfaced layout
+  bugs that missing pixels had been hiding.*
 * **Acceptance:** intrinsic measurement is requested explicitly, no sizing decision
-  keys off a hard-coded ~20000/100000 constant, and the existing balloon-prevention
-  tests still pass.
+  keys off a hard-coded ~20000/100000 constant, the novinky.cz `c_bq` case above
+  resolves to its real containing block instead of 100000px, and the existing
+  balloon-prevention tests still pass.
 * **Tests:** the current shrink-to-fit / table-intrinsic / replaced-percent
   regression suite stays green against the new signal.
 * *Filed 2026-07-23 — the user flagged the `>= 20000` guard as "feels like a gap
