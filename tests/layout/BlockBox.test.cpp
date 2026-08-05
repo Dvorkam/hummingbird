@@ -20,6 +20,7 @@
 #include "style/compute/StyleEngine.h"
 #include "style/parser/CssParser.h"
 #include "style/types/ComputedStyle.h"
+#include "renderer/Painter.h"
 #include "test_utils/TestGraphicsContext.h"
 
 using namespace Hummingbird::Layout;
@@ -650,6 +651,11 @@ OverflowPaint paint_overflow_fixture(ComputedStyle::Overflow ox, ComputedStyle::
     root_style->overflow_x = ox;
     root_style->overflow_y = oy;
     root_style->border_width = {border, border, border, border};
+    // A real height, because the painter culls boxes that do not intersect the
+    // viewport and an auto-height container with an empty child is zero-tall.
+    // The old fixture WAS degenerate and nobody noticed: `RenderObject::paint`
+    // does no viewport culling, so it clipped a zero-height box quite happily.
+    root_style->height = ComputedStyle::LengthValue::from_px(100.0f);
     root->set_computed_style(root_style);
     root->get_children()[0]->set_computed_style(std::make_shared<ComputedStyle>(default_computed_style()));
 
@@ -660,7 +666,15 @@ OverflowPaint paint_overflow_fixture(ComputedStyle::Overflow ox, ComputedStyle::
     Rect bounds{0, 0, 200, 100};
     render_root->layout(out.context, bounds);
     out.root_rect = render_root->get_rect();
-    render_root->paint(out.context, Point{0, 0});
+    // Paint through `Renderer::Painter`, which is what draws the document.
+    // These tests used to call `RenderObject::paint` — an entry point the
+    // browser never reaches — so they passed for years while `overflow: hidden`
+    // clipped nothing on screen (story 10.2.1.2). Testing the path the user
+    // gets is the whole point.
+    Hummingbird::Renderer::Painter painter;
+    Hummingbird::Renderer::PaintOptions options;
+    options.viewport = bounds;
+    painter.paint(*render_root, out.context, options);
     return out;
 }
 }  // namespace
@@ -684,11 +698,17 @@ TEST(OverflowClipTest, OverflowVisibleDoesNotClip) {
     EXPECT_EQ(out.context.pop_clip_count, 0);
 }
 
-TEST(OverflowClipTest, SingleAxisHiddenDoesNotClip) {
-    // Only overflow-x hidden: a rectangular clip cannot leave the y axis
-    // unbounded, so by design we do not clip this case.
+TEST(OverflowClipTest, SingleAxisHiddenClipsThatAxisAndLeavesTheOtherFree) {
+    // This used to assert the OPPOSITE — that a single-axis `overflow-x: hidden`
+    // was left unclipped, because a rectangle cannot express an unbounded y
+    // axis. Story 10.2.1.2 resolved that: nothing outside the viewport is
+    // visible anyway, so the viewport's extent stands in for infinity on the
+    // free axis. A real bound, not a large magic number.
     auto out = paint_overflow_fixture(ComputedStyle::Overflow::Hidden, ComputedStyle::Overflow::Visible);
-    EXPECT_EQ(out.context.push_clip_count, 0);
+    ASSERT_EQ(out.context.push_clip_count, 1);
+    const auto& clip = out.context.pushed_clips[0];
+    EXPECT_FLOAT_EQ(clip.width, out.root_rect.width) << "the hidden axis must be clipped to the box";
+    EXPECT_FLOAT_EQ(clip.height, 100.0f) << "the visible axis must be left at the viewport extent";
 }
 
 TEST(OverflowClipTest, ClipIsAtThePaddingBoxInsideTheBorder) {

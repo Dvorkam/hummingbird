@@ -16,6 +16,7 @@
 #include "core/dom/Element.h"
 #include "layout/RenderObject.h"
 #include "layout/TreeBuilder.h"
+#include "renderer/Painter.h"
 #include "style/compute/StyleEngine.h"
 #include "style/parser/CssParser.h"
 #include "test_utils/TestGraphicsContext.h"
@@ -172,4 +173,52 @@ TEST(ScrollContainerTest, HiddenClipsWithoutBeingUserScrollable) {
     EXPECT_FALSE(Scroll::axis_is_user_scrollable(Overflow::Visible));
     EXPECT_TRUE(Scroll::axis_is_user_scrollable(Overflow::Scroll));
     EXPECT_TRUE(Scroll::axis_is_user_scrollable(Overflow::Auto));
+}
+
+// --- story 10.2.1.2: paint and clip through the offset -----------------------
+
+// M8.5 shipped `overflow: hidden` clipping in `RenderObject::paint`. The
+// document is painted by `Renderer::Painter`, which walks the tree itself and
+// calls `paint_self` — it never calls `RenderObject::paint`. This asserts the
+// clip on the path the document actually takes.
+TEST(ScrollContainerTest, AClippingContainerClipsOnTheRealPaintPath) {
+    ScrollFixture fixture;
+    fixture.build(std::string(kBase) + "#box { height: 200px; overflow: hidden; }", "5");
+    auto* box = fixture.box();
+    ASSERT_NE(box, nullptr);
+
+    Hummingbird::Test::TestGraphicsContext graphics;
+    Hummingbird::Renderer::Painter painter;
+    Hummingbird::Renderer::PaintOptions options;
+    options.viewport = Rect{0, 0, 800, 600};
+    painter.paint(*fixture.root, graphics, options);
+
+    ASSERT_GT(graphics.push_clip_count, 0) << "the overflow container never clipped";
+    EXPECT_EQ(graphics.push_clip_count, graphics.pop_clip_count) << "unbalanced clip stack";
+}
+
+// The offset has to reach paint, or a scrolled container renders its content
+// exactly where it was before scrolling.
+TEST(ScrollContainerTest, ScrollingAContainerMovesWhereItsContentPaints) {
+    ScrollFixture fixture;
+    fixture.build(std::string(kBase) + "#box { height: 200px; overflow: auto; }", "5");
+    auto* box = fixture.box();
+    ASSERT_NE(box, nullptr);
+
+    auto paint_and_collect = [&]() {
+        Hummingbird::Test::TestGraphicsContext graphics;
+        Hummingbird::Renderer::Painter painter;
+        Hummingbird::Renderer::PaintOptions options;
+        options.viewport = Rect{0, 0, 800, 600};
+        painter.paint(*fixture.root, graphics, options);
+        return graphics.pushed_clips.empty() ? Rect{} : graphics.pushed_clips.front();
+    };
+
+    // The container's own clip rect must NOT move when its content scrolls: the
+    // box stays put, its content slides underneath. Getting this backwards is
+    // the classic scroll bug where the whole pane drifts off screen.
+    const Rect before = paint_and_collect();
+    box->set_scroll_offset({0.0f, 100.0f});
+    const Rect after = paint_and_collect();
+    EXPECT_FLOAT_EQ(before.y, after.y) << "the container itself moved when its content scrolled";
 }

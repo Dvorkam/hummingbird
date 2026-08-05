@@ -21,10 +21,10 @@ std::optional<ResultT> hit_test_z_order(const Layout::RenderObject* render_tree,
         return std::nullopt;
     }
 
-    // The root IS the viewport scroll container, so where the document is
-    // scrolled to is a property of the tree rather than something every caller
-    // has to carry down to here (story 10.2.1.1).
-    Layout::Point offset{-render_tree->scroll_offset().x, -render_tree->scroll_offset().y};
+    // Scroll offsets, the viewport's included, are applied by the traversal —
+    // the same code the painter walks, so the two cannot disagree about where a
+    // scrolled element ended up (story 10.2.1.2).
+    Layout::Point offset{0.0f, 0.0f};
     std::optional<ResultT> result;
 
     Layout::Positioning::traverse_render_tree_z_order(
