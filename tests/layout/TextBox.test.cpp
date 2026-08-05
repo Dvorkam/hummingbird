@@ -221,7 +221,7 @@ TEST(TextBoxLayoutTest, UsesTextOverflowEllipsisForNoWrap) {
 
     auto text_box = Hummingbird::Layout::TextBox::create(dom_text.get());
     DrawCaptureContext context;
-    text_box->layout(context, {0, 0, 80, 40});
+    text_box->layout(context, {{0, 0, 80, 40}});
     text_box->paint_self(context, {0.0f, 0.0f});
 
     ASSERT_FALSE(context.draws.empty());
@@ -238,7 +238,7 @@ TEST(TextBoxLayoutTest, BreakWordWrapIncreasesLineCountForLongWords) {
 
     auto text_box = Hummingbird::Layout::TextBox::create(dom_text.get());
     Hummingbird::Test::TestGraphicsContext context;
-    text_box->layout(context, {0, 0, 80, 400});
+    text_box->layout(context, {{0, 0, 80, 400}});
 
     EXPECT_GT(text_box->get_rect().height, style.font_size);
 }
@@ -252,7 +252,7 @@ TEST(TextBoxLayoutTest, AppliesTextIndentToFirstLinePaint) {
 
     auto text_box = Hummingbird::Layout::TextBox::create(dom_text.get());
     DrawCaptureContext context;
-    text_box->layout(context, {0, 0, 400, 80});
+    text_box->layout(context, {{0, 0, 400, 80}});
     text_box->paint_self(context, {0.0f, 0.0f});
 
     ASSERT_FALSE(context.draws.empty());

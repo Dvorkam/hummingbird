@@ -1,5 +1,7 @@
 #pragma once
 
+#include "layout/geometry/Geometry.h"
+
 namespace Hummingbird::Layout {
 
 // Why a box is being laid out, which is not the same question as how much space
@@ -32,5 +34,31 @@ enum class SizeConstraint {
 constexpr bool is_intrinsic_measurement(SizeConstraint constraint) {
     return constraint != SizeConstraint::Definite;
 }
+
+// Everything a box needs to know about the space it is being laid out into.
+//
+// This exists because of a measured problem, not a hypothetical one: story
+// 10.4.1 added ONE piece of context (the constraint above) and the commit
+// touched 30 files, 20 of which changed by four lines or fewer — override
+// signatures re-typed, carrying no logic. `layout` is a 15-way virtual, so
+// anything passed positionally is paid for fifteen times.
+//
+// M10 alone still has to thread three more: the viewport (a fixed element's
+// containing block is the viewport, story 10.1.1), the static position of an
+// absolutely-positioned box (10.1.2), and a definite block size for percentage
+// heights (10.4.2 — which would otherwise encode "indefinite" as 0.0f, the very
+// sentinel idiom 10.4.1 existed to delete). Each of those is now one field here
+// plus the sites that read it.
+//
+// The converting constructor is IMPLICIT on purpose. Roughly 195 call sites pass
+// a bare Rect and mean "lay this out for real"; they should keep compiling and
+// keep reading naturally.
+struct LayoutInput {
+    Rect bounds;
+    SizeConstraint constraint = SizeConstraint::Definite;
+
+    LayoutInput(const Rect& rect) : bounds(rect) {}  // NOLINT(google-explicit-constructor)
+    LayoutInput(const Rect& rect, SizeConstraint size_constraint) : bounds(rect), constraint(size_constraint) {}
+};
 
 }  // namespace Hummingbird::Layout

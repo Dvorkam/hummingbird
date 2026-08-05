@@ -202,7 +202,8 @@ float compute_text_ascent(const TextMetrics& metrics, float line_height) {
 }
 }  // namespace
 
-void TextBox::layout_impl(IGraphicsContext& context, const Rect& bounds, SizeConstraint constraint) {
+void TextBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
+    const Rect& bounds = input.bounds;
     m_rect.x = bounds.x;
     m_rect.y = bounds.y;
 
@@ -311,7 +312,7 @@ void TextBox::measure_inline(IGraphicsContext& context) {
     float letter_spacing = style ? style->letter_spacing : 0.0f;
     m_rendered_text = TextLayoutUtils::build_rendered_text(get_dom_node()->get_text(), style);
     if (style && style->whitespace == Css::ComputedStyle::WhiteSpace::Preserve) {
-        layout(context, {0.0f, 0.0f, kInlineMeasurementWidth, 0.0f});
+        layout(context, {{0.0f, 0.0f, kInlineMeasurementWidth, 0.0f}});
         InlineRun run;
         run.owner = this;
         run.local_index = 0;

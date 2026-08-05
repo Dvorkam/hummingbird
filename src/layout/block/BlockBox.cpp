@@ -75,7 +75,9 @@ void enforce_min_input_content_box(RenderObject& node, const Metrics::Insets& in
     node.set_rect(rect);
 }
 
-void BlockBox::layout_impl(IGraphicsContext& context, const Rect& bounds, SizeConstraint constraint) {
+void BlockBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
+    const Rect& bounds = input.bounds;
+    const SizeConstraint constraint = input.constraint;
     const auto* style = get_computed_style();
     Metrics::BoxMetrics metrics =
         Metrics::compute_box_metrics(style, bounds, m_rect, Metrics::BoxWidthPolicy::WidthAndMax);
@@ -214,7 +216,7 @@ void InlineBlockBox::reset_inline_layout() {
 
 void InlineBlockBox::measure_inline(IGraphicsContext& context) {
     m_inline_atomic = true;
-    layout(context, {0.0f, 0.0f, kInlineAtomicLayoutWidth, 0.0f}, SizeConstraint::MaxContent);
+    layout(context, {{0.0f, 0.0f, kInlineAtomicLayoutWidth, 0.0f}, SizeConstraint::MaxContent});
     m_inline_measured_width = m_rect.width;
     m_inline_measured_height = m_rect.height;
 }
@@ -251,8 +253,10 @@ void InlineBlockBox::finalize_inline_layout() {
     }
 }
 
-void InlineBlockBox::layout_impl(IGraphicsContext& context, const Rect& bounds, SizeConstraint constraint) {
-    BlockBox::layout_impl(context, bounds, constraint);
+void InlineBlockBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
+    const Rect& bounds = input.bounds;
+    const SizeConstraint constraint = input.constraint;
+    BlockBox::layout_impl(context, input);
 
     const auto* style = get_computed_style();
     if (style && style->height.has_value()) {

@@ -21,7 +21,7 @@ public:
         return std::unique_ptr<TextBox>(new TextBox(dom_node));
     }
 
-    void layout_impl(IGraphicsContext& context, const Rect& bounds, SizeConstraint constraint) override;
+    void layout_impl(IGraphicsContext& context, const LayoutInput& input) override;
     void paint_self(IGraphicsContext& context, const Point& offset) const override;
     const std::string& rendered_text() const { return m_rendered_text; }
 

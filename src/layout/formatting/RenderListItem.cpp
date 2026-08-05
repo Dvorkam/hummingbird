@@ -113,7 +113,8 @@ const Rect& RenderListItem::marker_rect() const {
     return m_marker ? m_marker->get_rect() : m_rect;
 }
 
-void RenderListItem::layout_impl(IGraphicsContext& context, const Rect& bounds, SizeConstraint constraint) {
+void RenderListItem::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
+    const Rect& bounds = input.bounds;
     const auto* style = get_computed_style();
     MarkerLayout marker = compute_marker_layout(context, get_dom_node(), style);
     float marker_offset = marker.show ? (marker.width + kListMarkerGapPx) : 0.0f;
@@ -233,7 +234,8 @@ void RenderListItem::paint_self(IGraphicsContext& context, const Point& offset) 
     RenderObject::paint_self(context, offset);
 }
 
-void RenderMarker::layout_impl(IGraphicsContext& /*context*/, const Rect& bounds, SizeConstraint /*constraint*/) {
+void RenderMarker::layout_impl(IGraphicsContext& /*context*/, const LayoutInput& input) {
+    const Rect& bounds = input.bounds;
     m_rect = bounds;
     if (m_kind == Kind::Disc) {
         m_rect.width = m_size;

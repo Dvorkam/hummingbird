@@ -2,6 +2,8 @@
 
 #include <gtest/gtest.h>
 
+#include <type_traits>
+
 #include "core/ArenaAllocator.h"
 #include "core/dom/DomFactory.h"
 #include "core/dom/Element.h"
@@ -68,8 +70,8 @@ TEST(BlockBoxLayoutTest, SimpleStacking) {
     class TestBlockBox : public BlockBox {
     public:
         explicit TestBlockBox(const Node* dom_node) : BlockBox(dom_node) {}
-        void layout_impl(IGraphicsContext& context, const Rect& bounds, SizeConstraint constraint) override {
-            BlockBox::layout_impl(context, bounds, constraint);
+        void layout_impl(IGraphicsContext& context, const LayoutInput& input) override {
+            BlockBox::layout_impl(context, input);
             const auto* element_node = dynamic_cast<const Hummingbird::DOM::Element*>(get_dom_node());
             if (element_node) {
                 const auto& attributes = element_node->get_attributes();
@@ -765,4 +767,33 @@ TEST(BlockBoxLayoutTest, ClearRightDoesNotClearLeftFloat) {
 TEST(BlockBoxLayoutTest, NoClearLeavesBlockBesideFloat) {
     ClearFixture fixture;  // default clear = None
     EXPECT_LT(fixture.run(), 40.0f);
+}
+
+// --- T-LAYOUT-INPUT-STRUCT-1 -------------------------------------------------
+// The property that makes adding layout context cheap, pinned so it cannot be
+// lost. Story 10.4.1 added ONE parameter to `layout` and touched 30 files, 20 of
+// them changing by four lines or fewer — pure signature churn across a 15-way
+// virtual. LayoutInput exists so the next field (the viewport for 10.1.1, the
+// static position for 10.1.2, a definite block size for 10.4.2) is one line
+// here instead.
+//
+// The implicit conversion is what keeps the ~195 existing call sites readable;
+// if someone makes this constructor `explicit`, every one of them breaks and the
+// temptation will be to add a parameter to `layout` again instead.
+static_assert(std::is_convertible_v<Rect, LayoutInput>,
+              "LayoutInput must convert implicitly from Rect, or callers regress to positional context");
+
+TEST(LayoutInputTest, DefaultsToADefiniteLayoutAndCarriesAnExplicitConstraint) {
+    const Rect rect{1.0f, 2.0f, 3.0f, 4.0f};
+
+    // The common case: a bare Rect means "lay this out for real".
+    const LayoutInput implicit = rect;
+    EXPECT_EQ(implicit.constraint, SizeConstraint::Definite);
+    EXPECT_FLOAT_EQ(implicit.bounds.width, 3.0f);
+
+    // Measurement says so explicitly rather than being inferred from a
+    // suspiciously large width, which was the whole point of 10.4.1.
+    const LayoutInput measuring{rect, SizeConstraint::MaxContent};
+    EXPECT_TRUE(is_intrinsic_measurement(measuring.constraint));
+    EXPECT_FALSE(is_intrinsic_measurement(implicit.constraint));
 }

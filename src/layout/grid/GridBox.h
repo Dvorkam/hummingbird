@@ -18,7 +18,7 @@ public:
         return std::unique_ptr<GridBox>(new GridBox(dom_node));
     }
 
-    void layout_impl(IGraphicsContext& context, const Rect& bounds, SizeConstraint constraint) override;
+    void layout_impl(IGraphicsContext& context, const LayoutInput& input) override;
 
 private:
     explicit GridBox(const DOM::Node* dom_node) : BlockBox(dom_node) {}

@@ -28,7 +28,9 @@ const Color kPlaceholderStroke{150, 150, 150, 255};
 
 }  // namespace
 
-void RenderSvg::layout_impl(IGraphicsContext& /*context*/, const Rect& bounds, SizeConstraint constraint) {
+void RenderSvg::layout_impl(IGraphicsContext& /*context*/, const LayoutInput& input) {
+    const Rect& bounds = input.bounds;
+    const SizeConstraint constraint = input.constraint;
     auto* element = static_cast<const DOM::Element*>(get_dom_node());
     const auto* style = get_computed_style();
     ReplacedSizing::IntrinsicSize intrinsic;

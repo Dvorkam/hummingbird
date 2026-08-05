@@ -36,7 +36,9 @@ const std::string& resolve_default_font_path() {
 }
 }  // namespace
 
-void RenderImage::layout_impl(IGraphicsContext& context, const Rect& bounds, SizeConstraint constraint) {
+void RenderImage::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
+    const Rect& bounds = input.bounds;
+    const SizeConstraint constraint = input.constraint;
     auto* element = static_cast<const DOM::Element*>(get_dom_node());
     const auto* style = get_computed_style();
     ReplacedSizing::IntrinsicSize intrinsic;

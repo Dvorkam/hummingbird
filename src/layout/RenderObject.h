@@ -70,13 +70,14 @@ public:
     void set_has_absolute_descendant(bool value) { m_has_absolute_descendant = value; }
     bool has_absolute_descendant() const { return m_has_absolute_descendant; }
 
-    // Non-virtual entry point (NVI). The default lives HERE, in exactly one
-    // place: a default argument on a virtual function is taken from the static
-    // type of the call, so spreading it across fifteen overrides is a way to get
-    // two different defaults and never notice.
-    void layout(IGraphicsContext& context, const Rect& bounds, SizeConstraint constraint = SizeConstraint::Definite) {
-        m_size_constraint = constraint;
-        layout_impl(context, bounds, constraint);
+    // Non-virtual entry point (NVI). Takes a LayoutInput, which is implicitly
+    // constructible from a Rect — so `box->layout(context, rect)` still reads as
+    // it always did, while a new piece of layout context becomes one field on
+    // LayoutInput instead of a re-typed signature on fifteen overrides
+    // (T-LAYOUT-INPUT-STRUCT-1).
+    void layout(IGraphicsContext& context, const LayoutInput& input) {
+        m_size_constraint = input.constraint;
+        layout_impl(context, input);
     }
     // The pass this box was last laid out in. Read by sizing helpers that are
     // called too deep to be handed the constraint directly.
@@ -87,7 +88,7 @@ public:
 protected:
     explicit RenderObject(const DOM::Node* dom_node) : m_dom_node(dom_node) {}
 
-    virtual void layout_impl(IGraphicsContext& context, const Rect& bounds, SizeConstraint constraint);
+    virtual void layout_impl(IGraphicsContext& context, const LayoutInput& input);
     SizeConstraint m_size_constraint = SizeConstraint::Definite;
 
     virtual IInlineParticipant* as_inline_participant() { return nullptr; }

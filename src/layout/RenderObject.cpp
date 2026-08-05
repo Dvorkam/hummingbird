@@ -9,7 +9,8 @@
 
 namespace Hummingbird::Layout {
 
-void RenderObject::layout_impl(IGraphicsContext& context, const Rect& bounds, SizeConstraint constraint) {
+void RenderObject::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
+    const Rect& bounds = input.bounds;
     m_rect = bounds;
 }
 

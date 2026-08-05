@@ -15,7 +15,7 @@ public:
         return std::unique_ptr<FlexBox>(new FlexBox(dom_node));
     }
 
-    void layout_impl(IGraphicsContext& context, const Rect& bounds, SizeConstraint constraint) override;
+    void layout_impl(IGraphicsContext& context, const LayoutInput& input) override;
 
 private:
     explicit FlexBox(const DOM::Node* dom_node) : BlockBox(dom_node) {}

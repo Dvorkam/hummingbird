@@ -51,7 +51,8 @@ float vertical_margins(const GridItem& item) {
 
 }  // namespace
 
-void GridBox::layout_impl(IGraphicsContext& context, const Rect& bounds, SizeConstraint constraint) {
+void GridBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
+    const Rect& bounds = input.bounds;
     const auto* style = get_computed_style();
     Metrics::BoxMetrics metrics =
         Metrics::compute_box_metrics(style, bounds, m_rect, Metrics::BoxWidthPolicy::WidthAndMax);
@@ -221,7 +222,7 @@ void GridBox::layout_impl(IGraphicsContext& context, const Rect& bounds, SizeCon
     for (auto& item : items) {
         const float cell_w = span_width(item.col, item.col_span);
         const float inner_w = std::max(0.0f, cell_w - horizontal_margins(item));
-        item.box->layout(context, {0.0f, 0.0f, inner_w, 0.0f});
+        item.box->layout(context, {{0.0f, 0.0f, inner_w, 0.0f}});
         item.natural_height = item.box->get_rect().height;
     }
 
@@ -285,7 +286,7 @@ void GridBox::layout_impl(IGraphicsContext& context, const Rect& bounds, SizeCon
 
         // Re-lay the item at the definite cell width (its earlier measure used the
         // same width, but this keeps the final rect authoritative).
-        item.box->layout(context, {0.0f, 0.0f, inner_w, 0.0f});
+        item.box->layout(context, {{0.0f, 0.0f, inner_w, 0.0f}});
         Rect rect = item.box->get_rect();
         rect.x = cell_x + item.margins.left;
         rect.y = cell_y + item.margins.top;
