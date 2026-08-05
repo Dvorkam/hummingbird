@@ -21,6 +21,21 @@ public:
     void reset();
     bool failed() const { return m_failed; }
 
+    // Observability for the document-lifecycle invariant (story 10.9.2). A
+    // document's arena is reset when the document is torn down, so a browse
+    // session must not grow it without bound — but "must not" was previously
+    // unverifiable from outside, which is how a leak of this shape would have
+    // been noticed only as memory growth on a long session. Cheap enough to keep
+    // in release: two loops over a handful of blocks, called by tests.
+    size_t block_count() const { return m_blocks.size(); }
+    size_t bytes_in_use() const {
+        size_t total = 0;
+        for (const auto& block : m_blocks) {
+            total += block.offset;
+        }
+        return total;
+    }
+
 private:
     struct Block {
         std::vector<char> buffer;

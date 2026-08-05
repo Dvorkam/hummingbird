@@ -13,6 +13,7 @@ add_executable(HummingbirdTests
     test_utils/HeadlessTabHarness.h
     test_utils/TestFakes.h
     test_utils/TestGraphicsContext.h
+    engine/DocumentLifecycle.test.cpp
     engine/Tab.test.cpp
     engine/TabManager.test.cpp
     engine/ExtensionManifest.test.cpp

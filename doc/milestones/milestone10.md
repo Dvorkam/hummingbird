@@ -1221,7 +1221,12 @@ point. They are listed here because this milestone touches the files in question
 - [ ] 10.10.7: Binding boilerplate *(promoted; before 10.2.2 adds ten more)*
 
 **Phase 2 — P0 proof target (Wikipedia desktop + old.reddit)**
-- [ ] 10.9.2: History and document-lifecycle baseline *(before 10.3.2)*
+- [x] 10.9.2: History and document-lifecycle baseline — **DONE 2026-08-05.** Arena
+      observability added so the invariant is a number, not a comment; browse-session
+      and source-buffer-lifetime tests added. **Two findings:** the `string_view`
+      hazard the roadmap names does not exist (the DOM copies into `std::string`,
+      now pinned); and the teardown ORDER has no automated guard — reversing it
+      fails nothing, filed as `T-CI-ASAN-LEG-1`.
 - [ ] 10.2.1: Real Scroll Containers *(engine-wide; the largest single story)*
 - [ ] 10.3.1: Stacking Context v1 *(replaces the sibling sort)*
 - [ ] 10.1.1: `position: fixed` and `sticky` *(+ 10.1.3 riding along)*
