@@ -31,6 +31,14 @@ std::string_view tag_of(const DOM::Node* node) {
 }
 }  // namespace
 
+bool RenderObject::is_document_element_box() const {
+    return tag_of(m_dom_node) == Hummingbird::Html::TagNames::Html;
+}
+
+bool RenderObject::is_body_box() const {
+    return tag_of(m_dom_node) == Hummingbird::Html::TagNames::Body;
+}
+
 bool RenderObject::propagates_overflow_to_viewport() const {
     const std::string_view tag = tag_of(m_dom_node);
     if (tag == Hummingbird::Html::TagNames::Html) {

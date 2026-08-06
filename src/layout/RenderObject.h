@@ -102,6 +102,11 @@ public:
     // hit-tests, because hit-testing does not clip and painting does. That is
     // exactly how it presented (story 10.2.1.5).
     bool propagates_overflow_to_viewport() const;
+    // Is this box the document element (`html`), or the `body`? Asked by the
+    // viewport-overflow rule, which has to find them by identity rather than by
+    // position — a document can contain stray elements around them.
+    bool is_document_element_box() const;
+    bool is_body_box() const;
 
     // How far the content overflows this box's content box on each axis, never
     // negative. Zero on both means the box is inert even if it is a scroll

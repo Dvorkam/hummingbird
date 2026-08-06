@@ -18,6 +18,7 @@
 #include "core/dom/Element.h"
 #include "core/dom/Text.h"
 #include "engine/document/HitTestUtils.h"
+#include "html/HtmlParser.h"
 #include "layout/RenderObject.h"
 #include "layout/TreeBuilder.h"
 #include "layout/geometry/PositioningUtils.h"
@@ -599,4 +600,87 @@ TEST(ScrollContainerTest, ScrollAtReportsWhatThePaneCouldNotAbsorb) {
     left = Scroll::scroll_at(*fixture.root, Point{10.0f, 50.0f}, Point{0.0f, 500.0f}, viewport);
     EXPECT_FLOAT_EQ(box->scroll_offset().y, 300.0f) << "the pane should be at its limit";
     EXPECT_FLOAT_EQ(left.y, 300.0f) << "the unabsorbed remainder must be reported";
+}
+
+// --- story 10.2.1.5: overflow propagates from html/body to the viewport -------
+
+namespace {
+// Builds a full document (so the html/body skeleton is real) and returns the
+// render tree.
+struct DocumentFixture {
+    Hummingbird::Core::ArenaAllocator arena{16384, 16};
+    Hummingbird::Test::TestGraphicsContext context;
+    Hummingbird::Core::ArenaPtr<Hummingbird::DOM::Node> dom;
+    std::unique_ptr<RenderObject> root;
+
+    void build(const std::string& css) {
+        Hummingbird::Html::Parser parser(arena, "<html><body><p>content</p></body></html>");
+        auto parsed = parser.parse();
+        dom = std::move(parsed.dom);
+        Parser css_parser(css);
+        auto sheet = css_parser.parse();
+        StyleEngine engine;
+        engine.apply(sheet, dom.get());
+        TreeBuilder builder;
+        root = builder.build(dom.get());
+        root->layout(context, Rect{0, 0, 800, 600});
+    }
+};
+}  // namespace
+
+// The rule in both directions, and the precedence between the two elements.
+TEST(ScrollContainerTest, OverflowOnHtmlOrBodyPropagatesToTheViewport) {
+    {
+        // Neither set: the page scrolls, which is the default every document
+        // relies on.
+        DocumentFixture fixture;
+        fixture.build("p { height: 2000px; }");
+        EXPECT_TRUE(Scroll::viewport_is_scrollable(*fixture.root)) << "a plain document must scroll";
+    }
+    {
+        // On the root element.
+        DocumentFixture fixture;
+        fixture.build("html { overflow: hidden; } p { height: 2000px; }");
+        EXPECT_FALSE(Scroll::viewport_is_scrollable(*fixture.root)) << "html{overflow:hidden} must pin the page";
+    }
+    {
+        // On body, with the root leaving it visible.
+        DocumentFixture fixture;
+        fixture.build("body { overflow: hidden; } p { height: 2000px; }");
+        EXPECT_FALSE(Scroll::viewport_is_scrollable(*fixture.root)) << "body{overflow:hidden} must pin the page";
+    }
+    {
+        // Precedence: the ROOT wins. `html` says scroll, so body's `hidden`
+        // applies to body's own box and never reaches the viewport — which is
+        // exactly DuckDuckGo's stylesheet, and getting it backwards pins a page
+        // that should scroll.
+        DocumentFixture fixture;
+        fixture.build("html { overflow: auto; } body { overflow: hidden; } p { height: 2000px; }");
+        EXPECT_TRUE(Scroll::viewport_is_scrollable(*fixture.root)) << "the root element's value must win over body's";
+    }
+}
+
+// The clipping half, asserted alongside it: an element whose overflow was
+// propagated does not also clip its own content. Without this a page setting
+// `overflow: hidden` on body renders blank — which is how DuckDuckGo presented
+// when clipping first went live.
+TEST(ScrollContainerTest, APropagatingElementDoesNotClipItsOwnContent) {
+    DocumentFixture fixture;
+    fixture.build("html { overflow: hidden; } body { overflow: hidden; } p { height: 2000px; }");
+
+    const RenderObject* html = nullptr;
+    for (const auto& child : fixture.root->get_children()) {
+        if (child->is_document_element_box()) html = child.get();
+    }
+    ASSERT_NE(html, nullptr);
+    EXPECT_FALSE(html->is_scroll_container()) << "the root element clipped instead of propagating";
+
+    const RenderObject* body = nullptr;
+    for (const auto& child : html->get_children()) {
+        if (child->is_body_box()) body = child.get();
+    }
+    ASSERT_NE(body, nullptr);
+    // html took the propagation, so body's own `hidden` is its own business and
+    // it DOES clip — the precedence rule showing up on the clipping side too.
+    EXPECT_TRUE(body->is_scroll_container()) << "body should clip once the root has taken the propagation";
 }

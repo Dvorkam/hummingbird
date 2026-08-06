@@ -365,8 +365,8 @@ a gate.*
 scoped as layout work; the scroll offset is actually a document-level `float`
 threaded through nine engine types, and the script surface did not exist at all.*
 
-* **Story 10.2.1: Real Scroll Containers** *(the roadmap's headline item; M8.5
-  shipped the clip-only half)*
+* **Story 10.2.1: Real Scroll Containers** ✅ **DONE 2026-08-06** *(the roadmap's
+  headline item; M8.5 shipped the clip-only half)*
 * **Goal:** an `overflow: auto|scroll` box scrolls its own content, with correct
   hit-testing through the scroll offset.
 * **Scope:** the deliberate boundary M8.5 drew: `RenderObject::paint`
@@ -410,6 +410,8 @@ tested, rather than being invented and plumbed at the same time.*
   cannot regress rendering, and it gives every later substory something already
   under test to build on. *Tests: classification per overflow value, and overflow
   size for content larger and smaller than the box.*
+
+*All six substories are complete as of 2026-08-06.*
 
 * **10.2.1.1 — The viewport becomes a scroll container (plumbing swap).**
   Replace the document-level `float scroll_y` with the viewport container's
@@ -459,8 +461,13 @@ tested, rather than being invented and plumbed at the same time.*
   and keyboard parity.*
 
 * **10.2.1.5 — `overflow` propagation from `html`/`body` to the viewport.**
-  **Brought forward to land with 10.2.1.2 (2026-08-06): the ordering here was
-  wrong.** Enabling clipping without it renders any page that sets overflow on
+  ✅ **DONE 2026-08-06.** Both halves: the propagating element does not clip its
+  own content (landed early — see below), and the propagated value now reaches
+  the viewport, so `overflow: hidden` on `html` or `body` actually pins the page.
+  Precedence is the root element's, which is what DuckDuckGo's stylesheet
+  depends on (`html{overflow:hidden;overflow-y:auto}` with
+  `body{overflow:hidden}`), and both directions are pinned by tests.
+  **Its ordering in this plan was wrong.** Enabling clipping without it renders any page that sets overflow on
   `html`/`body` blank, which is most of them — DuckDuckGo went blank the moment
   10.2.1.2 shipped. A substory that makes a rule enforceable must not ship before
   the substory that says who the rule exempts.

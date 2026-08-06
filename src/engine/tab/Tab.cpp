@@ -632,7 +632,11 @@ void Tab::scroll_at(const Layout::Point& point, float delta_px, const Layout::Re
         return;
     }
     latched_to_pane_ = false;
-    if (remaining.y != 0.0f) {
+    // `overflow: hidden` on `html`/`body` propagates to the VIEWPORT and pins the
+    // page (story 10.2.1.5) — that is how a modal or a fullscreen app stops the
+    // document scrolling behind it.
+    const bool page_may_scroll = !tree || Layout::Scroll::viewport_is_scrollable(*tree);
+    if (remaining.y != 0.0f && page_may_scroll) {
         scroll_by(-remaining.y, viewport.height);
         return;
     }

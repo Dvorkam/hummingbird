@@ -44,6 +44,46 @@ inline std::vector<RenderObject*> scroll_chain_at(RenderObject& tree, const Poin
     return chain;
 }
 
+// The overflow the VIEWPORT takes from the document (CSS 2.1 §11.1.1): from the
+// root element, or from `body` when the root leaves it `visible`.
+//
+// This is the other half of propagation. `RenderObject::is_scroll_container`
+// already stops `html`/`body` CLIPPING their own content — without which a page
+// that sets `overflow: hidden` on either renders blank. This half is what makes
+// that declaration do what the author meant: stop the PAGE scrolling.
+inline Css::ComputedStyle::Overflow viewport_overflow_y(const RenderObject& root) {
+    const RenderObject* html = nullptr;
+    for (const auto& child : root.get_children()) {
+        if (child && child->is_document_element_box()) {
+            html = child.get();
+            break;
+        }
+    }
+    if (!html) {
+        return Css::ComputedStyle::Overflow::Visible;
+    }
+    if (const auto* style = html->get_computed_style();
+        style && style->overflow_y != Css::ComputedStyle::Overflow::Visible) {
+        return style->overflow_y;  // the root element wins
+    }
+    // The root left it visible, so `body` gets to speak.
+    for (const auto& child : html->get_children()) {
+        if (child && child->is_body_box()) {
+            if (const auto* style = child->get_computed_style()) {
+                return style->overflow_y;
+            }
+        }
+    }
+    return Css::ComputedStyle::Overflow::Visible;
+}
+
+// Whether the user may scroll the page at all. `hidden` propagated to the
+// viewport means no — which is how a modal or a fullscreen app pins the page
+// behind it, and getting it wrong makes those pages scroll under their overlay.
+inline bool viewport_is_scrollable(const RenderObject& root) {
+    return viewport_overflow_y(root) != Css::ComputedStyle::Overflow::Hidden;
+}
+
 // Applies `delta` at `point`, innermost box first, passing whatever each box
 // cannot absorb to the next one out. Returns the part nobody could take, which
 // the caller may hand to the viewport (or ignore, to stop the gesture escaping
