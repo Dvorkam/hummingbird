@@ -16,6 +16,7 @@
 #include "core/dom/Element.h"
 #include "layout/RenderObject.h"
 #include "layout/TreeBuilder.h"
+#include "layout/geometry/metrics/TextMetricsUtils.h"
 #include "renderer/Painter.h"
 #include "style/compute/StyleEngine.h"
 #include "style/parser/CssParser.h"
@@ -296,4 +297,25 @@ TEST(ScrollContainerTest, TableCellsStretchToTheirRowHeight) {
     ASSERT_NE(found, nullptr);
     EXPECT_FLOAT_EQ(found->get_rect().height, 40.0f)
         << "the short cell kept its own height inside a taller row: " << found->get_rect().height;
+}
+
+// The baseline rule, pinned. Reported from Hacker News as an underline drawn
+// through the link text rather than under it; the reporter's own observation was
+// the diagnosis — "the outline of the text box is smaller than the actual text".
+TEST(ScrollContainerTest, ASmallLineHeightDoesNotDragTheBaselineUp) {
+    Hummingbird::TextMetrics metrics;
+    metrics.ascent = 13.0f;
+    metrics.height = 15.0f;
+
+    // line-height smaller than the text: glyphs overflow the line box and the
+    // baseline stays put. Clamping it here is what drew underlines through text.
+    EXPECT_FLOAT_EQ(TextMetricsUtils::resolve_text_ascent(metrics, 12.0f), 13.0f)
+        << "the baseline was dragged up into the glyphs";
+
+    // line-height larger than the text: CSS half-leading splits the extra space
+    // above and below, so the baseline moves DOWN by half of it.
+    EXPECT_FLOAT_EQ(TextMetricsUtils::resolve_text_ascent(metrics, 21.0f), 16.0f);
+
+    // Exactly equal: nothing to distribute.
+    EXPECT_FLOAT_EQ(TextMetricsUtils::resolve_text_ascent(metrics, 15.0f), 13.0f);
 }
