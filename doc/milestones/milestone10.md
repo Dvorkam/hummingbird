@@ -426,7 +426,14 @@ tested, rather than being invented and plumbed at the same time.*
   unbounded axis is no longer the only way to say "do not clip here".
   *Tests: paint/clip per overflow value and per axis.*
 
-* **10.2.1.3 — Hit-test through the offset.**
+* **10.2.1.3 — Hit-test through the offset.** ✅ **DONE 2026-08-06.** The offsets
+  were already shared (10.2.1.2 put them in the traversal both walkers use), so
+  the real work was the other half: hit-testing did not CLIP. The clip rule moved
+  into `Scroll::clip_rect_for` and both the painter and the hit-test now read it,
+  rather than each stating it. Three candidate tests were written and two were
+  discarded for passing without the fix — the case that earns it is a container
+  with a border, where the clip (padding box) genuinely differs from the border
+  box the walk tests against.
   A click inside a scrolled container resolves against the element under the
   cursor, not the one that was there before scrolling. **Must walk the same order
   the painter does, in reverse** — if the two disagree, clicks land on the wrong

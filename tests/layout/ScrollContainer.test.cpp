@@ -9,14 +9,17 @@
 
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 
 #include "core/ArenaAllocator.h"
 #include "core/dom/DomFactory.h"
 #include "core/dom/Element.h"
 #include "core/dom/Text.h"
+#include "engine/document/HitTestUtils.h"
 #include "layout/RenderObject.h"
 #include "layout/TreeBuilder.h"
+#include "layout/geometry/PositioningUtils.h"
 #include "layout/geometry/metrics/TextMetricsUtils.h"
 #include "renderer/Painter.h"
 #include "style/compute/StyleEngine.h"
@@ -408,4 +411,104 @@ TEST(ScrollContainerTest, AnUnderlineSitsBelowTheBaselineNotThroughTheText) {
             << "the underline was drawn at or above the baseline, i.e. through the text: y=" << rect.y;
     }
     EXPECT_TRUE(saw_underline) << "no underline was drawn at all";
+}
+
+// --- story 10.2.1.3: hit-testing through the offset ---------------------------
+
+namespace {
+// Resolves whichever element is under `point`, using the engine's real
+// hit-testing — the same traversal the painter walks.
+const Element* hit_at(const RenderObject* tree, Point point, const Rect& viewport) {
+    auto hit = Hummingbird::Engine::HitTest::hit_test_z_order<const Element*>(
+        tree, point, viewport, [](const RenderObject& node) -> std::optional<const Element*> {
+            if (const auto* el = dynamic_cast<const Element*>(node.get_dom_node())) {
+                return el;
+            }
+            return std::nullopt;
+        });
+    return hit ? *hit : nullptr;
+}
+
+std::string id_of(const Element* element) {
+    if (!element) return "<none>";
+    if (const auto* id = element->find_attribute("id")) return *id;
+    return "<" + std::string(element->get_tag_name()) + ">";
+}
+}  // namespace
+
+// Scrolling a container must move what is under the cursor. Before the offset
+// reached hit-testing, a click resolved against whatever had been there before
+// the scroll — the element the user was looking at was never the one they hit.
+TEST(ScrollContainerTest, ScrollingAContainerChangesWhatIsUnderTheCursor) {
+    ScrollFixture fixture;
+    fixture.build(std::string(kBase) + "#box { height: 200px; overflow: auto; } .row { height: 100px; }", "5");
+    auto* box = fixture.box();
+    ASSERT_NE(box, nullptr);
+    const Rect viewport{0, 0, 800, 600};
+
+    // Rows are 100px tall, so y=150 starts in the second row.
+    const Element* before = hit_at(fixture.root.get(), Point{10.0f, 150.0f}, viewport);
+    ASSERT_NE(before, nullptr);
+
+    // Scroll one full row: the third row now occupies that spot.
+    box->set_scroll_offset({0.0f, 100.0f});
+    const Element* after = hit_at(fixture.root.get(), Point{10.0f, 150.0f}, viewport);
+    ASSERT_NE(after, nullptr);
+
+    EXPECT_NE(before, after) << "the same element was hit before and after scrolling (" << id_of(before) << ")";
+}
+
+// Content a container has clipped away is not clickable either. Painting and
+// hit-testing share one clip rule precisely so this cannot drift: a user must
+// never be able to click something they cannot see, which is how the blank
+// DuckDuckGo page still accepted typing into its search field.
+TEST(ScrollContainerTest, ClippedContentIsNotClickable) {
+    ScrollFixture fixture;
+    fixture.build(std::string(kBase) + "#box { height: 100px; overflow: hidden; } .row { height: 100px; }", "3");
+    auto* box = fixture.box();
+    ASSERT_NE(box, nullptr);
+    const Rect viewport{0, 0, 800, 600};
+
+    // Inside the container: something is there.
+    EXPECT_NE(hit_at(fixture.root.get(), Point{10.0f, 50.0f}, viewport), nullptr)
+        << "visible content inside the container should be hittable";
+
+    // Below it, where rows 2 and 3 overflow: visible in layout, clipped in paint,
+    // and therefore not clickable.
+    const Element* clipped = hit_at(fixture.root.get(), Point{10.0f, 250.0f}, viewport);
+    EXPECT_EQ(clipped, nullptr) << "clipped-away content was clickable: " << id_of(clipped);
+}
+
+// The case the plain box check does NOT cover, and therefore the one that
+// justifies hit-testing consulting the clip at all.
+//
+// Overflow clips at the PADDING box, inside the border. The walk's own test is
+// against the BORDER box. So a point in the border region is inside the box the
+// walk accepts but outside the clip the painter applied — content there is drawn
+// as nothing and must resolve as nothing. Every simpler case is already covered
+// by the box test, which is why this contrived-looking fixture is the one that
+// earns the check.
+TEST(ScrollContainerTest, ContentUnderABorderIsClippedForHitTestingToo) {
+    ScrollFixture fixture;
+    // 100px content box inside a 20px border; rows are 60px so the second one
+    // runs under the bottom border and past it.
+    fixture.build(
+        std::string(kBase) + "#box { height: 100px; border: 20px solid; overflow: hidden; } .row { height: 60px; }",
+        "2");
+    auto* box = fixture.box();
+    ASSERT_NE(box, nullptr);
+    const Rect viewport{0, 0, 800, 600};
+
+    // Inside the content box: hittable.
+    EXPECT_NE(hit_at(fixture.root.get(), Point{30.0f, 40.0f}, viewport), nullptr)
+        << "content inside the padding box should be hittable";
+
+    // y=130 is within the border box (0..140) but below the padding box
+    // (20..120), so it sits in the bottom border region over clipped content.
+    // Something is still hit there — the page behind it — so the assertion is
+    // that the CLIPPED ROW is not what answers.
+    const Element* under_border = hit_at(fixture.root.get(), Point{30.0f, 130.0f}, viewport);
+    ASSERT_NE(under_border, nullptr) << "nothing at all was hit; the fixture is not what this test assumes";
+    EXPECT_NE(under_border->get_tag_name(), "p")
+        << "a row clipped under the border was clickable: " << id_of(under_border);
 }

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <optional>
 
 #include "layout/geometry/Geometry.h"
 #include "style/types/ComputedStyle.h"
@@ -67,6 +68,55 @@ inline Point clamp_offset(Point offset, const ScrollRange& range) {
     offset.x = std::clamp(offset.x, 0.0f, range.x);
     offset.y = std::clamp(offset.y, 0.0f, range.y);
     return offset;
+}
+
+// The clip a container imposes on its content, in absolute coordinates, or
+// nullopt when it imposes none.
+//
+// Lives here, shared, because PAINT and HIT-TESTING must agree exactly: if the
+// painter clips something the hit-test still accepts, the user can click things
+// they cannot see — which is not hypothetical, it is how DuckDuckGo presented
+// when a zero-height clip erased the page while its search field kept taking
+// input (story 10.2.1.2).
+//
+// `viewport` stands in for "unbounded" on an axis whose overflow is `visible`; a
+// rectangle cannot express infinity, and nothing outside the viewport is visible
+// anyway. Pass nullptr when there is no viewport, and an axis that would need
+// one declines to clip rather than guessing a bound.
+inline std::optional<Rect> clip_rect_for(const Css::ComputedStyle* style, bool is_scroll_container,
+                                         bool has_escaping_absolute, const Rect& absolute, const Rect* viewport) {
+    if (!style || !is_scroll_container) {
+        return std::nullopt;
+    }
+    // An absolutely-positioned descendant whose containing block is above a
+    // STATIC box is not clipped by it (CSS 2.1 §11.1.1), and a push/pop clip
+    // cannot express "except that subtree" — see T-PAINT-ABSOLUTE-ESCAPES-CLIP-1.
+    if (style->position == Css::ComputedStyle::Position::Static && has_escaping_absolute) {
+        return std::nullopt;
+    }
+    const float bl = style->border_width.left;
+    const float bt = style->border_width.top;
+    const float br = style->border_width.right;
+    const float bb = style->border_width.bottom;
+    Rect clip{absolute.x + bl, absolute.y + bt, std::max(0.0f, absolute.width - bl - br),
+              std::max(0.0f, absolute.height - bt - bb)};
+
+    const bool free_x = style->overflow_x == Css::ComputedStyle::Overflow::Visible;
+    const bool free_y = style->overflow_y == Css::ComputedStyle::Overflow::Visible;
+    if (free_x || free_y) {
+        if (!viewport) {
+            return std::nullopt;
+        }
+        if (free_x) {
+            clip.x = viewport->x;
+            clip.width = viewport->width;
+        }
+        if (free_y) {
+            clip.y = viewport->y;
+            clip.height = viewport->height;
+        }
+    }
+    return clip;
 }
 
 }  // namespace Scroll

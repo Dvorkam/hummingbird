@@ -27,66 +27,18 @@ struct PaintContext {
     std::vector<bool> clip_stack;
 };
 
-// Clips a scroll container's content to its padding box, which is where CSS
-// overflow clips — the border painted just before this stays visible.
-//
-// A `visible` axis must not be constrained, and a rectangle cannot express
-// "unbounded". M8.5 read that as a reason to decline single-axis clipping
-// entirely, which left `overflow-x: hidden` unclipped. The way out is that
-// nothing outside the VIEWPORT is visible anyway, so the viewport's extent is a
-// perfectly good stand-in for infinity on the free axis — and it is a real
-// bound rather than a large magic number.
+// Pushes the container's clip, if it has one. The RULE lives in
+// Layout::Scroll::clip_rect_for so hit-testing applies exactly the same one —
+// a painter that clips what the hit-test accepts lets the user click things
+// they cannot see.
 bool push_overflow_clip(const Layout::RenderObject& node, IGraphicsContext& context, const Layout::Rect& absolute,
                         const Layout::Rect* viewport) {
-    const auto* style = node.get_computed_style();
-    // `is_scroll_container` rather than the raw style check: `html`/`body`
-    // propagate their overflow to the viewport and must not clip themselves.
-    if (!style || !node.is_scroll_container()) {
+    const auto clip = Layout::Scroll::clip_rect_for(node.get_computed_style(), node.is_scroll_container(),
+                                                    node.has_absolute_descendant(), absolute, viewport);
+    if (!clip) {
         return false;
     }
-    // An absolutely-positioned box is clipped by an ancestor's overflow only if
-    // that ancestor is in its containing-block chain — CSS 2.1 §11.1.1. A STATIC
-    // box is not the containing block of any absolute, so its overflow must not
-    // clip one; such a descendant is positioned against the viewport (or some
-    // ancestor further up) and legitimately escapes.
-    //
-    // The clip stack is a plain push/pop, so it cannot express "clip everything
-    // here EXCEPT that subtree". Until it can, a static box with an escaping
-    // descendant declines to clip: over-clipping hides content permanently,
-    // while under-clipping merely lets some overflow show.
-    //
-    // This is not hypothetical — it is what rendered DuckDuckGo's homepage
-    // blank. `body { overflow: hidden }` with all visible content
-    // `position: absolute` gave a zero-height clip over the entire page, which
-    // still hit-tested (so the search field accepted typing) but drew nothing.
-    // Tracked as T-PAINT-ABSOLUTE-ESCAPES-CLIP-1.
-    if (style->position == Css::ComputedStyle::Position::Static && node.has_absolute_descendant()) {
-        return false;
-    }
-    const float bl = style->border_width.left;
-    const float bt = style->border_width.top;
-    const float br = style->border_width.right;
-    const float bb = style->border_width.bottom;
-    Layout::Rect clip{absolute.x + bl, absolute.y + bt, std::max(0.0f, absolute.width - bl - br),
-                      std::max(0.0f, absolute.height - bt - bb)};
-
-    const bool free_x = style->overflow_x == Css::ComputedStyle::Overflow::Visible;
-    const bool free_y = style->overflow_y == Css::ComputedStyle::Overflow::Visible;
-    if ((free_x || free_y) && viewport) {
-        if (free_x) {
-            clip.x = viewport->x;
-            clip.width = viewport->width;
-        }
-        if (free_y) {
-            clip.y = viewport->y;
-            clip.height = viewport->height;
-        }
-    } else if (free_x || free_y) {
-        // No viewport to fall back on (an off-screen measure pass): declining to
-        // clip is the safe answer, since over-clipping hides content for good.
-        return false;
-    }
-    context.push_clip(clip);
+    context.push_clip(*clip);
     return true;
 }
 

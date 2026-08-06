@@ -6,6 +6,7 @@
 #include "layout/RenderObject.h"
 #include "layout/geometry/GeometryUtils.h"
 #include "layout/geometry/PositioningUtils.h"
+#include "layout/geometry/ScrollContainer.h"
 #include "layout/paint/RenderTreeTraversal.h"
 #include "style/types/ComputedStyle.h"
 
@@ -35,6 +36,21 @@ std::optional<ResultT> hit_test_z_order(const Layout::RenderObject* render_tree,
             if (const auto* style = node.get_computed_style()) {
                 if (style->position == Css::ComputedStyle::Position::Absolute && style->clip &&
                     style->clip->hides_content()) {
+                    return Layout::Traversal::TraverseAction::SkipChildren;
+                }
+            }
+            // Content clipped away by a scroll container is not clickable
+            // either (story 10.2.1.3). Without this, scrolling a pane leaves its
+            // hidden content responding to clicks — the user hits something they
+            // cannot see, which is exactly how the DuckDuckGo blank page still
+            // accepted typing into its search field.
+            //
+            // The clip RULE is shared with the painter rather than restated, so
+            // the two cannot drift apart; a disagreement here means clicks land
+            // on a different element than the one drawn under the cursor.
+            if (const auto clip = Layout::Scroll::clip_rect_for(node.get_computed_style(), node.is_scroll_container(),
+                                                                node.has_absolute_descendant(), absolute, &viewport)) {
+                if (!Layout::rect_contains_point(*clip, point)) {
                     return Layout::Traversal::TraverseAction::SkipChildren;
                 }
             }
