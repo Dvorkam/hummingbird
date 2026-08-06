@@ -53,7 +53,7 @@ LONG WINAPI on_unhandled_exception(EXCEPTION_POINTERS* info) {
                                             << std::dec);
         }
         if (record->ExceptionCode == EXCEPTION_STACK_OVERFLOW) {
-            HB_LOG_ERROR("[crash] stack exhausted — suspect unbounded recursion over document depth");
+            HB_LOG_ERROR("[crash] stack exhausted - suspect unbounded recursion (document depth, or a var() cycle)");
         }
     }
     // Flush before dying: the whole point is that the last line survives.

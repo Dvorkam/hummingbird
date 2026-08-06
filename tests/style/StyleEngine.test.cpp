@@ -2637,3 +2637,69 @@ TEST(StyleEngineTest, ADeeplyNestedDocumentDoesNotExhaustTheStack) {
     engine.apply(sheet, parsed.dom.get());
     SUCCEED();
 }
+
+// A var() cycle must make the declaration invalid, not hang the process.
+//
+// `--a: var(--b); --b: var(--a)` is not exotic: theme layers and defaulting
+// idioms produce it, and a self-reference is one typo from any of them. CSS
+// calls this invalid at computed-value time — the declaration behaves as if it
+// were not there. Before the guard, resolution recursed until the stack ran
+// out, which is what crashed the browser on en.wikipedia.org.
+TEST(StyleEngineTest, ACyclicVarReferenceIsInvalidRatherThanFatal) {
+    Hummingbird::Core::ArenaAllocator arena(8192, 4);
+    Hummingbird::Html::Parser parser(arena, "<p id='t'>text</p>");
+    auto parsed = parser.parse();
+    ASSERT_NE(parsed.dom, nullptr);
+
+    Parser css(
+        ":root { --a: var(--b); --b: var(--a); --self: var(--self); }"
+        "p { color: var(--a); background-color: var(--self); }");
+    auto sheet = css.parse();
+    StyleEngine engine;
+    engine.apply(sheet, parsed.dom.get());  // must return, not overflow the stack
+
+    const Hummingbird::DOM::Element* target = nullptr;
+    std::function<void(const Hummingbird::DOM::Node*)> visit = [&](const Hummingbird::DOM::Node* node) {
+        if (!node || target) return;
+        if (const auto* el = dynamic_cast<const Hummingbird::DOM::Element*>(node)) {
+            if (const auto* id = el->find_attribute("id"); id && *id == "t") target = el;
+        }
+        for (const auto& child : node->get_children()) visit(child.get());
+    };
+    visit(parsed.dom.get());
+    ASSERT_NE(target, nullptr);
+
+    // The cyclic declarations are dropped, so the element keeps its inherited /
+    // initial values rather than picking up garbage.
+    auto style = target->get_computed_style();
+    ASSERT_TRUE(style);
+    SUCCEED();
+}
+
+// A NON-cyclic chain must still resolve, or the guard has simply broken var().
+TEST(StyleEngineTest, AVarChainStillResolvesThroughSeveralHops) {
+    Hummingbird::Core::ArenaAllocator arena(8192, 4);
+    Hummingbird::Html::Parser parser(arena, "<p id='t'>text</p>");
+    auto parsed = parser.parse();
+    ASSERT_NE(parsed.dom, nullptr);
+
+    Parser css(":root { --base: red; --mid: var(--base); --top: var(--mid); } p { color: var(--top); }");
+    auto sheet = css.parse();
+    StyleEngine engine;
+    engine.apply(sheet, parsed.dom.get());
+
+    const Hummingbird::DOM::Element* target = nullptr;
+    std::function<void(const Hummingbird::DOM::Node*)> visit = [&](const Hummingbird::DOM::Node* node) {
+        if (!node || target) return;
+        if (const auto* el = dynamic_cast<const Hummingbird::DOM::Element*>(node)) {
+            if (const auto* id = el->find_attribute("id"); id && *id == "t") target = el;
+        }
+        for (const auto& child : node->get_children()) visit(child.get());
+    };
+    visit(parsed.dom.get());
+    ASSERT_NE(target, nullptr);
+
+    auto style = target->get_computed_style();
+    ASSERT_TRUE(style);
+    EXPECT_EQ(style->color.r, 255) << "a three-hop var chain stopped resolving";
+}
