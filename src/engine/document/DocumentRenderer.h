@@ -25,6 +25,11 @@ public:
     void reset();
 
     void relayout(IGraphicsContext& graphics, const Layout::Rect& viewport);
+    // Drops the retained display list without re-laying anything out. Needed
+    // when a NESTED scroll container moves: the list is keyed on the viewport's
+    // scroll offset, which does not change when an inner pane scrolls, so
+    // without this the pane's new position is never drawn (story 10.2.1.4).
+    void invalidate_display_list();
     void paint(IGraphicsContext& graphics, const PaintContext& context);
     void paint_controls(IGraphicsContext& graphics, const PaintContext& context, bool repaint_background);
 

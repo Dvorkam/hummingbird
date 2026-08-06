@@ -105,6 +105,8 @@ public:
     // The render tree, for scroll routing. Named for the purpose so it does not
     // become a general-purpose escape hatch out of the pipeline.
     Layout::RenderObject* render_tree_for_scroll();
+    // See DocumentRenderer::invalidate_display_list.
+    void invalidate_display_list();
 
     // Unimplemented APIs this document's scripts touched (7.5.2 telemetry,
     // surfaced by 9.5.2). Valid until the next reset() clears it.

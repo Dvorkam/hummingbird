@@ -259,3 +259,42 @@ TEST(DocumentPainterTest, RebuildsDisplayListWhenInputsChange) {
     painter.paint(render_root.get(), graphics, new_viewport, false, input);
     EXPECT_GT(painter.display_list_generation(), gen);
 }
+
+// A NESTED scroll container moving must invalidate the retained display list.
+//
+// The list is keyed on the VIEWPORT's scroll offset, which does not change when
+// an inner pane scrolls — so the pane moved in the model and nothing was
+// redrawn. It presented as scrolling being ignored entirely, right up until an
+// unrelated page scroll dropped the list and the pane jumped to where it had
+// already been (story 10.2.1.4).
+TEST(DocumentPainterTest, ANestedContainerScrollingForcesARepaint) {
+    ArenaAllocator arena(2048);
+    ArenaPtr<Element> root = Element::create(arena, "div");
+    ArenaPtr<Element> pane_dom = Element::create(arena, "div");
+
+    auto render_root = BlockBox::create(root.get());
+    render_root->set_rect(Rect{0.0f, 0.0f, 200.0f, 100.0f});
+    auto pane = BlockBox::create(pane_dom.get());
+    pane->set_rect(Rect{0.0f, 0.0f, 200.0f, 400.0f});
+    render_root->append_child(std::move(pane));
+
+    DocumentPainter painter;
+    DocumentInputController input;
+    TestGraphicsContext graphics;
+    Rect viewport{0.0f, 0.0f, 200.0f, 100.0f};
+
+    render_root->set_visible_size_override(viewport.width, viewport.height);
+    painter.paint(render_root.get(), graphics, viewport, false, input);
+    const size_t gen = painter.display_list_generation();
+    ASSERT_GT(gen, 0u);
+
+    // Same viewport, same document scroll: the list would legitimately be reused.
+    painter.paint(render_root.get(), graphics, viewport, false, input);
+    ASSERT_EQ(painter.display_list_generation(), gen) << "the fixture is not exercising list reuse";
+
+    // The engine drops the list when a pane scrolls; without that call the next
+    // paint reuses it and the pane's new position never reaches the screen.
+    painter.invalidate_display_list();
+    painter.paint(render_root.get(), graphics, viewport, false, input);
+    EXPECT_GT(painter.display_list_generation(), gen) << "a scrolled pane would not have been redrawn";
+}

@@ -44,6 +44,10 @@ void DocumentRenderer::reset() {
     painter_.invalidate_display_list();
 }
 
+void DocumentRenderer::invalidate_display_list() {
+    painter_.invalidate_display_list();
+}
+
 void DocumentRenderer::relayout(IGraphicsContext& graphics, const Layout::Rect& viewport) {
     auto* render_tree = model_.render_tree();
     if (!render_tree) return;

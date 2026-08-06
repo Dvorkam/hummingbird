@@ -183,6 +183,10 @@ void DocumentPipeline::set_viewport_scroll_offset(float scroll_y) {
     }
 }
 
+void DocumentPipeline::invalidate_display_list() {
+    renderer_->invalidate_display_list();
+}
+
 Layout::RenderObject* DocumentPipeline::render_tree_for_scroll() {
     return model_->render_tree();
 }

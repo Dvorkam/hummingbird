@@ -616,6 +616,12 @@ void Tab::scroll_at(const Layout::Point& point, float delta_px, const Layout::Re
 
     if (a_pane_took_it) {
         latched_to_pane_ = true;
+        // The retained display list is keyed on the VIEWPORT's scroll offset,
+        // which has not moved — so without dropping it here the pane scrolls in
+        // the model and nothing is redrawn. It looked exactly like scrolling
+        // being ignored, right up until an unrelated page scroll invalidated the
+        // list and the pane jumped to where it had already been.
+        document_pipeline_->invalidate_display_list();
         mark_dirty("scroll_at");
         return;
     }
