@@ -572,3 +572,31 @@ TEST(ScrollContainerTest, AContainerWhoseContentFitsDoesNotTakeTheGesture) {
     EXPECT_TRUE(std::find(chain.begin(), chain.end(), box) == chain.end())
         << "an unscrollable container claimed the gesture";
 }
+
+// Scroll latching is a Tab-level policy (it needs a clock), so this pins the
+// LAYOUT half it rests on: `scroll_at` reports what it could not absorb, and
+// reports zero while the pane can still take more. Tab uses exactly that
+// distinction to decide whether a gesture is still the pane's.
+//
+// Without a truthful remainder there is nothing to latch on: the caller cannot
+// tell "the pane took it" from "the pane is full", and every gesture either
+// always chains or never does.
+TEST(ScrollContainerTest, ScrollAtReportsWhatThePaneCouldNotAbsorb) {
+    ScrollFixture fixture;
+    // 200px pane, 500px of content: 300px of range.
+    fixture.build(std::string(kBase) + "#box { height: 200px; overflow: auto; } .row { height: 100px; }", "5");
+    auto* box = fixture.box();
+    ASSERT_NE(box, nullptr);
+    const Rect viewport{0, 0, 800, 600};
+
+    // Well within range: the pane takes all of it and nothing is left over.
+    Point left = Scroll::scroll_at(*fixture.root, Point{10.0f, 50.0f}, Point{0.0f, 100.0f}, viewport);
+    EXPECT_FLOAT_EQ(left.y, 0.0f) << "a pane with room to spare must not leak the gesture";
+    EXPECT_FLOAT_EQ(box->scroll_offset().y, 100.0f);
+
+    // Overshoot: it absorbs what it can and the rest is reported, not silently
+    // dropped. Dropping it is how a pane at its limit makes the page feel stuck.
+    left = Scroll::scroll_at(*fixture.root, Point{10.0f, 50.0f}, Point{0.0f, 500.0f}, viewport);
+    EXPECT_FLOAT_EQ(box->scroll_offset().y, 300.0f) << "the pane should be at its limit";
+    EXPECT_FLOAT_EQ(left.y, 300.0f) << "the unabsorbed remainder must be reported";
+}

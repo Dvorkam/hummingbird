@@ -592,9 +592,40 @@ void Tab::scroll_at(const Layout::Point& point, float delta_px, const Layout::Re
     // document's scroll position has to survive render-tree rebuilds.
     auto* tree = document_pipeline_->render_tree_for_scroll();
     Layout::Point remaining{0.0f, -delta_px};  // wheel delta is inverted: up scrolls content down
+    bool a_pane_took_it = false;
     if (tree) {
+        const Layout::Point before = remaining;
         remaining = Layout::Scroll::scroll_at(*tree, point, remaining, viewport);
+        a_pane_took_it = remaining.y != before.y;
     }
+
+    // Scroll latching. A gesture belongs to the box it STARTED on: while the
+    // user keeps scrolling, reaching that box's end must not hand the rest to
+    // the page. Browsers all do this, and without it a short pane scrolls to its
+    // end and jerks the page in the same gesture — which is exactly how this
+    // read when first tried on the demo page.
+    //
+    // Chaining still happens, just not mid-gesture: pause, scroll again, and the
+    // page moves. The latch is time-based rather than a held pointer, because a
+    // render-tree rebuild between ticks would leave a stored RenderObject*
+    // dangling — the hazard T-RESOURCE-REF-1 was about.
+    const auto now = Core::Clock::now();
+    constexpr double kLatchWindowMs = 250.0;
+    const bool continuing = latched_to_pane_ && Core::duration_ms(last_wheel_time_, now) < kLatchWindowMs;
+    last_wheel_time_ = now;
+
+    if (a_pane_took_it) {
+        latched_to_pane_ = true;
+        mark_dirty("scroll_at");
+        return;
+    }
+    if (continuing) {
+        // Latched to a pane that is now at its limit: swallow the rest rather
+        // than letting it escape to the page mid-gesture.
+        mark_dirty("scroll_at");
+        return;
+    }
+    latched_to_pane_ = false;
     if (remaining.y != 0.0f) {
         scroll_by(-remaining.y, viewport.height);
         return;

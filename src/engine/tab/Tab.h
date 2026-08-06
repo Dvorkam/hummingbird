@@ -244,6 +244,11 @@ private:
     // load event (cleared by maybe_run_deferred_scripts or navigation reset).
     bool scripts_pending_ = false;
     NavigationLifecycle navigation_lifecycle_{};
+    // Scroll latching (10.2.1.4): a wheel gesture stays with the box it started
+    // on until the user pauses. Time-based rather than a held pointer — a
+    // render-tree rebuild between ticks would dangle one.
+    Core::Clock::time_point last_wheel_time_{};
+    bool latched_to_pane_ = false;
     NavigationHistory history_{};
     // True while navigating via back/forward, so those navigations don't push a
     // new history entry (7.6.1).

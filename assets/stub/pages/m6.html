@@ -449,16 +449,17 @@
       <div class="section">
         <h2>Scroll containers</h2>
         <p class="note"><strong>Added in M10.</strong> An <code>overflow: auto</code> box scrolls its own content.
-        Put the pointer inside the pane below and turn the wheel: the pane scrolls, not the page. Keep going past its
-        end and the gesture <em>chains</em> outward to the document &mdash; without that, a pane at its limit
-        silently eats the wheel and the page feels stuck.</p>
+        Put the pointer inside the pane below and turn the wheel: the pane scrolls, not the page.</p>
+        <p class="note">The gesture <em>latches</em> to the pane. Reaching its end mid-scroll does not hand the rest
+        to the page &mdash; pause, then scroll again, and the page moves. That is what browsers do, and it is what
+        stops a short pane scrolling to its end and jerking the page in the same flick. Chaining still exists; it
+        just waits for a new gesture.</p>
         <div class="scroll-pane">
           <p>Row 1 &mdash; scroll me</p>
-          <p>Row 2</p>
-          <p>Row 3</p>
-          <p>Row 4</p>
-          <p>Row 5</p>
-          <p>Row 6 &mdash; the end; keep scrolling to move the page</p>
+          <p>Row 2</p><p>Row 3</p><p>Row 4</p><p>Row 5</p><p>Row 6</p><p>Row 7</p><p>Row 8</p>
+          <p>Row 9</p><p>Row 10</p><p>Row 11</p><p>Row 12</p><p>Row 13</p><p>Row 14</p>
+          <p>Row 15</p><p>Row 16</p><p>Row 17</p><p>Row 18</p><p>Row 19</p>
+          <p>Row 20 &mdash; the end. Pause, then scroll again to move the page.</p>
         </div>
         <p class="note">The pane also <em>clips</em>: content outside it is neither drawn nor clickable. Those two
         have to agree, or you can click things you cannot see.</p>

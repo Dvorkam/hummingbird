@@ -445,7 +445,11 @@ tested, rather than being invented and plumbed at the same time.*
   wheel routes to the innermost scrollable box under the pointer and chains the
   remainder outward, ending at the document. Needed a pointer position on the
   wheel event: SDL2's wheel carries only a delta, so it is filled from the mouse
-  state at translation time. Keyboard scrolling still targets the document and is
+  state at translation time. **Also implements scroll LATCHING**, found by testing
+  the demo: chaining that fires mid-gesture makes a short pane scroll to its end
+  and jerk the page in the same flick. A gesture now stays with the box it
+  started on until the user pauses (250ms), which is what browsers do; chaining
+  still happens, it just waits for a new gesture. Keyboard scrolling still targets the document and is
   left to 10.2.2, which adds the scroll API that a focused element would need.
   The wheel scrolls the innermost scrollable container under the cursor, and
   **chains to its ancestors once that container is at its limit** — without
