@@ -3,8 +3,10 @@
 #include <algorithm>
 #include <optional>
 
+#include "core/dom/Element.h"
 #include "core/platform_api/IGraphicsContext.h"
 #include "core/platform_api/IImageDecoder.h"
+#include "html/HtmlTagNames.h"
 #include "layout/geometry/metrics/LayoutMetricsUtils.h"
 #include "layout/paint/PaintUtils.h"
 #include "style/types/ComputedStyle.h"
@@ -20,6 +22,39 @@ namespace Hummingbird::Layout {
 // Measured from the CONTENT box, not the border box: CSS scrollable overflow is
 // content that escapes the padding box, and a container's own padding is space
 // its content legitimately occupies rather than overflow to be scrolled to.
+namespace {
+// The tag of the element this box was built from, or "" for anonymous boxes and
+// text.
+std::string_view tag_of(const DOM::Node* node) {
+    const auto* element = dynamic_cast<const DOM::Element*>(node);
+    return element ? std::string_view{element->get_tag_name()} : std::string_view{};
+}
+}  // namespace
+
+bool RenderObject::propagates_overflow_to_viewport() const {
+    const std::string_view tag = tag_of(m_dom_node);
+    if (tag == Hummingbird::Html::TagNames::Html) {
+        return true;  // the root element always propagates
+    }
+    if (tag != Hummingbird::Html::TagNames::Body) {
+        return false;
+    }
+    // `body` propagates only when the root did not already: if `html` sets an
+    // overflow of its own, that one wins and body clips normally.
+    const auto* html = m_parent;
+    if (!html || tag_of(html->get_dom_node()) != Hummingbird::Html::TagNames::Html) {
+        return false;
+    }
+    return !Scroll::establishes_scroll_container(html->get_computed_style());
+}
+
+bool RenderObject::is_scroll_container() const {
+    if (!Scroll::establishes_scroll_container(get_computed_style())) {
+        return false;
+    }
+    return !propagates_overflow_to_viewport();
+}
+
 Scroll::ScrollRange RenderObject::scroll_range() const {
     const auto* style = get_computed_style();
     const Metrics::Insets insets = Metrics::compute_insets(style);

@@ -39,7 +39,28 @@ struct PaintContext {
 bool push_overflow_clip(const Layout::RenderObject& node, IGraphicsContext& context, const Layout::Rect& absolute,
                         const Layout::Rect* viewport) {
     const auto* style = node.get_computed_style();
-    if (!style || !Layout::Scroll::establishes_scroll_container(style)) {
+    // `is_scroll_container` rather than the raw style check: `html`/`body`
+    // propagate their overflow to the viewport and must not clip themselves.
+    if (!style || !node.is_scroll_container()) {
+        return false;
+    }
+    // An absolutely-positioned box is clipped by an ancestor's overflow only if
+    // that ancestor is in its containing-block chain — CSS 2.1 §11.1.1. A STATIC
+    // box is not the containing block of any absolute, so its overflow must not
+    // clip one; such a descendant is positioned against the viewport (or some
+    // ancestor further up) and legitimately escapes.
+    //
+    // The clip stack is a plain push/pop, so it cannot express "clip everything
+    // here EXCEPT that subtree". Until it can, a static box with an escaping
+    // descendant declines to clip: over-clipping hides content permanently,
+    // while under-clipping merely lets some overflow show.
+    //
+    // This is not hypothetical — it is what rendered DuckDuckGo's homepage
+    // blank. `body { overflow: hidden }` with all visible content
+    // `position: absolute` gave a zero-height clip over the entire page, which
+    // still hit-tested (so the search field accepted typing) but drew nothing.
+    // Tracked as T-PAINT-ABSOLUTE-ESCAPES-CLIP-1.
+    if (style->position == Css::ComputedStyle::Position::Static && node.has_absolute_descendant()) {
         return false;
     }
     const float bl = style->border_width.left;

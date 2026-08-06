@@ -443,6 +443,11 @@ tested, rather than being invented and plumbed at the same time.*
   and keyboard parity.*
 
 * **10.2.1.5 — `overflow` propagation from `html`/`body` to the viewport.**
+  **Brought forward to land with 10.2.1.2 (2026-08-06): the ordering here was
+  wrong.** Enabling clipping without it renders any page that sets overflow on
+  `html`/`body` blank, which is most of them — DuckDuckGo went blank the moment
+  10.2.1.2 shipped. A substory that makes a rule enforceable must not ship before
+  the substory that says who the rule exempts.
   The rule that makes `overflow: hidden` on `body` stop the *page* scrolling
   rather than creating a scroll container around it. Now implementable because
   10.0.1 guarantees those two elements exist. *Tests: propagation from each of

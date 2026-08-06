@@ -89,7 +89,19 @@ public:
     // True when this box scrolls or clips its own content rather than letting it
     // spill. `overflow: hidden` counts — it is a scroll container the user
     // cannot scroll, and the clipping IS the container.
-    bool is_scroll_container() const { return Scroll::establishes_scroll_container(get_computed_style()); }
+    bool is_scroll_container() const;
+
+    // `overflow` on the root element (and on `body` when the root leaves it
+    // `visible`) applies to the VIEWPORT, not to a clip box around the element —
+    // CSS 2.1 §11.1.1. So such an element is not itself a scroll container, and
+    // must not clip.
+    //
+    // This is not a detail: `html { overflow: hidden }` and
+    // `body { overflow: hidden }` are extremely common — DuckDuckGo's stylesheet
+    // sets both — and clipping them renders the whole page blank while it still
+    // hit-tests, because hit-testing does not clip and painting does. That is
+    // exactly how it presented (story 10.2.1.5).
+    bool propagates_overflow_to_viewport() const;
 
     // How far the content overflows this box's content box on each axis, never
     // negative. Zero on both means the box is inert even if it is a scroll
