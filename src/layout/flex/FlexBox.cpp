@@ -96,10 +96,11 @@ void apply_explicit_height(RenderObject& box, const ComputedStyle* style,
 }  // namespace
 
 void FlexBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
+    const SizeConstraint constraint = input.constraint;
     const Rect& bounds = input.bounds;
     const auto* style = get_computed_style();
     Metrics::BoxMetrics metrics =
-        Metrics::compute_box_metrics(style, bounds, m_rect, Metrics::BoxWidthPolicy::WidthAndMax);
+        Metrics::compute_box_metrics(style, bounds, m_rect, Metrics::BoxWidthPolicy::WidthAndMax, 0.0f, constraint);
     const Metrics::Insets insets = metrics.insets;
 
     const bool row = !style || style->flex_direction == ComputedStyle::FlexDirection::Row ||
@@ -167,7 +168,7 @@ void FlexBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
         if (!basis) {
             if (row) {
                 if (is_inline_level(*item.box)) {
-                    item.box->layout(context, {{0.0f, 0.0f, metrics.content_width, 0.0f}});
+                    item.box->layout(context, {{0.0f, 0.0f, metrics.content_width, 0.0f}, constraint});
                     basis = item.box->get_rect().width;
                 } else {
                     item.box->layout(context, {{0.0f, 0.0f, kIntrinsicMeasureWidth, 0.0f}, SizeConstraint::MaxContent});
@@ -179,7 +180,7 @@ void FlexBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
                 }
             } else {
                 float available = std::max(0.0f, metrics.content_width - item.margins.left - item.margins.right);
-                item.box->layout(context, {{0.0f, 0.0f, available, 0.0f}});
+                item.box->layout(context, {{0.0f, 0.0f, available, 0.0f}, constraint});
                 basis = item.box->get_rect().height;
             }
         }
@@ -274,7 +275,7 @@ void FlexBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
             FlexItem& item = items[i];
             const auto* child_style = item.box->get_computed_style();
             if (row) {
-                item.box->layout(context, {{0.0f, 0.0f, item.target_main, 0.0f}});
+                item.box->layout(context, {{0.0f, 0.0f, item.target_main, 0.0f}, constraint});
                 force_rect_main(*item.box, row, item.target_main);
                 apply_explicit_height(*item.box, child_style, definite_content_height);
                 item.cross = item.box->get_rect().height;
@@ -291,7 +292,7 @@ void FlexBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
                     item.box->layout(context, {{0.0f, 0.0f, kIntrinsicMeasureWidth, 0.0f}, SizeConstraint::MaxContent});
                     layout_width = std::min(cross_avail, Metrics::max_content_width(*item.box));
                 }
-                item.box->layout(context, {{0.0f, 0.0f, layout_width, 0.0f}});
+                item.box->layout(context, {{0.0f, 0.0f, layout_width, 0.0f}, constraint});
                 apply_explicit_height(*item.box, child_style, std::nullopt);
                 force_rect_main(*item.box, row, item.target_main);
                 item.cross = item.box->get_rect().width;

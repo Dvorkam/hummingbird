@@ -32,7 +32,8 @@ public:
         return std::unique_ptr<RenderTableSection>(new RenderTableSection(dom_node));
     }
 
-    void layout_rows(IGraphicsContext& context, const Rect& bounds, const std::vector<float>& column_widths);
+    void layout_rows(IGraphicsContext& context, const Rect& bounds, const std::vector<float>& column_widths,
+                     SizeConstraint constraint);
 
 private:
     explicit RenderTableSection(const DOM::Node* dom_node) : BlockBox(dom_node) {}
@@ -44,7 +45,8 @@ public:
         return std::unique_ptr<RenderTableRow>(new RenderTableRow(dom_node));
     }
 
-    void layout_row(IGraphicsContext& context, const Rect& bounds, const std::vector<float>& column_widths);
+    void layout_row(IGraphicsContext& context, const Rect& bounds, const std::vector<float>& column_widths,
+                    SizeConstraint constraint);
 
 private:
     explicit RenderTableRow(const DOM::Node* dom_node) : BlockBox(dom_node) {}

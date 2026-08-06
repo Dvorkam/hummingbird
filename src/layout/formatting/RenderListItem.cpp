@@ -114,12 +114,13 @@ const Rect& RenderListItem::marker_rect() const {
 }
 
 void RenderListItem::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
+    const SizeConstraint constraint = input.constraint;
     const Rect& bounds = input.bounds;
     const auto* style = get_computed_style();
     MarkerLayout marker = compute_marker_layout(context, get_dom_node(), style);
     float marker_offset = marker.show ? (marker.width + kListMarkerGapPx) : 0.0f;
-    Metrics::BoxMetrics metrics =
-        Metrics::compute_box_metrics(style, bounds, m_rect, Metrics::BoxWidthPolicy::WidthOnly, marker_offset);
+    Metrics::BoxMetrics metrics = Metrics::compute_box_metrics(
+        style, bounds, m_rect, Metrics::BoxWidthPolicy::WidthOnly, marker_offset, constraint);
     FlowLayout::LineCursor cursor{metrics.insets.left + marker_offset, metrics.insets.top, 0.0f};
     float marker_y = metrics.insets.top;
     bool marker_y_set = false;
@@ -136,7 +137,7 @@ void RenderListItem::layout_impl(IGraphicsContext& context, const LayoutInput& i
         if (float_type != Css::ComputedStyle::Float::None) {
             FlowLayout::layout_float_child(context, *child, margins, cursor, float_type, floats, max_float_bottom,
                                            metrics.insets.left + marker_offset,
-                                           metrics.insets.left + marker_offset + metrics.content_width);
+                                           metrics.insets.left + marker_offset + metrics.content_width, constraint);
             update_marker_for_block(marker_y_set, marker_y, metrics.insets.top);
             ++i;
             continue;
@@ -172,7 +173,7 @@ void RenderListItem::layout_impl(IGraphicsContext& context, const LayoutInput& i
                 content_left = band.left;
                 content_width = band.right - band.left;
             }
-            FlowLayout::layout_block_child(context, *child, margins, cursor, content_left, content_width);
+            FlowLayout::layout_block_child(context, *child, margins, cursor, content_left, content_width, constraint);
             update_marker_for_block(marker_y_set, marker_y, metrics.insets.top);
             ++i;
             continue;

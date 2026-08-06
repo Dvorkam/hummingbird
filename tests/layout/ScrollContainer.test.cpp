@@ -222,3 +222,30 @@ TEST(ScrollContainerTest, ScrollingAContainerMovesWhereItsContentPaints) {
     const Rect after = paint_and_collect();
     EXPECT_FLOAT_EQ(before.y, after.y) << "the container itself moved when its content scrolled";
 }
+
+// --- regression: the measurement pass must reach the whole subtree ------------
+//
+// Story 10.4.1 replaced "detect the 100000px probe by threshold" with an explicit
+// SizeConstraint. The threshold was ambient — it caught the probe at ANY depth,
+// because it looked at the width. The constraint was not: it was set on the box
+// being laid out and dropped at the first child, since every internal
+// `child.layout(context, rect)` converts a bare Rect to a DEFINITE input.
+//
+// So a percentage inside a measured subtree resolved against the probe again. It
+// reached the user as a 22129px-wide <td> on Hacker News. This pins the property
+// that was missing: the pass is ambient for the subtree.
+TEST(ScrollContainerTest, AnIntrinsicPassReachesNestedPercentageWidths) {
+    ScrollFixture fixture;
+    // The inner box asks for 110% of its container. Under a measurement pass
+    // that percentage is indefinite; if the pass fails to propagate, it resolves
+    // against the probe instead and the box explodes.
+    fixture.build(std::string(kBase) + "#box { display: inline-block; } .row { width: 110%; height: 10px; }", "2");
+    auto* box = fixture.box();
+    ASSERT_NE(box, nullptr);
+
+    // Asserted on the SHRINK-TO-FIT box, which is what exploded on Hacker News.
+    // A descendant may still hold a rect from the measurement pass — that is
+    // pre-existing and separate — but the box that sizes itself from content
+    // must never come out probe-sized.
+    EXPECT_LT(box->get_rect().width, 10000.0f) << "the measured box took the probe width: " << box->get_rect().width;
+}

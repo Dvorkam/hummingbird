@@ -17,18 +17,18 @@ namespace {
 constexpr float kTableMeasureWidth = 100000.0f;
 
 float layout_table_children(RenderTable& table, IGraphicsContext& context, const Metrics::Insets& insets,
-                            float content_width, const std::vector<float>& column_widths) {
+                            float content_width, const std::vector<float>& column_widths, SizeConstraint constraint) {
     float cursor_y = insets.top;
     for (const auto& child : table.get_children()) {
         if (auto* section = dynamic_cast<RenderTableSection*>(child.get())) {
             Rect section_bounds{insets.left, cursor_y, content_width, 0.0f};
-            section->layout_rows(context, section_bounds, column_widths);
+            section->layout_rows(context, section_bounds, column_widths, constraint);
             cursor_y += section->get_rect().height;
             continue;
         }
         if (auto* row = dynamic_cast<RenderTableRow*>(child.get())) {
             Rect row_bounds{insets.left, cursor_y, content_width, 0.0f};
-            row->layout_row(context, row_bounds, column_widths);
+            row->layout_row(context, row_bounds, column_widths, constraint);
             cursor_y += row->get_rect().height;
         }
     }
@@ -48,11 +48,11 @@ void RenderTable::layout_impl(IGraphicsContext& context, const LayoutInput& inpu
     m_rect.x = bounds.x;
     m_rect.y = bounds.y;
     m_rect.width = insets.left + plan.content_width + insets.right;
-    m_rect.height = layout_table_children(*this, context, insets, plan.content_width, plan.column_widths);
+    m_rect.height = layout_table_children(*this, context, insets, plan.content_width, plan.column_widths, constraint);
 }
 
 void RenderTableSection::layout_rows(IGraphicsContext& context, const Rect& bounds,
-                                     const std::vector<float>& column_widths) {
+                                     const std::vector<float>& column_widths, SizeConstraint constraint) {
     m_rect.x = bounds.x;
     m_rect.y = bounds.y;
     m_rect.width = bounds.width;
@@ -64,15 +64,15 @@ void RenderTableSection::layout_rows(IGraphicsContext& context, const Rect& boun
             continue;
         }
         Rect row_bounds{0.0f, cursor_y, bounds.width, 0.0f};
-        row->layout_row(context, row_bounds, column_widths);
+        row->layout_row(context, row_bounds, column_widths, constraint);
         cursor_y += row->get_rect().height;
     }
 
     m_rect.height = cursor_y;
 }
 
-void RenderTableRow::layout_row(IGraphicsContext& context, const Rect& bounds,
-                                const std::vector<float>& column_widths) {
+void RenderTableRow::layout_row(IGraphicsContext& context, const Rect& bounds, const std::vector<float>& column_widths,
+                                SizeConstraint constraint) {
     m_rect.x = bounds.x;
     m_rect.y = bounds.y;
 
@@ -95,7 +95,7 @@ void RenderTableRow::layout_row(IGraphicsContext& context, const Rect& bounds,
             cell_width += column_widths[i];
         }
         Rect cell_bounds{cursor_x, 0.0f, cell_width, 0.0f};
-        cell->layout(context, cell_bounds);
+        cell->layout(context, {cell_bounds, constraint});
         row_height = std::max(row_height, cell->get_rect().height);
         cursor_x += cell->get_rect().width;
         col += span;

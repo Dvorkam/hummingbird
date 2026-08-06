@@ -80,7 +80,7 @@ void BlockBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) 
     const SizeConstraint constraint = input.constraint;
     const auto* style = get_computed_style();
     Metrics::BoxMetrics metrics =
-        Metrics::compute_box_metrics(style, bounds, m_rect, Metrics::BoxWidthPolicy::WidthAndMax);
+        Metrics::compute_box_metrics(style, bounds, m_rect, Metrics::BoxWidthPolicy::WidthAndMax, 0.0f, constraint);
     FlowLayout::LineCursor cursor{metrics.insets.left, metrics.insets.top, 0.0f};
     std::vector<FloatLayout::FloatBox> floats;
     float max_float_bottom = cursor.y;
@@ -107,7 +107,8 @@ void BlockBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) 
         Css::ComputedStyle::Float float_type = FlowLayout::resolve_float_type(*child, true);
         if (float_type != Css::ComputedStyle::Float::None) {
             FlowLayout::layout_float_child(context, *child, margins, cursor, float_type, floats, max_float_bottom,
-                                           metrics.insets.left, metrics.insets.left + metrics.content_width);
+                                           metrics.insets.left, metrics.insets.left + metrics.content_width,
+                                           constraint);
             ++i;
             continue;
         }
@@ -140,7 +141,7 @@ void BlockBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) 
                 content_left = band.left;
                 content_width = band.right - band.left;
             }
-            FlowLayout::layout_block_child(context, *child, margins, cursor, content_left, content_width);
+            FlowLayout::layout_block_child(context, *child, margins, cursor, content_left, content_width, constraint);
             ++i;
             continue;
         }

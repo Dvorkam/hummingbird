@@ -4,6 +4,7 @@
 
 #include "layout/RenderObject.h"
 #include "layout/geometry/Geometry.h"
+#include "layout/geometry/SizeConstraint.h"
 #include "style/types/ComputedStyle.h"
 
 namespace Hummingbird::Layout::Metrics {
@@ -59,9 +60,22 @@ inline float resolve_axis_length(const Css::ComputedStyle::LengthValue& length, 
     return length.resolve(reference);
 }
 
-inline float compute_available_width(const Css::ComputedStyle* style, const Rect& bounds, const Insets& insets) {
+// A percentage needs a definite containing block. During an intrinsic pass there
+// isn't one — the "reference" is a measurement probe — so a percentage does not
+// constrain the box and it falls back to auto. This is the same rule the
+// replaced-element path applies by passing no basis at all; block boxes need it
+// stated separately because they resolve against `bounds.width` directly.
+//
+// Story 10.4.1 missed this, and the gap reached the user as a 22129px-wide <td>
+// on Hacker News: the percentage resolved against the 100000px probe.
+inline bool length_constrains(const Css::ComputedStyle::LengthValue& length, SizeConstraint constraint) {
+    return !(length.has_percent && is_intrinsic_measurement(constraint));
+}
+
+inline float compute_available_width(const Css::ComputedStyle* style, const Rect& bounds, const Insets& insets,
+                                     SizeConstraint constraint = SizeConstraint::Definite) {
     float available = compute_available_width(bounds, insets);
-    if (style && style->width.has_value()) {
+    if (style && style->width.has_value() && length_constrains(*style->width, constraint)) {
         float resolved = resolve_axis_length(*style->width, bounds.width);
         available = resolved - insets.left - insets.right;
         if (available < 0.0f) {
@@ -121,23 +135,26 @@ inline float max_content_width(RenderObject& box) {
 }
 
 inline BoxMetrics compute_box_metrics(const Css::ComputedStyle* style, const Rect& bounds, Rect& rect,
-                                      BoxWidthPolicy width_policy = BoxWidthPolicy::WidthOnly,
-                                      float extra_width = 0.0f) {
+                                      BoxWidthPolicy width_policy = BoxWidthPolicy::WidthOnly, float extra_width = 0.0f,
+                                      SizeConstraint constraint = SizeConstraint::Definite) {
     Insets insets = compute_insets(style);
     float target_width = bounds.width;
     bool constrained = false;
 
-    if (style && width_policy != BoxWidthPolicy::Ignore && style->width.has_value()) {
+    if (style && width_policy != BoxWidthPolicy::Ignore && style->width.has_value() &&
+        length_constrains(*style->width, constraint)) {
         float resolved = resolve_axis_length(*style->width, bounds.width);
         target_width = std::min(target_width, resolved);
         constrained = true;
     }
-    if (style && width_policy != BoxWidthPolicy::Ignore && style->min_width.has_value()) {
+    if (style && width_policy != BoxWidthPolicy::Ignore && style->min_width.has_value() &&
+        length_constrains(*style->min_width, constraint)) {
         float resolved = resolve_axis_length(*style->min_width, bounds.width);
         target_width = std::max(target_width, resolved);
         constrained = true;
     }
-    if (style && width_policy == BoxWidthPolicy::WidthAndMax && style->max_width.has_value()) {
+    if (style && width_policy == BoxWidthPolicy::WidthAndMax && style->max_width.has_value() &&
+        length_constrains(*style->max_width, constraint)) {
         float resolved = resolve_axis_length(*style->max_width, bounds.width);
         target_width = std::min(target_width, resolved);
         constrained = true;

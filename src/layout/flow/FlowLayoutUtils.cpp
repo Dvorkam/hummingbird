@@ -50,7 +50,7 @@ void flush_line(LineCursor& cursor, float cursor_left) {
 }
 
 void layout_block_child(IGraphicsContext& context, RenderObject& child, const ChildMargins& margins, LineCursor& cursor,
-                        float content_left, float content_width) {
+                        float content_left, float content_width, SizeConstraint constraint) {
     if (margins.top > 0.0f) {
         cursor.y += margins.top;
     }
@@ -63,7 +63,7 @@ void layout_block_child(IGraphicsContext& context, RenderObject& child, const Ch
         available_width = 0.0f;
     }
     Rect child_bounds = {child_x, child_y, available_width, 0.0f};
-    child.layout(context, child_bounds);
+    child.layout(context, {child_bounds, constraint});
     if (margins.left_auto || margins.right_auto) {
         float remaining = content_width - child.get_rect().width - (margins.left_auto ? 0.0f : margins.left) -
                           (margins.right_auto ? 0.0f : margins.right);
@@ -88,7 +88,7 @@ void layout_block_child(IGraphicsContext& context, RenderObject& child, const Ch
 
 void layout_float_child(IGraphicsContext& context, RenderObject& child, const ChildMargins& margins, LineCursor& cursor,
                         Css::ComputedStyle::Float float_type, std::vector<FloatLayout::FloatBox>& floats,
-                        float& max_float_bottom, float content_left, float content_right) {
+                        float& max_float_bottom, float content_left, float content_right, SizeConstraint constraint) {
     flush_line(cursor, content_left);
 
     float available_width = content_right - content_left - margins.left - margins.right;
@@ -96,7 +96,7 @@ void layout_float_child(IGraphicsContext& context, RenderObject& child, const Ch
         available_width = 0.0f;
     }
     Rect child_bounds = {content_left, cursor.y, available_width, 0.0f};
-    child.layout(context, child_bounds);
+    child.layout(context, {child_bounds, constraint});
 
     FloatLayout::FloatPlacement placement =
         FloatLayout::place_float(floats, float_type, cursor.y, child.get_rect().width, child.get_rect().height,

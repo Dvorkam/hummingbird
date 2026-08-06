@@ -159,6 +159,7 @@ void InlineBox::finalize_inline_layout() {
 }
 
 void InlineBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
+    const SizeConstraint constraint = input.constraint;
     const Rect& bounds = input.bounds;
     const auto* style = get_computed_style();
     Metrics::BoxMetrics metrics = Metrics::compute_box_metrics(style, bounds, m_rect, Metrics::BoxWidthPolicy::Ignore);
@@ -177,7 +178,7 @@ void InlineBox::layout_impl(IGraphicsContext& context, const LayoutInput& input)
         float child_y = cursor_y + margins.top;
         float available_width = metrics.content_width - (child_x - metrics.insets.left);
         Rect child_bounds{child_x, child_y, available_width, 0.0f};
-        child->layout(context, child_bounds);
+        child->layout(context, {child_bounds, constraint});
 
         float child_height = child->get_rect().height + margins.top + margins.bottom;
         line_height = std::max(line_height, child_height);
