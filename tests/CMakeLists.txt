@@ -72,6 +72,7 @@ add_executable(HummingbirdTests
     layout/TableLayout.test.cpp
     layout/TableColumnLayout.test.cpp
     layout/Positioning.test.cpp
+    layout/StackingContext.test.cpp
     layout/FlexLayout.test.cpp
     layout/GridLayout.test.cpp
     layout/TextStyleUtils.test.cpp

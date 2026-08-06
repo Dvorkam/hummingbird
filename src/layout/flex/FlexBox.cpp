@@ -45,7 +45,10 @@ float cross_margins(const FlexItem& item, bool row) {
     return row ? item.margins.top + item.margins.bottom : item.margins.left + item.margins.right;
 }
 
-bool is_inline_level(RenderObject& box) {
+// Whether the box can take part in an inline formatting context at all — not
+// whether it is inline-LEVEL, which is a different question that
+// `RenderObject::is_inline_level` now answers for painting order.
+bool participates_in_inline_layout(RenderObject& box) {
     return static_cast<bool>(box.Inline());
 }
 
@@ -167,7 +170,7 @@ void FlexBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
         }
         if (!basis) {
             if (row) {
-                if (is_inline_level(*item.box)) {
+                if (participates_in_inline_layout(*item.box)) {
                     item.box->layout(context, {{0.0f, 0.0f, metrics.content_width, 0.0f}, constraint});
                     basis = item.box->get_rect().width;
                 } else {
@@ -288,7 +291,8 @@ void FlexBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
                 float cross_avail = std::max(0.0f, metrics.content_width - item.margins.left - item.margins.right);
                 float layout_width = cross_avail;
                 bool has_width = child_style && child_style->width.has_value();
-                if (align != ComputedStyle::AlignItems::Stretch && !has_width && !is_inline_level(*item.box)) {
+                if (align != ComputedStyle::AlignItems::Stretch && !has_width &&
+                    !participates_in_inline_layout(*item.box)) {
                     item.box->layout(context, {{0.0f, 0.0f, kIntrinsicMeasureWidth, 0.0f}, SizeConstraint::MaxContent});
                     layout_width = std::min(cross_avail, Metrics::max_content_width(*item.box));
                 }

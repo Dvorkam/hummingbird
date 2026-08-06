@@ -157,7 +157,8 @@ DocumentScriptController::ScriptDispatchResult DocumentScriptController::dispatc
 
     // The event target is the topmost DOM node under the cursor.
     auto target = HitTest::hit_test_z_order<DOM::Node*>(
-        render_tree, point, viewport, [](const Layout::RenderObject& node) -> std::optional<DOM::Node*> {
+        render_tree, point, viewport,
+        [](const Layout::RenderObject& node, const Layout::Rect&) -> std::optional<DOM::Node*> {
             if (const auto* dom = node.get_dom_node()) {
                 return const_cast<DOM::Node*>(dom);
             }
@@ -197,9 +198,10 @@ DocumentScriptController::ScriptDispatchResult DocumentScriptController::dispatc
 
     // Legacy inline onclick="" attribute handler (walks ancestors for the nearest).
     bool handled = false;
-    auto handler = HitTest::hit_test_z_order<std::string>(
-        render_tree, point, viewport,
-        [&](const Layout::RenderObject& node) { return resolve_onclick_handler(node.get_dom_node()); });
+    auto handler = HitTest::hit_test_z_order<std::string>(render_tree, point, viewport,
+                                                          [&](const Layout::RenderObject& node, const Layout::Rect&) {
+                                                              return resolve_onclick_handler(node.get_dom_node());
+                                                          });
     if (handler && script_engine_) {
         std::string wrapped = "(function(){";
         wrapped.append(*handler);

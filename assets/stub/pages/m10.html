@@ -1,0 +1,126 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <title>Hummingbird M10 &mdash; Layers</title>
+    <style>
+      body { background-color: #f4f6fb; color: #1d2433; font-family: roboto, sans-serif; margin: 0; }
+      .page { max-width: 760px; margin: 0 auto; padding: 28px 24px 48px 24px; }
+      .eyebrow { color: #b25e00; font-size: 13px; font-weight: bold; letter-spacing: 1px; }
+      h1 { color: #14213d; margin: 6px 0 10px 0; }
+      h2 { color: #14213d; font-size: 19px; margin: 0 0 6px 0; }
+      .intro { color: #3c4658; margin-bottom: 22px; }
+      .card { background-color: #ffffff; border: 1px solid #cfd8ea; border-radius: 8px; padding: 18px;
+              margin-bottom: 18px; }
+      .card-lead { color: #3c4658; margin: 0 0 14px 0; }
+      .note { color: #566174; font-size: 14px; line-height: 1.5; margin-top: 14px; }
+      code { background-color: #e8ecf4; border-radius: 3px; padding: 1px 4px; }
+      a { color: #1b5fbf; }
+
+      /* Every demo below uses the same 3 overlapping squares, so the ONLY thing
+         that differs between them is the stacking rule under test. */
+      .stage { background-color: #eef1f8; border: 1px solid #cfd8ea; border-radius: 6px;
+               height: 150px; position: relative; }
+      .sq { position: absolute; height: 90px; width: 90px; color: #ffffff; font-weight: bold;
+            padding: 6px 8px; }
+      .red { background-color: #c1121f; left: 20px; top: 20px; }
+      .green { background-color: #2a9d3f; left: 60px; top: 40px; }
+      .blue { background-color: #1b5fbf; left: 100px; top: 20px; }
+    </style>
+  </head>
+  <body>
+    <div class="page">
+      <p class="eyebrow">M10 &mdash; LAYERS</p>
+      <h1>What is on top of what</h1>
+      <p class="intro">Before milestone 10 this browser decided paint order one parent at a time: each box sorted
+      its own children by <code>z-index</code> and that was the whole model. It is now the real CSS 2.1 Appendix E
+      order, built as one list for the whole document &mdash; which is also the list hit-testing walks backwards, so
+      what you click is always what you see.</p>
+
+      <div class="card">
+        <h2>z-index sorts the layers</h2>
+        <p class="card-lead">Blue names the largest <code>z-index</code>, so it is on top even though red comes
+        after it in the document. Click the overlap: the browser reports the same box your eye picks.</p>
+        <div class="stage">
+          <div class="sq blue" style="z-index: 3">blue z:3</div>
+          <div class="sq green" style="z-index: 2">green z:2</div>
+          <div class="sq red" style="z-index: 1">red z:1</div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>Same z-index &rarr; document order wins</h2>
+        <p class="card-lead">All three name <code>z-index: 1</code>. Nothing separates them but the order they are
+        written in, so the last one written is on top. This is what a stack of same-z overlays relies on.</p>
+        <div class="stage">
+          <div class="sq red" style="z-index: 1">red, first</div>
+          <div class="sq green" style="z-index: 1">green, second</div>
+          <div class="sq blue" style="z-index: 1">blue, third</div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>A negative z-index goes behind its parent</h2>
+        <p class="card-lead">The white panel below is a plain, unpositioned box &mdash; it establishes no stacking
+        context. So the <code>z-index: -1</code> square inside it is not sorted against its siblings at all: it
+        hoists out to the nearest real context and paints <em>behind the panel&rsquo;s own background</em>. The old
+        sibling sort could not express this, because a parent could only reorder its children among themselves.</p>
+        <div class="stage">
+          <div style="background-color: #ffffff; border: 1px solid #9aa7bd; height: 110px; margin: 20px;">
+            <div class="sq red" style="z-index: -1; left: 60px; top: 40px;">hidden behind</div>
+            <p style="margin: 8px 10px;">This panel&rsquo;s background covers the red square.</p>
+          </div>
+        </div>
+        <p class="note">Give the panel a <code>position</code> and a <code>z-index</code> and the red square
+        reappears in front of the page background but behind the panel&rsquo;s text &mdash; because the panel would
+        then be a stacking context, and the square could no longer escape it.</p>
+      </div>
+
+      <div class="card">
+        <h2><code>z-index: auto</code> is not <code>z-index: 0</code></h2>
+        <p class="card-lead">The green square below names <code>z-index: 9</code> but sits inside a
+        <code>position: relative</code> box with no z-index of its own. That box is <em>not</em> a stacking context,
+        so the green square competes directly with the blue square outside it &mdash; and 9 beats 2, so green wins.</p>
+        <div class="stage">
+          <div style="position: relative;">
+            <div class="sq green" style="z-index: 9">green z:9, nested</div>
+          </div>
+          <div class="sq blue" style="z-index: 2">blue z:2</div>
+        </div>
+        <p class="card-lead" style="margin-top: 14px;">Now the same markup with <code>z-index: 0</code> added to the
+        wrapper. That single declaration makes it a stacking context, sealing the green square inside: its 9 is only
+        compared with its siblings, and the whole wrapper sorts as one unit at 0 &mdash; below blue&rsquo;s 2.</p>
+        <div class="stage">
+          <div style="position: relative; z-index: 0;">
+            <div class="sq green" style="z-index: 9">green z:9, sealed</div>
+          </div>
+          <div class="sq blue" style="z-index: 2">blue z:2</div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>Positioned content paints above every in-flow box</h2>
+        <p class="card-lead">No z-index anywhere here. The tinted box is merely <code>position: relative</code>,
+        which is enough to lift it above <em>all</em> unpositioned content in its context &mdash; including the grey
+        box written after it. This is why &ldquo;add position: relative to bring it forward&rdquo; works.</p>
+        <div style="height: 90px; position: relative;">
+          <div style="background-color: #fca311; height: 60px; left: 30px; position: relative; top: 20px;
+                      width: 200px;">position: relative</div>
+          <div style="background-color: #9aa7bd; height: 60px; margin-top: -50px; margin-left: 120px;
+                      width: 200px;">plain block, written later</div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>Text is never buried by a later background</h2>
+        <p class="card-lead">Appendix E paints every block background first, then floats, then inline content. The
+        grey box below overlaps the paragraph above it &mdash; but the paragraph&rsquo;s text still reads, because
+        text belongs to a later pass than any block background in the same stacking context.</p>
+        <p style="margin: 0;">This sentence is overlapped by the box below it and must stay legible.</p>
+        <div style="background-color: #d8dfec; height: 40px; margin-top: -18px; width: 320px;"></div>
+      </div>
+
+      <p class="note"><a href="https://example.dev/">&laquo; Back to the stub web</a></p>
+    </div>
+  </body>
+</html>

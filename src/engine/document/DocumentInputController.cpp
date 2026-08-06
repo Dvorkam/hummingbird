@@ -7,9 +7,8 @@
 #include "engine/document/DocumentInputUtils.h"
 #include "engine/document/HitTestUtils.h"
 #include "layout/RenderObject.h"
-#include "layout/geometry/GeometryUtils.h"
-#include "layout/geometry/PositioningUtils.h"
 #include "layout/paint/RenderTreeTraversal.h"
+#include "layout/paint/StackingContext.h"
 
 namespace Hummingbird::Engine {
 
@@ -17,7 +16,8 @@ namespace {
 DOM::Element* hit_test_input(const Layout::RenderObject* render_tree, const Layout::Point& point,
                              const Layout::Rect& viewport, float scroll_y) {
     auto hit = HitTest::hit_test_z_order<DOM::Element*>(
-        render_tree, point, viewport, [&](const Layout::RenderObject& node) -> std::optional<DOM::Element*> {
+        render_tree, point, viewport,
+        [&](const Layout::RenderObject& node, const Layout::Rect&) -> std::optional<DOM::Element*> {
             auto* element = dynamic_cast<const DOM::Element*>(node.get_dom_node());
             if (!is_editable_input_element(element)) {
                 return std::nullopt;
@@ -30,7 +30,8 @@ DOM::Element* hit_test_input(const Layout::RenderObject* render_tree, const Layo
 DOM::Element* hit_test_interactive_control(const Layout::RenderObject* render_tree, const Layout::Point& point,
                                            const Layout::Rect& viewport, float scroll_y) {
     auto hit = HitTest::hit_test_z_order<DOM::Element*>(
-        render_tree, point, viewport, [&](const Layout::RenderObject& node) -> std::optional<DOM::Element*> {
+        render_tree, point, viewport,
+        [&](const Layout::RenderObject& node, const Layout::Rect&) -> std::optional<DOM::Element*> {
             auto* element = dynamic_cast<const DOM::Element*>(node.get_dom_node());
             if (!is_interactive_control_element(element)) {
                 return std::nullopt;
@@ -250,28 +251,23 @@ void DocumentInputController::paint_controls(const Layout::RenderObject* render_
                                              bool repaint_background) const {
     if (!render_tree) return;
 
-    Layout::Point offset{0.0f, -scroll_y};
-    // Positioning-aware traversal: absolute boxes carry offsets the plain
-    // parent-relative walk cannot see, and the overlay must land exactly where
-    // the painter drew the control.
-    Layout::Positioning::traverse_render_tree_z_order(
-        *render_tree, offset,
-        [&](const Layout::RenderObject& node, const Layout::Rect& absolute, const Layout::Point& local_offset) {
-            if (viewport.width > 0.0f && viewport.height > 0.0f && !Layout::rect_intersects(absolute, viewport) &&
-                !node.has_absolute_descendant()) {
-                return Layout::Traversal::TraverseAction::SkipChildren;
-            }
-
-            auto* element = dynamic_cast<const DOM::Element*>(node.get_dom_node());
-            if (!is_text_control_element(element)) {
-                return Layout::Traversal::TraverseAction::Continue;
-            }
-
-            paint_input_control(*element, node, absolute, local_offset, graphics, repaint_background,
-                                element == focused_input_, caret_, scroll_y);
-
-            return Layout::Traversal::TraverseAction::Continue;
-        });
+    // The overlay must land exactly where the painter drew the control, so it
+    // replays the painter's own order rather than deriving positions again. It
+    // used to start at `-scroll_y` on top of the scroll the tree already carries
+    // (story 10.2.1.1), which put every caret and field overlay at twice the
+    // scroll distance from its box.
+    const Layout::Rect* clip_viewport = (viewport.width > 0.0f && viewport.height > 0.0f) ? &viewport : nullptr;
+    for (const auto& entry : Layout::Stacking::build_paint_order(*render_tree, clip_viewport)) {
+        if (entry.kind != Layout::Stacking::PaintEntry::Kind::Box || !entry.node) {
+            continue;
+        }
+        auto* element = dynamic_cast<const DOM::Element*>(entry.node->get_dom_node());
+        if (!is_text_control_element(element)) {
+            continue;
+        }
+        paint_input_control(*element, *entry.node, entry.absolute, entry.offset, graphics, repaint_background,
+                            element == focused_input_, caret_, scroll_y);
+    }
 }
 
 }  // namespace Hummingbird::Engine

@@ -4,10 +4,9 @@
 
 #include "core/dom/Element.h"
 #include "engine/document/DocumentModel.h"
+#include "engine/document/HitTestUtils.h"
 #include "html/HtmlAttributeNames.h"
 #include "layout/RenderObject.h"
-#include "layout/geometry/GeometryUtils.h"
-#include "layout/geometry/PositioningUtils.h"
 #include "style/types/ComputedStyle.h"
 
 namespace Hummingbird::Engine {
@@ -90,45 +89,20 @@ std::string describe(const Layout::RenderObject& node, const Layout::Rect& absol
 DocumentInteraction::DocumentInteraction(DocumentModel& model) : model_(model), navigation_(model) {}
 
 std::optional<std::string> DocumentInteraction::inspect_at(const HitTestContext& context) const {
-    const auto* render_tree = model_.render_tree();
-    if (!render_tree || !Layout::rect_contains_point(context.viewport, context.point)) {
-        return std::nullopt;
-    }
-
-    const Layout::RenderObject* hit = nullptr;
-    Layout::Rect hit_absolute{};
-    const Layout::Point offset{0.0f, -context.scroll_y};
-    Layout::Positioning::traverse_render_tree_z_order(
-        *render_tree, offset,
-        [&](const Layout::RenderObject& node, const Layout::Rect& absolute, const Layout::Point&) {
-            if (!Layout::rect_intersects(absolute, context.viewport) ||
-                !Layout::rect_contains_point(absolute, context.point)) {
-                if (node.has_absolute_descendant()) {
-                    return Layout::Traversal::TraverseAction::Continue;
-                }
-                return Layout::Traversal::TraverseAction::SkipChildren;
+    // The inspector must report the box the user is pointing at, which is the
+    // box the CLICK would land on — so it shares the hit-test rather than
+    // walking the tree its own way. It used to walk separately, and paid for it:
+    // it subtracted `scroll_y` from the offset on top of the scroll the tree
+    // already carries (story 10.2.1.1), so on a scrolled page it named a box
+    // twice the scroll distance away from the cursor.
+    return HitTest::hit_test_z_order<std::string>(
+        model_.render_tree(), context.point, context.viewport,
+        [&](const Layout::RenderObject& node, const Layout::Rect& absolute) -> std::optional<std::string> {
+            if (!dynamic_cast<const DOM::Element*>(node.get_dom_node())) {
+                return std::nullopt;
             }
-            return Layout::Traversal::TraverseAction::Continue;
-        },
-        [&](const Layout::RenderObject& node, const Layout::Rect& absolute, const Layout::Point&) {
-            if (!Layout::rect_contains_point(absolute, context.point)) {
-                return Layout::Traversal::TraverseAction::Continue;
-            }
-            // Topmost element under the cursor wins (reverse child order visits
-            // painted-on-top boxes first in the exit phase).
-            if (dynamic_cast<const DOM::Element*>(node.get_dom_node())) {
-                hit = &node;
-                hit_absolute = absolute;
-                return Layout::Traversal::TraverseAction::Stop;
-            }
-            return Layout::Traversal::TraverseAction::Continue;
-        },
-        Layout::Traversal::ChildOrder::Reverse);
-
-    if (!hit) {
-        return std::nullopt;
-    }
-    return describe(*hit, hit_absolute);
+            return describe(node, absolute);
+        });
 }
 
 void DocumentInteraction::reset() {

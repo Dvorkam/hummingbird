@@ -1319,7 +1319,20 @@ point. They are listed here because this milestone touches the files in question
       now pinned); and the teardown ORDER has no automated guard — reversing it
       fails nothing, filed as `T-CI-ASAN-LEG-1`.
 - [ ] 10.2.1: Real Scroll Containers *(engine-wide; the largest single story)*
-- [ ] 10.3.1: Stacking Context v1 *(replaces the sibling sort)*
+- [x] 10.3.1: Stacking Context v1 — **DONE 2026-08-06.** The sibling sort is deleted;
+      `Layout::Stacking::build_paint_order` builds the whole document's Appendix E
+      order as one flat list, and the painter, hit-testing, the click/onclick
+      dispatch and the input-control overlay all read that one list. **Paint/hit-test
+      agreement is now structural** rather than two walkers obeying the same rule:
+      hit-testing is the list reversed. All seven steps are modelled, including the
+      block/float/inline split, so text can no longer be buried by a later block's
+      background. Three deviations from spec are deliberate and noted in the header;
+      two bugs fell out on the way — `inspect_at` and `paint_controls` each
+      subtracted `scroll_y` on top of the scroll the tree already carries
+      (story 10.2.1.1), so on a scrolled page the inspector named a box at twice the
+      cursor's distance and every caret overlay was drawn there too. Follow-ups filed:
+      `T-PAINT-ORDER-REBUILD-1` (the list is rebuilt per paint AND per hit test) and
+      `T-STACKING-FLEX-GRID-Z-1` (z-index on flex/grid items without positioning).
 - [ ] 10.1.1: `position: fixed` and `sticky` *(+ 10.1.3 riding along)*
 - [ ] 10.3.2: Retained display list under fixed + nested scroll
 - [ ] 10.2.2: The scroll script surface

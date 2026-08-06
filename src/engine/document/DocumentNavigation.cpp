@@ -80,9 +80,10 @@ std::string describe_submit_target(const DOM::Element* element) {
 std::optional<std::string> DocumentNavigation::hit_test_link(const Layout::RenderObject* render_tree,
                                                              const Layout::Point& point, const Layout::Rect& viewport,
                                                              float scroll_y, std::string_view base_url) const {
-    return HitTest::hit_test_z_order<std::string>(
-        render_tree, point, viewport,
-        [&](const Layout::RenderObject& node) { return resolve_anchor_href(node.get_dom_node(), base_url); });
+    return HitTest::hit_test_z_order<std::string>(render_tree, point, viewport,
+                                                  [&](const Layout::RenderObject& node, const Layout::Rect&) {
+                                                      return resolve_anchor_href(node.get_dom_node(), base_url);
+                                                  });
 }
 
 std::optional<FormSubmission> DocumentNavigation::submit_form_at(const Layout::RenderObject* render_tree,
@@ -90,7 +91,8 @@ std::optional<FormSubmission> DocumentNavigation::submit_form_at(const Layout::R
                                                                  const Layout::Rect& viewport, float scroll_y,
                                                                  std::string_view base_url) const {
     return HitTest::hit_test_z_order<FormSubmission>(
-        render_tree, point, viewport, [&](const Layout::RenderObject& node) -> std::optional<FormSubmission> {
+        render_tree, point, viewport,
+        [&](const Layout::RenderObject& node, const Layout::Rect&) -> std::optional<FormSubmission> {
             const auto* submit = resolve_submit_element(node.get_dom_node());
             if (!submit) {
                 return std::nullopt;

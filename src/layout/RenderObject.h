@@ -129,6 +129,21 @@ public:
         m_visible_size_override = Rect{0.0f, 0.0f, width, height};
     }
     bool has_visible_size_override() const { return m_visible_size_override.has_value(); }
+    // Inline-level for PAINTING ORDER: inline content is painted after every
+    // block background in its stacking context (CSS 2.1 Appendix E step 5, story
+    // 10.3.1), so text is never buried under a box that merely comes later in
+    // the document.
+    //
+    // Virtual rather than a look at `display`, because a text box has no display
+    // of its own to look at. `display` is not inherited, so a text node's
+    // computed style reports the initial `block` — which would file the page's
+    // entire text into the block-background pass and defeat the ordering.
+    virtual bool is_inline_level() const {
+        const auto* style = get_computed_style();
+        return style && (style->display == Css::ComputedStyle::Display::Inline ||
+                         style->display == Css::ComputedStyle::Display::InlineBlock);
+    }
+
     virtual void paint(IGraphicsContext& context, const Point& offset) const final;
     virtual void paint_self(IGraphicsContext& context, const Point& offset) const;
 

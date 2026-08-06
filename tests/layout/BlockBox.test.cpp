@@ -657,7 +657,14 @@ OverflowPaint paint_overflow_fixture(ComputedStyle::Overflow ox, ComputedStyle::
     // does no viewport culling, so it clipped a zero-height box quite happily.
     root_style->height = ComputedStyle::LengthValue::from_px(100.0f);
     root->set_computed_style(root_style);
-    root->get_children()[0]->set_computed_style(std::make_shared<ComputedStyle>(default_computed_style()));
+    // The child must OVERFLOW, and must have extent at all. A zero-height child
+    // is culled before it can be clipped, so the fixture proved nothing — the
+    // third time this fixture has been degenerate in a way that hid the
+    // behaviour it names (story 10.3.1 moved the clip onto the clipped boxes
+    // themselves, so an empty container now pushes no clip, correctly).
+    auto child_style = std::make_shared<ComputedStyle>(default_computed_style());
+    child_style->height = ComputedStyle::LengthValue::from_px(300.0f);
+    root->get_children()[0]->set_computed_style(child_style);
 
     auto render_root = BlockBox::create(root.get());
     render_root->append_child(BlockBox::create(dynamic_cast<Element*>(root->get_children()[0].get())));

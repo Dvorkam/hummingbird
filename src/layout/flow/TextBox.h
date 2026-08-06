@@ -30,6 +30,10 @@ public:
     IInlineParticipant* as_inline_participant() override { return this; }
     const IInlineParticipant* as_inline_participant() const override { return this; }
 
+    // A text node inherits no `display`, so the base implementation would call
+    // the page's text block-level and paint it under later block backgrounds.
+    bool is_inline_level() const override { return true; }
+
 protected:
     void reset_inline_layout() override;
     void measure_inline(IGraphicsContext& context) override;

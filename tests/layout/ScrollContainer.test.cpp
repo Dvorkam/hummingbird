@@ -423,7 +423,7 @@ namespace {
 // hit-testing — the same traversal the painter walks.
 const Element* hit_at(const RenderObject* tree, Point point, const Rect& viewport) {
     auto hit = Hummingbird::Engine::HitTest::hit_test_z_order<const Element*>(
-        tree, point, viewport, [](const RenderObject& node) -> std::optional<const Element*> {
+        tree, point, viewport, [](const RenderObject& node, const Rect&) -> std::optional<const Element*> {
             if (const auto* el = dynamic_cast<const Element*>(node.get_dom_node())) {
                 return el;
             }

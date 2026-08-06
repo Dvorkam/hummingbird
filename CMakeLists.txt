@@ -163,6 +163,7 @@ target_link_libraries(Html PUBLIC Core)
 add_library(Layout STATIC
     src/layout/RenderObject.cpp
     src/layout/geometry/PositioningUtils.cpp
+    src/layout/paint/StackingContext.cpp
     src/layout/RenderFactory.cpp
     src/layout/TreeBuilder.cpp
     src/layout/block/BlockBox.cpp
@@ -204,6 +205,7 @@ target_include_directories(Renderer
     PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/src
 )
+target_link_libraries(Renderer PUBLIC Layout)
 
 # --- Engine Library ---
 # This library owns document lifecycle and orchestration (parsing/style/layout/paint) without platform headers.

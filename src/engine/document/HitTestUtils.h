@@ -5,13 +5,21 @@
 
 #include "layout/RenderObject.h"
 #include "layout/geometry/GeometryUtils.h"
-#include "layout/geometry/PositioningUtils.h"
-#include "layout/geometry/ScrollContainer.h"
-#include "layout/paint/RenderTreeTraversal.h"
+#include "layout/paint/StackingContext.h"
 #include "style/types/ComputedStyle.h"
 
 namespace Hummingbird::Engine::HitTest {
 
+// The topmost thing under `point` that `resolve` accepts.
+//
+// "Topmost" means exactly one thing since story 10.3.1: last in the paint order.
+// So this walks the painter's own list backwards rather than re-deriving the
+// order from the tree, and paint/hit-test agreement is no longer a rule two
+// walkers have to keep separately — there is one list. The failure that
+// prevents (the user clicking something other than what is drawn under the
+// cursor) has shipped here twice: an `overflow` clip the painter honoured and
+// the hit-test did not left DuckDuckGo blank while its search field still took
+// typing.
 template <typename ResultT, typename ResolveFn>
 std::optional<ResultT> hit_test_z_order(const Layout::RenderObject* render_tree, const Layout::Point& point,
                                         const Layout::Rect& viewport, ResolveFn&& resolve) {
@@ -22,72 +30,35 @@ std::optional<ResultT> hit_test_z_order(const Layout::RenderObject* render_tree,
         return std::nullopt;
     }
 
-    // Scroll offsets, the viewport's included, are applied by the traversal —
-    // the same code the painter walks, so the two cannot disagree about where a
-    // scrolled element ended up (story 10.2.1.2).
-    Layout::Point offset{0.0f, 0.0f};
-    std::optional<ResultT> result;
-
-    Layout::Positioning::traverse_render_tree_z_order(
-        *render_tree, offset,
-        [&](const Layout::RenderObject& node, const Layout::Rect& absolute, const Layout::Point& /*local_offset*/) {
-            // A `clip:rect(...)` that collapses to an empty region hides the box
-            // and its whole subtree from hit-testing (accessibility hide pattern).
-            if (const auto* style = node.get_computed_style()) {
-                if (style->position == Css::ComputedStyle::Position::Absolute && style->clip &&
-                    style->clip->hides_content()) {
-                    return Layout::Traversal::TraverseAction::SkipChildren;
-                }
+    const auto order = Layout::Stacking::build_paint_order(*render_tree, &viewport);
+    for (auto it = order.rbegin(); it != order.rend(); ++it) {
+        // The scroll indicator is drawn, not clicked — making it draggable is
+        // T-SCROLLBAR-INTERACTIVE-1.
+        if (it->kind != Layout::Stacking::PaintEntry::Kind::Box || !it->node) {
+            continue;
+        }
+        if (!Layout::rect_contains_point(it->absolute, point)) {
+            continue;
+        }
+        // Content a container clipped away is not clickable either: the clip on
+        // the entry is the same one the painter applied to it.
+        if (it->clip && !Layout::rect_contains_point(*it->clip, point)) {
+            continue;
+        }
+        // `visibility:hidden`/`collapse` and `pointer-events:none` boxes are
+        // transparent to hit-testing. Both are inherited, so a descendant that
+        // re-enables one still gets its own entry and can be hit.
+        if (const auto* style = it->node->get_computed_style()) {
+            if (style->visibility != Css::ComputedStyle::Visibility::Visible ||
+                style->pointer_events == Css::ComputedStyle::PointerEvents::None) {
+                continue;
             }
-            // Content clipped away by a scroll container is not clickable
-            // either (story 10.2.1.3). Without this, scrolling a pane leaves its
-            // hidden content responding to clicks — the user hits something they
-            // cannot see, which is exactly how the DuckDuckGo blank page still
-            // accepted typing into its search field.
-            //
-            // The clip RULE is shared with the painter rather than restated, so
-            // the two cannot drift apart; a disagreement here means clicks land
-            // on a different element than the one drawn under the cursor.
-            if (const auto clip = Layout::Scroll::clip_rect_for(node.get_computed_style(), node.is_scroll_container(),
-                                                                node.has_absolute_descendant(), absolute, &viewport)) {
-                if (!Layout::rect_contains_point(*clip, point)) {
-                    return Layout::Traversal::TraverseAction::SkipChildren;
-                }
-            }
-            if (!Layout::rect_intersects(absolute, viewport) || !Layout::rect_contains_point(absolute, point)) {
-                if (node.has_absolute_descendant()) {
-                    return Layout::Traversal::TraverseAction::Continue;
-                }
-                return Layout::Traversal::TraverseAction::SkipChildren;
-            }
-            return Layout::Traversal::TraverseAction::Continue;
-        },
-        [&](const Layout::RenderObject& node, const Layout::Rect& absolute, const Layout::Point& /*local_offset*/) {
-            // Nodes kept in the walk only to reach absolute descendants must not
-            // resolve themselves: only boxes actually under the cursor may hit.
-            if (!Layout::rect_contains_point(absolute, point)) {
-                return Layout::Traversal::TraverseAction::Continue;
-            }
-            // `visibility:hidden`/`collapse` and `pointer-events:none` boxes are
-            // transparent to hit-testing. Both properties are inherited, so a
-            // descendant that re-enables (`visibility:visible`/`pointer-events:auto`)
-            // still resolves on its own visit; the walk continues regardless.
-            if (const auto* style = node.get_computed_style()) {
-                if (style->visibility != Css::ComputedStyle::Visibility::Visible ||
-                    style->pointer_events == Css::ComputedStyle::PointerEvents::None) {
-                    return Layout::Traversal::TraverseAction::Continue;
-                }
-            }
-            auto hit = resolve(node);
-            if (hit) {
-                result = std::move(*hit);
-                return Layout::Traversal::TraverseAction::Stop;
-            }
-            return Layout::Traversal::TraverseAction::Continue;
-        },
-        Layout::Traversal::ChildOrder::Reverse);
-
-    return result;
+        }
+        if (auto hit = resolve(*it->node, it->absolute)) {
+            return hit;
+        }
+    }
+    return std::nullopt;
 }
 
 }  // namespace Hummingbird::Engine::HitTest

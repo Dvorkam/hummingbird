@@ -266,53 +266,8 @@ TEST(PositioningLayoutTest, RelativeOffsetsShiftVisualRectWithoutAffectingFlow) 
     EXPECT_FLOAT_EQ(rel_render->get_rect().y, 6.0f);
 }
 
-TEST(PositioningLayoutTest, ZIndexOrdersTraversal) {
-    Hummingbird::Core::ArenaAllocator arena(4096);
-    auto body = DomFactory::create_element(arena, "body");
-    auto container = DomFactory::create_element(arena, "div");
-    auto low = DomFactory::create_element(arena, "div");
-    low->set_attribute("id", "low");
-    auto high = DomFactory::create_element(arena, "div");
-    high->set_attribute("id", "high");
-    container->append_child(std::move(low));
-    container->append_child(std::move(high));
-    body->append_child(std::move(container));
-
-    std::string css = R"(
-        #low { position: absolute; top: 0; left: 0; z-index: 1; width: 10px; height: 10px; }
-        #high { position: absolute; top: 0; left: 0; z-index: 5; width: 10px; height: 10px; }
-    )";
-    Parser parser(css);
-    auto sheet = parser.parse();
-    StyleEngine engine;
-    engine.apply(sheet, body.get());
-
-    TreeBuilder builder;
-    auto render_root = builder.build(body.get());
-    ASSERT_NE(render_root, nullptr);
-
-    Hummingbird::Test::TestGraphicsContext context;
-    Rect viewport{0, 0, 200, 200};
-    render_root->layout(context, viewport);
-    Positioning::apply_positioning(*render_root, context, viewport);
-
-    std::vector<std::string> ids;
-    Positioning::traverse_render_tree_z_order(
-        *render_root, {0.0f, 0.0f}, [&](const RenderObject& node, const Rect&, const Point&) {
-            if (auto* element = dynamic_cast<const Element*>(node.get_dom_node())) {
-                if (const auto* attr = element->find_attribute("id")) {
-                    ids.push_back(*attr);
-                }
-            }
-            return Traversal::TraverseAction::Continue;
-        });
-
-    auto low_it = std::find(ids.begin(), ids.end(), "low");
-    auto high_it = std::find(ids.begin(), ids.end(), "high");
-    ASSERT_NE(low_it, ids.end());
-    ASSERT_NE(high_it, ids.end());
-    EXPECT_LT(low_it, high_it);
-}
+// The z-index ordering tests moved to layout/StackingContext.test.cpp with story
+// 10.3.1: paint order is no longer a property of this traversal.
 
 TEST(PositioningLayoutTest, ResolvesPercentOffsetsAgainstContainingBlock) {
     Hummingbird::Core::ArenaAllocator arena(4096);
