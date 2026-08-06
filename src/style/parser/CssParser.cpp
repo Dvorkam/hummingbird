@@ -156,6 +156,8 @@ SelectorPart Parser::parse_simple_selector(bool& valid) {
                 selector.pseudo_classes.push_back(SelectorPart::PseudoClass::Focus);
             } else if (pseudo == "visited") {
                 selector.pseudo_classes.push_back(SelectorPart::PseudoClass::Visited);
+            } else if (pseudo == "link") {
+                selector.pseudo_classes.push_back(SelectorPart::PseudoClass::Link);
             } else if (pseudo == "root") {
                 selector.pseudo_classes.push_back(SelectorPart::PseudoClass::Root);
             } else {

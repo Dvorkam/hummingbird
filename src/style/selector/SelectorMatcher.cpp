@@ -113,6 +113,13 @@ bool matches_simple_selector(const DOM::Node* node, const SelectorPart& selector
             case SelectorPart::PseudoClass::Focus:
                 matches = element->has_pseudo_state(DOM::Element::PseudoState::Focus);
                 break;
+            case SelectorPart::PseudoClass::Link:
+                // Any hyperlink that has not been visited. `href` is what makes
+                // an element a link — an <a> without one is just an anchor and
+                // matches neither :link nor :visited.
+                matches = element->find_attribute(Hummingbird::Html::AttributeNames::Href) != nullptr &&
+                          !element->has_pseudo_state(DOM::Element::PseudoState::Visited);
+                break;
             case SelectorPart::PseudoClass::Visited:
                 matches = element->has_pseudo_state(DOM::Element::PseudoState::Visited);
                 break;

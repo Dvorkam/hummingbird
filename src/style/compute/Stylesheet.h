@@ -142,6 +142,13 @@ struct SelectorPart {
         Active,
         Focus,
         Visited,
+        // An unvisited hyperlink: an element with an `href` that has not been
+        // followed. The companion to `:visited`, and the reason it matters is
+        // that `a:link { text-decoration: none }` is how essentially every site
+        // turns the user-agent underline off. Without it that rule is dropped
+        // (story 10.5.1 correctly discards rules it cannot evaluate) and every
+        // link on the page gains an underline the author removed.
+        Link,
         // Matches the document element. Implemented on purpose since story
         // 10.5.1 — it previously "worked" only because a selector starting with
         // ':' fell through the parser's recovery path and the remainder parsed

@@ -2409,7 +2409,6 @@ TEST(StyleEngineTest, EvaluatesMediaConditionsAgainstViewport) {
     }
 }
 
-
 // --- T-HTML-TREE-SKELETON-1 / story 10.0.1 ----------------------------------
 
 // The reason the skeleton story exists. Before it, a document written without
@@ -2528,4 +2527,52 @@ TEST(StyleEngineTest, AnUnsupportedSelectorNowStylesNothingInsteadOfEverything) 
         ASSERT_TRUE(style);
         EXPECT_NE(style->color.r, 255) << "the second div used to receive the rule too";
     }
+}
+
+// `a:link { text-decoration: none }` is how essentially every site turns the
+// user-agent underline off — Hacker News among them. Before `:link` existed here
+// the rule was DROPPED (story 10.5.1 correctly discards selectors it cannot
+// evaluate), so every link gained an underline the author had removed. That
+// showed up as "a line through the text" on HN's nav bar, and cost three wrong
+// hypotheses before the reporter noticed the reference browser does not
+// underline those links at all.
+TEST(StyleEngineTest, LinkPseudoClassLetsAPageRemoveTheUserAgentUnderline) {
+    Hummingbird::Core::ArenaAllocator arena(8192, 4);
+    Hummingbird::Html::Parser parser(arena, "<p><a href='/x'>link</a><a>anchor</a></p>");
+    auto parsed = parser.parse();
+    ASSERT_NE(parsed.dom, nullptr);
+
+    Parser css("a:link { text-decoration: none; }");
+    auto sheet = css.parse();
+    ASSERT_EQ(sheet.rules.size(), 1u) << "the rule was dropped as unevaluable";
+
+    StyleEngine engine;
+    engine.apply(sheet, parsed.dom.get());
+
+    const Hummingbird::DOM::Element* with_href = nullptr;
+    const Hummingbird::DOM::Element* without_href = nullptr;
+    std::function<void(const Hummingbird::DOM::Node*)> visit = [&](const Hummingbird::DOM::Node* node) {
+        if (!node) return;
+        if (const auto* el = dynamic_cast<const Hummingbird::DOM::Element*>(node)) {
+            if (el->get_tag_name() == "a") {
+                (el->find_attribute("href") ? with_href : without_href) = el;
+            }
+        }
+        for (const auto& child : node->get_children()) visit(child.get());
+    };
+    visit(parsed.dom.get());
+
+    ASSERT_NE(with_href, nullptr);
+    ASSERT_NE(without_href, nullptr);
+
+    auto linked = with_href->get_computed_style();
+    ASSERT_TRUE(linked);
+    EXPECT_FALSE(linked->underline) << "a:link did not reach the hyperlink";
+
+    // An <a> WITHOUT an href is not a link and must not match, so it keeps the
+    // user-agent decoration. Asserting both halves is what stops `:link` from
+    // being quietly implemented as "any <a>".
+    auto plain = without_href->get_computed_style();
+    ASSERT_TRUE(plain);
+    EXPECT_TRUE(plain->underline) << "a:link matched an anchor with no href";
 }
