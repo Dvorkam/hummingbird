@@ -102,6 +102,9 @@ public:
     // width here would give the root a bogus horizontal range that 10.2.1.4
     // would then happily scroll.
     void set_viewport_scroll_offset(float scroll_y);
+    // The render tree, for scroll routing. Named for the purpose so it does not
+    // become a general-purpose escape hatch out of the pipeline.
+    Layout::RenderObject* render_tree_for_scroll();
 
     // Unimplemented APIs this document's scripts touched (7.5.2 telemetry,
     // surfaced by 9.5.2). Valid until the next reset() clears it.

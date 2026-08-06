@@ -133,6 +133,14 @@ bool translate_mouse_wheel_event(const SDL_Event& e, InputEvent& out) {
     }
     out.wheel.dx = dx;
     out.wheel.dy = dy;
+    // SDL2's wheel event has no pointer position of its own (its x/y ARE the
+    // delta), so ask for the current one. The gesture belongs to whatever is
+    // under the pointer, not to the document.
+    int mouse_x = 0;
+    int mouse_y = 0;
+    SDL_GetMouseState(&mouse_x, &mouse_y);
+    out.wheel.x = mouse_x;
+    out.wheel.y = mouse_y;
     return true;
 }
 

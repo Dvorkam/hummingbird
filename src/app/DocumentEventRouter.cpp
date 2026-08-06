@@ -130,8 +130,13 @@ void DocumentEventRouter::handle_mouse_wheel(const Hummingbird::InputEvent& even
     const float delta = static_cast<float>(event.wheel.dy) * 32.0f;
 
     auto [win_w, win_h] = window_->get_size();
-    const float viewport_h = chrome_.content_viewport(win_w, win_h).height;
-    app_.active_tab().scroll_by(delta, viewport_h);
+    const auto viewport = chrome_.content_viewport(win_w, win_h);
+    // Route to whatever is under the pointer rather than always to the document
+    // (story 10.2.1.4). Window-space coordinates, exactly as clicks pass them —
+    // the viewport rect carries the chrome offset, so subtracting it here would
+    // correct for it twice.
+    const Hummingbird::Layout::Point point{static_cast<float>(event.wheel.x), static_cast<float>(event.wheel.y)};
+    app_.active_tab().scroll_at(point, delta, viewport);
 
     render_.set_document_dirty();
 }

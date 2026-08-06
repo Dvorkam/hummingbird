@@ -7,6 +7,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -20,6 +21,7 @@
 #include "layout/RenderObject.h"
 #include "layout/TreeBuilder.h"
 #include "layout/geometry/PositioningUtils.h"
+#include "layout/geometry/ScrollRouting.h"
 #include "layout/geometry/metrics/TextMetricsUtils.h"
 #include "renderer/Painter.h"
 #include "style/compute/StyleEngine.h"
@@ -511,4 +513,62 @@ TEST(ScrollContainerTest, ContentUnderABorderIsClippedForHitTestingToo) {
     ASSERT_NE(under_border, nullptr) << "nothing at all was hit; the fixture is not what this test assumes";
     EXPECT_NE(under_border->get_tag_name(), "p")
         << "a row clipped under the border was clickable: " << id_of(under_border);
+}
+
+// --- story 10.2.1.4: routing and chaining ------------------------------------
+
+// The gesture belongs to the innermost scrollable box under the pointer, not to
+// the document. Without this, a page with any scrollable pane scrolls the whole
+// document instead of the thing the user is pointing at.
+TEST(ScrollContainerTest, TheWheelScrollsTheInnermostContainerUnderThePointer) {
+    ScrollFixture fixture;
+    fixture.build(std::string(kBase) + "#box { height: 200px; overflow: auto; } .row { height: 100px; }", "5");
+    auto* box = fixture.box();
+    ASSERT_NE(box, nullptr);
+    const Rect viewport{0, 0, 800, 600};
+    fixture.root->set_visible_size_override(viewport.width, viewport.height);
+
+    const float document_before = fixture.root->scroll_offset().y;
+    Scroll::scroll_at(*fixture.root, Point{10.0f, 50.0f}, Point{0.0f, 60.0f}, viewport);
+
+    EXPECT_FLOAT_EQ(box->scroll_offset().y, 60.0f) << "the pane under the pointer did not scroll";
+    EXPECT_FLOAT_EQ(fixture.root->scroll_offset().y, document_before)
+        << "the document scrolled instead of (or as well as) the pane";
+}
+
+// Once the pane is at its end the remainder must reach the page. Without
+// chaining the pane keeps eating the gesture and the page feels stuck — the
+// single most noticeable way nested scrolling is got wrong.
+TEST(ScrollContainerTest, APaneAtItsLimitChainsTheRemainderOutward) {
+    ScrollFixture fixture;
+    // 200px tall pane, 500px of content: 300px of range.
+    fixture.build(std::string(kBase) + "#box { height: 200px; overflow: auto; } .row { height: 100px; }", "5");
+    auto* box = fixture.box();
+    ASSERT_NE(box, nullptr);
+    const Rect viewport{0, 0, 800, 100};  // shorter than the document, so the page can scroll
+    fixture.root->set_visible_size_override(viewport.width, viewport.height);
+
+    // Overshoot the pane by 100px.
+    const Point left_over = Scroll::scroll_at(*fixture.root, Point{10.0f, 50.0f}, Point{0.0f, 400.0f}, viewport);
+
+    EXPECT_FLOAT_EQ(box->scroll_offset().y, 300.0f) << "the pane should be scrolled to its limit";
+    // The root is in the chain too (it is a scroll container by virtue of the
+    // viewport override), so the overflow lands there rather than being dropped.
+    EXPECT_TRUE(fixture.root->scroll_offset().y > 0.0f || left_over.y > 0.0f)
+        << "the gesture was swallowed by the pane at its limit";
+}
+
+// A box that cannot scroll must not be in the chain at all, or it absorbs
+// gestures meant for the page — the same stuck feeling, from the opposite
+// cause.
+TEST(ScrollContainerTest, AContainerWhoseContentFitsDoesNotTakeTheGesture) {
+    ScrollFixture fixture;
+    fixture.build(std::string(kBase) + "#box { height: 200px; overflow: auto; } .row { height: 50px; }", "1");
+    auto* box = fixture.box();
+    ASSERT_NE(box, nullptr);
+    const Rect viewport{0, 0, 800, 600};
+
+    const auto chain = Scroll::scroll_chain_at(*fixture.root, Point{10.0f, 50.0f}, viewport);
+    EXPECT_TRUE(std::find(chain.begin(), chain.end(), box) == chain.end())
+        << "an unscrollable container claimed the gesture";
 }

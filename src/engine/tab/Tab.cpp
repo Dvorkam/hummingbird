@@ -17,6 +17,7 @@
 #include "engine/resources/ResourceLoader.h"
 #include "engine/resources/ResourceRequestPlanner.h"
 #include "engine/tab/TabDocumentReadyPolicy.h"
+#include "layout/geometry/ScrollRouting.h"
 
 namespace Hummingbird {
 class IGraphicsContext;
@@ -581,6 +582,24 @@ bool Tab::insert_extension_css(std::string_view css_text) {
 
 std::optional<ResourceView> Tab::resource_view(std::string_view url, ResourceType type) const {
     return resource_loader_->view(url, type);
+}
+
+void Tab::scroll_at(const Layout::Point& point, float delta_px, const Layout::Rect& viewport) {
+    // The gesture goes to the innermost scrollable box under the pointer, and
+    // whatever that box cannot absorb chains outward (story 10.2.1.4). The
+    // remainder scrolls the document, which is the outermost link in that chain
+    // — it stays in TabLayoutState rather than on the render tree because the
+    // document's scroll position has to survive render-tree rebuilds.
+    auto* tree = document_pipeline_->render_tree_for_scroll();
+    Layout::Point remaining{0.0f, -delta_px};  // wheel delta is inverted: up scrolls content down
+    if (tree) {
+        remaining = Layout::Scroll::scroll_at(*tree, point, remaining, viewport);
+    }
+    if (remaining.y != 0.0f) {
+        scroll_by(-remaining.y, viewport.height);
+        return;
+    }
+    mark_dirty("scroll_at");
 }
 
 void Tab::scroll_by(float delta_px, float viewport_height) {

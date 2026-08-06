@@ -119,6 +119,16 @@ inline std::optional<Rect> clip_rect_for(const Css::ComputedStyle* style, bool i
     return clip;
 }
 
+// How much of `delta` this container can actually absorb on each axis, given
+// where it is now. The REMAINDER is what its ancestors get — that is scroll
+// chaining, and without it a pane that has reached its end silently eats the
+// gesture and the page underneath feels stuck.
+inline Point consume(Point& offset, const ScrollRange& range, Point delta) {
+    const Point before = offset;
+    offset = clamp_offset({offset.x + delta.x, offset.y + delta.y}, range);
+    return Point{delta.x - (offset.x - before.x), delta.y - (offset.y - before.y)};
+}
+
 }  // namespace Scroll
 
 }  // namespace Hummingbird::Layout

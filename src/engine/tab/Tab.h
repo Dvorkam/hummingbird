@@ -142,6 +142,9 @@ public:
     std::optional<std::string> consume_url_bar_update();
     bool insert_extension_css(std::string_view css_text);
 
+    // Routes a wheel gesture to the innermost scrollable box under `point`,
+    // chaining the remainder outward and finally to the document.
+    void scroll_at(const Layout::Point& point, float delta_px, const Layout::Rect& viewport);
     void scroll_by(float delta_px, float viewport_height);
 
     float scroll_y() const { return layout_state_.scroll_y; }

@@ -441,7 +441,12 @@ tested, rather than being invented and plumbed at the same time.*
   *Tests: hit-test at a non-zero offset, and one asserting painter and hit-test
   agree on the topmost element.*
 
-* **10.2.1.4 — Input routing and scroll chaining.**
+* **10.2.1.4 — Input routing and scroll chaining.** ✅ **DONE 2026-08-06.** The
+  wheel routes to the innermost scrollable box under the pointer and chains the
+  remainder outward, ending at the document. Needed a pointer position on the
+  wheel event: SDL2's wheel carries only a delta, so it is filled from the mouse
+  state at translation time. Keyboard scrolling still targets the document and is
+  left to 10.2.2, which adds the scroll API that a focused element would need.
   The wheel scrolls the innermost scrollable container under the cursor, and
   **chains to its ancestors once that container is at its limit** — without
   chaining, a pane that has hit its end silently eats the gesture and the page

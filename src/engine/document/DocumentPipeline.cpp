@@ -183,6 +183,10 @@ void DocumentPipeline::set_viewport_scroll_offset(float scroll_y) {
     }
 }
 
+Layout::RenderObject* DocumentPipeline::render_tree_for_scroll() {
+    return model_->render_tree();
+}
+
 void DocumentPipeline::reset() {
     // Before scripting_->reset(), which clears the engine's per-document list.
     flush_missing_api_telemetry();
