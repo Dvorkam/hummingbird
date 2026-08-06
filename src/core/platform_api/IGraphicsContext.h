@@ -60,6 +60,18 @@ public:
 
     // Optional document cache hooks for partial redraws.
     virtual bool begin_document_cache(const Hummingbird::Geometry::Rect& /*viewport*/) { return false; }
+    // Releases every GPU resource this context holds, while the device that
+    // owns them is still alive.
+    //
+    // On SDL, destroying the renderer ALSO destroys every texture created from
+    // it. So a context that outlives the window and frees its cached textures in
+    // its destructor is freeing pointers SDL already reclaimed — a
+    // use-after-free that shows up as an access violation inside
+    // SDL_DestroyTexture when the user closes the browser. The application must
+    // call this before closing the window; implementations without GPU state do
+    // nothing.
+    virtual void release_gpu_resources() {}
+
     virtual void end_document_cache() {}
     virtual void draw_document_cache() {}
 };

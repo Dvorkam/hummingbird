@@ -170,6 +170,14 @@ void BrowserApp::shutdown() {
     extension_host_->shutdown();
     tab_controller_.shutdown();
 
+    // GPU resources go BEFORE the window. Closing it destroys the SDL renderer,
+    // and SDL_DestroyRenderer also destroys every texture created from it — so a
+    // graphics context that frees its cached textures afterwards is freeing
+    // pointers SDL has already reclaimed. That is a use-after-free, and it
+    // presented as an ACCESS_VIOLATION inside SDL_DestroyTexture every time the
+    // browser was closed after a texture-heavy page.
+    if (graphics_) graphics_->release_gpu_resources();
+
     // close window last (or earlier if you prefer to hide UI immediately)
     if (window_ && window_->is_open()) window_->close();
 }

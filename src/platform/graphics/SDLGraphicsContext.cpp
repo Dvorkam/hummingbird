@@ -161,7 +161,7 @@ SDLGraphicsContext::SDLGraphicsContext(SDL_Renderer* renderer) : m_renderer(rend
     }
 }
 
-SDLGraphicsContext::~SDLGraphicsContext() {
+void SDLGraphicsContext::release_gpu_resources() {
     clear_image_caches();
     clear_text_caches();
     if (document_cache_) {
@@ -170,6 +170,16 @@ SDLGraphicsContext::~SDLGraphicsContext() {
         document_cache_width_ = 0;
         document_cache_height_ = 0;
     }
+    // Every texture is gone; forget the renderer so a later destructor cannot
+    // try again against a device that may no longer exist.
+    m_renderer = nullptr;
+}
+
+SDLGraphicsContext::~SDLGraphicsContext() {
+    // Safe to repeat: release_gpu_resources clears the caches and drops the
+    // renderer, so this is a no-op when the application released properly and a
+    // last resort when it did not.
+    release_gpu_resources();
 }
 
 void SDLGraphicsContext::set_viewport(const Hummingbird::Layout::Rect& viewport) {

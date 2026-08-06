@@ -43,6 +43,7 @@ public:
                                 const TextMetrics& metrics) override;
     void set_global_alpha(float alpha) override;
     void set_text_cache_owner(std::uint64_t owner_id) override;
+    void release_gpu_resources() override;
     void push_clip(const Hummingbird::Layout::Rect& rect) override;
     void pop_clip() override;
     bool begin_document_cache(const Hummingbird::Layout::Rect& viewport) override;

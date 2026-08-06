@@ -43,13 +43,23 @@ public:
     int begin_document_cache_calls = 0;
     int end_document_cache_calls = 0;
     int draw_document_cache_calls = 0;
+
+    // Shutdown ordering (T-CRASH-SHUTDOWN-ACCESS-VIOLATION-1). On SDL,
+    // destroying the renderer also destroys every texture made from it, so the
+    // context must hand its GPU resources back BEFORE the window closes.
+    void release_gpu_resources() override { released_before_window_close = !window_closed; }
+    bool released_before_window_close = false;
+    bool window_closed = false;
 };
 
 class QueuedWindow final : public Hummingbird::IWindow {
 public:
     void open() override { is_open_ = true; }
     void update() override {}
-    void close() override { is_open_ = false; }
+    void close() override {
+        is_open_ = false;
+        if (graphics_context_) graphics_context_->window_closed = true;
+    }
     bool is_open() const override { return is_open_; }
 
     std::unique_ptr<Hummingbird::IGraphicsContext> get_graphics_context() override {
@@ -80,7 +90,11 @@ private:
 
     bool is_open_{false};
     std::deque<Hummingbird::InputEvent> events_;
+
+public:
     CountingGraphicsContext* graphics_context_ = nullptr;
+
+private:
 };
 
 Hummingbird::InputEvent make_ctrl_key(Hummingbird::Key key, bool shift = false) {
@@ -219,4 +233,27 @@ TEST(BrowserAppTabsTest, ReloadIgnoresUnsubmittedUrlBarText) {
     window_ptr->push_event(make_plain_key(Hummingbird::Key::F5));
     ASSERT_TRUE(app.tick());
     EXPECT_EQ(app.active_tab().requested_url(), before);
+}
+
+// The browser must release its GPU resources BEFORE closing the window.
+//
+// Destroying an SDL renderer also destroys every texture created from it, so a
+// graphics context that frees its cached textures afterwards is freeing
+// pointers SDL already reclaimed. That is a use-after-free, and it faulted
+// inside SDL_DestroyTexture every time the browser was closed after a
+// texture-heavy page — found from a symbolised crash stack, since nothing here
+// asserted the order.
+TEST(BrowserAppTabsTest, GpuResourcesAreReleasedBeforeTheWindowCloses) {
+    auto window = std::make_unique<QueuedWindow>();
+    auto* raw_window = window.get();
+    Hummingbird::App::BrowserApp app(std::move(window));
+    auto* graphics = raw_window->graphics_context_;
+    ASSERT_NE(graphics, nullptr);
+    raw_window->open();  // shutdown only closes a window that is open
+
+    app.shutdown();
+
+    EXPECT_TRUE(graphics->released_before_window_close)
+        << "textures were released after the renderer was destroyed (or not at all)";
+    EXPECT_TRUE(graphics->window_closed) << "the window should still be closed during shutdown";
 }
