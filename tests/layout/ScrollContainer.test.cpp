@@ -249,3 +249,51 @@ TEST(ScrollContainerTest, AnIntrinsicPassReachesNestedPercentageWidths) {
     // must never come out probe-sized.
     EXPECT_LT(box->get_rect().width, 10000.0f) << "the measured box took the probe width: " << box->get_rect().width;
 }
+
+// A table row is as tall as its tallest cell, and the shorter cells stretch to
+// match. Without that, a short cell's BOX ends above the row's baseline while
+// its text sits on it, so anything painted from the box — a background, a
+// border — stops part-way up the line. Reported from Hacker News as a line
+// struck through the nav links, appearing only after a taller cell in the same
+// row forced the row to grow, which is why it "drew correctly then redrew".
+TEST(ScrollContainerTest, TableCellsStretchToTheirRowHeight) {
+    Hummingbird::Core::ArenaAllocator arena{8192, 8};
+    Hummingbird::Test::TestGraphicsContext context;
+
+    auto table = DomFactory::create_element(arena, "table");
+    auto row = DomFactory::create_element(arena, "tr");
+    auto short_cell = DomFactory::create_element(arena, "td");
+    short_cell->set_attribute("id", "short");
+    auto tall_cell = DomFactory::create_element(arena, "td");
+    tall_cell->set_attribute("class", "tall");
+    row->append_child(std::move(short_cell));
+    row->append_child(std::move(tall_cell));
+    table->append_child(std::move(row));
+
+    Parser css("table, tr, td { margin: 0; padding: 0; } .tall { height: 40px; }");
+    auto sheet = css.parse();
+    StyleEngine engine;
+    engine.apply(sheet, table.get());
+
+    TreeBuilder builder;
+    auto root = builder.build(table.get());
+    ASSERT_NE(root, nullptr);
+    root->layout(context, Rect{0, 0, 800, 600});
+
+    RenderObject* found = nullptr;
+    std::function<void(RenderObject*)> visit = [&](RenderObject* node) {
+        if (!node || found) return;
+        if (const auto* el = dynamic_cast<const Element*>(node->get_dom_node())) {
+            if (const auto* id = el->find_attribute("id"); id && *id == "short") {
+                found = node;
+                return;
+            }
+        }
+        for (const auto& child : node->get_children()) visit(child.get());
+    };
+    visit(root.get());
+
+    ASSERT_NE(found, nullptr);
+    EXPECT_FLOAT_EQ(found->get_rect().height, 40.0f)
+        << "the short cell kept its own height inside a taller row: " << found->get_rect().height;
+}

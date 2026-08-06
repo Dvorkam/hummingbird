@@ -101,6 +101,20 @@ void RenderTableRow::layout_row(IGraphicsContext& context, const Rect& bounds, c
         col += span;
     }
 
+    // Cells stretch to the row's height. A row is as tall as its tallest cell,
+    // and the others must grow to match — otherwise a short cell's BOX ends
+    // above the row's baseline while its text sits on it, and anything painted
+    // from that box (a background, a border) stops part-way up the line. On
+    // Hacker News that showed as a line struck through the nav links, appearing
+    // only once a taller cell in the same row forced the row to grow.
+    for (const auto& child : m_children) {
+        if (auto* cell = dynamic_cast<RenderTableCell*>(child.get())) {
+            Rect stretched = cell->get_rect();
+            stretched.height = row_height;
+            cell->set_rect(stretched);
+        }
+    }
+
     m_rect.width = cursor_x;
     m_rect.height = row_height;
 }
