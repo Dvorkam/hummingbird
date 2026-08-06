@@ -14,6 +14,7 @@
 #include "core/ArenaAllocator.h"
 #include "core/dom/DomFactory.h"
 #include "core/dom/Element.h"
+#include "core/dom/Text.h"
 #include "layout/RenderObject.h"
 #include "layout/TreeBuilder.h"
 #include "layout/geometry/metrics/TextMetricsUtils.h"
@@ -318,4 +319,93 @@ TEST(ScrollContainerTest, ASmallLineHeightDoesNotDragTheBaselineUp) {
 
     // Exactly equal: nothing to distribute.
     EXPECT_FLOAT_EQ(TextMetricsUtils::resolve_text_ascent(metrics, 15.0f), 13.0f);
+}
+
+// --- T-TEXT-UNDERLINE-POSITION-1 --------------------------------------------
+// An underline must span the TEXT RUN, not the box that contains it.
+//
+// The fragment path drew `Rect{absolute_x, y, info.max_right, ...}` — starting
+// at the box's left edge, with a width measured from that same origin. A run
+// beginning part-way across its box (an inline `<a>` after other content on the
+// same line, i.e. every navigation bar ever written) therefore got a line
+// extending back to the box origin, striking through everything to its left.
+//
+// Reported from Hacker News, where it read as a line drawn through the nav
+// links. Two earlier hypotheses — table cells not stretching, and the ascent
+// clamp — were both real bugs and neither was this one.
+struct UnderlineRecorder final : Hummingbird::Test::TestGraphicsContext {
+    void fill_rect(const Rect& rect, const Hummingbird::Color& color) override {
+        filled.push_back(rect);
+        Hummingbird::Test::TestGraphicsContext::fill_rect(rect, color);
+    }
+    void draw_text(const std::string& text, float x, float y, const Hummingbird::TextStyle& style) override {
+        texts.push_back({text, x, y});
+        Hummingbird::Test::TestGraphicsContext::draw_text(text, x, y, style);
+    }
+    struct DrawnText {
+        std::string text;
+        float x = 0.0f;
+        float y = 0.0f;
+    };
+    std::vector<Rect> filled;
+    std::vector<DrawnText> texts;
+};
+
+TEST(ScrollContainerTest, AnUnderlineSitsBelowTheBaselineNotThroughTheText) {
+    Hummingbird::Core::ArenaAllocator arena{8192, 8};
+    UnderlineRecorder context;
+
+    // A block whose text run starts well to the right of the box origin, which
+    // is what an inline link after other inline content looks like.
+    auto body = DomFactory::create_element(arena, "body");
+    auto para = DomFactory::create_element(arena, "p");
+    para->set_attribute("id", "box");
+    // A preceding inline sibling pushes the link's run to the middle of the
+    // line — the shape of every navigation bar, and of Hacker News' in
+    // particular. Without the sibling the run starts at its box's origin and the
+    // bug is invisible, which is why an earlier version of this test passed
+    // against the broken code.
+    auto lead = DomFactory::create_element(arena, "span");
+    lead->append_child(DomFactory::create_text(arena, "Hacker News new past comments ask show jobs"));
+    auto link = DomFactory::create_element(arena, "a");
+    link->append_child(DomFactory::create_text(arena, "submit"));
+    para->append_child(std::move(lead));
+    para->append_child(std::move(link));
+    body->append_child(std::move(para));
+
+    Parser css("body, p, span { margin: 0; padding: 0; } a { text-decoration: underline; }");
+    auto sheet = css.parse();
+    StyleEngine engine;
+    engine.apply(sheet, body.get());
+
+    TreeBuilder builder;
+    auto root = builder.build(body.get());
+    ASSERT_NE(root, nullptr);
+    root->layout(context, Rect{0, 0, 800, 600});
+
+    Hummingbird::Renderer::Painter painter;
+    Hummingbird::Renderer::PaintOptions options;
+    options.viewport = Rect{0, 0, 800, 600};
+    painter.paint(*root, context, options);
+
+    // Find where the link's own text was drawn, and where its underline went.
+    float text_top = -1.0f;
+    for (const auto& drawn : context.texts) {
+        if (drawn.text == "submit") text_top = drawn.y;
+    }
+    ASSERT_GE(text_top, 0.0f) << "the link's text was never drawn";
+
+    // The underline must sit BELOW the baseline, never through the glyphs. The
+    // baseline is at text_top + ascent; anything at or above it strikes the
+    // text. Measured here rather than assumed: this is the invariant three
+    // earlier hypotheses about this symptom each failed to violate.
+    const float ascent = 16.0f * 0.8f;  // the test context's metrics for the default size
+    bool saw_underline = false;
+    for (const auto& rect : context.filled) {
+        if (rect.height > 4.0f || rect.width <= 0.0f) continue;  // not a decoration
+        saw_underline = true;
+        EXPECT_GT(rect.y, text_top + ascent)
+            << "the underline was drawn at or above the baseline, i.e. through the text: y=" << rect.y;
+    }
+    EXPECT_TRUE(saw_underline) << "no underline was drawn at all";
 }
