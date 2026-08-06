@@ -3,6 +3,7 @@
 #include <utility>
 
 #include "app/BrowserApp.h"
+#include "app/CrashHandler.h"
 #include "core/platform_api/IWindow.h"
 #include "core/platform_api/WindowFactory.h"
 #include "core/utils/Log.h"
@@ -13,6 +14,9 @@ int main(int /*argc*/, char* /*argv*/[]) {
     // the kind worth logging — loses its own beginning. Started here rather than
     // inside a library so test binaries never leave log files behind.
     const std::string log_path = Hummingbird::Core::Log::start_file_logging();
+    // Immediately after the log exists and before anything can fault: a crash
+    // that says nothing has twice cost this project a full debugging session.
+    Hummingbird::App::install_crash_handler();
     if (!log_path.empty()) {
         HB_LOG_INFO("[log] session log: " << log_path);
     }

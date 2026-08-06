@@ -252,6 +252,7 @@ target_link_libraries(Engine PUBLIC Core Html Layout Renderer Style)
 # --- App Library ---
 add_library(App
     src/app/BrowserApp.cpp
+    src/app/CrashHandler.cpp
     src/app/BrowserApp.h
     src/app/BrowserChrome.cpp
     src/app/BrowserChrome.h

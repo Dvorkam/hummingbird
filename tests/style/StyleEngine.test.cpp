@@ -2576,3 +2576,64 @@ TEST(StyleEngineTest, LinkPseudoClassLetsAPageRemoveTheUserAgentUnderline) {
     ASSERT_TRUE(plain);
     EXPECT_TRUE(plain->underline) << "a:link matched an anchor with no href";
 }
+
+// Reproduction attempt for the Wikipedia crash: a large stylesheet using the
+// constructs seen in the log immediately before the process died, applied to a
+// DOM of realistic size.
+TEST(StyleEngineTest, ALargeStylesheetWithFunctionalPseudosApplies) {
+    std::string css;
+    for (int i = 0; i < 250; ++i) {
+        const std::string n = std::to_string(i);
+        css += ":root { --var-" + n + ": #abcdef; }";
+        css += ".c" + n + ":has(.x) { color: red; }";
+        css += ".c" + n + "::before { color: red; }";
+        css += ".c" + n + ":not(.y) { color: red; }";
+        css += ".c" + n + ":first-of-type { color: red; }";
+        css += ".c" + n + " { color: var(--var-" + n + "); padding: 2px; }";
+    }
+
+    Parser css_parser(css);
+    auto sheet = css_parser.parse();
+
+    Hummingbird::Core::ArenaAllocator arena(1 << 22, 64);
+    std::string html = "<html><body>";
+    for (int i = 0; i < 400; ++i) {
+        html += "<div class='c" + std::to_string(i % 250) + "'><span>t</span></div>";
+    }
+    html += "</body></html>";
+    Hummingbird::Html::Parser html_parser(arena, html);
+    auto parsed = html_parser.parse();
+    ASSERT_NE(parsed.dom, nullptr);
+
+    StyleEngine engine;
+    engine.apply(sheet, parsed.dom.get());
+    SUCCEED();
+}
+
+// Stack depth: HTML tree construction, style computation, layout, painting and
+// the DOM's own destructor all recurse once per level, so a deeply nested
+// document is the classic way an engine dies silently. 500 levels segfaults and
+// 300 survives, so the real limit is near 400 — tracked as
+// T-STACK-DEPTH-LIMIT-1, which proposes capping nesting in the parser so every
+// later pass inherits the guarantee. This guards the depth we DO claim to
+// handle; raise it when the cap lands.
+TEST(StyleEngineTest, ADeeplyNestedDocumentDoesNotExhaustTheStack) {
+    Hummingbird::Core::ArenaAllocator arena(1 << 22, 64);
+    std::string html = "<html><body>";
+    const int kDepth = 300;  // below the ~400 limit tracked by T-STACK-DEPTH-LIMIT-1
+    for (int i = 0; i < kDepth; ++i) html += "<div class='d'>";
+    html += "text";
+    for (int i = 0; i < kDepth; ++i) html += "</div>";
+    html += "</body></html>";
+
+    Hummingbird::Html::Parser html_parser(arena, html);
+    auto parsed = html_parser.parse();
+    ASSERT_NE(parsed.dom, nullptr);
+
+    // Which phase? Parsing already survived (the assert above). Apply next.
+    Parser css_parser(".d { color: red; padding: 1px; } .d .d { color: blue; }");
+    auto sheet = css_parser.parse();
+    StyleEngine engine;
+    engine.apply(sheet, parsed.dom.get());
+    SUCCEED();
+}
