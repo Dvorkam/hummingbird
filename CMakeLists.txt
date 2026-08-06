@@ -277,6 +277,12 @@ target_include_directories(App PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/src
 )
 target_link_libraries(App PUBLIC Platform Engine)
+if(WIN32)
+    # dbghelp symbolises the crash handler's stack trace. A fault address alone
+    # was enough to find one bug (a var() cycle, by its STACK_OVERFLOW type);
+    # a fault inside teardown needs the frames to be locatable at all.
+    target_link_libraries(App PRIVATE dbghelp)
+endif()
 
 # --- App Executable ---
 # This is the main application that brings everything together.

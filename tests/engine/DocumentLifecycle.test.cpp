@@ -184,3 +184,54 @@ TEST(DocumentLifecycleTest, TheDomOutlivesTheSourceBufferItWasParsedFrom) {
     ASSERT_NE(text, nullptr);
     EXPECT_EQ(text->get_text(), "text that must survive");
 }
+
+// Story 10.9.2 listed this case and I did not write it: tearing a document down
+// while callbacks are still outstanding. A shutdown ACCESS_VIOLATION on
+// en.wikipedia.org (2026-08-06) landed immediately after the missing-API flush,
+// which is the FIRST thing `DocumentPipeline::reset` does — and the API it
+// reported was `requestIdleCallback`, which unlike the other fail-soft stubs
+// really does schedule a callback.
+TEST(DocumentLifecycleTest, TearingDownWithPendingCallbacksIsSafe) {
+    auto network = std::make_unique<RoutingNetwork>();
+    auto* routes = network.get();
+    routes->set_response(
+        "https://site.test/pending",
+        page("pending",
+             "<p id='p'>x</p>"
+             "<script>"
+             "  setTimeout(function () { document.getElementById('p').textContent = 'timer'; }, 0);"
+             "  setInterval(function () { document.getElementById('p').textContent = 'interval'; }, 1);"
+             "  requestAnimationFrame(function () { document.getElementById('p').textContent = 'raf'; });"
+             "  if (window.requestIdleCallback) {"
+             "    requestIdleCallback(function () { document.getElementById('p').textContent = 'idle'; });"
+             "  }"
+             "  var detached = document.createElement('div');"
+             "  detached.appendChild(document.createTextNode('orphan'));"
+             "</script>"));
+    routes->set_response("https://site.test/next", page("next", "<p>next</p>"));
+
+    auto fallback = std::make_unique<RoutingNetwork>();
+    auto provider = Hummingbird::create_resource_provider();
+    ASSERT_NE(provider, nullptr);
+
+    {
+        HeadlessTabHarness harness(std::move(network), std::move(fallback), std::move(provider), nullptr);
+        harness.navigate("https://site.test/pending");
+        for (int i = 0; i < 8 && harness.tick(); ++i) {
+        }
+        harness.paint(false);
+
+        // Navigate away with everything still outstanding: this is the document
+        // swap that has to release them in an order that does not read freed
+        // memory.
+        harness.navigate("https://site.test/next");
+        for (int i = 0; i < 8 && harness.tick(); ++i) {
+        }
+        harness.paint(false);
+
+        EXPECT_EQ(harness.tab().requested_url(), "https://site.test/next");
+        // ...and then the harness goes out of scope with the SECOND document
+        // still live, which is what closing the browser does.
+    }
+    SUCCEED();
+}

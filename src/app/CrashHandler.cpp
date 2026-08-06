@@ -7,6 +7,8 @@
 
 #ifdef _WIN32
 #include <windows.h>
+// dbghelp must follow windows.h.
+#include <dbghelp.h>
 #endif
 
 namespace Hummingbird::App {
@@ -35,6 +37,49 @@ const char* exception_name(DWORD code) {
     }
 }
 
+// Names the frames that led here. An address alone told us the FAULT TYPE last
+// time, which was enough to find a var() cycle; a shutdown fault inside SDL or
+// the resource teardown needs the call stack to be locatable at all, because the
+// interesting frame is several levels above the one that faulted.
+//
+// Best-effort by design: if symbols are unavailable the addresses still print,
+// and a module+offset can be resolved later against the matching build.
+void log_stack_trace() {
+    void* frames[32] = {};
+    const USHORT captured = CaptureStackBackTrace(0, 32, frames, nullptr);
+    if (captured == 0) {
+        return;
+    }
+    const HANDLE process = GetCurrentProcess();
+    const bool symbols = SymInitialize(process, nullptr, TRUE) != FALSE;
+
+    // SYMBOL_INFO is variable-length: the name is written past the struct.
+    alignas(SYMBOL_INFO) char buffer[sizeof(SYMBOL_INFO) + 256] = {};
+    auto* symbol = reinterpret_cast<SYMBOL_INFO*>(buffer);
+    symbol->SizeOfStruct = sizeof(SYMBOL_INFO);
+    symbol->MaxNameLen = 255;
+
+    for (USHORT i = 0; i < captured; ++i) {
+        const auto address = reinterpret_cast<DWORD64>(frames[i]);
+        if (symbols && SymFromAddr(process, address, nullptr, symbol)) {
+            IMAGEHLP_LINE64 line = {};
+            line.SizeOfStruct = sizeof(line);
+            DWORD displacement = 0;
+            if (SymGetLineFromAddr64(process, address, &displacement, &line) && line.FileName) {
+                HB_LOG_ERROR("[crash]   #" << i << " " << symbol->Name << " (" << line.FileName << ":"
+                                           << line.LineNumber << ")");
+            } else {
+                HB_LOG_ERROR("[crash]   #" << i << " " << symbol->Name);
+            }
+        } else {
+            HB_LOG_ERROR("[crash]   #" << i << " " << frames[i]);
+        }
+    }
+    if (symbols) {
+        SymCleanup(process);
+    }
+}
+
 LONG WINAPI on_unhandled_exception(EXCEPTION_POINTERS* info) {
     if (!info || !info->ExceptionRecord) {
         HB_LOG_ERROR("[crash] terminated with no exception record");
@@ -56,6 +101,7 @@ LONG WINAPI on_unhandled_exception(EXCEPTION_POINTERS* info) {
             HB_LOG_ERROR("[crash] stack exhausted - suspect unbounded recursion (document depth, or a var() cycle)");
         }
     }
+    log_stack_trace();
     // Flush before dying: the whole point is that the last line survives.
     Core::Log::stop_file_logging();
     return EXCEPTION_EXECUTE_HANDLER;  // die, but having said why
