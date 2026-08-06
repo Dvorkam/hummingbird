@@ -42,6 +42,51 @@ bool push_overflow_clip(const Layout::RenderObject& node, IGraphicsContext& cont
     return true;
 }
 
+// Draws a scroll indicator for a box the user can actually scroll.
+//
+// Overlaid on the content, not given a gutter — see Scroll::vertical_thumb_rect
+// for why. Drawn on the way OUT of the node, after its own clip is popped, so
+// the indicator is not clipped by the very container it belongs to.
+void paint_scroll_indicator(const Layout::RenderObject& node, IGraphicsContext& context, const Layout::Rect& absolute,
+                            const Layout::Rect* viewport) {
+    const auto* style = node.get_computed_style();
+    const bool is_viewport = node.has_visible_size_override();
+    if (!is_viewport && (!style || !node.is_scroll_container())) {
+        return;
+    }
+    // `hidden` clips without being scrollable, so it gets no indicator; only
+    // `scroll`/`auto` (and the page itself) do.
+    if (!is_viewport && !Layout::Scroll::axis_is_user_scrollable(style->overflow_y)) {
+        return;
+    }
+
+    // What the user can see: the viewport for the page, the padding box for a
+    // container.
+    Layout::Rect visible = absolute;
+    if (is_viewport) {
+        if (!viewport) {
+            return;
+        }
+        visible = *viewport;
+    } else {
+        const float bl = style->border_width.left;
+        const float bt = style->border_width.top;
+        const float br = style->border_width.right;
+        const float bb = style->border_width.bottom;
+        visible = Layout::Rect{absolute.x + bl, absolute.y + bt, std::max(0.0f, absolute.width - bl - br),
+                               std::max(0.0f, absolute.height - bt - bb)};
+    }
+
+    const auto thumb = Layout::Scroll::vertical_thumb_rect(visible, node.scroll_range(), node.scroll_offset());
+    if (!thumb) {
+        return;
+    }
+    // Translucent grey reads on both light and dark pages without having to know
+    // anything about what is underneath.
+    constexpr Color kThumbColor{0, 0, 0, 90};
+    Layout::PaintUtils::draw_rounded_fill(context, *thumb, Layout::Scroll::ThumbMetrics::kRadius, kThumbColor);
+}
+
 void paint_tree(const Layout::RenderObject& node, IGraphicsContext& context, const PaintContext& paint_context) {
     PaintContext mutable_context = paint_context;
     mutable_context.alpha_stack.push_back(1.0f);
@@ -94,13 +139,16 @@ void paint_tree(const Layout::RenderObject& node, IGraphicsContext& context, con
             }
             return Layout::Traversal::TraverseAction::Continue;
         },
-        [&](const Layout::RenderObject&, const Layout::Rect&, const Layout::Point&) {
+        [&](const Layout::RenderObject& current, const Layout::Rect& absolute, const Layout::Point&) {
             if (!mutable_context.clip_stack.empty()) {
                 if (mutable_context.clip_stack.back()) {
                     context.pop_clip();
                 }
                 mutable_context.clip_stack.pop_back();
             }
+            // After the clip is popped, so a container cannot clip its own
+            // indicator away.
+            paint_scroll_indicator(current, context, absolute, mutable_context.viewport);
             if (!mutable_context.alpha_stack.empty()) {
                 mutable_context.alpha_stack.pop_back();
             }

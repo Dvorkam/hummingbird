@@ -129,6 +129,46 @@ inline Point consume(Point& offset, const ScrollRange& range, Point delta) {
     return Point{delta.x - (offset.x - before.x), delta.y - (offset.y - before.y)};
 }
 
+// Where to draw a scroll indicator, or nullopt when there is nothing to
+// indicate. Pure geometry, so it can be reasoned about without a painter.
+//
+// `visible` is the area the user can see — a container's padding box, or the
+// viewport for the page itself, which is why it is passed in rather than
+// derived: the root's own box spans the whole document and says nothing about
+// how much of it is on screen.
+//
+// Deliberately an INDICATOR: it overlays the content rather than reserving a
+// gutter. Reserving space changes every percentage width inside the container,
+// which is the genuinely risky half of scrollbars and belongs with the
+// interactive version (T-SCROLLBAR-INTERACTIVE-1). Overlay scrollbars are what
+// macOS and every touch platform ship, so this is a legitimate design rather
+// than a placeholder.
+struct ThumbMetrics {
+    static constexpr float kThickness = 6.0f;
+    static constexpr float kMargin = 2.0f;
+    static constexpr float kMinLength = 24.0f;
+    static constexpr float kRadius = 3.0f;
+};
+
+inline std::optional<Rect> vertical_thumb_rect(const Rect& visible, const ScrollRange& range, const Point& offset) {
+    if (range.y <= 0.0f || visible.height <= 0.0f) {
+        return std::nullopt;  // nothing to scroll, so nothing to indicate
+    }
+    const float track_top = visible.y + ThumbMetrics::kMargin;
+    const float track_height = visible.height - ThumbMetrics::kMargin * 2.0f;
+    if (track_height <= ThumbMetrics::kMinLength) {
+        return std::nullopt;  // too short to say anything useful
+    }
+    // The thumb's length is the fraction of the content on screen, floored so it
+    // stays grabbable (and visible) on a very long document.
+    const float content = visible.height + range.y;
+    const float length = std::max(ThumbMetrics::kMinLength, track_height * (visible.height / content));
+    const float travel = track_height - length;
+    const float progress = std::clamp(offset.y / range.y, 0.0f, 1.0f);
+    return Rect{visible.x + visible.width - ThumbMetrics::kThickness - ThumbMetrics::kMargin,
+                track_top + travel * progress, ThumbMetrics::kThickness, length};
+}
+
 }  // namespace Scroll
 
 }  // namespace Hummingbird::Layout

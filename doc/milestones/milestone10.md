@@ -505,6 +505,11 @@ means 10.2.1 can be proven with wheel input alone.*
   way a user actually scrolls a Wikipedia pane is by clicking a ToC link.*
 
 * **Story 10.2.3: Scrollbars — Painting, Hit-Testing, and Gutter**
+  **Partly delivered 2026-08-06:** the non-interactive INDICATOR shipped early at
+  the user's suggestion — a translucent rounded thumb that tracks position and
+  proportion, overlaid rather than given a gutter. What remains here is the
+  interaction and the gutter decision, split out as
+  `T-SCROLLBAR-INTERACTIVE-1`, which is where the risk actually sits.
   *(new at the 2026-08-02 revalidation)* [P2]
 * **Goal:** make a scroll container's scrollability visible and draggable, and make it
   cost the layout space it really costs.

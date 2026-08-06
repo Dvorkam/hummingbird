@@ -684,3 +684,60 @@ TEST(ScrollContainerTest, APropagatingElementDoesNotClipItsOwnContent) {
     // it DOES clip — the precedence rule showing up on the clipping side too.
     EXPECT_TRUE(body->is_scroll_container()) << "body should clip once the root has taken the propagation";
 }
+
+// --- scroll indicator --------------------------------------------------------
+
+TEST(ScrollContainerTest, TheScrollIndicatorTracksPositionAndProportion) {
+    const Rect visible{0.0f, 0.0f, 200.0f, 100.0f};
+    const Scroll::ScrollRange range{0.0f, 300.0f};  // 400px of content in 100px
+
+    const auto top = Scroll::vertical_thumb_rect(visible, range, Point{0.0f, 0.0f});
+    ASSERT_TRUE(top.has_value());
+    // A quarter of the content is visible, so the thumb is a quarter of the
+    // track — that proportion is the only thing an indicator actually says.
+    const float track = visible.height - Scroll::ThumbMetrics::kMargin * 2.0f;
+    EXPECT_NEAR(top->height, track * 0.25f, 0.01f);
+    EXPECT_NEAR(top->y, visible.y + Scroll::ThumbMetrics::kMargin, 0.01f) << "unscrolled, it must sit at the top";
+    // Down the right edge, inside the box.
+    EXPECT_LT(top->x + top->width, visible.x + visible.width + 0.01f);
+
+    // Scrolled to the end, it must sit at the BOTTOM of the track — not past it.
+    const auto bottom = Scroll::vertical_thumb_rect(visible, range, Point{0.0f, 300.0f});
+    ASSERT_TRUE(bottom.has_value());
+    EXPECT_NEAR(bottom->y + bottom->height, visible.y + visible.height - Scroll::ThumbMetrics::kMargin, 0.01f);
+
+    // Half way is half way.
+    const auto middle = Scroll::vertical_thumb_rect(visible, range, Point{0.0f, 150.0f});
+    ASSERT_TRUE(middle.has_value());
+    EXPECT_GT(middle->y, top->y);
+    EXPECT_LT(middle->y, bottom->y);
+}
+
+TEST(ScrollContainerTest, NothingToScrollMeansNoIndicator) {
+    const Rect visible{0.0f, 0.0f, 200.0f, 100.0f};
+    EXPECT_FALSE(Scroll::vertical_thumb_rect(visible, Scroll::ScrollRange{0.0f, 0.0f}, Point{}).has_value())
+        << "a box whose content fits must not show a scrollbar";
+
+    // A very long document must still leave something grabbable rather than a
+    // sub-pixel sliver.
+    const auto tiny = Scroll::vertical_thumb_rect(visible, Scroll::ScrollRange{0.0f, 100000.0f}, Point{});
+    ASSERT_TRUE(tiny.has_value());
+    EXPECT_GE(tiny->height, Scroll::ThumbMetrics::kMinLength);
+}
+
+// The indicator is drawn on the way out of a node, after its clip is popped —
+// otherwise a container clips away its own scrollbar, which is a confusing way
+// for this to fail.
+TEST(ScrollContainerTest, AContainerDoesNotClipAwayItsOwnIndicator) {
+    ScrollFixture fixture;
+    fixture.build(std::string(kBase) + "#box { height: 100px; overflow: auto; } .row { height: 100px; }", "5");
+    ASSERT_NE(fixture.box(), nullptr);
+
+    Hummingbird::Test::TestGraphicsContext graphics;
+    Hummingbird::Renderer::Painter painter;
+    Hummingbird::Renderer::PaintOptions options;
+    options.viewport = Rect{0, 0, 800, 600};
+    painter.paint(*fixture.root, graphics, options);
+
+    EXPECT_EQ(graphics.push_clip_count, graphics.pop_clip_count) << "unbalanced clip stack";
+}
