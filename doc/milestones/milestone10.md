@@ -1318,7 +1318,12 @@ point. They are listed here because this milestone touches the files in question
       hazard the roadmap names does not exist (the DOM copies into `std::string`,
       now pinned); and the teardown ORDER has no automated guard — reversing it
       fails nothing, filed as `T-CI-ASAN-LEG-1`.
-- [ ] 10.2.1: Real Scroll Containers *(engine-wide; the largest single story)*
+- [x] 10.2.1: Real Scroll Containers — **DONE 2026-08-06**, across six substories
+      (10.2.1.0-5). The single global `scroll_y` is gone: every box carries its own
+      offset, the traversal applies it once so paint and hit-testing cannot disagree,
+      the gesture routes to the innermost container under the pointer and chains
+      outward, and `overflow` on `html`/`body` propagates to the viewport. See the
+      story body above for the per-substory record.
 - [x] 10.3.1: Stacking Context v1 — **DONE 2026-08-06.** The sibling sort is deleted;
       `Layout::Stacking::build_paint_order` builds the whole document's Appendix E
       order as one flat list, and the painter, hit-testing, the click/onclick
@@ -1348,7 +1353,8 @@ point. They are listed here because this milestone touches the files in question
 - [ ] 10.1.2: Static Position For `auto` Insets
 - [ ] 10.9.1: The style-apply freeze *(after 10.5.1)*
 - [ ] 10.0.2: The full named-entity table
-- [ ] 10.2.3: Scrollbars
+- [~] 10.2.3: Scrollbars — **indicator delivered 2026-08-06**; interaction and the
+      gutter decision remain, split out as `T-SCROLLBAR-INTERACTIVE-1`.
 
 **Phase 3 — layout model + CSS correctness**
 - [ ] 10.4.5: Percentage padding (the aspect-ratio box)
