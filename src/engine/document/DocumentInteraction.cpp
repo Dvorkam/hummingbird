@@ -48,6 +48,27 @@ const char* position_name(Css::ComputedStyle::Position position) {
     return "?";
 }
 
+const char* overflow_name(Css::ComputedStyle::Overflow overflow) {
+    switch (overflow) {
+        case Css::ComputedStyle::Overflow::Visible:
+            return "visible";
+        case Css::ComputedStyle::Overflow::Hidden:
+            return "hidden";
+        case Css::ComputedStyle::Overflow::Scroll:
+            return "scroll";
+        case Css::ComputedStyle::Overflow::Auto:
+            return "auto";
+    }
+    return "?";
+}
+
+std::string format_color(const Color& color) {
+    std::ostringstream os;
+    os << "rgba(" << static_cast<int>(color.r) << "," << static_cast<int>(color.g) << "," << static_cast<int>(color.b)
+       << "," << static_cast<int>(color.a) << ")";
+    return os.str();
+}
+
 std::string format_optional_length(const std::optional<Css::ComputedStyle::LengthValue>& length) {
     if (!length) {
         return "auto";
@@ -85,6 +106,18 @@ std::string describe(const Layout::RenderObject& node, const Layout::Rect& absol
            << style->margin.left << ")";
         os << " padding=(" << style->padding.top << " " << style->padding.right << " " << style->padding.bottom << " "
            << style->padding.left << ")";
+        // Why a box looks the way it does, not just where it is. Added 2026-08-07
+        // after two rounds of guessing from a screenshot why a control appeared
+        // blank: "it is invisible" has at least four causes — no background, a
+        // colour matching the one behind it, a clip, or nothing painted at all —
+        // and the inspector could not tell them apart.
+        os << " color=" << format_color(style->color);
+        os << " background=" << (style->background ? format_color(*style->background) : std::string("none"));
+        os << " border=(" << style->border_width.top << " " << style->border_width.right << " "
+           << style->border_width.bottom << " " << style->border_width.left << ")";
+        os << " overflow=" << overflow_name(style->overflow_x) << "/" << overflow_name(style->overflow_y);
+        os << " opacity=" << style->opacity
+           << " visibility=" << (style->visibility == Css::ComputedStyle::Visibility::Visible ? "visible" : "hidden");
     }
     return os.str();
 }

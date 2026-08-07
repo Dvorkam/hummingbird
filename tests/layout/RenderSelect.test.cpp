@@ -205,3 +205,81 @@ TEST(RenderSelectTest, OptionsInsideAnOptGroupAreStillFound) {
     EXPECT_EQ(select->selected_label(), "Poland");
     EXPECT_EQ(fixture.find_tag("optgroup"), nullptr) << "an <optgroup> was laid out into the document";
 }
+
+// --- what actually gets drawn -------------------------------------------------
+
+namespace {
+// Records the label draw so the test can ask where it landed, rather than
+// asserting on a box and hoping the text followed it.
+struct SelectRecorder final : Hummingbird::Test::TestGraphicsContext {
+    void draw_text(const std::string& text, float x, float y, const Hummingbird::TextStyle& style) override {
+        texts.push_back({text, x, y});
+        Hummingbird::Test::TestGraphicsContext::draw_text(text, x, y, style);
+    }
+    struct Drawn {
+        std::string text;
+        float x = 0.0f;
+        float y = 0.0f;
+    };
+    std::vector<Drawn> texts;
+};
+}  // namespace
+
+// DuckDuckGo restyles its selects: `display: block`, a percentage width, its own
+// padding, and no border or background of its own. The label still has to be
+// drawn, and drawn INSIDE the box — reported 2026-08-07 as the controls looking
+// "kind of invisible" once they stopped being 2250px tall.
+TEST(RenderSelectTest, TheLabelIsDrawnInsideTheBoxUnderAuthorStyling) {
+    Hummingbird::Core::ArenaAllocator arena{32768, 16};
+    SelectRecorder context;
+
+    Hummingbird::Html::Parser parser(arena,
+                                     "<html><body><div class='frm__select'><select name='kl'>"
+                                     "<option value=''>All Regions</option>"
+                                     "<option value='de-de'>Germany</option>"
+                                     "</select></div></body></html>");
+    auto parsed = parser.parse();
+    auto dom = std::move(parsed.dom);
+
+    // DuckDuckGo's own declarations for this control.
+    Parser css_parser(
+        "html, body, div { margin: 0; padding: 0; } "
+        ".frm__select { width: 174px; } "
+        "select { display: block; width: 140%; padding: 0 28px 0 12px; border: 0; }");
+    auto sheet = css_parser.parse();
+    StyleEngine engine;
+    engine.apply(sheet, dom.get());
+
+    TreeBuilder builder;
+    auto root = builder.build(dom.get());
+    root->layout(context, Rect{0, 0, 800, 600});
+
+    RenderObject* select = nullptr;
+    std::function<void(RenderObject*)> visit = [&](RenderObject* node) {
+        if (!node || select) return;
+        if (const auto* el = dynamic_cast<const Element*>(node->get_dom_node())) {
+            if (el->get_tag_name() == "select") {
+                select = node;
+                return;
+            }
+        }
+        for (const auto& child : node->get_children()) visit(child.get());
+    };
+    visit(root.get());
+    ASSERT_NE(select, nullptr);
+
+    select->paint_self(context, Point{0.0f, 0.0f});
+
+    ASSERT_FALSE(context.texts.empty()) << "the control drew no label at all";
+    const auto& drawn = context.texts.front();
+    EXPECT_EQ(drawn.text, "All Regions");
+
+    const Rect box = select->get_rect();
+    EXPECT_GE(drawn.x, box.x) << "the label starts left of its own box";
+    EXPECT_LE(drawn.x, box.x + box.width) << "the label starts right of its own box";
+    // The baseline must sit inside the box, not below it — text drawn past the
+    // bottom edge is the shape of "the control looks empty".
+    EXPECT_GT(drawn.y, box.y) << "the label's baseline is above the box";
+    EXPECT_LE(drawn.y, box.y + box.height) << "the label's baseline fell below the box: " << drawn.y << " vs bottom "
+                                           << (box.y + box.height);
+}

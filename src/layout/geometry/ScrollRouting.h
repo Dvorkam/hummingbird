@@ -22,8 +22,23 @@ namespace Hummingbird::Layout::Scroll {
 //
 // The chain is collected with the same traversal the painter and hit-test walk,
 // so "under the pointer" means the same thing to all three.
-inline std::vector<RenderObject*> scroll_chain_at(RenderObject& tree, const Point& point, const Rect& viewport) {
-    std::vector<RenderObject*> chain;
+// One box under the pointer that clips or scrolls, and whether the gesture may
+// go to it. Rejected candidates are kept because "what it tried to scroll" is
+// only half the question — the useful half is usually what it DECLINED to
+// scroll and why, which is unrecoverable from the chain alone.
+struct ScrollCandidate {
+    RenderObject* node = nullptr;
+    Rect absolute{};
+    ScrollRange range{};
+    Css::ComputedStyle::Overflow overflow_x = Css::ComputedStyle::Overflow::Visible;
+    Css::ComputedStyle::Overflow overflow_y = Css::ComputedStyle::Overflow::Visible;
+    bool eligible = false;  // the USER may scroll it on an axis that has range
+    Point taken{};          // filled in by `scroll_at`
+};
+
+// Every scroll container under the pointer, innermost first.
+inline std::vector<ScrollCandidate> scroll_candidates_at(RenderObject& tree, const Point& point, const Rect& viewport) {
+    std::vector<ScrollCandidate> found;
     Traversal::traverse_render_tree(
         tree, Point{0.0f, 0.0f},
         [&](RenderObject& node, const Rect& absolute, const Point&) {
@@ -32,28 +47,43 @@ inline std::vector<RenderObject*> scroll_chain_at(RenderObject& tree, const Poin
                 // it, and neither can anything inside it.
                 return Traversal::TraverseAction::SkipChildren;
             }
+            const auto* style = node.get_computed_style();
+            if (!style || !node.is_scroll_container()) {
+                return Traversal::TraverseAction::Continue;
+            }
+            ScrollCandidate candidate;
+            candidate.node = &node;
+            candidate.absolute = absolute;
+            candidate.range = node.scroll_range();
+            candidate.overflow_x = style->overflow_x;
+            candidate.overflow_y = style->overflow_y;
             // Being a scroll container is not enough — the USER has to be able
             // to scroll it. `overflow: hidden` is a scroll container (that is
             // what makes it clip) whose content overflows by definition, so
             // asking only those two questions routes the gesture into a box
-            // nobody can scroll, which then absorbs it. With the latch below
+            // nobody can scroll, which then absorbs it. With the gesture latch
             // that swallowed the rest of the gesture too, and the page stopped
             // responding to the wheel wherever a clipped box sat under the
-            // pointer.
-            if (const auto* style = node.get_computed_style()) {
-                const auto range = node.scroll_range();
-                const bool takes_y = range.y > 0.0f && axis_is_user_scrollable(style->overflow_y);
-                const bool takes_x = range.x > 0.0f && axis_is_user_scrollable(style->overflow_x);
-                if (takes_x || takes_y) {
-                    chain.push_back(&node);
-                }
-            }
+            // pointer (T-SCROLL-HIDDEN-SWALLOWS-GESTURE-1).
+            candidate.eligible = (candidate.range.y > 0.0f && axis_is_user_scrollable(style->overflow_y)) ||
+                                 (candidate.range.x > 0.0f && axis_is_user_scrollable(style->overflow_x));
+            found.push_back(candidate);
             return Traversal::TraverseAction::Continue;
         },
         [](RenderObject&, const Rect&, const Point&) { return Traversal::TraverseAction::Continue; });
 
     // Collected outermost-first; the gesture belongs to the innermost box.
-    std::reverse(chain.begin(), chain.end());
+    std::reverse(found.begin(), found.end());
+    return found;
+}
+
+inline std::vector<RenderObject*> scroll_chain_at(RenderObject& tree, const Point& point, const Rect& viewport) {
+    std::vector<RenderObject*> chain;
+    for (const auto& candidate : scroll_candidates_at(tree, point, viewport)) {
+        if (candidate.eligible) {
+            chain.push_back(candidate.node);
+        }
+    }
     return chain;
 }
 
@@ -101,14 +131,29 @@ inline bool viewport_is_scrollable(const RenderObject& root) {
 // cannot absorb to the next one out. Returns the part nobody could take, which
 // the caller may hand to the viewport (or ignore, to stop the gesture escaping
 // the page).
-inline Point scroll_at(RenderObject& tree, const Point& point, Point delta, const Rect& viewport) {
-    for (auto* container : scroll_chain_at(tree, point, viewport)) {
-        Point offset = container->scroll_offset();
-        delta = consume(offset, container->scroll_range(), delta);
-        container->set_scroll_offset(offset);
+// `trace`, when given, is filled with every candidate under the pointer —
+// eligible or not — and how much each one took. That is the shape a scroll
+// investigation actually needs: "nothing moved" is compatible with an empty
+// chain, with a full chain that consumed nothing, and with a clipped box eating
+// the gesture, and those three want completely different fixes.
+inline Point scroll_at(RenderObject& tree, const Point& point, Point delta, const Rect& viewport,
+                       std::vector<ScrollCandidate>* trace = nullptr) {
+    auto candidates = scroll_candidates_at(tree, point, viewport);
+    for (auto& candidate : candidates) {
+        if (!candidate.eligible) {
+            continue;
+        }
+        Point offset = candidate.node->scroll_offset();
+        const Point before = offset;
+        delta = consume(offset, candidate.node->scroll_range(), delta);
+        candidate.node->set_scroll_offset(offset);
+        candidate.taken = Point{offset.x - before.x, offset.y - before.y};
         if (delta.x == 0.0f && delta.y == 0.0f) {
             break;
         }
+    }
+    if (trace) {
+        *trace = std::move(candidates);
     }
     return delta;
 }

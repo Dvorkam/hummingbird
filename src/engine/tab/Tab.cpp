@@ -4,9 +4,12 @@
 #include <cstdint>
 #include <cstdlib>
 #include <ostream>
+#include <sstream>
+#include <string>
 #include <utility>
 #include <vector>
 
+#include "core/dom/Element.h"
 #include "core/platform_api/IGraphicsContext.h"
 #include "core/platform_api/IScriptEngine.h"
 #include "core/platform_api/InputEvent.h"
@@ -17,6 +20,7 @@
 #include "engine/resources/ResourceLoader.h"
 #include "engine/resources/ResourceRequestPlanner.h"
 #include "engine/tab/TabDocumentReadyPolicy.h"
+#include "html/HtmlAttributeNames.h"
 #include "layout/geometry/ScrollRouting.h"
 
 namespace Hummingbird {
@@ -47,6 +51,78 @@ void maybe_log_tab_dirty(std::string_view reason, bool dirty) {
     if (log_count <= 20 || (log_count % 120) == 0) {
         HB_LOG_WARN("[tab-debug] dirty reason=" << reason << " count=" << log_count);
     }
+}
+
+const char* overflow_name(Css::ComputedStyle::Overflow overflow) {
+    switch (overflow) {
+        case Css::ComputedStyle::Overflow::Visible:
+            return "visible";
+        case Css::ComputedStyle::Overflow::Hidden:
+            return "hidden";
+        case Css::ComputedStyle::Overflow::Scroll:
+            return "scroll";
+        case Css::ComputedStyle::Overflow::Auto:
+            return "auto";
+    }
+    return "?";
+}
+
+std::string describe_box(const Layout::RenderObject& node) {
+    const auto* element = dynamic_cast<const DOM::Element*>(node.get_dom_node());
+    if (!element) {
+        return "<anon>";
+    }
+    std::string text = "<" + std::string(element->get_tag_name()) + ">";
+    if (const auto* id = element->find_attribute(Hummingbird::Html::AttributeNames::Id); id && !id->empty()) {
+        text += "#" + *id;
+    }
+    if (const auto* classes = element->find_attribute(Hummingbird::Html::AttributeNames::Class);
+        classes && !classes->empty()) {
+        text += "." + *classes;
+    }
+    return text;
+}
+
+// Why a wheel turn did or did not move anything.
+//
+// "Nothing scrolled" is compatible with three completely different faults: no
+// container was under the pointer at all, one was and refused the gesture, or
+// one took it and had nowhere to go. Guessing between them from a screenshot
+// cost two rounds on the DuckDuckGo results page, so the routing now says what
+// it did. Every candidate is listed, including the ones it declined and why —
+// the declined ones are usually the answer.
+//
+// Throttled rather than gated behind an env var: a scroll bug is reported by
+// someone already scrolling, and asking them to reproduce it twice is the part
+// that wastes their time.
+void log_scroll_routing(const Layout::Point& point, float delta_px,
+                        const std::vector<Layout::Scroll::ScrollCandidate>& candidates, const Layout::Point& remaining,
+                        const Layout::RenderObject* tree, const TabLayoutState& layout_state,
+                        const Layout::Rect& viewport) {
+    static int log_count = 0;
+    ++log_count;
+    if (log_count > 40 && (log_count % 120) != 0) {
+        return;
+    }
+
+    std::ostringstream out;
+    out << "[scroll] wheel=" << delta_px << " at=(" << point.x << "," << point.y << ")";
+    const float max_scroll = std::max(0.0f, layout_state.content_height - viewport.height);
+    out << " page{scrollable=" << (tree && Layout::Scroll::viewport_is_scrollable(*tree) ? 1 : 0)
+        << " y=" << layout_state.scroll_y << " max=" << max_scroll << " content_h=" << layout_state.content_height
+        << "}";
+    out << " candidates=" << candidates.size();
+    for (const auto& candidate : candidates) {
+        if (!candidate.node) {
+            continue;
+        }
+        out << " | " << describe_box(*candidate.node) << " " << candidate.absolute.width << "x"
+            << candidate.absolute.height << " overflow=" << overflow_name(candidate.overflow_x) << "/"
+            << overflow_name(candidate.overflow_y) << " range=" << candidate.range.x << "," << candidate.range.y
+            << (candidate.eligible ? " ELIGIBLE" : " declined") << " took=" << candidate.taken.y;
+    }
+    out << " || remaining=" << remaining.y;
+    HB_LOG_INFO(out.str());
 }
 
 DocumentPipeline::HitTestContext make_hit_test_context(const Layout::Point& point, const Layout::Rect& viewport,
@@ -593,11 +669,13 @@ void Tab::scroll_at(const Layout::Point& point, float delta_px, const Layout::Re
     auto* tree = document_pipeline_->render_tree_for_scroll();
     Layout::Point remaining{0.0f, -delta_px};  // wheel delta is inverted: up scrolls content down
     bool a_pane_took_it = false;
+    std::vector<Layout::Scroll::ScrollCandidate> trace;
     if (tree) {
         const Layout::Point before = remaining;
-        remaining = Layout::Scroll::scroll_at(*tree, point, remaining, viewport);
+        remaining = Layout::Scroll::scroll_at(*tree, point, remaining, viewport, &trace);
         a_pane_took_it = remaining.y != before.y;
     }
+    log_scroll_routing(point, delta_px, trace, remaining, tree, layout_state_, viewport);
 
     // Scroll latching. A gesture belongs to the box it STARTED on: while the
     // user keeps scrolling, reaching that box's end must not hand the rest to
