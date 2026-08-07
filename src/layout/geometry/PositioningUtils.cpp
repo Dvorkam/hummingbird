@@ -3,6 +3,7 @@
 #include <algorithm>
 
 #include "layout/RenderObject.h"
+#include "layout/geometry/metrics/LayoutMetricsUtils.h"
 
 namespace Hummingbird::Layout::Positioning {
 
@@ -80,6 +81,26 @@ bool apply_positioning_recursive(RenderObject& node, IGraphicsContext& context, 
         Rect layout_bounds{0.0f, 0.0f, base.width, 0.0f};
         node.layout(context, layout_bounds);
         rect = node.get_rect();
+
+        // `width: auto` with only ONE inset on an axis is SHRINK-TO-FIT, not
+        // "fill the containing block" (CSS 2.1 §10.3.7). Filling looks harmless
+        // until an inset is measured back from the result: a `right: 16px` badge
+        // that first grew to the full viewport is then placed at x = -16, hanging
+        // off the opposite edge. Two insets is the other case and stretches, which
+        // the block below handles.
+        //
+        // Asking for the max-content width is only expressible because story
+        // 10.4.1 made the measurement mode a real signal; before that this needed
+        // a sentinel width and a threshold to detect it.
+        const bool both_horizontal_insets = style->left.has_value() && style->right.has_value();
+        if (!style->width.has_value() && !both_horizontal_insets) {
+            const float preferred = Metrics::max_content_width(node);
+            const float fitted = std::max(0.0f, std::min(preferred, base.width));
+            if (fitted < rect.width) {
+                node.layout(context, LayoutInput{Rect{0.0f, 0.0f, fitted, 0.0f}, SizeConstraint::Definite});
+                rect = node.get_rect();
+            }
+        }
 
         // An auto size between two opposing insets stretches to fill the gap:
         // `top:0; bottom:0; height:auto` makes the box as tall as its container

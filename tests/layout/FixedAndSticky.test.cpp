@@ -325,3 +325,37 @@ TEST(StickyPositionTest, ItSticksToItsScrollContainerNotTheWindow) {
     pane->set_scroll_offset(Point{0.0f, 500.0f});
     EXPECT_FLOAT_EQ(fixture.painted_y("head"), 200.0f) << "the sticky header scrolled away inside its own pane";
 }
+
+// --- shrink-to-fit for out-of-flow boxes --------------------------------------
+//
+// An out-of-flow box with `width: auto` and only ONE inset on an axis is sized
+// shrink-to-fit, not stretched to its containing block (CSS 2.1 §10.3.7). Found
+// 2026-08-07 from the M10 demo: a `position: fixed; right: 16px` badge with no
+// width came out 1024px wide and was then placed at x=-16, hanging off the left
+// edge of the window, because `right` was measured back from a box that had
+// already filled the viewport.
+TEST(OutOfFlowSizingTest, AFixedBoxWithOneInsetShrinksToFitInsteadOfFilling) {
+    ScrollingPageFixture fixture;
+    fixture.build("<div id='badge'>hi</div>", "#badge { position: fixed; right: 16px; bottom: 16px; }");
+
+    auto badge = fixture.painted("badge");
+    ASSERT_TRUE(badge.has_value());
+    EXPECT_LT(badge->width, 400.0f) << "the badge filled the viewport instead of shrinking to its text";
+    EXPECT_GT(badge->x, 0.0f) << "the badge was placed off the left edge of the window";
+    EXPECT_FLOAT_EQ(badge->x + badge->width, fixture.viewport.width - 16.0f)
+        << "its right edge must sit 16px from the viewport's right edge";
+}
+
+// The same rule, and the same bug, for `absolute` — this predates `fixed` and is
+// why the demo's badge was only the first place it was noticed.
+TEST(OutOfFlowSizingTest, AnAbsoluteBoxWithOneInsetShrinksToFitToo) {
+    ScrollingPageFixture fixture;
+    fixture.build("<div id='wrap'><div id='tag'>hi</div></div>",
+                  "#wrap { position: relative; height: 200px; } "
+                  "#tag { position: absolute; right: 10px; top: 0; }");
+
+    auto tag = fixture.painted("tag");
+    ASSERT_TRUE(tag.has_value());
+    EXPECT_LT(tag->width, 400.0f) << "the absolute box filled its containing block instead of shrinking";
+    EXPECT_FLOAT_EQ(tag->x + tag->width, fixture.viewport.width - 10.0f);
+}
