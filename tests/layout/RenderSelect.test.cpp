@@ -311,11 +311,11 @@ struct TallFontContext final : Hummingbird::Test::TestGraphicsContext {
         return metrics;
     }
     void draw_text(const std::string& text, float x, float y, const Hummingbird::TextStyle& style) override {
-        drawn_baseline = y;
+        drawn_top = y;
         drawn_text = text;
         Hummingbird::Test::TestGraphicsContext::draw_text(text, x, y, style);
     }
-    float drawn_baseline = 0.0f;
+    float drawn_top = 0.0f;
     std::string drawn_text;
 };
 }  // namespace
@@ -361,10 +361,16 @@ TEST(RenderSelectTest, TheControlIsTallEnoughForTheFontsActualLineBox) {
         << "the control is shorter than one line of its own text: " << box.height << " vs " << metrics.height;
 
     // ...and the glyphs actually land inside it, top and bottom.
+    //
+    // `draw_text`'s y is the TOP of the text, not the baseline: the platform
+    // blits the glyph texture from that corner and `TextBox` passes a line top.
+    // The first version of this test assumed a baseline, which made it agree
+    // with code that drew the label an ascent too low — the exact bug it was
+    // written to catch.
     select->paint_self(context, Point{0.0f, 0.0f});
     ASSERT_EQ(context.drawn_text, "All Regions");
-    const float ink_top = context.drawn_baseline - metrics.ascent;
-    const float ink_bottom = context.drawn_baseline + metrics.descent;
+    const float ink_top = context.drawn_top;
+    const float ink_bottom = context.drawn_top + metrics.height;
     EXPECT_GE(ink_top, box.y) << "the label's top is cut off by the box";
     EXPECT_LE(ink_bottom, box.y + box.height) << "the label's bottom is cut off by the box";
 }

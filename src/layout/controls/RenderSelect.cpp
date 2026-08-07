@@ -173,9 +173,13 @@ void RenderSelect::paint_self(IGraphicsContext& context, const Point& offset) co
     const std::string label = selected_label();
     if (!label.empty() && content.width > 0.0f) {
         const auto metrics = context.measure_text(label, text_style);
-        // Vertically centred in the content box, drawn from its baseline.
-        const float baseline = content.y + (content.height - metrics.height) * 0.5f + metrics.ascent;
-        context.draw_text(label, content.x, baseline, text_style);
+        // `draw_text`'s y is the TOP of the text, not its baseline — the glyph
+        // texture is blitted from that corner, and `TextBox` passes a line top
+        // for exactly this reason. Passing a baseline drew the label an ascent
+        // too low, so it hung below its own box and only the top of the glyphs
+        // showed: reported as the control looking empty.
+        const float top = content.y + (content.height - metrics.height) * 0.5f;
+        context.draw_text(label, content.x, top, text_style);
     }
 
     // The disclosure arrow: a downward triangle built from stacked rectangles,

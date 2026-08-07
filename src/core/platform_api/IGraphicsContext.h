@@ -43,6 +43,11 @@ public:
     // read and dropped within the call, never stored.
     virtual const IResourceResolver* resource_resolver() const { return nullptr; }
     virtual TextMetrics measure_text(const std::string& text, const TextStyle& style) = 0;
+    // `y` is the TOP of the text, not its baseline: implementations blit the
+    // glyph texture from that corner, and `TextBox` passes a line top. Undocumented
+    // until 2026-08-07, when `RenderSelect` passed a baseline and drew its label an
+    // ascent too low — the control looked empty with a sliver of text below it.
+    // To place from a baseline, subtract `measure_text(...).ascent` first.
     virtual void draw_text(const std::string& text, float x, float y, const TextStyle& style) = 0;
     virtual void draw_text_with_metrics(const std::string& text, float x, float y, const TextStyle& style,
                                         const TextMetrics& metrics) {
