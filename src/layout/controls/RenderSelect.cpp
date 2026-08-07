@@ -21,6 +21,10 @@ constexpr float kArrowWidth = 9.0f;
 constexpr float kArrowHeight = 5.0f;
 constexpr float kArrowGap = 8.0f;
 constexpr float kDefaultControlWidth = 120.0f;
+// Only used when there is nothing to measure — an empty `<select>`. Every other
+// case asks the font, because guessing a line height is how the label ends up
+// taller than the box that is supposed to contain it.
+constexpr float kFallbackLineFactor = 1.3f;
 
 // An `<option>`'s label is its text content. `label=""` overrides it, which is
 // rare but is what the attribute is for.
@@ -97,6 +101,7 @@ void RenderSelect::layout_impl(IGraphicsContext& context, const LayoutInput& inp
     // resized every time the user picked something would be worse than one that
     // is a little too wide, and it is what every real UA does.
     float widest = 0.0f;
+    float line_height = 0.0f;
     if (style) {
         const TextStyle text_style = TextStyleUtils::build_text_style(style);
         for_each_option(m_dom_node, [&](const DOM::Element& option) {
@@ -104,7 +109,11 @@ void RenderSelect::layout_impl(IGraphicsContext& context, const LayoutInput& inp
             if (label.empty()) {
                 return;
             }
-            widest = std::max(widest, context.measure_text(label, text_style).width);
+            const auto metrics = context.measure_text(label, text_style);
+            widest = std::max(widest, metrics.width);
+            // The taller of the reported line box and the actual ink extent: a
+            // font may report either as the larger, and the box has to hold both.
+            line_height = std::max({line_height, metrics.height, metrics.ascent + metrics.descent});
         });
     }
 
@@ -124,7 +133,15 @@ void RenderSelect::layout_impl(IGraphicsContext& context, const LayoutInput& inp
     if (style && style->height.has_value()) {
         height = style->height->resolve(bounds.height) + insets.top + insets.bottom;
     } else if (style) {
-        height += TextStyleUtils::build_text_style(style).font_size * 1.3f;
+        // Measured, not guessed. `font_size * 1.3` is a plausible-looking
+        // constant that is simply wrong for most fonts: at 16px the label came
+        // out taller than its own 20.8px box on the real font, so the glyphs
+        // overflowed at both ends and the control read as empty with a sliver of
+        // text showing. The synthetic metrics in TestGraphicsContext report a
+        // line box of exactly `font_size`, which is SHORTER than the guess — so
+        // every test agreed with the constant and none could see the bug.
+        height +=
+            line_height > 0.0f ? line_height : TextStyleUtils::build_text_style(style).font_size * kFallbackLineFactor;
     }
 
     m_rect.x = bounds.x;

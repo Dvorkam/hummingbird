@@ -283,3 +283,88 @@ TEST(RenderSelectTest, TheLabelIsDrawnInsideTheBoxUnderAuthorStyling) {
     EXPECT_LE(drawn.y, box.y + box.height) << "the label's baseline fell below the box: " << drawn.y << " vs bottom "
                                            << (box.y + box.height);
 }
+
+// --- the box has to hold the text a REAL font produces ------------------------
+//
+// `TestGraphicsContext` reports a line box of exactly `font_size` — shorter than
+// almost any real font, which puts leading above and below. The control's height
+// was `font_size * 1.3`, so under the synthetic metrics the box was comfortably
+// taller than the text and every test agreed with the constant.
+//
+// On the actual font the label came out TALLER than its own 20.8px box: the
+// glyphs overflowed at both ends and the control read as empty with a sliver of
+// text showing (reported 2026-08-07, "the box for it seems to be too small").
+// This fixture reports the metrics a real font reports, which is the only way a
+// test can see it.
+namespace {
+struct TallFontContext final : Hummingbird::Test::TestGraphicsContext {
+    Hummingbird::TextMetrics measure_text(const std::string& text,
+                                          const Hummingbird::TextStyle& style) override {
+        const float font_size = style.font_size > 0.0f ? style.font_size : 16.0f;
+        Hummingbird::TextMetrics metrics;
+        metrics.width = static_cast<float>(text.size()) * font_size * 0.5f;
+        // Roboto at 16px: a line box noticeably taller than the em, with the
+        // ascent alone close to the old `font_size * 1.3` guess.
+        metrics.ascent = font_size * 1.05f;
+        metrics.descent = font_size * 0.28f;
+        metrics.height = metrics.ascent + metrics.descent;
+        return metrics;
+    }
+    void draw_text(const std::string& text, float x, float y, const Hummingbird::TextStyle& style) override {
+        drawn_baseline = y;
+        drawn_text = text;
+        Hummingbird::Test::TestGraphicsContext::draw_text(text, x, y, style);
+    }
+    float drawn_baseline = 0.0f;
+    std::string drawn_text;
+};
+}  // namespace
+
+TEST(RenderSelectTest, TheControlIsTallEnoughForTheFontsActualLineBox) {
+    Hummingbird::Core::ArenaAllocator arena{32768, 16};
+    TallFontContext context;
+
+    Hummingbird::Html::Parser parser(
+        arena, "<html><body><select><option>All Regions</option><option>Germany</option></select></body></html>");
+    auto parsed = parser.parse();
+    auto dom = std::move(parsed.dom);
+
+    // `border-width`, not `border: 0` — the shorthand leaves the user-agent
+    // border in place, and those two pixels were enough to hide the very
+    // difference this test exists to measure.
+    Parser css_parser("html, body { margin: 0; padding: 0; } select { padding: 0; border-width: 0; }");
+    auto sheet = css_parser.parse();
+    StyleEngine engine;
+    engine.apply(sheet, dom.get());
+
+    TreeBuilder builder;
+    auto root = builder.build(dom.get());
+    root->layout(context, Rect{0, 0, 800, 600});
+
+    RenderObject* select = nullptr;
+    std::function<void(RenderObject*)> visit = [&](RenderObject* node) {
+        if (!node || select) return;
+        if (const auto* el = dynamic_cast<const Element*>(node->get_dom_node())) {
+            if (el->get_tag_name() == "select") {
+                select = node;
+                return;
+            }
+        }
+        for (const auto& child : node->get_children()) visit(child.get());
+    };
+    visit(root.get());
+    ASSERT_NE(select, nullptr);
+
+    const auto metrics = context.measure_text("All Regions", Hummingbird::TextStyle{});
+    const Rect box = select->get_rect();
+    EXPECT_GE(box.height, metrics.height)
+        << "the control is shorter than one line of its own text: " << box.height << " vs " << metrics.height;
+
+    // ...and the glyphs actually land inside it, top and bottom.
+    select->paint_self(context, Point{0.0f, 0.0f});
+    ASSERT_EQ(context.drawn_text, "All Regions");
+    const float ink_top = context.drawn_baseline - metrics.ascent;
+    const float ink_bottom = context.drawn_baseline + metrics.descent;
+    EXPECT_GE(ink_top, box.y) << "the label's top is cut off by the box";
+    EXPECT_LE(ink_bottom, box.y + box.height) << "the label's bottom is cut off by the box";
+}
