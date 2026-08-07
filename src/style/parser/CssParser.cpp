@@ -875,6 +875,20 @@ bool expand_margin(Property, std::vector<Value>& values, const ValueSink& out) {
     return true;
 }
 
+// `overflow: <x> <y>` — one value applies to both axes, two name them in order
+// (css-overflow-3 §3). Taking only the first and applying it to both turns
+// `overflow: hidden auto` — "no sideways scrollbar, vertical as needed" — into
+// "this element does not scroll", and on `body` that propagates to the viewport
+// and pins the whole page.
+bool expand_overflow(Property, std::vector<Value>& values, const ValueSink& out) {
+    if (values.empty()) {
+        return true;
+    }
+    out.emit(Property::OverflowX, values[0]);
+    out.emit(Property::OverflowY, values.size() > 1 ? values[1] : values[0]);
+    return true;
+}
+
 bool expand_inset(Property, std::vector<Value>& values, const ValueSink& out) {
     out.emit_edges(values, Property::Top, Property::Right, Property::Bottom, Property::Left);
     return true;
@@ -1305,6 +1319,8 @@ ValueExpander expander_for(PropertyRegistry::ParserHook hook) {
     switch (hook) {
         case PropertyRegistry::ParserHook::parse_margin_shorthand:
             return expand_margin;
+        case PropertyRegistry::ParserHook::parse_overflow_shorthand:
+            return expand_overflow;
         case PropertyRegistry::ParserHook::parse_inset_shorthand:
             return expand_inset;
         case PropertyRegistry::ParserHook::parse_padding_shorthand:

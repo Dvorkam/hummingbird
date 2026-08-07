@@ -569,6 +569,11 @@ bool apply_layout_property(Property property, const Value& value, ComputedStyle&
                 style.overflow_y = *overflow;
             }
             return true;
+        case Property::OverflowX:
+            if (auto overflow = parse_overflow_value(value)) {
+                style.overflow_x = *overflow;
+            }
+            return true;
         case Property::ObjectFit:
             if (auto fit = parse_object_fit_value(value)) {
                 style.object_fit = *fit;

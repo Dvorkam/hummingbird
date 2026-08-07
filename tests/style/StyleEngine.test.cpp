@@ -2805,3 +2805,99 @@ TEST(StyleEngineTest, AMalformedStyleAttributeDeclarationDoesNotDiscardTheOthers
     ASSERT_TRUE(style->height.has_value());
     EXPECT_FLOAT_EQ(style->height->px, 45.0f);
 }
+
+// --- overflow on two axes -----------------------------------------------------
+//
+// Found 2026-08-07 from scroll telemetry on the DuckDuckGo results page:
+// `page{scrollable=0} <body>.body--html overflow=hidden/hidden`. The page could
+// not be scrolled at all, because `overflow: hidden` on `body` propagates to the
+// viewport and pins it (story 10.2.1.5) — correctly, given that computed value.
+// The computed value was wrong.
+
+// `overflow` takes two values: the first is the x axis, the second the y. Taking
+// only the first and applying it to BOTH turns the commonest "no horizontal
+// scrollbar, vertical as needed" declaration into "this page does not scroll".
+TEST(StyleEngineTest, TheOverflowShorthandTakesSeparateValuesPerAxis) {
+    Hummingbird::Core::ArenaAllocator arena(2048);
+    auto root = DomFactory::create_element(arena, Hummingbird::Html::TagNames::Div);
+
+    Parser parser("div { overflow: hidden auto; }");
+    auto sheet = parser.parse();
+    StyleEngine engine;
+    engine.apply(sheet, root.get());
+
+    auto style = root->get_computed_style();
+    ASSERT_TRUE(style);
+    EXPECT_EQ(style->overflow_x, ComputedStyle::Overflow::Hidden);
+    EXPECT_EQ(style->overflow_y, ComputedStyle::Overflow::Auto) << "the second value was ignored";
+}
+
+TEST(StyleEngineTest, TheOverflowShorthandStillAcceptsOneValueForBothAxes) {
+    Hummingbird::Core::ArenaAllocator arena(2048);
+    auto root = DomFactory::create_element(arena, Hummingbird::Html::TagNames::Div);
+
+    Parser parser("div { overflow: scroll; }");
+    auto sheet = parser.parse();
+    StyleEngine engine;
+    engine.apply(sheet, root.get());
+
+    auto style = root->get_computed_style();
+    ASSERT_TRUE(style);
+    EXPECT_EQ(style->overflow_x, ComputedStyle::Overflow::Scroll);
+    EXPECT_EQ(style->overflow_y, ComputedStyle::Overflow::Scroll);
+}
+
+// `overflow-x` existed nowhere in the property registry — only `overflow` and
+// `overflow-y` — so the single most common way to suppress a horizontal
+// scrollbar was silently dropped.
+TEST(StyleEngineTest, OverflowXIsAKnownProperty) {
+    Hummingbird::Core::ArenaAllocator arena(2048);
+    auto root = DomFactory::create_element(arena, Hummingbird::Html::TagNames::Div);
+
+    Parser parser("div { overflow-x: hidden; }");
+    auto sheet = parser.parse();
+    StyleEngine engine;
+    engine.apply(sheet, root.get());
+
+    auto style = root->get_computed_style();
+    ASSERT_TRUE(style);
+    EXPECT_EQ(style->overflow_x, ComputedStyle::Overflow::Hidden);
+}
+
+// The pairing rule that makes `overflow-x: hidden` behave: `visible` cannot be
+// combined with a non-visible value on the other axis, so it computes to `auto`
+// (css-overflow-3 §3). Without it a page that only wanted to suppress sideways
+// scrolling loses vertical scrolling as well — which is exactly what the
+// DuckDuckGo results page did.
+TEST(StyleEngineTest, VisibleOnOneAxisComputesToAutoWhenTheOtherIsNot) {
+    Hummingbird::Core::ArenaAllocator arena(2048);
+    auto root = DomFactory::create_element(arena, Hummingbird::Html::TagNames::Div);
+
+    Parser parser("div { overflow-x: hidden; }");
+    auto sheet = parser.parse();
+    StyleEngine engine;
+    engine.apply(sheet, root.get());
+
+    auto style = root->get_computed_style();
+    ASSERT_TRUE(style);
+    EXPECT_EQ(style->overflow_x, ComputedStyle::Overflow::Hidden);
+    EXPECT_EQ(style->overflow_y, ComputedStyle::Overflow::Auto)
+        << "overflow-y stayed visible next to a hidden x axis, so the box cannot scroll vertically";
+}
+
+// ...and the default is untouched: both visible must stay both visible, or every
+// box in the document becomes a scroll container.
+TEST(StyleEngineTest, BothAxesVisibleStayVisible) {
+    Hummingbird::Core::ArenaAllocator arena(2048);
+    auto root = DomFactory::create_element(arena, Hummingbird::Html::TagNames::Div);
+
+    Parser parser("div { color: red; }");
+    auto sheet = parser.parse();
+    StyleEngine engine;
+    engine.apply(sheet, root.get());
+
+    auto style = root->get_computed_style();
+    ASSERT_TRUE(style);
+    EXPECT_EQ(style->overflow_x, ComputedStyle::Overflow::Visible);
+    EXPECT_EQ(style->overflow_y, ComputedStyle::Overflow::Visible);
+}

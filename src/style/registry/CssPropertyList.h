@@ -22,6 +22,7 @@ enum class ParserHook : std::uint8_t {
     parse_length_number,
     parse_margin_shorthand,
     parse_inset_shorthand,
+    parse_overflow_shorthand,
     parse_length_auto,
     parse_padding_shorthand,
     parse_length,

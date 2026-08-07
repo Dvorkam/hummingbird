@@ -337,20 +337,39 @@ TEST(CSSParserTest, ParsesPercentLengths) {
     EXPECT_EQ(decls[1].value.length.unit, Unit::Percent);
 }
 
+// `overflow` is a shorthand over two axes, so it expands at parse time the way
+// `margin` does. It used to survive as a single `Property::Overflow` that the
+// apply hook copied to both axes, which silently discarded the second value of
+// `overflow: hidden auto`.
 TEST(CSSParserTest, ParsesOverflowProperties) {
     Parser parser("div { overflow: hidden; overflow-y: scroll; }");
     auto sheet = parser.parse();
     ASSERT_EQ(sheet.rules.size(), 1u);
     const auto& decls = sheet.rules[0].declarations;
+    ASSERT_EQ(decls.size(), 3u);
+
+    EXPECT_EQ(decls[0].property, Property::OverflowX);
+    EXPECT_EQ(decls[0].value.ident, "hidden");
+    EXPECT_EQ(decls[1].property, Property::OverflowY);
+    EXPECT_EQ(decls[1].value.ident, "hidden");
+
+    // The longhand that follows overrides the axis it names, and only that one.
+    EXPECT_EQ(decls[2].property, Property::OverflowY);
+    EXPECT_EQ(decls[2].value.ident, "scroll");
+}
+
+// The two-value form, which is the one the shorthand existed to break.
+TEST(CSSParserTest, TheOverflowShorthandKeepsBothValues) {
+    Parser parser("div { overflow: hidden auto; }");
+    auto sheet = parser.parse();
+    ASSERT_EQ(sheet.rules.size(), 1u);
+    const auto& decls = sheet.rules[0].declarations;
     ASSERT_EQ(decls.size(), 2u);
 
-    EXPECT_EQ(decls[0].property, Property::Overflow);
-    ASSERT_EQ(decls[0].value.type, Value::Type::Identifier);
+    EXPECT_EQ(decls[0].property, Property::OverflowX);
     EXPECT_EQ(decls[0].value.ident, "hidden");
-
     EXPECT_EQ(decls[1].property, Property::OverflowY);
-    ASSERT_EQ(decls[1].value.type, Value::Type::Identifier);
-    EXPECT_EQ(decls[1].value.ident, "scroll");
+    EXPECT_EQ(decls[1].value.ident, "auto");
 }
 
 TEST(CSSParserTest, ParsesCursorProperty) {

@@ -308,6 +308,22 @@ StyleResult build_style_for(const RuleIndex& index, const DOM::Node* node, const
     apply_properties_to_style(matched.properties, style, result.overrides, display_set, parent_font_size,
                               root_font_size, parent_style);
 
+    // `visible` cannot sit opposite a non-visible value: it computes to `auto`
+    // (css-overflow-3 §3). A box cannot let content spill on one axis while
+    // clipping the other, so the spilling axis has to become scrollable instead.
+    //
+    // This is what makes the commonest overflow declaration on the web behave.
+    // `overflow-x: hidden` means "no sideways scrollbar"; without this rule the
+    // y axis stays `visible`, the box is a scroll container that clips both
+    // ways, and on `body` that propagates to the viewport and the page stops
+    // scrolling entirely — which is how the DuckDuckGo results page presented.
+    using Overflow = ComputedStyle::Overflow;
+    if (style.overflow_x == Overflow::Visible && style.overflow_y != Overflow::Visible) {
+        style.overflow_x = Overflow::Auto;
+    } else if (style.overflow_y == Overflow::Visible && style.overflow_x != Overflow::Visible) {
+        style.overflow_y = Overflow::Auto;
+    }
+
     return result;
 }
 

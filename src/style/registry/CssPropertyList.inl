@@ -42,9 +42,13 @@ HB_CSS_PROPERTY(ColumnGap, ColumnGap, "column-gap", "column-gap", ParserHook::pa
                 PropertyFlags::LayoutAffecting)
 HB_CSS_PROPERTY_ALIAS(ColumnGap, GridColumnGap, "grid-column-gap", "column-gap", ParserHook::parse_length,
                       ApplyHook::apply_grid, PropertyFlags::LayoutAffecting)
-HB_CSS_PROPERTY(Overflow, Overflow, "overflow", "overflow", ParserHook::parse_identifier, ApplyHook::apply_overflow,
-                PropertyFlags::LayoutAffecting)
+HB_CSS_PROPERTY(Overflow, Overflow, "overflow", "overflow", ParserHook::parse_overflow_shorthand,
+                ApplyHook::apply_overflow, PropertyFlags::LayoutAffecting)
 HB_CSS_PROPERTY(OverflowY, OverflowY, "overflow-y", "overflow-y", ParserHook::parse_identifier,
+                ApplyHook::apply_overflow, PropertyFlags::LayoutAffecting)
+// `overflow-x` was missing entirely, so the commonest way to suppress a
+// horizontal scrollbar was dropped on the floor.
+HB_CSS_PROPERTY(OverflowX, OverflowX, "overflow-x", "overflow-x", ParserHook::parse_identifier,
                 ApplyHook::apply_overflow, PropertyFlags::LayoutAffecting)
 HB_CSS_PROPERTY(ObjectFit, ObjectFit, "object-fit", "object-fit", ParserHook::parse_identifier,
                 ApplyHook::apply_object_fit, PropertyFlags::LayoutAffecting)
