@@ -77,7 +77,9 @@ private:
     bool parse_one_rule(Stylesheet& sheet, const std::optional<MediaCondition>& media);
 
     std::string m_buffer;
-    std::vector<Token> m_tokens;
+    // The tokens AND the storage escaped lexemes point into — see `TokenStream`.
+    // Kept as one member so the two cannot be separated by accident.
+    TokenStream m_stream;
     size_t m_pos = 0;
     Core::Utils::WarnOnce m_unknown_properties;
     Core::Utils::WarnOnce m_unsupported_selectors;

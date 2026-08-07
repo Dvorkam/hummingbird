@@ -55,6 +55,16 @@
       .flags span { padding: 4px 8px; }
       .flags span:not(.muted) { background-color: #2a9d3f; color: #ffffff; }
       .flags span:only-child { background-color: #14213d; color: #ffffff; }
+
+      /* T-CSS-IDENT-ESCAPES-1 — class names written the way utility frameworks
+         write them. Every selector here contains an escape, so if escapes stop
+         being decoded the whole row goes unstyled. */
+      .escapes span { margin-right: 6px; padding: 4px 8px; }
+      .hover\:bg-black { background-color: #14213d; color: #ffffff; }
+      .md\:text-orange { color: #b25e00; font-weight: bold; }
+      .w-\[96px\] { background-color: #2a9d3f; color: #ffffff; }
+      .\32 xl\:rounded { background-color: #1b5fbf; border-radius: 8px; color: #ffffff; }
+      .caf\e9 { background-color: #c1121f; color: #ffffff; }
     </style>
   </head>
   <body>
@@ -258,6 +268,26 @@
         excluded.</p>
         <p class="flags"><span>shown</span> <span class="muted">muted</span> <span>shown</span></p>
         <p class="flags"><span>an only child &mdash; :only-child wins over :not()</span></p>
+      </div>
+
+      <div class="card">
+        <h2>Class names with punctuation in them</h2>
+        <p class="card-lead">Every tag below is styled by a rule whose class name contains an escaped character
+        &mdash; a colon, brackets, a leading digit, an accent. That is how Tailwind and every utility framework
+        after it write variants: <code>hover:bg-black</code> is a single class name, and CSS spells the colon
+        inside it <code>\:</code>.</p>
+        <p class="escapes"><span class="hover:bg-black">hover:bg-black</span>
+        <span class="md:text-orange">md:text-orange</span>
+        <span class="w-[96px]">w-[96px]</span>
+        <span class="2xl:rounded">2xl:rounded</span>
+        <span class="caf&#xe9;">caf&eacute;</span></p>
+        <p class="note">The tokenizer used to skip <code>\</code> as an unknown character, so
+        <code>.hover\:bg-black</code> read as the class <code>hover</code> followed by a pseudo-class called
+        <code>bg-black</code> &mdash; which it did not recognise, so the whole rule was dropped. One browsing
+        session logged 555 distinct &ldquo;unsupported selector&rdquo; names and about 500 of them were class
+        names of this shape, not selectors at all. The last tag needs no escape from the author, only from this
+        engine: <code>café</code> is a perfectly ordinary class name, and identifiers used to stop at the first
+        non-ASCII byte.</p>
       </div>
 
       <p class="note"><a href="https://example.dev/">&laquo; Back to the stub web</a></p>

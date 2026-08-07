@@ -2,12 +2,39 @@
 
 #include <cctype>
 
+#include "core/utils/Utf8Utils.h"
+
 namespace Hummingbird::Css {
 
 namespace {
-bool is_identifier_start(char c) {
-    return std::isalpha(static_cast<unsigned char>(c)) || c == '_' || c == '-';
+
+// css-syntax-3 §4.2 defines an ident code point as a letter, a digit, `-`, `_`,
+// or ANY code point at or above U+0080. The non-ASCII half was missing, which
+// meant `.položka` tokenized as the class `polo` — the identifier ended at the
+// first byte of `ž`, since `isalnum` is false for it in the C locale. Bytes are
+// enough to decide this: every byte of a multi-byte UTF-8 sequence is >= 0x80.
+bool is_identifier_char(char c) {
+    const unsigned char byte = static_cast<unsigned char>(c);
+    return std::isalnum(byte) || c == '-' || c == '_' || byte >= 0x80;
 }
+
+// An ident-START code point (css-syntax-3 §4.2): a letter, `_`, or non-ASCII.
+// Deliberately NOT `-` or `\` — whether those begin an identifier depends on
+// what follows them, which is `Tokenizer::starts_identifier`'s job.
+bool is_identifier_start_char(char c) {
+    const unsigned char byte = static_cast<unsigned char>(c);
+    return std::isalpha(byte) || c == '_' || byte >= 0x80;
+}
+
+bool is_hex_digit(char c) {
+    return std::isxdigit(static_cast<unsigned char>(c)) != 0;
+}
+
+uint32_t hex_value(char c) {
+    if (c >= '0' && c <= '9') return static_cast<uint32_t>(c - '0');
+    return static_cast<uint32_t>(std::tolower(static_cast<unsigned char>(c)) - 'a' + 10);
+}
+
 }  // namespace
 
 Tokenizer::Tokenizer(std::string_view input) : m_input(input) {}
@@ -38,17 +65,100 @@ void Tokenizer::skip_whitespace() {
     }
 }
 
-Token Tokenizer::identifier() {
-    size_t start = m_pos;
+// css-syntax-3 §4.3.8: a backslash begins a valid escape unless what follows is
+// a newline (or nothing at all).
+bool Tokenizer::is_valid_escape_at(size_t offset) const {
+    if (peek_next(offset) != '\\') {
+        return false;
+    }
+    const char next = peek_next(offset + 1);
+    return next != '\0' && next != '\n' && next != '\r' && next != '\f';
+}
+
+// css-syntax-3 §4.3.9, "would start an ident sequence". It has to look past the
+// first character — which is exactly the point, and why it is a member rather
+// than a free predicate like `is_identifier_start_char`.
+//
+// **Getting this wrong hangs the tokenizer.** An earlier attempt let `\` start
+// an identifier unconditionally; `identifier()` then consumed nothing when the
+// escape turned out to be invalid, returned an empty token, and the main loop
+// went round again on the same character forever, appending tokens until the
+// process ran out of memory. A stylesheet containing a backslash before a
+// newline is enough to trigger it, so the guarantee that matters here is that
+// every branch either starts a token that consumes input or declines, letting
+// the caller skip the character.
+bool Tokenizer::starts_identifier() const {
+    const char c = peek();
+    if (c == '-') {
+        // `--custom-property`, `-webkit-foo` and `-\6d s` all begin here, and so
+        // — deliberately — does a LONE dash, which css-syntax-3 makes a
+        // delim-token instead.
+        //
+        // `calc(100% - 20px)` depends on the difference. This tokenizer has a
+        // `Plus` token but no `Minus`, so the calc parser reads subtraction as
+        // an Identifier whose lexeme is "-"; making the dash spec-correct here
+        // silently deleted the operator and broke every `calc()` with a
+        // subtraction in it. Filed as `T-CSS-MINUS-TOKEN-1` — the fix belongs
+        // with the calc parser, not with an escape-handling change.
+        return true;
+    }
+    return is_identifier_start_char(c) || is_valid_escape_at(0);
+}
+
+// css-syntax-3 §4.3.7, with the backslash already consumed.
+void Tokenizer::consume_escaped_code_point(std::string& out) {
+    if (eof()) {
+        Core::Utils::append_utf8(out, 0xFFFD);  // parse error
+        return;
+    }
+    if (!is_hex_digit(peek())) {
+        // The escaped character, verbatim — the whole CODE POINT, not one byte,
+        // or `\é` would decode to half of one.
+        const size_t end = Core::Utils::next_codepoint(m_input, m_pos);
+        out.append(m_input.substr(m_pos, end - m_pos));
+        m_pos = end;
+        return;
+    }
+    uint32_t value = 0;
+    for (int digits = 0; digits < 6 && !eof() && is_hex_digit(peek()); ++digits) {
+        value = value * 16 + hex_value(advance());
+    }
+    // ONE whitespace character after the digits terminates the escape and is
+    // eaten with it. That rule is what makes Tailwind's `.\32 xl\:flex` mean the
+    // class `2xl:flex` and not `2 xl:flex` — the space is punctuation, not text.
+    if (!eof() && std::isspace(static_cast<unsigned char>(peek()))) {
+        advance();
+    }
+    Core::Utils::append_utf8(out, value);
+}
+
+Token Tokenizer::identifier(std::deque<std::string>& decoded) {
+    const size_t start = m_pos;
+    // Fast path. Almost every identifier is escape-free, and for those the
+    // lexeme is a view straight into the source and costs nothing.
+    while (!eof() && is_identifier_char(peek())) {
+        advance();
+    }
+    if (!is_valid_escape_at(0)) {
+        return Token{TokenType::Identifier, m_input.substr(start, m_pos - start)};
+    }
+
+    // Slow path: the identifier contains at least one escape, so its text is
+    // not a substring of the source and needs storage of its own. Whatever the
+    // fast path already scanned is carried over rather than re-read.
+    std::string& text = decoded.emplace_back(m_input.substr(start, m_pos - start));
     while (!eof()) {
-        char c = peek();
-        if (std::isalnum(static_cast<unsigned char>(c)) || c == '-' || c == '_') {
-            advance();
-        } else {
+        if (is_identifier_char(peek())) {
+            text.push_back(advance());
+            continue;
+        }
+        if (!is_valid_escape_at(0)) {
             break;
         }
+        advance();  // the backslash
+        consume_escaped_code_point(text);
     }
-    return Token{TokenType::Identifier, m_input.substr(start, m_pos - start)};
+    return Token{TokenType::Identifier, std::string_view(text)};
 }
 
 Token Tokenizer::number() {
@@ -196,8 +306,9 @@ bool Tokenizer::consume_simple_token(std::vector<Token>& tokens) {
     }
 }
 
-std::vector<Token> Tokenizer::tokenize() {
-    std::vector<Token> tokens;
+TokenStream Tokenizer::tokenize() {
+    TokenStream stream;
+    std::vector<Token>& tokens = stream.tokens;
     tokens.reserve(m_input.size() + 1);
     while (!eof()) {
         if (std::isspace(static_cast<unsigned char>(peek()))) {
@@ -221,15 +332,17 @@ std::vector<Token> Tokenizer::tokenize() {
             continue;
         }
         if (consume_simple_token(tokens)) continue;
-        if (is_identifier_start(c)) {
-            tokens.push_back(identifier());
+        if (starts_identifier()) {
+            tokens.push_back(identifier(stream.decoded));
         } else {
-            // Unknown character; skip it.
+            // Unknown character; skip it. A backslash reaches here only when it
+            // begins no valid escape — and it MUST reach here in that case, or
+            // `identifier` would consume nothing and this loop would never end.
             advance();
         }
     }
     tokens.push_back({TokenType::End, ""});
-    return tokens;
+    return stream;
 }
 
 }  // namespace Hummingbird::Css

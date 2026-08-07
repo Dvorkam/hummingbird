@@ -2,7 +2,11 @@
 
 #include <cstdint>
 
+#include "core/utils/Utf8Utils.h"
+
 namespace Hummingbird::Html::Utils {
+
+using Core::Utils::append_utf8;
 
 namespace {
 
@@ -50,28 +54,6 @@ constexpr NamedEntity kNamedEntities[] = {
     {"darr", "\xE2\x86\x93"},
     {"harr", "\xE2\x86\x94"},
 };
-
-void append_utf8(std::string& out, uint32_t codepoint) {
-    if (codepoint == 0 || codepoint > 0x10FFFF || (codepoint >= 0xD800 && codepoint <= 0xDFFF)) {
-        out.append("\xEF\xBF\xBD");  // U+FFFD replacement character
-        return;
-    }
-    if (codepoint < 0x80) {
-        out.push_back(static_cast<char>(codepoint));
-    } else if (codepoint < 0x800) {
-        out.push_back(static_cast<char>(0xC0 | (codepoint >> 6)));
-        out.push_back(static_cast<char>(0x80 | (codepoint & 0x3F)));
-    } else if (codepoint < 0x10000) {
-        out.push_back(static_cast<char>(0xE0 | (codepoint >> 12)));
-        out.push_back(static_cast<char>(0x80 | ((codepoint >> 6) & 0x3F)));
-        out.push_back(static_cast<char>(0x80 | (codepoint & 0x3F)));
-    } else {
-        out.push_back(static_cast<char>(0xF0 | (codepoint >> 18)));
-        out.push_back(static_cast<char>(0x80 | ((codepoint >> 12) & 0x3F)));
-        out.push_back(static_cast<char>(0x80 | ((codepoint >> 6) & 0x3F)));
-        out.push_back(static_cast<char>(0x80 | (codepoint & 0x3F)));
-    }
-}
 
 // Decodes `#123` / `#x1F3` numeric entity bodies; returns false if malformed.
 bool decode_numeric_entity(std::string_view body, std::string& out) {

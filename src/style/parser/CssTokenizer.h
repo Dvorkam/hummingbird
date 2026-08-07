@@ -2,6 +2,7 @@
 
 #include <stddef.h>
 
+#include <deque>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -42,10 +43,26 @@ struct Token {
     std::string_view lexeme;
 };
 
+// Tokens plus the storage some of their lexemes point into.
+//
+// A lexeme is normally a substring of the source and costs nothing. An
+// identifier containing an ESCAPE is the exception: `.hover\:bg-black` names a
+// class called `hover:bg-black`, and that text appears nowhere in the source, so
+// it needs somewhere of its own to live.
+//
+// The two travel together as one value because a view into `decoded` must not
+// outlive it. A `deque`, not a `vector` or one big `string`: appending must not
+// move what was appended earlier, and "the reserve is always big enough" is the
+// kind of invariant that becomes a use-after-free two refactors later.
+struct TokenStream {
+    std::vector<Token> tokens;
+    std::deque<std::string> decoded;
+};
+
 class Tokenizer {
 public:
     explicit Tokenizer(std::string_view input);
-    std::vector<Token> tokenize();
+    TokenStream tokenize();
 
 private:
     char peek() const;
@@ -53,7 +70,14 @@ private:
     char advance();
     bool eof() const;
     void skip_whitespace();
-    Token identifier();
+    Token identifier(std::deque<std::string>& decoded);
+    // Is there a valid escape starting `offset` characters ahead of the cursor?
+    bool is_valid_escape_at(size_t offset) const;
+    // Would the cursor's next few characters begin an identifier? Must be asked
+    // BEFORE calling `identifier`, which assumes the answer is yes.
+    bool starts_identifier() const;
+    // With the backslash already consumed: decodes one escape into `out`.
+    void consume_escaped_code_point(std::string& out);
     Token number();
     bool try_url_token(std::vector<Token>& tokens);
     Token emit_single(TokenType type, std::string_view lexeme);

@@ -19,16 +19,16 @@ namespace Hummingbird::Css {
 
 Parser::Parser(std::string_view input) : m_buffer(input) {
     Tokenizer tokenizer(m_buffer);
-    m_tokens = tokenizer.tokenize();
+    m_stream = tokenizer.tokenize();
 }
 
 const Token& Parser::peek() const {
-    return m_tokens[m_pos];
+    return m_stream.tokens[m_pos];
 }
 
 const Token& Parser::advance() {
     if (!eof()) ++m_pos;
-    return m_tokens[m_pos - 1];
+    return m_stream.tokens[m_pos - 1];
 }
 
 bool Parser::match(TokenType type) {
@@ -407,10 +407,10 @@ std::vector<Value> Parser::parse_value_list(bool* important) {
         }
         if (peek().type == TokenType::Identifier) {
             size_t lookahead = m_pos + 1;
-            while (lookahead < m_tokens.size() && m_tokens[lookahead].type == TokenType::Whitespace) {
+            while (lookahead < m_stream.tokens.size() && m_stream.tokens[lookahead].type == TokenType::Whitespace) {
                 ++lookahead;
             }
-            if (lookahead < m_tokens.size() && m_tokens[lookahead].type == TokenType::Colon) {
+            if (lookahead < m_stream.tokens.size() && m_stream.tokens[lookahead].type == TokenType::Colon) {
                 break;
             }
         }

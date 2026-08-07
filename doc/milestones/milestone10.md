@@ -1384,6 +1384,21 @@ point. They are listed here because this milestone touches the files in question
       One real gap to close either way: a pane scrolled from SCRIPT (10.2.2's
       `scrollTop`) does not pass through `Tab::scroll_at` and would reuse a stale
       list.
+- [x] `T-CSS-IDENT-ESCAPES-1`: CSS identifier escapes — **DONE 2026-08-07.** The
+      tokenizer skipped `\` as an unknown character, so `.hover\:bg-black` read as
+      the class `hover` plus an unknown pseudo-class `bg-black` and 10.5.1
+      correctly dropped the rule. Every utility-framework variant class is written
+      that way. **Found by tallying the dropped-selector log after
+      `T-CSS-STRUCTURAL-PSEUDO-1` landed**: 555 distinct names, ~500 of them class
+      names rather than selectors. Both escape forms decode; a lexeme is no longer
+      guaranteed to be a substring of the source, so `tokenize` returns a
+      `TokenStream` carrying the decoded text with the tokens. Non-ASCII ident code
+      points went in with it (same two predicates). **The first implementation
+      hung the tokenizer in an unbounded allocation loop on a backslash before a
+      newline** — a one-character denial of service; the CSS fuzz corpus had no
+      backslash in it at all and now has 23 escape cases. A lone `-` had to keep
+      its non-spec treatment because the calc parser reads subtraction as an
+      Identifier: filed as `T-CSS-MINUS-TOKEN-1`.
 - [x] `T-CSS-STRUCTURAL-PSEUDO-1`: The structural pseudo-classes — **DONE
       2026-08-07**, the follow-up 10.5.1 filed and this milestone's doc anticipated.
       `:first-child`, `:last-child`, `:only-child`, `:nth-child()`, `:nth-of-type()`
