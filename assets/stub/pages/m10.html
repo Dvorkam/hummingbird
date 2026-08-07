@@ -307,6 +307,14 @@
         <code>&amp;notin;</code> is &notin; and not &not;<code>in;</code>. And <strong>93 names produce two
         code points</strong> rather than one: <code>&amp;NotEqualTilde;</code> is &NotEqualTilde;, a character
         plus a combining slash.</p>
+        <p class="note"><strong>Some of the characters above are boxes, and that is a different bug.</strong>
+        Decoding and drawing are separate capabilities: <code>&amp;notin;</code> and
+        <code>&amp;NotEqualTilde;</code> arrive perfectly correct and then find no glyph, because this browser
+        ships one font family and has no fallback chain yet (milestone 11.4.1). The accented Latin above renders
+        because Roboto covers it. A detail worth knowing for whoever builds that chain: the bundled
+        <em>weights</em> differ &mdash; <code>Roboto-Bold</code> has no <code>&amp;rarr;</code> while
+        <code>Roboto-Regular</code> does, so the same character can render in a paragraph and box in a heading.</p>
+
         <p class="note">In an attribute the same text can mean something else. A link to
         <code>?page=1&amp;copy=2</code> keeps its literal <code>&amp;copy</code>, because a semicolon-less name
         followed by <code>=</code> is a query parameter, not a character. <a href="?page=1&copy=2">This link</a>

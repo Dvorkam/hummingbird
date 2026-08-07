@@ -287,6 +287,17 @@ than merely possible.
   and it fixes the more common failure. On Windows the system already ships fonts
   covering these ranges (Segoe UI Symbol, Arial), so the baseline chain is a font
   *selection* problem before it is a rendering one.
+* **Two things story 10.0.2 added to the evidence (2026-08-07).** First, the gap is
+  now *strictly larger*: the full 2231-name entity table means the engine correctly
+  decodes every character HTML can name, and then has a glyph for only the subset
+  Roboto covers. Decoding and drawing are now visibly different capabilities —
+  `&notin;` (U+2209), `&NotEqualTilde;` (U+2242) and its combining U+0338 all arrive
+  correct and all paint as boxes. Second, and more useful for the fix: **the bundled
+  weights do not have the same coverage.** `Roboto-Bold.ttf` has no U+2192 while
+  `Roboto-Regular.ttf` does, so the *same character* renders in body text and boxes
+  in a heading. A fallback chain therefore has to be resolved **per (family, weight,
+  codepoint)**, not per family — the obvious implementation, "pick a fallback font
+  for this family once", would leave exactly this case broken.
 * *The demo homepage was changed on 2026-08-03 to say `Alt+Left` instead of
   `Alt+&larr;`. That is not a workaround for this bug: the engine still warns, the
   gap is still open, and any real page using an arrow still shows a box. It is the
