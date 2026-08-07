@@ -22,6 +22,7 @@ namespace Hummingbird::Layout::Scroll {
 //
 // The chain is collected with the same traversal the painter and hit-test walk,
 // so "under the pointer" means the same thing to all three.
+
 // One box under the pointer that clips or scrolls, and whether the gesture may
 // go to it. Rejected candidates are kept because "what it tried to scroll" is
 // only half the question — the useful half is usually what it DECLINED to
@@ -131,6 +132,7 @@ inline bool viewport_is_scrollable(const RenderObject& root) {
 // cannot absorb to the next one out. Returns the part nobody could take, which
 // the caller may hand to the viewport (or ignore, to stop the gesture escaping
 // the page).
+//
 // `trace`, when given, is filled with every candidate under the pointer —
 // eligible or not — and how much each one took. That is the shape a scroll
 // investigation actually needs: "nothing moved" is compatible with an empty
