@@ -361,12 +361,15 @@ void Parser::apply_attributes(DOM::Element& element, const StartTagToken& tag_da
         // with an ampersand wrong: `href="/wiki/Sam_&amp;_Max"` requested the
         // entity verbatim and 404'd on a real article.
         //
-        // Safe to reuse the text decoder here because it only accepts a
-        // SEMICOLON-TERMINATED reference. That is what the spec's
-        // ambiguous-ampersand rule protects in attributes — a legacy query
-        // string like `?a=1&amp=2` must keep its literal `&amp`, and it does,
-        // because there is no `;` to terminate it.
-        element.set_attribute(attr.name, Utils::decode_named_entities(attr.value));
+        // The context argument is load-bearing and used to be free. While the
+        // table held only semicolon-terminated names, the ambiguous-ampersand
+        // rule was satisfied by ACCIDENT: `?a=1&copy=2` kept its literal `&copy`
+        // because there was no `;` to terminate it. Story 10.0.2 added the 106
+        // legacy semicolon-less names, so `&copy` now matches on its own and
+        // that protection has to be asked for on purpose — otherwise every
+        // legacy query string in the document is silently rewritten.
+        element.set_attribute(attr.name,
+                              Utils::decode_named_entities(attr.value, Utils::EntityContext::AttributeValue));
     }
 }
 

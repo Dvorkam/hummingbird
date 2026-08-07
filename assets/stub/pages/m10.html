@@ -290,6 +290,30 @@
         non-ASCII byte.</p>
       </div>
 
+      <div class="card">
+        <h2>Named characters, all 2231 of them</h2>
+        <p class="card-lead">Every accented character below is written as a named reference in the source
+        &mdash; <code>&amp;eacute;</code>, <code>&amp;scaron;</code>, <code>&amp;uuml;</code> &mdash; not as a
+        literal character. Until this landed the engine knew 32 names out of HTML&rsquo;s 2231, and everything
+        outside that set rendered as its own source text.</p>
+        <p>French: caf&eacute;, cr&egrave;me br&ucirc;l&eacute;e, na&iuml;ve, &ccedil;a va, h&ocirc;tel</p>
+        <p>Czech: p&rcaron;&iacute;li&scaron; &zcaron;lu&tcaron;ou&ccaron;k&yacute; k&uring;&ncaron;</p>
+        <p>German: Gr&ouml;&szlig;e, sch&ouml;n, &uuml;ber, Stra&szlig;e</p>
+        <p>Spanish: ma&ntilde;ana, se&ntilde;or, &iexcl;hola!, &iquest;qu&eacute;?</p>
+        <p>Maths and marks: &alpha; &beta; &pi; &sum; &radic; &ne; &le; &ge; &infin; &dagger; &permil; &frac12;</p>
+        <p class="note">Two subtleties the table forces. <strong>106 names have no trailing semicolon</strong>
+        &mdash; <code>&amp;amp</code>, <code>&amp;copy</code>, <code>&amp;nbsp</code> &mdash; so decoding cannot
+        just read up to the next <code>;</code>; it matches the longest name it can, which is why
+        <code>&amp;notin;</code> is &notin; and not &not;<code>in;</code>. And <strong>93 names produce two
+        code points</strong> rather than one: <code>&amp;NotEqualTilde;</code> is &NotEqualTilde;, a character
+        plus a combining slash.</p>
+        <p class="note">In an attribute the same text can mean something else. A link to
+        <code>?page=1&amp;copy=2</code> keeps its literal <code>&amp;copy</code>, because a semicolon-less name
+        followed by <code>=</code> is a query parameter, not a character. <a href="?page=1&copy=2">This link</a>
+        should still point at <code>?page=1&amp;copy=2</code> &mdash; if it points at
+        <code>?page=1&copy;=2</code> the rule is broken.</p>
+      </div>
+
       <p class="note"><a href="https://example.dev/">&laquo; Back to the stub web</a></p>
       <div class="fixed-badge">fixed &mdash; I do not scroll</div>
     </div>

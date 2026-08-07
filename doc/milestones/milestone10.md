@@ -1419,7 +1419,24 @@ point. They are listed here because this milestone touches the files in question
 - [ ] 10.1.2: Static Position For `auto` Insets
 - [ ] 10.9.1: The style-apply freeze *(after 10.5.1; see
       `T-CSS-SIBLING-INDEX-COST-1`, which this pass now also carries)*
-- [ ] 10.0.2: The full named-entity table
+- [x] 10.0.2: The full named-entity table — **DONE 2026-08-07.** 32 hand-picked
+      names replaced by all 2231, generated from WHATWG's `entities.json` by
+      `scripts/update_html_entities.ps1` and pinned by CONTENT HASH rather than an
+      upstream commit — entities.json is a spec artifact with no git path to pin,
+      and WHATWG has closed the table, so the script *fails* on a hash change
+      instead of adopting it. **Two properties of the real table changed the
+      decoder, not just its data.** 106 names have no trailing semicolon
+      (`&amp`, `&nbsp`, `&copy`), so "read up to the next `;`" had to become
+      longest-prefix matching — which is also what makes `&notin;` U+2209 rather
+      than `¬in;`. And 93 names produce TWO code points, so an entry stores a
+      UTF-8 string, not a scalar. **The semicolon-less names forced the ambiguous
+      ampersand rule to become explicit**: `?page=1&copy=2` in an attribute was
+      previously safe by accident (nothing matched without a `;`) and would now
+      be silently rewritten, so `decode_named_entities` takes an `EntityContext`
+      and the attribute call site passes it. An existing test asserting exactly
+      that still passes, load-bearing for the first time. Tests: a data-driven
+      pass over all 2231 entries plus sortedness/uniqueness of the generated
+      table, and the accented cases end to end through the parser.
 - [~] 10.2.3: Scrollbars — **indicator delivered 2026-08-06**; interaction and the
       gutter decision remain, split out as `T-SCROLLBAR-INTERACTIVE-1`.
 

@@ -33,7 +33,6 @@ Hummingbird::DOM::Node* body_of(const Hummingbird::Html::Parser::Result& result)
 }
 }  // namespace
 
-
 TEST(HtmlParserTest, SimpleTreeConstruction) {
     std::string_view html = "<html><body><p>Hello</p></body></html>";
     Hummingbird::Core::ArenaAllocator arena(1024);
@@ -419,6 +418,26 @@ TEST(HtmlParserTest, DecodesExtendedAndNumericEntities) {
     EXPECT_EQ(text_node->get_text(), expected);
 }
 
+TEST(HtmlParserTest, DecodesAccentedNamedEntitiesEndToEnd) {
+    // Story 10.0.2's whole point, through the real parser: before the full table
+    // this rendered as the literal source text `caf&eacute;`, which is what a
+    // French, Czech, German or Spanish page looked like throughout.
+    std::string_view html = "<p>caf&eacute; &middot; p&rcaron;&iacute;li&scaron; &middot; Gr&ouml;&szlig;e</p>";
+    Hummingbird::Core::ArenaAllocator arena(4096);
+    Parser parser(arena, html);
+    auto result = parser.parse();
+    ASSERT_NE(result.dom, nullptr);
+    auto p_node = dynamic_cast<Hummingbird::DOM::Element*>(body_of(result)->get_children()[0].get());
+    ASSERT_NE(p_node, nullptr);
+    ASSERT_EQ(p_node->get_children().size(), 1u);
+    auto text_node = dynamic_cast<Hummingbird::DOM::Text*>(p_node->get_children()[0].get());
+    ASSERT_NE(text_node, nullptr);
+    const std::string expected =
+        "caf\xC3\xA9 \xC2\xB7 p\xC5\x99\xC3\xADli\xC5\xA1 \xC2\xB7 Gr\xC3\xB6\xC3\x9F"
+        "e";
+    EXPECT_EQ(text_node->get_text(), expected);
+}
+
 TEST(HtmlParserTest, PopsToMatchingAncestorOnMismatchedEndTag) {
     // </div> closes both <p> and <span> scopes, then the trailing <p> should attach to root.
     std::string_view html = "<div><span><p>inner</div><p>after</p>";
@@ -588,15 +607,22 @@ TEST(HtmlParserTest, DecodesCharacterReferencesInAttributeValues) {
     // A named non-ASCII entity plus a non-breaking space, as UTF-8 bytes.
     // Split literal: an \x escape is greedy, so "\xA0end" would parse as one
     // out-of-range hex escape rather than U+00A0 followed by "end".
-    // `&copy;` and `&nbsp;` are in the decoder's 32-name table; accented Latin
-    // names such as `&eacute;` are NOT — see T-HTML-ENTITY-TABLE-1.
-    EXPECT_EQ(attribute_of(result.dom.get(), "title", "title"), "\xC2\xA9\xC2\xA0" "end");
+    EXPECT_EQ(attribute_of(result.dom.get(), "title", "title"),
+              "\xC2\xA9\xC2\xA0"
+              "end");
 }
 
-// The other half of the spec's rule, and the reason reusing the text decoder is
-// safe here: an UNTERMINATED reference in an attribute must stay literal.
-// Legacy query strings depend on it — `?a=1&amp=2` means what it says, and
-// "helpfully" decoding `&amp` there would corrupt a URL that was never wrong.
+// The other half of the spec's rule: a semicolon-less reference in an attribute
+// followed by `=` or an alphanumeric must stay literal. Legacy query strings
+// depend on it — `?a=1&amp=2` means what it says, and "helpfully" decoding
+// `&amp` there would corrupt a URL that was never wrong.
+//
+// **This test used to hold for a different reason.** Until story 10.0.2 the
+// decoder knew only semicolon-TERMINATED names, so there was nothing here to
+// decode and the rule cost nothing. The table now carries HTML's 106 legacy
+// semicolon-less names, `&amp` matches on its own, and the protection is an
+// explicit `EntityContext::AttributeValue` argument at the call site. Same
+// assertions, load-bearing for the first time.
 TEST(HtmlParserTest, LeavesUnterminatedAndUnknownReferencesAloneInAttributes) {
     std::string_view html =
         "<html><body>"
@@ -611,10 +637,11 @@ TEST(HtmlParserTest, LeavesUnterminatedAndUnknownReferencesAloneInAttributes) {
     ASSERT_NE(result.dom, nullptr);
 
     EXPECT_EQ(attribute_of(result.dom.get(), "bare", "href"), "/q?a=1&amp=2&lt=3")
-        << "no semicolon, so there is nothing to decode";
-    EXPECT_EQ(attribute_of(result.dom.get(), "wordy", "href"), "/q?x=1&ampersand=2");
+        << "`&amp` and `&lt` are real names, but a following '=' makes them ambiguous in an attribute";
+    EXPECT_EQ(attribute_of(result.dom.get(), "wordy", "href"), "/q?x=1&ampersand=2")
+        << "`&amp` matches, then an alphanumeric follows, so it is not a reference here";
     EXPECT_EQ(attribute_of(result.dom.get(), "unknown", "href"), "/q?v=&notanentity;")
-        << "an unknown name is preserved verbatim";
+        << "`&not` matches and 'a' follows it — ambiguous, so the whole run stays literal";
     EXPECT_EQ(attribute_of(result.dom.get(), "lone", "href"), "/q?a=1&b=2")
         << "a bare ampersand is already correct and must not change";
 }

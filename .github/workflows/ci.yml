@@ -49,6 +49,21 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: ./scripts/update_public_suffix_list.ps1 -Check
 
+  # Same contract as the job above, for HTML's named character reference table.
+  # Pinned by CONTENT HASH rather than an upstream commit: entities.json is a
+  # spec artifact with no git path to pin, and WHATWG has closed the table to
+  # new additions, so a change in the hash is a thing to read rather than a
+  # routine refresh -- the script fails on one instead of quietly adopting it.
+  html_entities:
+    name: Check HTML Entity Data
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Verify generated table matches its pinned upstream content
+        shell: pwsh
+        run: ./scripts/update_html_entities.ps1 -Check
+
   # JOB 3: Build & Test
   build:
     name: ${{ matrix.os }} Build

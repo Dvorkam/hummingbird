@@ -61,6 +61,7 @@ add_executable(HummingbirdTests
     core/ElementSemanticRole.test.cpp
     core/DependencyFirewall.test.cpp
     html/HtmlTokenizer.test.cpp
+    html/HtmlEntityDecoder.test.cpp
     html/HtmlParser.test.cpp
     layout/TreeBuilder.test.cpp
     layout/ScrollContainer.test.cpp
