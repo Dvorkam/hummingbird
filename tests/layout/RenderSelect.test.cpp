@@ -303,8 +303,11 @@ struct TallFontContext final : Hummingbird::Test::TestGraphicsContext {
         const float font_size = style.font_size > 0.0f ? style.font_size : 16.0f;
         Hummingbird::TextMetrics metrics;
         metrics.width = static_cast<float>(text.size()) * font_size * 0.5f;
-        // Roboto at 16px: a line box noticeably taller than the em, with the
-        // ascent alone close to the old `font_size * 1.3` guess.
+        // A font with a generous line box. Deliberately taller than the real
+        // measurement that prompted this (Roboto at 16px reports ~1.23em, which
+        // is SHORTER than the old `font_size * 1.3` guess and so could not have
+        // exposed it): the point is that the guess is a guess, and fonts with
+        // large line gaps — many CJK and fallback faces — exceed 1.3em.
         metrics.ascent = font_size * 1.05f;
         metrics.descent = font_size * 0.28f;
         metrics.height = metrics.ascent + metrics.descent;

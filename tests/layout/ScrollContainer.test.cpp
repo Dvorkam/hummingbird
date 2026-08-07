@@ -569,9 +569,16 @@ TEST(ScrollContainerTest, AContainerWhoseContentFitsDoesNotTakeTheGesture) {
     ASSERT_NE(box, nullptr);
     const Rect viewport{0, 0, 800, 600};
 
-    const auto chain = Scroll::scroll_chain_at(*fixture.root, Point{10.0f, 50.0f}, viewport);
-    EXPECT_TRUE(std::find(chain.begin(), chain.end(), box) == chain.end())
-        << "an unscrollable container claimed the gesture";
+    // Asks the same primitive the routing uses, rather than a parallel helper
+    // kept alive only for this test — a second definition of "eligible" that
+    // production never exercises is a definition free to drift.
+    bool claimed = false;
+    for (const auto& candidate : Scroll::scroll_candidates_at(*fixture.root, Point{10.0f, 50.0f}, viewport)) {
+        if (candidate.node == box && candidate.eligible) {
+            claimed = true;
+        }
+    }
+    EXPECT_FALSE(claimed) << "an unscrollable container claimed the gesture";
 }
 
 // Scroll latching is a Tab-level policy (it needs a clock), so this pins the

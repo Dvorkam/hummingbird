@@ -78,16 +78,6 @@ inline std::vector<ScrollCandidate> scroll_candidates_at(RenderObject& tree, con
     return found;
 }
 
-inline std::vector<RenderObject*> scroll_chain_at(RenderObject& tree, const Point& point, const Rect& viewport) {
-    std::vector<RenderObject*> chain;
-    for (const auto& candidate : scroll_candidates_at(tree, point, viewport)) {
-        if (candidate.eligible) {
-            chain.push_back(candidate.node);
-        }
-    }
-    return chain;
-}
-
 // The overflow the VIEWPORT takes from the document (CSS 2.1 §11.1.1): from the
 // root element, or from `body` when the root leaves it `visible`.
 //

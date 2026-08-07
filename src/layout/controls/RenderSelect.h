@@ -39,7 +39,6 @@ public:
 
     void layout_impl(IGraphicsContext& context, const LayoutInput& input) override;
     void paint_self(IGraphicsContext& context, const Point& offset) const override;
-    bool is_inline_level() const override { return true; }
 
     // The label a user sees: the `selected` option's text, or the first option's
     // when none says so — which is what a browser shows for an untouched

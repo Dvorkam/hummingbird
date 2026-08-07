@@ -22,6 +22,7 @@
 #include "engine/tab/TabDocumentReadyPolicy.h"
 #include "html/HtmlAttributeNames.h"
 #include "layout/geometry/ScrollRouting.h"
+#include "style/types/ComputedStyleNames.h"
 
 namespace Hummingbird {
 class IGraphicsContext;
@@ -42,6 +43,11 @@ bool layout_state_debug_enabled() {
     return enabled;
 }
 
+bool scroll_debug_enabled() {
+    static const bool enabled = std::getenv("HB_DEBUG_SCROLL") != nullptr;
+    return enabled;
+}
+
 void maybe_log_tab_dirty(std::string_view reason, bool dirty) {
     if (!dirty || !tab_dirty_debug_enabled()) {
         return;
@@ -51,20 +57,6 @@ void maybe_log_tab_dirty(std::string_view reason, bool dirty) {
     if (log_count <= 20 || (log_count % 120) == 0) {
         HB_LOG_WARN("[tab-debug] dirty reason=" << reason << " count=" << log_count);
     }
-}
-
-const char* overflow_name(Css::ComputedStyle::Overflow overflow) {
-    switch (overflow) {
-        case Css::ComputedStyle::Overflow::Visible:
-            return "visible";
-        case Css::ComputedStyle::Overflow::Hidden:
-            return "hidden";
-        case Css::ComputedStyle::Overflow::Scroll:
-            return "scroll";
-        case Css::ComputedStyle::Overflow::Auto:
-            return "auto";
-    }
-    return "?";
 }
 
 std::string describe_box(const Layout::RenderObject& node) {
@@ -92,13 +84,17 @@ std::string describe_box(const Layout::RenderObject& node) {
 // it did. Every candidate is listed, including the ones it declined and why —
 // the declined ones are usually the answer.
 //
-// Throttled rather than gated behind an env var: a scroll bug is reported by
-// someone already scrolling, and asking them to reproduce it twice is the part
-// that wastes their time.
+// Behind `HB_DEBUG_SCROLL`. It shipped unconditional so the reporter of a live
+// scroll bug would not have to reproduce it twice with a flag set; that reason
+// expired when the bug was found, and 40 INFO lines per session forever is not
+// what the instrument is for.
 void log_scroll_routing(const Layout::Point& point, float delta_px,
                         const std::vector<Layout::Scroll::ScrollCandidate>& candidates, const Layout::Point& remaining,
                         const Layout::RenderObject* tree, const TabLayoutState& layout_state,
                         const Layout::Rect& viewport) {
+    if (!scroll_debug_enabled()) {
+        return;
+    }
     static int log_count = 0;
     ++log_count;
     if (log_count > 40 && (log_count % 120) != 0) {
@@ -117,8 +113,8 @@ void log_scroll_routing(const Layout::Point& point, float delta_px,
             continue;
         }
         out << " | " << describe_box(*candidate.node) << " " << candidate.absolute.width << "x"
-            << candidate.absolute.height << " overflow=" << overflow_name(candidate.overflow_x) << "/"
-            << overflow_name(candidate.overflow_y) << " range=" << candidate.range.x << "," << candidate.range.y
+            << candidate.absolute.height << " overflow=" << Css::Names::overflow(candidate.overflow_x) << "/"
+            << Css::Names::overflow(candidate.overflow_y) << " range=" << candidate.range.x << "," << candidate.range.y
             << (candidate.eligible ? " ELIGIBLE" : " declined") << " took=" << candidate.taken.y;
     }
     out << " || remaining=" << remaining.y;

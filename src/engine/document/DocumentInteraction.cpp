@@ -8,60 +8,11 @@
 #include "html/HtmlAttributeNames.h"
 #include "layout/RenderObject.h"
 #include "style/types/ComputedStyle.h"
+#include "style/types/ComputedStyleNames.h"
 
 namespace Hummingbird::Engine {
 
 namespace {
-const char* display_name(Css::ComputedStyle::Display display) {
-    switch (display) {
-        case Css::ComputedStyle::Display::Block:
-            return "block";
-        case Css::ComputedStyle::Display::Inline:
-            return "inline";
-        case Css::ComputedStyle::Display::InlineBlock:
-            return "inline-block";
-        case Css::ComputedStyle::Display::ListItem:
-            return "list-item";
-        case Css::ComputedStyle::Display::Flex:
-            return "flex";
-        case Css::ComputedStyle::Display::Grid:
-            return "grid";
-        case Css::ComputedStyle::Display::None:
-            return "none";
-    }
-    return "?";
-}
-
-const char* position_name(Css::ComputedStyle::Position position) {
-    switch (position) {
-        case Css::ComputedStyle::Position::Static:
-            return "static";
-        case Css::ComputedStyle::Position::Relative:
-            return "relative";
-        case Css::ComputedStyle::Position::Fixed:
-            return "fixed";
-        case Css::ComputedStyle::Position::Sticky:
-            return "sticky";
-        case Css::ComputedStyle::Position::Absolute:
-            return "absolute";
-    }
-    return "?";
-}
-
-const char* overflow_name(Css::ComputedStyle::Overflow overflow) {
-    switch (overflow) {
-        case Css::ComputedStyle::Overflow::Visible:
-            return "visible";
-        case Css::ComputedStyle::Overflow::Hidden:
-            return "hidden";
-        case Css::ComputedStyle::Overflow::Scroll:
-            return "scroll";
-        case Css::ComputedStyle::Overflow::Auto:
-            return "auto";
-    }
-    return "?";
-}
-
 std::string format_color(const Color& color) {
     std::ostringstream os;
     os << "rgba(" << static_cast<int>(color.r) << "," << static_cast<int>(color.g) << "," << static_cast<int>(color.b)
@@ -100,7 +51,8 @@ std::string describe(const Layout::RenderObject& node, const Layout::Rect& absol
     }
     os << " rect=(" << absolute.x << "," << absolute.y << " " << absolute.width << "x" << absolute.height << ")";
     if (const auto* style = node.get_computed_style()) {
-        os << " display=" << display_name(style->display) << " position=" << position_name(style->position);
+        os << " display=" << Css::Names::display(style->display)
+           << " position=" << Css::Names::position(style->position);
         os << " width=" << format_optional_length(style->width) << " height=" << format_optional_length(style->height);
         os << " margin=(" << style->margin.top << " " << style->margin.right << " " << style->margin.bottom << " "
            << style->margin.left << ")";
@@ -115,7 +67,7 @@ std::string describe(const Layout::RenderObject& node, const Layout::Rect& absol
         os << " background=" << (style->background ? format_color(*style->background) : std::string("none"));
         os << " border=(" << style->border_width.top << " " << style->border_width.right << " "
            << style->border_width.bottom << " " << style->border_width.left << ")";
-        os << " overflow=" << overflow_name(style->overflow_x) << "/" << overflow_name(style->overflow_y);
+        os << " overflow=" << Css::Names::overflow(style->overflow_x) << "/" << Css::Names::overflow(style->overflow_y);
         os << " opacity=" << style->opacity
            << " visibility=" << (style->visibility == Css::ComputedStyle::Visibility::Visible ? "visible" : "hidden");
     }
