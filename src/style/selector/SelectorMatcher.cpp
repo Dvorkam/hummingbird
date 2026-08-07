@@ -16,6 +16,10 @@
 
 namespace Hummingbird::Css {
 
+// Declared ahead of the helpers because `:not()` matches a compound selector
+// against the same element, so the matcher is mutually recursive with itself.
+bool matches_simple_selector(const DOM::Node* node, const SelectorPart& selector);
+
 namespace {
 bool has_id(const DOM::Element& element, const std::string& expected) {
     const auto* value = element.find_attribute(Hummingbird::Html::AttributeNames::Id);
@@ -83,6 +87,88 @@ bool is_document_element(const DOM::Element* element) {
     return parent_element->get_tag_name() == Hummingbird::Html::TagNames::Root;
 }
 
+// Where an element sits among its ELEMENT siblings, counted from both ends and
+// both with and without a type restriction — every number the positional
+// pseudo-classes ask for, gathered in one walk of the parent's child list.
+//
+// All four come from a single pass because computing them together makes the
+// "of type" variants visibly the same code with one extra comparison, rather
+// than a second implementation that can drift from the first.
+//
+// Cost: this walk runs once per candidate element, so a container with N
+// matching children is O(N^2). Known and deliberate — see
+// `T-CSS-SIBLING-INDEX-COST-1`, which belongs with story 10.9.1 because caching
+// it is a change to the style pass's lifetime rules, not to this file.
+struct SiblingPosition {
+    int index = 1;           // 1-based, from the start
+    int index_from_end = 1;  // 1-based, from the end
+    int type_index = 1;
+    int type_index_from_end = 1;
+};
+
+// An element with no parent (the document element, or a detached subtree) is an
+// only child of one: CSS has nothing else to count it against, and `:first-child`
+// does match the root in every browser.
+SiblingPosition sibling_position(const DOM::Element& element) {
+    SiblingPosition position;
+    const DOM::Node* parent = element.get_parent();
+    if (!parent) {
+        return position;
+    }
+    int before = 0;
+    int after = 0;
+    int type_before = 0;
+    int type_after = 0;
+    bool seen = false;
+    for (const auto& child : parent->get_children()) {
+        const auto* sibling = dynamic_cast<const DOM::Element*>(child.get());
+        if (!sibling) {
+            continue;
+        }
+        if (sibling == &element) {
+            seen = true;
+            continue;
+        }
+        const bool same_type = sibling->get_tag_name() == element.get_tag_name();
+        if (seen) {
+            ++after;
+            if (same_type) ++type_after;
+        } else {
+            ++before;
+            if (same_type) ++type_before;
+        }
+    }
+    position.index = before + 1;
+    position.index_from_end = after + 1;
+    position.type_index = type_before + 1;
+    position.type_index_from_end = type_after + 1;
+    return position;
+}
+
+bool matches_structural(const DOM::Element& element, const SelectorPart::Pseudo& pseudo) {
+    using PseudoClass = SelectorPart::PseudoClass;
+    const SiblingPosition position = sibling_position(element);
+    switch (pseudo.type) {
+        case PseudoClass::NthChild:
+            return pseudo.nth.matches(position.index);
+        case PseudoClass::NthLastChild:
+            return pseudo.nth.matches(position.index_from_end);
+        case PseudoClass::NthOfType:
+            return pseudo.nth.matches(position.type_index);
+        case PseudoClass::NthLastOfType:
+            return pseudo.nth.matches(position.type_index_from_end);
+        case PseudoClass::OnlyChild:
+            return position.index == 1 && position.index_from_end == 1;
+        case PseudoClass::OnlyOfType:
+            return position.type_index == 1 && position.type_index_from_end == 1;
+        default:
+            // Unreachable: the caller dispatches here only for the cases above.
+            // The exhaustiveness guard that matters lives in that switch, which
+            // has no `default` and so fails to compile on a new pseudo-class.
+            return false;
+    }
+}
+
 }  // namespace
 
 bool matches_simple_selector(const DOM::Node* node, const SelectorPart& selector) {
@@ -101,9 +187,9 @@ bool matches_simple_selector(const DOM::Node* node, const SelectorPart& selector
         return false;
     }
 
-    for (auto pseudo : selector.pseudo_classes) {
+    for (const auto& pseudo : selector.pseudo_classes) {
         bool matches = false;
-        switch (pseudo) {
+        switch (pseudo.type) {
             case SelectorPart::PseudoClass::Hover:
                 matches = element->has_pseudo_state(DOM::Element::PseudoState::Hover);
                 break;
@@ -125,6 +211,27 @@ bool matches_simple_selector(const DOM::Node* node, const SelectorPart& selector
                 break;
             case SelectorPart::PseudoClass::Root:
                 matches = is_document_element(element);
+                break;
+            case SelectorPart::PseudoClass::NthChild:
+            case SelectorPart::PseudoClass::NthLastChild:
+            case SelectorPart::PseudoClass::NthOfType:
+            case SelectorPart::PseudoClass::NthLastOfType:
+            case SelectorPart::PseudoClass::OnlyChild:
+            case SelectorPart::PseudoClass::OnlyOfType:
+                matches = matches_structural(*element, pseudo);
+                break;
+            case SelectorPart::PseudoClass::Not:
+                // The complement of the argument LIST: `:not(.a, .b)` matches
+                // an element that is neither. Note this asks about the same
+                // element, never its ancestors — `:not()` is a compound-level
+                // test, not a combinator.
+                matches = true;
+                for (const auto& argument : pseudo.arguments) {
+                    if (matches_simple_selector(element, argument)) {
+                        matches = false;
+                        break;
+                    }
+                }
                 break;
         }
         if (!matches) {

@@ -184,7 +184,7 @@ TEST(CSSParserTest, ParsesGeneralSiblingSelectorWithoutWhitespace) {
     ASSERT_EQ(rule.selectors[0].parts[0].classes.size(), 1u);
     EXPECT_EQ(rule.selectors[0].parts[0].classes[0], "search__input");
     ASSERT_EQ(rule.selectors[0].parts[0].pseudo_classes.size(), 1u);
-    EXPECT_EQ(rule.selectors[0].parts[0].pseudo_classes[0], SelectorPart::PseudoClass::Focus);
+    EXPECT_EQ(rule.selectors[0].parts[0].pseudo_classes[0].type, SelectorPart::PseudoClass::Focus);
     ASSERT_EQ(rule.selectors[0].parts[1].classes.size(), 1u);
     EXPECT_EQ(rule.selectors[0].parts[1].classes[0], "search__button");
 }
@@ -280,17 +280,17 @@ TEST(CSSParserTest, ParsesPseudoClassSelector) {
     ASSERT_EQ(selectors[0].parts.size(), 1u);
     EXPECT_EQ(selectors[0].parts[0].tag, "input");
     ASSERT_EQ(selectors[0].parts[0].pseudo_classes.size(), 1u);
-    EXPECT_EQ(selectors[0].parts[0].pseudo_classes[0], SelectorPart::PseudoClass::Focus);
+    EXPECT_EQ(selectors[0].parts[0].pseudo_classes[0].type, SelectorPart::PseudoClass::Focus);
 
     ASSERT_EQ(selectors[1].parts.size(), 1u);
     EXPECT_EQ(selectors[1].parts[0].tag, "button");
     ASSERT_EQ(selectors[1].parts[0].pseudo_classes.size(), 1u);
-    EXPECT_EQ(selectors[1].parts[0].pseudo_classes[0], SelectorPart::PseudoClass::Hover);
+    EXPECT_EQ(selectors[1].parts[0].pseudo_classes[0].type, SelectorPart::PseudoClass::Hover);
 
     ASSERT_EQ(selectors[2].parts.size(), 1u);
     EXPECT_EQ(selectors[2].parts[0].tag, "button");
     ASSERT_EQ(selectors[2].parts[0].pseudo_classes.size(), 1u);
-    EXPECT_EQ(selectors[2].parts[0].pseudo_classes[0], SelectorPart::PseudoClass::Active);
+    EXPECT_EQ(selectors[2].parts[0].pseudo_classes[0].type, SelectorPart::PseudoClass::Active);
 }
 
 TEST(CSSParserTest, ParsesHexColor) {
@@ -1123,8 +1123,11 @@ TEST(CSSParserTest, AnUnsupportedFunctionalPseudoNoLongerInvertsTheMatch) {
 // of the compound kept, so the rule matched MORE than the author wrote.
 
 TEST(CSSParserTest, AnUnknownPseudoClassDropsTheWholeRule) {
-    // Over-match: `div:first-child` became plain `div` and styled EVERY div.
-    Parser parser("div:first-child { color: red; }");
+    // Over-match: `div:focus-within` becomes plain `div` and styles EVERY div.
+    // The example used to be `div:first-child`, which T-CSS-STRUCTURAL-PSEUDO-1
+    // now implements — the contract under test is the one for pseudo-classes
+    // the engine still cannot evaluate, so it moved to one of those.
+    Parser parser("div:focus-within { color: red; }");
     auto sheet = parser.parse();
     EXPECT_TRUE(sheet.rules.empty()) << "the rule must be dropped, not widened to `div`";
 }
@@ -1138,11 +1141,14 @@ TEST(CSSParserTest, APseudoElementDropsTheWholeRule) {
 }
 
 TEST(CSSParserTest, AFunctionalPseudoDropsTheWholeRuleAndParsingContinues) {
-    // Inversion: `a:not(.hidden)` parsed as `a.hidden` and styled exactly the
-    // elements the author EXCLUDED. Dropping the rule is the correct failure.
-    // The rule AFTER it must still parse — a dropped rule must not desync the
-    // stylesheet, which is what makes this safe to do at all.
-    Parser parser("a:not(.hidden) { color: red; } .after { color: blue; }");
+    // Dropping the rule is the correct failure for a functional pseudo the
+    // engine does not evaluate. The rule AFTER it must still parse — a dropped
+    // rule must not desync the stylesheet, which is what makes this safe to do
+    // at all. `:has()` stands in for the family here because `:not()` is
+    // implemented since T-CSS-STRUCTURAL-PSEUDO-1; the inversion bug it used to
+    // demonstrate (`a:not(.hidden)` parsing as `a.hidden` and styling exactly
+    // the elements the author excluded) is now covered by a matcher test.
+    Parser parser("a:has(.hidden) { color: red; } .after { color: blue; }");
     auto sheet = parser.parse();
     ASSERT_EQ(sheet.rules.size(), 1u);
     ASSERT_EQ(sheet.rules[0].selectors.size(), 1u);
@@ -1177,7 +1183,7 @@ TEST(CSSParserTest, RootIsARealPseudoClassNotATagSelector) {
     const auto& part = sheet.rules[0].selectors[0].parts[0];
     EXPECT_TRUE(part.tag.empty()) << "still parsing as a tag selector named `root`";
     ASSERT_EQ(part.pseudo_classes.size(), 1u);
-    EXPECT_EQ(part.pseudo_classes[0], SelectorPart::PseudoClass::Root);
+    EXPECT_EQ(part.pseudo_classes[0].type, SelectorPart::PseudoClass::Root);
 }
 
 // --- story 10.1.3: the `inset` shorthand -------------------------------------

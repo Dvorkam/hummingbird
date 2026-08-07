@@ -1,0 +1,276 @@
+#include <gtest/gtest.h>
+
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "core/ArenaAllocator.h"
+#include "core/dom/Element.h"
+#include "core/dom/Node.h"
+#include "html/HtmlParser.h"
+#include "style/compute/StyleEngine.h"
+#include "style/parser/CssParser.h"
+
+using namespace Hummingbird::Css;
+using namespace Hummingbird::DOM;
+
+// The structural pseudo-classes (T-CSS-STRUCTURAL-PSEUDO-1), driven end to end:
+// real HTML through the real HTML parser, real CSS through the real CSS parser,
+// and the assertion is on the COMPUTED STYLE the element ends up with.
+//
+// Hand-built `SelectorPart` fixtures would exercise the matcher without ever
+// proving the parser produces the selector the matcher expects, and this feature
+// is split evenly across the two. The pipeline is the unit under test.
+namespace {
+
+// The marker has to be a NON-INHERITED property, and `background` is also
+// optional so "did this element match" is exactly "does it have one".
+//
+// `color` was the first choice and it silently broke the `:not()` cases:
+// `:not(li)` matches <ul>, every <li> INHERITS the colour from it, and the test
+// reported that `:not(li)` had matched the li elements. An inherited marker
+// answers "was this element or an ancestor matched", which is a different
+// question from the one every test here is asking.
+constexpr const char* kMarker = "background: red";
+
+class StructuralSelectorTest : public ::testing::Test {
+protected:
+    // Returns the ids of the elements the rule matched, in document order.
+    std::vector<std::string> matched(std::string_view selector, std::string_view body_html) {
+        // Order matters: the previous document's nodes live IN the previous
+        // arena, so they have to be torn down before it is. Replacing the arena
+        // first freed the memory out from under the old DOM's destructor and
+        // crashed with an access violation — and only under ctest, which runs
+        // each test in its own process; in a batch run the freed pages were
+        // still mapped and the test passed. Same shape as the teardown-order
+        // invariant in `DocumentPipeline::reset` (see T-CI-ASAN-LEG-1).
+        m_parsed = {};
+        m_arena = std::make_unique<Hummingbird::Core::ArenaAllocator>(65536);
+        const std::string html = "<html><body>" + std::string(body_html) + "</body></html>";
+        Hummingbird::Html::Parser html_parser(*m_arena, html);
+        m_parsed = html_parser.parse();
+        EXPECT_TRUE(m_parsed.dom != nullptr);
+
+        const std::string css = std::string(selector) + " { " + kMarker + " }";
+        Parser css_parser(css);
+        auto sheet = css_parser.parse();
+        StyleEngine engine;
+        engine.apply(sheet, m_parsed.dom.get());
+
+        std::vector<std::string> ids;
+        collect_marked(m_parsed.dom.get(), ids);
+        return ids;
+    }
+
+private:
+    static void collect_marked(const Node* node, std::vector<std::string>& ids) {
+        if (const auto* element = dynamic_cast<const Element*>(node)) {
+            const auto style = element->get_computed_style();
+            const auto* id = element->find_attribute("id");
+            if (style && id && style->background.has_value()) {
+                ids.push_back(*id);
+            }
+        }
+        for (const auto& child : node->get_children()) {
+            collect_marked(child.get(), ids);
+        }
+    }
+
+    std::unique_ptr<Hummingbird::Core::ArenaAllocator> m_arena;
+    Hummingbird::Html::Parser::Result m_parsed;
+};
+
+// Five list items, so every position question has a distinct answer.
+constexpr const char* kList =
+    "<ul>"
+    "<li id='a'>a</li>"
+    "<li id='b'>b</li>"
+    "<li id='c'>c</li>"
+    "<li id='d'>d</li>"
+    "<li id='e'>e</li>"
+    "</ul>";
+
+// A mixed run, for the of-type variants: the type index and the child index
+// deliberately disagree at every element after the first.
+constexpr const char* kMixed =
+    "<div>"
+    "<p id='p1'>1</p>"
+    "<span id='s1'>1</span>"
+    "<p id='p2'>2</p>"
+    "<span id='s2'>2</span>"
+    "<p id='p3'>3</p>"
+    "</div>";
+
+using Ids = std::vector<std::string>;
+
+}  // namespace
+
+TEST_F(StructuralSelectorTest, FirstAndLastChildSelectTheEnds) {
+    EXPECT_EQ(matched("li:first-child", kList), (Ids{"a"}));
+    EXPECT_EQ(matched("li:last-child", kList), (Ids{"e"}));
+}
+
+TEST_F(StructuralSelectorTest, NthChildCountsFromTheStart) {
+    EXPECT_EQ(matched("li:nth-child(2)", kList), (Ids{"b"}));
+    EXPECT_EQ(matched("li:nth-child(odd)", kList), (Ids{"a", "c", "e"}));
+    EXPECT_EQ(matched("li:nth-child(even)", kList), (Ids{"b", "d"}));
+    EXPECT_EQ(matched("li:nth-child(2n+1)", kList), (Ids{"a", "c", "e"}));
+    EXPECT_EQ(matched("li:nth-child(-n+2)", kList), (Ids{"a", "b"}));
+    EXPECT_EQ(matched("li:nth-child(0n+1)", kList), (Ids{"a"}));
+}
+
+TEST_F(StructuralSelectorTest, NthLastChildCountsFromTheEnd) {
+    EXPECT_EQ(matched("li:nth-last-child(1)", kList), (Ids{"e"}));
+    EXPECT_EQ(matched("li:nth-last-child(2)", kList), (Ids{"d"}));
+    // From the end, so on five items "odd" picks e, c, a — not a, c, e by luck:
+    // the fifth item is the first counted.
+    EXPECT_EQ(matched("li:nth-last-child(odd)", kList), (Ids{"a", "c", "e"}));
+    EXPECT_EQ(matched("li:nth-last-child(even)", kList), (Ids{"b", "d"}));
+}
+
+TEST_F(StructuralSelectorTest, OfTypeCountsOnlySiblingsOfTheSameElement) {
+    // The whole point of the of-type family: `#p2` is the SECOND <p> but the
+    // THIRD child, so a matcher that ignored the tag would style the wrong one.
+    EXPECT_EQ(matched("p:nth-of-type(2)", kMixed), (Ids{"p2"}));
+    EXPECT_EQ(matched("p:nth-child(2)", kMixed), (Ids{}));
+    EXPECT_EQ(matched("span:nth-of-type(2)", kMixed), (Ids{"s2"}));
+    EXPECT_EQ(matched("p:first-of-type", kMixed), (Ids{"p1"}));
+    EXPECT_EQ(matched("p:last-of-type", kMixed), (Ids{"p3"}));
+    EXPECT_EQ(matched("span:last-of-type", kMixed), (Ids{"s2"}));
+    EXPECT_EQ(matched("p:nth-last-of-type(1)", kMixed), (Ids{"p3"}));
+}
+
+TEST_F(StructuralSelectorTest, OnlyChildNeedsBothEnds) {
+    EXPECT_EQ(matched("li:only-child", kList), (Ids{}));
+    EXPECT_EQ(matched("li:only-child", "<ul><li id='solo'>x</li></ul>"), (Ids{"solo"}));
+    // A lone element among siblings of other types is an only-OF-TYPE but not
+    // an only child.
+    EXPECT_EQ(matched("span:only-of-type", "<div><p id='p'>p</p><span id='s'>s</span></div>"), (Ids{"s"}));
+    EXPECT_EQ(matched("span:only-child", "<div><p id='p'>p</p><span id='s'>s</span></div>"), (Ids{}));
+}
+
+TEST_F(StructuralSelectorTest, TextBetweenElementsDoesNotCountAsASibling) {
+    // Whitespace and text nodes are not children for CSS's purposes. Formatted
+    // markup has a text node between every pair of tags, so a matcher that
+    // counted raw children would find `:first-child` matched nothing at all on
+    // any real page.
+    EXPECT_EQ(
+        matched("li:first-child", "<ul>\n  text\n  <li id='a'>a</li>\n  more\n  <li id='b'>b</li>\n  tail\n</ul>"),
+        (Ids{"a"}));
+    EXPECT_EQ(matched("li:last-child", "<ul>\n  <li id='a'>a</li>\n  <li id='b'>b</li>\n</ul>"), (Ids{"b"}));
+}
+
+TEST_F(StructuralSelectorTest, NotMatchesTheComplementRatherThanTheSet) {
+    // The regression this closes: before story 10.5.1 an unevaluable `:not()`
+    // was DISCARDED, leaving the rest of the compound — so `li:not(.skip)`
+    // matched every li including the skipped one, the exact inverse of the
+    // author's intent on that element.
+    constexpr const char* kFlagged = "<ul><li id='a'>a</li><li id='b' class='skip'>b</li><li id='c'>c</li></ul>";
+    EXPECT_EQ(matched("li:not(.skip)", kFlagged), (Ids{"a", "c"}));
+    EXPECT_EQ(matched("li:not(#b)", kFlagged), (Ids{"a", "c"}));
+    EXPECT_EQ(matched(":not(li)", "<ul><li id='a'>a</li></ul>"), (Ids{}));
+}
+
+TEST_F(StructuralSelectorTest, NotTakesACompoundAndAList) {
+    constexpr const char* kMarkup =
+        "<ul>"
+        "<li id='a' class='x'>a</li>"
+        "<li id='b' class='x y'>b</li>"
+        "<li id='c' class='y'>c</li>"
+        "<li id='d'>d</li>"
+        "</ul>";
+    // One compound argument: only #b is both, so only #b is excluded.
+    EXPECT_EQ(matched("li:not(.x.y)", kMarkup), (Ids{"a", "c", "d"}));
+    // A list argument excludes anything matching ANY entry.
+    EXPECT_EQ(matched("li:not(.x, .y)", kMarkup), (Ids{"d"}));
+}
+
+TEST_F(StructuralSelectorTest, StructuralPseudoClassesCombineWithEachOtherAndWithCombinators) {
+    EXPECT_EQ(matched("ul > li:nth-child(2)", kList), (Ids{"b"}));
+    EXPECT_EQ(matched("li:nth-child(odd):not(#a)", kList), (Ids{"c", "e"}));
+    // Two positional tests on one element: satisfied only where they agree.
+    EXPECT_EQ(matched("li:first-child:last-child", kList), (Ids{}));
+    EXPECT_EQ(matched("li:first-child:last-child", "<ul><li id='solo'>x</li></ul>"), (Ids{"solo"}));
+}
+
+TEST_F(StructuralSelectorTest, AnUnparseableArgumentStillDropsTheRule) {
+    // The 10.5.1 contract survives: understanding `:nth-child()` in general is
+    // not permission to guess at one whose argument is nonsense.
+    EXPECT_EQ(matched("li:nth-child(banana)", kList), (Ids{}));
+    EXPECT_EQ(matched("li:nth-child()", kList), (Ids{}));
+    // A complex selector inside `:not()` is Selectors 4 and not evaluated here;
+    // dropping the rule is correct, matching an approximation is not.
+    EXPECT_EQ(matched("li:not(ul > li)", kList), (Ids{}));
+    // And an unknown pseudo-class inside `:not()` invalidates it too, rather
+    // than being silently skipped to leave a narrower negation.
+    EXPECT_EQ(matched("li:not(:nonsense)", kList), (Ids{}));
+}
+
+TEST(StructuralSelectorSpecificityTest, NotWeighsItsArgumentAndNotItself) {
+    // Selectors 3 §9: `:not()` adds the specificity of its argument, none of
+    // its own. Weighing it as a plain pseudo-class (+10) would let `li:not(p)`
+    // beat `li.item`, which is backwards.
+    Parser parser(
+        "li:not(p) { color: red } "
+        "li.item { color: blue } "
+        "li:not(#gone) { color: red } "
+        "li#keep { color: blue }");
+    auto sheet = parser.parse();
+    ASSERT_EQ(sheet.rules.size(), 4u);
+    ASSERT_EQ(sheet.rules[0].selectors.size(), 1u);
+
+    // `:not(p)` == a tag: 1 + 1 = 2, under `.item`'s 1 + 10 = 11.
+    EXPECT_LT(sheet.rules[0].selectors[0].specificity(), sheet.rules[1].selectors[0].specificity());
+    // `:not(#gone)` == an id: 1 + 100, level with `li#keep`.
+    EXPECT_EQ(sheet.rules[2].selectors[0].specificity(), sheet.rules[3].selectors[0].specificity());
+}
+
+TEST(StructuralSelectorSpecificityTest, APositionalPseudoWeighsAsAClass) {
+    Parser parser("li:nth-child(2) { color: red } li.item { color: blue } li { color: green }");
+    auto sheet = parser.parse();
+    ASSERT_EQ(sheet.rules.size(), 3u);
+    EXPECT_EQ(sheet.rules[0].selectors[0].specificity(), sheet.rules[1].selectors[0].specificity());
+    EXPECT_GT(sheet.rules[0].selectors[0].specificity(), sheet.rules[2].selectors[0].specificity());
+
+    // The m10 demo page states that `:only-child` beats `:not(.muted)` on the
+    // lone tag purely because it comes later in the sheet. That is only true if
+    // the two weigh the same, which is the half worth pinning here — the
+    // source-order tiebreak itself is the cascade's job and is tested with it.
+    Parser demo("span:not(.muted) { color: red } span:only-child { color: blue }");
+    auto demo_sheet = demo.parse();
+    ASSERT_EQ(demo_sheet.rules.size(), 2u);
+    EXPECT_EQ(demo_sheet.rules[0].selectors[0].specificity(), demo_sheet.rules[1].selectors[0].specificity());
+}
+
+TEST(StructuralSelectorParseTest, DeeplyNestedNegationIsCappedRatherThanRecursedInto) {
+    // A stylesheet is untrusted input and `:not()` nests, so the parser has a
+    // depth cap. Past it the rule is dropped, which is the same outcome as any
+    // other selector it cannot evaluate — and specifically NOT a stack overflow
+    // (see T-CRASH-WIKIPEDIA-STYLE-APPLY-1, the same class of bug).
+    std::string selector = "div";
+    for (int depth = 0; depth < 40; ++depth) {
+        selector = "div:not(" + selector + ")";
+    }
+    Parser parser(selector + " { color: red }");
+    auto sheet = parser.parse();
+    EXPECT_TRUE(sheet.rules.empty());
+}
+
+TEST(StructuralSelectorParseTest, ARejectedArgumentDoesNotDesyncTheRestOfTheSheet) {
+    // The parser's standing contract: a bad selector drops its own rule and
+    // parsing resumes at the next one. A functional pseudo makes that harder,
+    // because the whole `(...)` has to be consumed as a unit for the rule's `{`
+    // to still be found — and `:not()` in particular is parsed by a recursive
+    // descent that stops WHEREVER it gives up, so the cursor is rewound to the
+    // '(' and the group re-consumed opaquely. This is the test that the rewind
+    // lands in the right place.
+    Parser parser(
+        "li:nth-child(banana) { color: red } "
+        "a:not(x > y) { color: green } "
+        "p { color: blue }");
+    auto sheet = parser.parse();
+    ASSERT_EQ(sheet.rules.size(), 1u);
+    ASSERT_EQ(sheet.rules[0].selectors.size(), 1u);
+    ASSERT_EQ(sheet.rules[0].selectors[0].parts.size(), 1u);
+    EXPECT_EQ(sheet.rules[0].selectors[0].parts[0].tag, "p");
+}

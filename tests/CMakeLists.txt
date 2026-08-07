@@ -82,7 +82,9 @@ add_executable(HummingbirdTests
     renderer/Painter.test.cpp
     style/CSSParser.test.cpp
     style/CssPropertyRegistry.test.cpp
+    style/NthPattern.test.cpp
     style/SelectorMatcher.test.cpp
+    style/StructuralSelectors.test.cpp
     style/StyleEngine.test.cpp
     style/StylesheetSource.test.cpp
     layout/LayoutStyleIntegration.test.cpp

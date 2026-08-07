@@ -1384,9 +1384,26 @@ point. They are listed here because this milestone touches the files in question
       One real gap to close either way: a pane scrolled from SCRIPT (10.2.2's
       `scrollTop`) does not pass through `Tab::scroll_at` and would reuse a stale
       list.
+- [x] `T-CSS-STRUCTURAL-PSEUDO-1`: The structural pseudo-classes — **DONE
+      2026-08-07**, the follow-up 10.5.1 filed and this milestone's doc anticipated.
+      `:first-child`, `:last-child`, `:only-child`, `:nth-child()`, `:nth-of-type()`
+      and `:not()` all match, plus the four that fall out of the same code
+      (`:nth-last-child()`, `:first-of-type`, `:last-of-type`, `:only-of-type`,
+      `:nth-last-of-type()`) — the named forms **are** the functional one with a
+      fixed argument, so implementing them separately would have been four copies of
+      one sibling walk. **An+B is parsed from reconstructed text, not from tokens**:
+      the tokenizer splits `2n+1` into three tokens, `-n+3` into two and `n-1` into
+      ONE (`-` is an identifier character), so a token-shaped grammar would have been
+      a list of special cases. `:not()` takes a compound or a comma-separated list
+      and contributes its argument's specificity, not its own. The 10.5.1 contract is
+      intact: an argument that does not parse still drops the whole rule, and the
+      parser depth-caps `:not()` nesting rather than trusting untrusted input.
+      Three older tests had to move their example selector — they used
+      `:first-child` and `:not()` precisely *because* those were unsupported.
 - [ ] 10.2.2: The scroll script surface
 - [ ] 10.1.2: Static Position For `auto` Insets
-- [ ] 10.9.1: The style-apply freeze *(after 10.5.1)*
+- [ ] 10.9.1: The style-apply freeze *(after 10.5.1; see
+      `T-CSS-SIBLING-INDEX-COST-1`, which this pass now also carries)*
 - [ ] 10.0.2: The full named-entity table
 - [~] 10.2.3: Scrollbars — **indicator delivered 2026-08-06**; interaction and the
       gutter decision remain, split out as `T-SCROLLBAR-INTERACTIVE-1`.

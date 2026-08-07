@@ -33,7 +33,12 @@ private:
 
     void skip_whitespace_tokens();
     Selector parse_selector();
-    SelectorPart parse_simple_selector(bool& valid);
+    // `depth` counts nesting through `:not()`, which parses a selector inside a
+    // selector; it is 0 for everything a stylesheet writes at top level.
+    SelectorPart parse_simple_selector(bool& valid, int depth = 0);
+    bool parse_functional_pseudo(const std::string& name, SelectorPart& part, int depth);
+    bool parse_not_argument(std::vector<SelectorPart>& out, int depth);
+    std::string read_parenthesized_text();
     std::vector<Selector> parse_selectors();
     Property parse_property();
     Value parse_value();

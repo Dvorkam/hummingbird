@@ -104,7 +104,153 @@ Selector Parser::parse_selector() {
     return selector;
 }
 
-SelectorPart Parser::parse_simple_selector(bool& valid) {
+namespace {
+
+// The non-functional pseudo-classes, keyed by name. `:first-child` and company
+// live here rather than in the functional table because they take no argument —
+// but they are still the positional matchers, so they carry the An+B pattern
+// the spec defines them as.
+std::optional<SelectorPart::Pseudo> lookup_plain_pseudo(std::string_view name) {
+    using PseudoClass = SelectorPart::PseudoClass;
+    const auto simple = [](PseudoClass type) { return SelectorPart::Pseudo{type, {}, {}}; };
+    const auto positional = [](PseudoClass type) { return SelectorPart::Pseudo{type, NthPattern{0, 1}, {}}; };
+    if (name == "hover") return simple(PseudoClass::Hover);
+    if (name == "active") return simple(PseudoClass::Active);
+    if (name == "focus") return simple(PseudoClass::Focus);
+    if (name == "visited") return simple(PseudoClass::Visited);
+    if (name == "link") return simple(PseudoClass::Link);
+    if (name == "root") return simple(PseudoClass::Root);
+    if (name == "first-child") return positional(PseudoClass::NthChild);
+    if (name == "last-child") return positional(PseudoClass::NthLastChild);
+    if (name == "first-of-type") return positional(PseudoClass::NthOfType);
+    if (name == "last-of-type") return positional(PseudoClass::NthLastOfType);
+    if (name == "only-child") return simple(PseudoClass::OnlyChild);
+    if (name == "only-of-type") return simple(PseudoClass::OnlyOfType);
+    return std::nullopt;
+}
+
+std::optional<SelectorPart::PseudoClass> lookup_nth_pseudo(std::string_view name) {
+    using PseudoClass = SelectorPart::PseudoClass;
+    if (name == "nth-child") return PseudoClass::NthChild;
+    if (name == "nth-last-child") return PseudoClass::NthLastChild;
+    if (name == "nth-of-type") return PseudoClass::NthOfType;
+    if (name == "nth-last-of-type") return PseudoClass::NthLastOfType;
+    return std::nullopt;
+}
+
+}  // namespace
+
+// Rebuilds the source text of a balanced `(...)` group as a flat string, with
+// each whitespace run collapsed to one space, and leaves the cursor after the
+// closing paren.
+//
+// An+B is read from text rather than from tokens on purpose. The tokenizer has
+// no concept of the microsyntax, so it splits it unpredictably — `2n+1` arrives
+// as three tokens, `-n+3` as two, and `n-1` as ONE, because '-' is an identifier
+// character. Reassembling the characters and scanning them is both shorter and
+// far easier to be confident about than a token-shaped grammar with those cases
+// spelled out.
+std::string Parser::read_parenthesized_text() {
+    if (peek().type != TokenType::LParen) {
+        return {};
+    }
+    advance();
+    std::string text;
+    int depth = 1;
+    while (!eof()) {
+        if (peek().type == TokenType::LParen) ++depth;
+        if (peek().type == TokenType::RParen) {
+            --depth;
+            if (depth == 0) {
+                advance();
+                break;
+            }
+        }
+        const Token& token = advance();
+        if (token.type == TokenType::Whitespace) {
+            text.push_back(' ');
+            continue;
+        }
+        text.append(token.lexeme);
+    }
+    return text;
+}
+
+// Parses the argument of `:not(...)` — a comma-separated list of compound
+// selectors — into `out`. Returns false when any of them is something this
+// engine cannot evaluate, which invalidates the whole selector: a `:not()` whose
+// argument is only half understood would match the wrong complement, and
+// matching the inverse of what an author wrote is the exact failure story 10.5.1
+// existed to end.
+bool Parser::parse_not_argument(std::vector<SelectorPart>& out, int depth) {
+    while (true) {
+        skip_whitespace_tokens();
+        if (!is_selector_start(peek().type)) {
+            return false;
+        }
+        bool argument_valid = true;
+        SelectorPart part = parse_simple_selector(argument_valid, depth + 1);
+        if (!argument_valid) {
+            return false;
+        }
+        out.push_back(std::move(part));
+        skip_whitespace_tokens();
+        if (peek().type == TokenType::RParen || eof()) {
+            return true;
+        }
+        // A combinator inside `:not()` is Selectors 4's complex-selector form
+        // (`:not(.a > .b)`), which this engine does not evaluate. Rejecting it
+        // is what keeps the "argument fully understood" contract above honest.
+        if (!match(TokenType::Comma)) {
+            return false;
+        }
+    }
+}
+
+// Parses `<name>(...)` with the cursor on the '('. On success the pseudo is
+// appended to `part`; on failure nothing is appended and the group is consumed
+// anyway, so the caller's only job is to invalidate the selector.
+bool Parser::parse_functional_pseudo(const std::string& name, SelectorPart& part, int depth) {
+    // `:not(:not(:not(...)))` nests, and every level is one more frame on a
+    // recursive parse. A stylesheet is untrusted input, so the nesting is
+    // capped rather than trusted — the same reasoning as the `var()` depth
+    // guard added for the Wikipedia crash, and cheaper than discovering the
+    // limit as a stack overflow.
+    constexpr int kMaxSelectorDepth = 8;
+
+    if (auto nth = lookup_nth_pseudo(name)) {
+        const std::string argument = read_parenthesized_text();
+        auto pattern = parse_an_plus_b(argument);
+        if (!pattern) {
+            return false;
+        }
+        part.pseudo_classes.push_back(SelectorPart::Pseudo{*nth, *pattern, {}});
+        return true;
+    }
+
+    if (name != "not" || depth >= kMaxSelectorDepth) {
+        skip_parenthesized_group();
+        return false;
+    }
+
+    const size_t group_start = m_pos;
+    advance();  // '('
+    SelectorPart::Pseudo pseudo{SelectorPart::PseudoClass::Not, {}, {}};
+    const bool parsed = parse_not_argument(pseudo.arguments, depth);
+    // Rewind and re-consume the group as an opaque unit either way: on failure
+    // the cursor is stranded mid-argument, and on success the argument parser
+    // stops AT the ')' without eating it. One path for both is less to get
+    // wrong than two.
+    m_pos = group_start;
+    skip_parenthesized_group();
+    if (!parsed || pseudo.arguments.empty()) {
+        return false;
+    }
+    part.pseudo_classes.push_back(std::move(pseudo));
+    return true;
+}
+
+SelectorPart Parser::parse_simple_selector(bool& valid, int depth) {
     SelectorPart selector;
     if (match(TokenType::Star)) {
         selector.tag = "*";
@@ -136,30 +282,30 @@ SelectorPart Parser::parse_simple_selector(bool& valid) {
                 break;
             }
             auto pseudo = Core::Utils::to_lower(std::string(advance().lexeme));
-            // A functional pseudo (`:not(...)`, `:nth-child(2n+1)`). Consume the
-            // whole argument group so the rule's `{` is still found and the block
-            // is consumed as a unit; only the RULE is dropped, never the parse.
+            // A functional pseudo (`:not(...)`, `:nth-child(2n+1)`). Whether it
+            // is understood or not, the whole argument group has to be consumed
+            // so the rule's `{` is still found and the block is consumed as a
+            // unit; only the RULE is dropped, never the parse.
             const bool functional = peek().type == TokenType::LParen;
-            if (functional) {
-                skip_parenthesized_group();
-            }
-            if (pseudo_element || functional) {
-                note_unsupported_selector(pseudo_element ? "::" + pseudo : pseudo + "()");
+            if (pseudo_element) {
+                // None are implemented, and degrading `p::before` to `p` put
+                // declarations meant for a generated box onto the real element.
+                if (functional) {
+                    skip_parenthesized_group();
+                }
+                note_unsupported_selector("::" + pseudo);
                 valid = false;
                 continue;
             }
-            if (pseudo == "hover") {
-                selector.pseudo_classes.push_back(SelectorPart::PseudoClass::Hover);
-            } else if (pseudo == "active") {
-                selector.pseudo_classes.push_back(SelectorPart::PseudoClass::Active);
-            } else if (pseudo == "focus") {
-                selector.pseudo_classes.push_back(SelectorPart::PseudoClass::Focus);
-            } else if (pseudo == "visited") {
-                selector.pseudo_classes.push_back(SelectorPart::PseudoClass::Visited);
-            } else if (pseudo == "link") {
-                selector.pseudo_classes.push_back(SelectorPart::PseudoClass::Link);
-            } else if (pseudo == "root") {
-                selector.pseudo_classes.push_back(SelectorPart::PseudoClass::Root);
+            if (functional) {
+                if (!parse_functional_pseudo(pseudo, selector, depth)) {
+                    note_unsupported_selector(pseudo + "()");
+                    valid = false;
+                }
+                continue;
+            }
+            if (auto plain = lookup_plain_pseudo(pseudo)) {
+                selector.pseudo_classes.push_back(std::move(*plain));
             } else {
                 note_unsupported_selector(pseudo);
                 valid = false;

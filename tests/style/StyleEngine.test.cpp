@@ -2509,7 +2509,9 @@ TEST(StyleEngineTest, AnUnsupportedSelectorNowStylesNothingInsteadOfEverything) 
     auto parsed = parser.parse();
     ASSERT_NE(parsed.dom, nullptr);
 
-    Parser css("div:first-child { color: red; }");
+    // `:focus-within` stands in for the unevaluable family; the example was
+    // `div:first-child` until T-CSS-STRUCTURAL-PSEUDO-1 implemented it.
+    Parser css("div:focus-within { color: red; }");
     auto sheet = css.parse();
     StyleEngine engine;
     engine.apply(sheet, parsed.dom.get());

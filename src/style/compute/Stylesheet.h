@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -7,6 +8,7 @@
 #include <vector>
 
 #include "core/GraphicsTypes.h"
+#include "style/selector/NthPattern.h"
 
 namespace Hummingbird::Css {
 
@@ -155,18 +157,68 @@ struct SelectorPart {
         // as a TAG selector named `root`, which happened to be the name of the
         // HTML parser's synthetic wrapper element.
         Root,
+
+        // --- structural (T-CSS-STRUCTURAL-PSEUDO-1) ---
+        //
+        // Four positional forms, each carrying an `nth` pattern, because the
+        // named ones ARE the functional one with a fixed argument:
+        // `:first-child` is `:nth-child(1)` and `:last-of-type` is
+        // `:nth-last-of-type(1)`. Writing them as one matcher parameterized by
+        // (count from which end, restricted to the type or not) is not a
+        // generalization for its own sake — it is the shape the spec defines
+        // them in, and collapsing it would mean four near-copies of the same
+        // sibling walk.
+        NthChild,
+        NthLastChild,
+        NthOfType,
+        NthLastOfType,
+        // `:only-child` / `:only-of-type` are the one shape that is NOT an
+        // An+B pattern: they are first AND last simultaneously, which no single
+        // pattern expresses.
+        OnlyChild,
+        OnlyOfType,
+        // Negation. Matches when NONE of its arguments match — the argument is
+        // a list (`:not(.a, .b)`, Selectors 4) because a single-argument list
+        // is the same code with one entry.
+        Not,
+    };
+
+    // A pseudo-class plus whatever parameterizes it. Before the structural
+    // pseudo-classes there was nothing to carry, so the vector held bare enum
+    // values; the functional forms are the reason it now holds a struct.
+    struct Pseudo {
+        PseudoClass type = PseudoClass::Hover;
+        // Meaningful for the four Nth* forms only.
+        NthPattern nth;
+        // `:not()`'s argument list. Each entry is a compound selector, so
+        // `:not(a.external)` is one entry with both a tag and a class.
+        std::vector<SelectorPart> arguments;
     };
 
     std::string tag;
     std::string id;
     std::vector<std::string> classes;
-    std::vector<PseudoClass> pseudo_classes;
+    std::vector<Pseudo> pseudo_classes;
 
     int specificity() const {
         int spec = 0;
         if (!id.empty()) spec += 100;
         spec += static_cast<int>(classes.size()) * 10;
-        spec += static_cast<int>(pseudo_classes.size()) * 10;
+        for (const auto& pseudo : pseudo_classes) {
+            // `:not()` contributes the specificity of its ARGUMENT and none of
+            // its own (Selectors 3 §9), so `:not(#a)` weighs as much as `#a`
+            // while `:not(p)` weighs almost nothing. Treating it as a plain
+            // pseudo-class would let `li:not(p)` outrank `li#x`.
+            if (pseudo.type == PseudoClass::Not) {
+                int widest = 0;
+                for (const auto& argument : pseudo.arguments) {
+                    widest = std::max(widest, argument.specificity());
+                }
+                spec += widest;
+                continue;
+            }
+            spec += 10;
+        }
         if (!tag.empty() && tag != "*") spec += 1;
         return spec;
     }

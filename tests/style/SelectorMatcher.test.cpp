@@ -198,7 +198,7 @@ TEST(SelectorMatcherTest, MatchesGeneralSiblingSelector) {
     // DDG: .search__input:focus ~ .search__button
     Selector focus_sibling;
     SelectorPart input_part = make_part("", "", {"search__input"});
-    input_part.pseudo_classes.push_back(SelectorPart::PseudoClass::Focus);
+    input_part.pseudo_classes.push_back(SelectorPart::Pseudo{SelectorPart::PseudoClass::Focus, {}, {}});
     focus_sibling.parts.push_back(std::move(input_part));
     focus_sibling.parts.push_back(make_part("", "", {"search__button"}));
     focus_sibling.combinators.push_back(Selector::Combinator::SubsequentSibling);
@@ -222,13 +222,13 @@ TEST(SelectorMatcherTest, MatchesPseudoClassStates) {
 
     Selector focus_selector;
     SelectorPart focus_part = make_part(Hummingbird::Html::TagNames::Input);
-    focus_part.pseudo_classes.push_back(SelectorPart::PseudoClass::Focus);
+    focus_part.pseudo_classes.push_back(SelectorPart::Pseudo{SelectorPart::PseudoClass::Focus, {}, {}});
     focus_selector.parts.push_back(std::move(focus_part));
     EXPECT_TRUE(matches_selector(elem.get(), focus_selector));
 
     Selector hover_selector;
     SelectorPart hover_part = make_part(Hummingbird::Html::TagNames::Input);
-    hover_part.pseudo_classes.push_back(SelectorPart::PseudoClass::Hover);
+    hover_part.pseudo_classes.push_back(SelectorPart::Pseudo{SelectorPart::PseudoClass::Hover, {}, {}});
     hover_selector.parts.push_back(std::move(hover_part));
     EXPECT_FALSE(matches_selector(elem.get(), hover_selector));
 }

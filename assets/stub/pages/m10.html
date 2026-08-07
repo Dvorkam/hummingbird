@@ -39,6 +39,22 @@
                      height: 120px; position: relative; }
       .inset-box { background-color: #1b5fbf; border-radius: 4px; color: #ffffff; font-weight: bold;
                    inset: 12px; padding: 6px 8px; position: absolute; }
+
+      /* T-CSS-STRUCTURAL-PSEUDO-1 — every rule in this block is a structural
+         pseudo-class, so if they stop matching the whole card goes flat grey
+         rather than degrading quietly. */
+      .rows { border: 1px solid #cfd8ea; border-radius: 6px; margin: 0; padding: 0; }
+      .rows div { padding: 6px 10px; }
+      .rows div:nth-child(odd) { background-color: #e8ecf4; }
+      .rows div:nth-child(even) { background-color: #ffffff; }
+      .rows div:first-child { color: #b25e00; font-weight: bold; }
+      .rows div:last-child { color: #1b5fbf; font-weight: bold; }
+      .rows div:nth-child(-n+3) { border-left: 4px solid #2a9d3f; }
+      .mixed p:nth-of-type(2) { background-color: #c1121f; color: #ffffff; }
+      .mixed span:first-of-type { font-weight: bold; }
+      .flags span { padding: 4px 8px; }
+      .flags span:not(.muted) { background-color: #2a9d3f; color: #ffffff; }
+      .flags span:only-child { background-color: #14213d; color: #ffffff; }
     </style>
   </head>
   <body>
@@ -203,6 +219,45 @@
         <code>selected</code>. Each sizes itself to its widest option rather than its current one, so picking a
         different country would not resize the control. <strong>Neither opens yet</strong> &mdash; the popup list,
         the change event, and including the value in a form submission are a separate story.</p>
+      </div>
+
+      <div class="card">
+        <h2>Selectors that count siblings</h2>
+        <p class="card-lead">Zebra stripes, a highlighted first and last row, and a green rule down the first three
+        &mdash; none of which is marked up. There is no class on any row below; every colour comes from
+        <code>:nth-child()</code>, <code>:first-child</code> and <code>:last-child</code> asking where the element
+        sits among its siblings.</p>
+        <div class="rows">
+          <div>first row &mdash; :first-child</div>
+          <div>second row</div>
+          <div>third row &mdash; last of :nth-child(-n+3)</div>
+          <div>fourth row</div>
+          <div>fifth row</div>
+          <div>sixth row &mdash; :last-child</div>
+        </div>
+        <p class="note">Until now these rules were <em>dropped</em>. Since story 10.5.1 a selector the engine cannot
+        evaluate correctly matches nothing at all &mdash; the right answer, but it meant a modern stylesheet lost
+        every rule hung off one of these, and a page like this rendered as six identical grey rows.</p>
+      </div>
+
+      <div class="card">
+        <h2><code>of-type</code> counts its own kind, <code>:not()</code> takes the complement</h2>
+        <p class="card-lead">In the run below the red paragraph is <code>p:nth-of-type(2)</code>. It is the
+        <em>fourth</em> child of its container but only the second <code>&lt;p&gt;</code>, so an implementation that
+        counted children rather than types would colour the wrong line.</p>
+        <div class="mixed">
+          <p>paragraph one</p>
+          <span>a span sits between them</span>
+          <p>paragraph two &mdash; second of its type</p>
+          <span>another span</span>
+          <p>paragraph three</p>
+        </div>
+        <p class="card-lead" style="margin-top: 14px;">The tags below are styled by <code>span:not(.muted)</code>
+        &mdash; the complement of a class, which is the case that used to come out exactly inverted: before story
+        10.5.1 the <code>:not()</code> was discarded and the rule styled precisely the elements the author had
+        excluded.</p>
+        <p class="flags"><span>shown</span> <span class="muted">muted</span> <span>shown</span></p>
+        <p class="flags"><span>an only child &mdash; :only-child wins over :not()</span></p>
       </div>
 
       <p class="note"><a href="https://example.dev/">&laquo; Back to the stub web</a></p>
