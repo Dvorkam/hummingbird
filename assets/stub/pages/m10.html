@@ -26,6 +26,19 @@
       .red { background-color: #c1121f; left: 20px; top: 20px; }
       .green { background-color: #2a9d3f; left: 60px; top: 40px; }
       .blue { background-color: #1b5fbf; left: 100px; top: 20px; }
+
+      /* 10.1.1 — fixed, sticky, and the inset shorthand. */
+      .fixed-badge { background-color: #14213d; border-radius: 6px; bottom: 16px; color: #ffffff;
+                     font-size: 13px; font-weight: bold; padding: 8px 12px; position: fixed; right: 16px; }
+      .sticky-section { background-color: #eef1f8; border: 1px solid #cfd8ea; border-radius: 6px;
+                        padding: 8px; }
+      .sticky-bar { background-color: #14213d; border-radius: 4px; color: #ffffff; font-weight: bold;
+                    padding: 8px 10px; position: sticky; top: 8px; }
+      .sticky-filler { height: 700px; }
+      .inset-stage { background-color: #eef1f8; border: 1px solid #cfd8ea; border-radius: 6px;
+                     height: 120px; position: relative; }
+      .inset-box { background-color: #1b5fbf; border-radius: 4px; color: #ffffff; font-weight: bold;
+                   inset: 12px; padding: 6px 8px; position: absolute; }
     </style>
   </head>
   <body>
@@ -123,7 +136,44 @@
         <div style="background-color: #d8dfec; height: 40px; margin-top: -18px; width: 320px;"></div>
       </div>
 
+      <div class="card">
+        <h2><code>position: fixed</code> &mdash; anchored to the window</h2>
+        <p class="card-lead">The dark badge in the bottom-right corner is fixed. Scroll this page: it does not move,
+        because its containing block is the viewport rather than anything that contains it in the document. It also
+        takes no space in the flow &mdash; nothing here shifted to make room &mdash; and it is clickable where it is
+        drawn, not where it would have been.</p>
+        <p class="note">It needs no <code>z-index</code> to sit on top: <code>fixed</code> always establishes a
+        stacking context, so it lands in the last pass regardless.</p>
+      </div>
+
+      <div class="card">
+        <h2><code>position: sticky</code> &mdash; three states</h2>
+        <p class="card-lead">The bar below is <code>position: sticky; top: 8px</code> inside the tinted section.
+        Scroll slowly and watch it do three different things: sit still in the flow until you reach it, hold the
+        top edge while the section slides past behind it, then <em>release</em> and leave with the end of the
+        section instead of following you down the page.</p>
+        <div class="sticky-section">
+          <div class="sticky-bar">sticky: top 8px &mdash; scroll me</div>
+          <p class="note">Section content. The bar above holds the top edge while this scrolls past, and stops
+          holding it the moment this section's bottom edge arrives &mdash; that release is what keeps stacked
+          section headers from piling up.</p>
+          <div class="sticky-filler"></div>
+          <p class="note">End of the section. The bar leaves with this edge.</p>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>The <code>inset</code> shorthand</h2>
+        <p class="card-lead">The blue frame below is an absolutely-positioned box with nothing but
+        <code>inset: 12px</code> on it, which expands to all four offsets and stretches it to its container.
+        Previously the declaration was dropped as unsupported and the box collapsed into the top-left corner.</p>
+        <div class="inset-stage">
+          <div class="inset-box">inset: 12px</div>
+        </div>
+      </div>
+
       <p class="note"><a href="https://example.dev/">&laquo; Back to the stub web</a></p>
+      <div class="fixed-badge">fixed &mdash; I do not scroll</div>
     </div>
   </body>
 </html>

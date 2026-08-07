@@ -1160,3 +1160,44 @@ TEST(CSSParserTest, RootIsARealPseudoClassNotATagSelector) {
     ASSERT_EQ(part.pseudo_classes.size(), 1u);
     EXPECT_EQ(part.pseudo_classes[0], SelectorPart::PseudoClass::Root);
 }
+
+// --- story 10.1.3: the `inset` shorthand -------------------------------------
+//
+// `inset: 0` is the modern spelling of the four-inset overlay. Until this
+// existed the declaration was dropped as an unsupported property, so an
+// `position: absolute; inset: 0` overlay got no offsets at all and collapsed
+// into its containing block's top-left corner at intrinsic size.
+TEST(CssParserTest, InsetExpandsToTheFourPhysicalLonghands) {
+    Parser parser("div { inset: 0; }");
+    auto sheet = parser.parse();
+    ASSERT_EQ(sheet.rules.size(), 1u);
+
+    bool top = false, right = false, bottom = false, left = false;
+    for (const auto& decl : sheet.rules[0].declarations) {
+        if (decl.property == Property::Top) top = true;
+        if (decl.property == Property::Right) right = true;
+        if (decl.property == Property::Bottom) bottom = true;
+        if (decl.property == Property::Left) left = true;
+    }
+    EXPECT_TRUE(top && right && bottom && left) << "inset did not reach all four longhands";
+}
+
+// It takes the same 1-4 value form as `margin`, so the three-value case has to
+// mirror left onto right rather than dropping it.
+TEST(CssParserTest, InsetTakesTheOneToFourValueEdgeForm) {
+    Parser parser("div { inset: 1px 2px 3px; }");
+    auto sheet = parser.parse();
+    ASSERT_EQ(sheet.rules.size(), 1u);
+
+    float top = -1, right = -1, bottom = -1, left = -1;
+    for (const auto& decl : sheet.rules[0].declarations) {
+        if (decl.property == Property::Top) top = decl.value.length.value;
+        if (decl.property == Property::Right) right = decl.value.length.value;
+        if (decl.property == Property::Bottom) bottom = decl.value.length.value;
+        if (decl.property == Property::Left) left = decl.value.length.value;
+    }
+    EXPECT_FLOAT_EQ(top, 1.0f);
+    EXPECT_FLOAT_EQ(right, 2.0f);
+    EXPECT_FLOAT_EQ(bottom, 3.0f);
+    EXPECT_FLOAT_EQ(left, 2.0f) << "the three-value form must mirror left onto right";
+}

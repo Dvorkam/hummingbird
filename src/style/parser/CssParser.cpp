@@ -875,6 +875,11 @@ bool expand_margin(Property, std::vector<Value>& values, const ValueSink& out) {
     return true;
 }
 
+bool expand_inset(Property, std::vector<Value>& values, const ValueSink& out) {
+    out.emit_edges(values, Property::Top, Property::Right, Property::Bottom, Property::Left);
+    return true;
+}
+
 bool expand_padding(Property, std::vector<Value>& values, const ValueSink& out) {
     out.emit_edges(values, Property::PaddingTop, Property::PaddingRight, Property::PaddingBottom,
                    Property::PaddingLeft);
@@ -1300,6 +1305,8 @@ ValueExpander expander_for(PropertyRegistry::ParserHook hook) {
     switch (hook) {
         case PropertyRegistry::ParserHook::parse_margin_shorthand:
             return expand_margin;
+        case PropertyRegistry::ParserHook::parse_inset_shorthand:
+            return expand_inset;
         case PropertyRegistry::ParserHook::parse_padding_shorthand:
             return expand_padding;
         case PropertyRegistry::ParserHook::parse_border_shorthand:

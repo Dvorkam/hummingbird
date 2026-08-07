@@ -38,6 +38,10 @@ const char* position_name(Css::ComputedStyle::Position position) {
             return "static";
         case Css::ComputedStyle::Position::Relative:
             return "relative";
+        case Css::ComputedStyle::Position::Fixed:
+            return "fixed";
+        case Css::ComputedStyle::Position::Sticky:
+            return "sticky";
         case Css::ComputedStyle::Position::Absolute:
             return "absolute";
     }

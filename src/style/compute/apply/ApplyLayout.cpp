@@ -263,6 +263,10 @@ void apply_position_value(ComputedStyle& style, const Value& value) {
         style.position = ComputedStyle::Position::Relative;
     } else if (ident == ValueNames::Absolute) {
         style.position = ComputedStyle::Position::Absolute;
+    } else if (ident == ValueNames::Fixed) {
+        style.position = ComputedStyle::Position::Fixed;
+    } else if (ident == ValueNames::Sticky) {
+        style.position = ComputedStyle::Position::Sticky;
     } else if (ident == ValueNames::Static) {
         style.position = ComputedStyle::Position::Static;
     }

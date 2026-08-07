@@ -150,6 +150,12 @@ HB_CSS_PROPERTY(Bottom, Bottom, "bottom", "bottom", ParserHook::parse_length_aut
                 PropertyFlags::LayoutAffecting)
 HB_CSS_PROPERTY(Left, Left, "left", "left", ParserHook::parse_length_auto, ApplyHook::apply_left,
                 PropertyFlags::LayoutAffecting)
+// The four insets in one declaration, story 10.1.3. `inset: 0` on an overlay is
+// the modern spelling of `top:0; right:0; bottom:0; left:0`, and until this
+// existed the whole declaration was dropped as unsupported, leaving the overlay
+// at its containing block's top-left corner at intrinsic size.
+HB_CSS_PROPERTY(Inset, Inset, "inset", "inset", ParserHook::parse_inset_shorthand, ApplyHook::apply_top,
+                PropertyFlags::LayoutAffecting)
 HB_CSS_PROPERTY(ZIndex, ZIndex, "z-index", "z-index", ParserHook::parse_number_auto, ApplyHook::apply_z_index,
                 PropertyFlags::LayoutAffecting)
 HB_CSS_PROPERTY(Opacity, Opacity, "opacity", "opacity", ParserHook::parse_opacity, ApplyHook::apply_opacity,

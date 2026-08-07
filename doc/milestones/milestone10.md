@@ -330,6 +330,18 @@ a gate.*
   names, apply, layout, paint and hit-test. If that mechanical spread is as wide as it
   looks, file it as a shotgun-surgery `T-*` per the AGENTS.md rule — do not refactor
   mid-story.
+* **Measured 2026-08-07: it did not bite, and the reason is worth keeping.** Two
+  values plus a shorthand came to 17 files, only 10 of them substantive, and five of
+  those ten are tests and the demo page. The feature itself is ~106 lines in
+  `StackingContext.cpp` and 19 in `PositioningUtils.h`; the six layers the scope line
+  warned about changed by 1-6 lines each. Two earlier decisions paid for that.
+  `Positioning::is_out_of_flow()` gave the layout passes ONE question to ask, so
+  "fixed is out of flow" was three call sites rather than a search for every
+  `== Absolute`. And 10.3.1's flat paint order meant fixed and sticky had to be
+  taught to exactly one walker — paint and hit-test agreeing is now structural, so
+  the "then paint and hit-test both correctly" half of this story cost nothing.
+  **No `T-*` filed.** Recording the negative result deliberately: the rule exists to
+  catch spread, and it is worth knowing when the architecture absorbed it instead.
 
 * **Story 10.1.2: Static Position For `top:auto`/`left:auto` Absolutes
   (T-CSS-ABS-STATIC-1)** [P2]
@@ -1347,8 +1359,31 @@ point. They are listed here because this milestone touches the files in question
       pinned by `StackingContextDemoTest` so the page and the suite cannot diverge
       again. Note for 10.4.2/10.4.3/10.4.5: **their acceptance criteria are written
       in terms of inline styles and were unverifiable until this landed.**
-- [ ] 10.1.1: `position: fixed` and `sticky` *(+ 10.1.3 riding along)*
-- [ ] 10.3.2: Retained display list under fixed + nested scroll
+- [x] 10.1.1: `position: fixed` and `sticky` — **DONE 2026-08-07**, with 10.1.3
+      (`inset`) riding along as planned. `Position` gained two values; fixed is out
+      of flow and anchored to the viewport, sticky keeps its flow space and shifts
+      only when painted. Both always establish a stacking context. **Sticky's used
+      offset is not a layout result** — it depends on how far its scroll container
+      has scrolled, so it is computed per frame in `Stacking::build_paint_order`
+      alongside everything else that decides where a box lands; that is also why
+      hit-testing agrees with it for free. 12 tests including sticky's three states.
+      **The predicted shotgun surgery did not happen** — see the note below.
+- [x] 10.1.3: `inset` shorthand — **DONE 2026-08-07** with 10.1.1. One expander,
+      the same 1-4 edge form as `margin`.
+- [ ] 10.3.2: Retained display list under fixed + nested scroll — **re-scoped
+      2026-08-07 after 10.1.1 landed: this is a PERFORMANCE story, not a correctness
+      one.** The story's premise was that a single `display_list_scroll_y_` breaks by
+      construction once a fixed element exists. It does not, because the list is
+      never translated on replay: `can_reuse_display_list` returns false the moment
+      the viewport offset differs, and `Tab::scroll_at` explicitly invalidates when a
+      nested pane takes the gesture (story 10.2.1.4). So every scroll rebuilds
+      everything, and fixed/sticky paint correctly — at the cost of a full rebuild
+      per wheel tick. **The correctness hazard reappears the moment anyone tries to
+      reuse the list by translating it**, which is what the story should now guard
+      against, and it is the same design question as `T-PAINT-ORDER-REBUILD-1`.
+      One real gap to close either way: a pane scrolled from SCRIPT (10.2.2's
+      `scrollTop`) does not pass through `Tab::scroll_at` and would reuse a stale
+      list.
 - [ ] 10.2.2: The scroll script surface
 - [ ] 10.1.2: Static Position For `auto` Insets
 - [ ] 10.9.1: The style-apply freeze *(after 10.5.1)*

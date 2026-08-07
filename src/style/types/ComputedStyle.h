@@ -122,7 +122,12 @@ struct ComputedStyle {
     Float float_type = Float::None;
     enum class Clear { None, Left, Right, Both };
     Clear clear = Clear::None;
-    enum class Position { Static, Relative, Absolute };
+    // `Fixed` and `Sticky` both break the ordinary two-way split: fixed is out
+    // of flow like absolute but positions against the viewport, sticky stays in
+    // flow like relative but its offset depends on how far its scroll container
+    // has scrolled. Ask `Positioning::is_out_of_flow` rather than testing for
+    // `Absolute`, or a fixed box quietly goes on taking up space.
+    enum class Position { Static, Relative, Absolute, Fixed, Sticky };
     Position position = Position::Static;
     // Inherited. `hidden`/`collapse` keep layout space but suppress paint and
     // hit-testing; a descendant may reveal itself again with `visibility:visible`.

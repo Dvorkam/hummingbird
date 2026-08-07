@@ -72,8 +72,11 @@ bool apply_positioning_recursive(RenderObject& node, IGraphicsContext& context, 
 
     ContainingBlock next_containing = containing;
 
-    if (is_absolute(style)) {
-        Rect base = containing.valid ? containing.rect : viewport;
+    if (is_out_of_flow(style)) {
+        // A fixed box's containing block is the VIEWPORT, never the nearest
+        // positioned ancestor — that is the whole difference between the two,
+        // and it is why a fixed header ignores whatever wraps it.
+        Rect base = (is_fixed(style) || !containing.valid) ? viewport : containing.rect;
         Rect layout_bounds{0.0f, 0.0f, base.width, 0.0f};
         node.layout(context, layout_bounds);
         rect = node.get_rect();
@@ -148,7 +151,7 @@ bool apply_positioning_recursive(RenderObject& node, IGraphicsContext& context, 
         next_containing = {padding_box, true};
     }
 
-    bool has_absolute = is_absolute(style);
+    bool has_absolute = is_out_of_flow(style);
     for (const auto& child : node.get_children()) {
         if (apply_positioning_recursive(*child, context, viewport, abs, next_containing)) {
             has_absolute = true;

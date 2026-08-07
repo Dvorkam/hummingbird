@@ -54,7 +54,10 @@ public:
 
     InlineRef Inline() {
         const auto* style = get_computed_style();
-        if (style && style->position == Css::ComputedStyle::Position::Absolute) {
+        // Out of flow, so it contributes nothing to a line box. `fixed` counts:
+        // leaving it in would give a fixed header an inline slot to reserve.
+        if (style && (style->position == Css::ComputedStyle::Position::Absolute ||
+                      style->position == Css::ComputedStyle::Position::Fixed)) {
             return InlineRef(nullptr);
         }
         return InlineRef(as_inline_participant());

@@ -24,7 +24,7 @@ ChildMargins compute_child_margins(const Css::ComputedStyle* style, bool allow_a
 
 Css::ComputedStyle::Float resolve_float_type(RenderObject& child, bool ignore_absolute) {
     const auto* style = child.get_computed_style();
-    if (ignore_absolute && Positioning::is_absolute(style)) {
+    if (ignore_absolute && Positioning::is_out_of_flow(style)) {
         return Css::ComputedStyle::Float::None;
     }
     if (style && style->float_type != Css::ComputedStyle::Float::None) {

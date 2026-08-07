@@ -89,7 +89,7 @@ void BlockBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) 
     while (i < m_children.size()) {
         auto& child = m_children[i];
         const auto* child_style = child->get_computed_style();
-        if (Positioning::is_absolute(child_style)) {
+        if (Positioning::is_out_of_flow(child_style)) {
             ++i;
             continue;
         }
