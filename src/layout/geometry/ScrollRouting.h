@@ -32,8 +32,21 @@ inline std::vector<RenderObject*> scroll_chain_at(RenderObject& tree, const Poin
                 // it, and neither can anything inside it.
                 return Traversal::TraverseAction::SkipChildren;
             }
-            if (node.is_scroll_container() && node.scroll_range().scrollable()) {
-                chain.push_back(&node);
+            // Being a scroll container is not enough — the USER has to be able
+            // to scroll it. `overflow: hidden` is a scroll container (that is
+            // what makes it clip) whose content overflows by definition, so
+            // asking only those two questions routes the gesture into a box
+            // nobody can scroll, which then absorbs it. With the latch below
+            // that swallowed the rest of the gesture too, and the page stopped
+            // responding to the wheel wherever a clipped box sat under the
+            // pointer.
+            if (const auto* style = node.get_computed_style()) {
+                const auto range = node.scroll_range();
+                const bool takes_y = range.y > 0.0f && axis_is_user_scrollable(style->overflow_y);
+                const bool takes_x = range.x > 0.0f && axis_is_user_scrollable(style->overflow_x);
+                if (takes_x || takes_y) {
+                    chain.push_back(&node);
+                }
             }
             return Traversal::TraverseAction::Continue;
         },

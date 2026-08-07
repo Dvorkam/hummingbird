@@ -741,3 +741,48 @@ TEST(ScrollContainerTest, AContainerDoesNotClipAwayItsOwnIndicator) {
 
     EXPECT_EQ(graphics.push_clip_count, graphics.pop_clip_count) << "unbalanced clip stack";
 }
+
+// --- `overflow: hidden` must not swallow the wheel ---------------------------
+//
+// `scroll_chain_at` asked whether a box IS a scroll container and whether its
+// content overflows — and never whether the USER may scroll it. `overflow:
+// hidden` answers yes to both: it is a scroll container (that is what makes it
+// clip) whose content overflows by definition. So the gesture was routed into a
+// box the user cannot scroll, which then absorbed it, and the 250ms latch from
+// story 10.2.1.4 kept absorbing the rest of the gesture.
+//
+// Reported 2026-08-07 as "previously I could scroll past it, now I cannot" on the
+// DuckDuckGo results page, where a clipped wrapper holds the mis-laid-out
+// `<select>` (T-FORM-SELECT-CONTROL-1). The page simply stopped scrolling while
+// the pointer was over it.
+TEST(ScrollContainerTest, AHiddenOverflowBoxDoesNotCaptureTheWheelGesture) {
+    ScrollFixture fixture;
+    fixture.build(std::string(kBase) + "#box { overflow: hidden; height: 100px; }", "8");
+
+    auto* box = fixture.box();
+    ASSERT_NE(box, nullptr);
+    ASSERT_TRUE(box->is_scroll_container()) << "hidden must still clip";
+    ASSERT_TRUE(box->scroll_range().scrollable()) << "its content must overflow, or the case is vacuous";
+
+    // A wheel turn over the middle of the clipped box.
+    const Rect viewport{0, 0, 800, 600};
+    const Point over_box{50.0f, 50.0f};
+    const Point remaining = Scroll::scroll_at(*fixture.root, over_box, Point{0.0f, 120.0f}, viewport);
+
+    EXPECT_FLOAT_EQ(remaining.y, 120.0f) << "a hidden box absorbed the gesture instead of passing it to the page";
+    EXPECT_FLOAT_EQ(box->scroll_offset().y, 0.0f) << "a hidden box scrolled its own clipped content";
+}
+
+// The counterpart, so the fix cannot be "never chain": `auto` still takes it.
+TEST(ScrollContainerTest, AnAutoOverflowBoxStillCapturesTheWheelGesture) {
+    ScrollFixture fixture;
+    fixture.build(std::string(kBase) + "#box { overflow: auto; height: 100px; }", "8");
+
+    auto* box = fixture.box();
+    ASSERT_NE(box, nullptr);
+    const Rect viewport{0, 0, 800, 600};
+    const Point remaining = Scroll::scroll_at(*fixture.root, Point{50.0f, 50.0f}, Point{0.0f, 120.0f}, viewport);
+
+    EXPECT_FLOAT_EQ(remaining.y, 0.0f) << "a scrollable pane must take the gesture";
+    EXPECT_FLOAT_EQ(box->scroll_offset().y, 120.0f);
+}
