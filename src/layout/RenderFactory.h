@@ -22,6 +22,7 @@ public:
     static std::unique_ptr<RenderObject> create_list_item(const DOM::Node* dom_node);
     static std::unique_ptr<RenderObject> create_break(const DOM::Node* dom_node);
     static std::unique_ptr<RenderObject> create_rule(const DOM::Node* dom_node);
+    static std::unique_ptr<RenderObject> create_select(const DOM::Element* dom_node);
     static std::unique_ptr<RenderObject> create_text_box(const DOM::Text* dom_node);
     static std::unique_ptr<RenderObject> create_image(const DOM::Element* dom_node);
     static std::unique_ptr<RenderObject> create_svg(const DOM::Element* dom_node);

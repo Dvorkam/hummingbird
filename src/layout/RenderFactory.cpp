@@ -4,6 +4,7 @@
 #include "layout/block/BlockBox.h"
 #include "layout/controls/RenderBreak.h"
 #include "layout/controls/RenderRule.h"
+#include "layout/controls/RenderSelect.h"
 #include "layout/flex/FlexBox.h"
 #include "layout/flow/InlineBox.h"
 #include "layout/flow/TextBox.h"
@@ -45,6 +46,10 @@ std::unique_ptr<RenderObject> RenderFactory::create_break(const DOM::Node* dom_n
 
 std::unique_ptr<RenderObject> RenderFactory::create_rule(const DOM::Node* dom_node) {
     return RenderRule::create(dom_node);
+}
+
+std::unique_ptr<RenderObject> RenderFactory::create_select(const DOM::Element* dom_node) {
+    return RenderSelect::create(dom_node);
 }
 
 std::unique_ptr<RenderObject> RenderFactory::create_text_box(const DOM::Text* dom_node) {

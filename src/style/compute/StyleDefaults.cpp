@@ -83,8 +83,15 @@ void apply_user_agent_defaults(const DOM::Element& element, ComputedStyle& style
             // this it fell through to the generic input branch and painted as a
             // stray 80x24 button box (seen on HN's comment form).
             style.display = ComputedStyle::Display::None;
+        } else if (tag == Hummingbird::Html::TagNames::Option || tag == Hummingbird::Html::TagNames::OptGroup) {
+            // A drop-down's list is not part of the document's box tree. Without
+            // this each option is a block with text and a `<select>` lays out as
+            // tall as its option list — 2250px for DuckDuckGo's 67-entry region
+            // picker (T-FORM-SELECT-CONTROL-1). `RenderSelect` reads the labels
+            // straight from the DOM instead.
+            style.display = ComputedStyle::Display::None;
         } else if (tag == Hummingbird::Html::TagNames::Input || tag == Hummingbird::Html::TagNames::Textarea ||
-                   tag == Hummingbird::Html::TagNames::Button) {
+                   tag == Hummingbird::Html::TagNames::Button || tag == Hummingbird::Html::TagNames::Select) {
             style.display = ComputedStyle::Display::InlineBlock;
         } else if (tag == Hummingbird::Html::TagNames::Li) {
             style.display = ComputedStyle::Display::ListItem;
@@ -168,6 +175,20 @@ void apply_user_agent_defaults(const DOM::Element& element, ComputedStyle& style
             style.border_style = ComputedStyle::BorderStyle::Outset;
             style.background = Color{236, 236, 236, 255};
         }
+    } else if (tag == Hummingbird::Html::TagNames::Select) {
+        // Shaped like a text input, minus the width: `RenderSelect` sizes itself
+        // to its widest option, which is what makes an untouched drop-down look
+        // right without the author saying anything.
+        style.border_style = ComputedStyle::BorderStyle::Inset;
+        style.border_width = {1.0f, 1.0f, 1.0f, 1.0f};
+        style.border_color = {125, 125, 125, 255};
+        style.border_edge_color = {style.border_color, style.border_color, style.border_color, style.border_color};
+        style.border_radius.set_all({2.0f, false});
+        style.padding.left = 8.0f;
+        style.padding.right = 8.0f;
+        style.padding.top = 4.0f;
+        style.padding.bottom = 4.0f;
+        style.background = Color{255, 255, 255, 255};
     } else if (tag == Hummingbird::Html::TagNames::Textarea) {
         style.border_style = ComputedStyle::BorderStyle::Inset;
         style.border_width = {1.0f, 1.0f, 1.0f, 1.0f};

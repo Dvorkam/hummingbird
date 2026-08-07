@@ -172,6 +172,39 @@
         </div>
       </div>
 
+      <div class="card">
+        <h2>A <code>&lt;select&gt;</code> is a control, not a list</h2>
+        <p class="card-lead">Until this landed the engine had never heard of <code>&lt;select&gt;</code>, so a
+        drop-down was a plain block and every <code>&lt;option&gt;</code> was a plain block containing text.
+        DuckDuckGo&rsquo;s region picker laid out 2250px tall and pushed the search results off the bottom of it.
+        The two below carry 12 and 5 options respectively.</p>
+        <p><select name="kl">
+          <option value="">All Regions</option>
+          <option value="ar-es">Argentina</option>
+          <option value="au-en">Australia</option>
+          <option value="at-de">Austria</option>
+          <option value="be-fr">Belgium (fr)</option>
+          <option value="br-pt">Brazil</option>
+          <option value="cz-cs">Czech Republic</option>
+          <option value="de-de">Germany</option>
+          <option value="hk-tzh">Hong Kong</option>
+          <option value="us-en">US (English)</option>
+          <option value="uk-en">United Kingdom</option>
+          <option value="vn-en">Vietnam (en)</option>
+        </select>
+        <select name="df">
+          <option value="">Any Time</option>
+          <option value="d">Past Day</option>
+          <option value="w" selected="">Past Week</option>
+          <option value="m">Past Month</option>
+          <option value="y">Past Year</option>
+        </select></p>
+        <p class="note">The first shows its first option, the second shows the one marked
+        <code>selected</code>. Each sizes itself to its widest option rather than its current one, so picking a
+        different country would not resize the control. <strong>Neither opens yet</strong> &mdash; the popup list,
+        the change event, and including the value in a form submission are a separate story.</p>
+      </div>
+
       <p class="note"><a href="https://example.dev/">&laquo; Back to the stub web</a></p>
       <div class="fixed-badge">fixed &mdash; I do not scroll</div>
     </div>

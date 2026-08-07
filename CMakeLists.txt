@@ -181,6 +181,7 @@ add_library(Layout STATIC
     src/layout/formatting/RenderListItem.cpp
     src/layout/controls/RenderBreak.cpp
     src/layout/controls/RenderRule.cpp
+    src/layout/controls/RenderSelect.cpp
     src/layout/replaced/RenderImage.cpp
     src/layout/replaced/RenderSvg.cpp
     src/layout/replaced/ReplacedSizingUtils.cpp
