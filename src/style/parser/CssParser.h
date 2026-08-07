@@ -19,6 +19,12 @@ public:
     explicit Parser(std::string_view input);
     Stylesheet parse();
 
+    // A bare declaration list with no selector and no braces — the contents of a
+    // `style="..."` attribute. Same grammar as a rule body, so it goes through
+    // the same code: an inline `background: url(x) no-repeat` has to mean what it
+    // means in a stylesheet, and a second implementation would drift.
+    std::vector<Declaration> parse_declaration_block();
+
 private:
     const Token& peek() const;
     const Token& advance();

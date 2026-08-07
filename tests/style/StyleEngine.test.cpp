@@ -2703,3 +2703,105 @@ TEST(StyleEngineTest, AVarChainStillResolvesThroughSeveralHops) {
     ASSERT_TRUE(style);
     EXPECT_EQ(style->color.r, 255) << "a three-hop var chain stopped resolving";
 }
+
+// --- the `style` attribute ----------------------------------------------------
+//
+// Found missing 2026-08-07, at milestone 10, while an M10 demo page rendered
+// with none of its layering: the engine matched selectors and read a handful of
+// legacy presentational attributes, and simply never looked at `style`. Nothing
+// caught it because every other demo page happens to be written without one, and
+// no test used one either — the browser had been shipping without the single most
+// common way a page states a style.
+
+TEST(StyleEngineTest, TheStyleAttributeIsPartOfTheCascade) {
+    Hummingbird::Core::ArenaAllocator arena(2048);
+    auto root = DomFactory::create_element(arena, Hummingbird::Html::TagNames::Div);
+    root->set_attribute(Attr::Style, "width: 123px; height: 45px");
+
+    Parser parser("");
+    auto sheet = parser.parse();
+    StyleEngine engine;
+    engine.apply(sheet, root.get());
+
+    auto style = root->get_computed_style();
+    ASSERT_TRUE(style);
+    ASSERT_TRUE(style->width.has_value());
+    EXPECT_FLOAT_EQ(style->width->px, 123.0f);
+    ASSERT_TRUE(style->height.has_value());
+    EXPECT_FLOAT_EQ(style->height->px, 45.0f);
+}
+
+// The attribute outranks any selector, however specific — that is the whole
+// reason authors reach for it. An `#id` rule is the strongest thing a plain
+// selector can be, so it is the one worth pinning against.
+TEST(StyleEngineTest, TheStyleAttributeBeatsEvenAnIdRule) {
+    Hummingbird::Core::ArenaAllocator arena(2048);
+    auto root = DomFactory::create_element(arena, Hummingbird::Html::TagNames::Div);
+    root->set_attribute(Attr::Id, "main");
+    root->set_attribute(Attr::Style, "width: 10px");
+
+    Parser parser("#main { width: 80px; }");
+    auto sheet = parser.parse();
+    StyleEngine engine;
+    engine.apply(sheet, root.get());
+
+    auto style = root->get_computed_style();
+    ASSERT_TRUE(style);
+    ASSERT_TRUE(style->width.has_value());
+    EXPECT_FLOAT_EQ(style->width->px, 10.0f) << "an id rule overrode the style attribute";
+}
+
+// ...but `!important` in a stylesheet still wins, which is the one case where it
+// does not. Worth pinning because the obvious implementation — give inline
+// declarations an unbeatable rank — gets this backwards.
+TEST(StyleEngineTest, AnImportantRuleStillBeatsThePlainStyleAttribute) {
+    Hummingbird::Core::ArenaAllocator arena(2048);
+    auto root = DomFactory::create_element(arena, Hummingbird::Html::TagNames::Div);
+    root->set_attribute(Attr::Style, "width: 10px");
+
+    Parser parser("div { width: 80px !important; }");
+    auto sheet = parser.parse();
+    StyleEngine engine;
+    engine.apply(sheet, root.get());
+
+    auto style = root->get_computed_style();
+    ASSERT_TRUE(style);
+    ASSERT_TRUE(style->width.has_value());
+    EXPECT_FLOAT_EQ(style->width->px, 80.0f);
+}
+
+// It is the same grammar as a rule body, so it gets the same parser: shorthands,
+// custom properties and `var()` all have to work, not just simple lengths.
+TEST(StyleEngineTest, TheStyleAttributeSupportsShorthandsAndCustomProperties) {
+    Hummingbird::Core::ArenaAllocator arena(2048);
+    auto root = DomFactory::create_element(arena, Hummingbird::Html::TagNames::Div);
+    root->set_attribute(Attr::Style, "--pad: 7px; margin: 4px; padding: var(--pad)");
+
+    Parser parser("");
+    auto sheet = parser.parse();
+    StyleEngine engine;
+    engine.apply(sheet, root.get());
+
+    auto style = root->get_computed_style();
+    ASSERT_TRUE(style);
+    EXPECT_FLOAT_EQ(style->margin.top, 4.0f);
+    EXPECT_FLOAT_EQ(style->margin.left, 4.0f);
+    EXPECT_FLOAT_EQ(style->padding.top, 7.0f) << "var() in a style attribute did not resolve";
+}
+
+// Garbage in one declaration must not take the rest of the block with it.
+TEST(StyleEngineTest, AMalformedStyleAttributeDeclarationDoesNotDiscardTheOthers) {
+    Hummingbird::Core::ArenaAllocator arena(2048);
+    auto root = DomFactory::create_element(arena, Hummingbird::Html::TagNames::Div);
+    root->set_attribute(Attr::Style, "width: ; height: 45px; ; color");
+
+    Parser parser("");
+    auto sheet = parser.parse();
+    StyleEngine engine;
+    engine.apply(sheet, root.get());
+
+    auto style = root->get_computed_style();
+    ASSERT_TRUE(style);
+    ASSERT_TRUE(style->height.has_value());
+    EXPECT_FLOAT_EQ(style->height->px, 45.0f);
+}

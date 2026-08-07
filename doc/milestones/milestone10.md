@@ -1333,6 +1333,15 @@ point. They are listed here because this milestone touches the files in question
       cursor's distance and every caret overlay was drawn there too. Follow-ups filed:
       `T-PAINT-ORDER-REBUILD-1` (the list is rebuilt per paint AND per hit test) and
       `T-STACKING-FLEX-GRID-Z-1` (z-index on flex/grid items without positioning).
+      **Follow-up 2026-08-07, from the user checking the demo page:** four of the six
+      cards layered wrongly on screen while every test passed, because the demo is
+      the first content in the project written with `style="..."` attributes and
+      **the engine had no inline-style support whatsoever**
+      (`T-CSS-INLINE-STYLE-ATTRIBUTE-1`, fixed). The paint order was correct
+      throughout; nothing it depended on was reaching it. The demo's markup is now
+      pinned by `StackingContextDemoTest` so the page and the suite cannot diverge
+      again. Note for 10.4.2/10.4.3/10.4.5: **their acceptance criteria are written
+      in terms of inline styles and were unverifiable until this landed.**
 - [ ] 10.1.1: `position: fixed` and `sticky` *(+ 10.1.3 riding along)*
 - [ ] 10.3.2: Retained display list under fixed + nested scroll
 - [ ] 10.2.2: The scroll script surface

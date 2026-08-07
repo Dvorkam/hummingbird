@@ -21,6 +21,7 @@
 #include "style/compute/Stylesheet.h"
 #include "style/compute/apply/ApplyColorUtils.h"
 #include "style/compute/apply/PropertyApplier.h"
+#include "style/parser/CssParser.h"
 #include "style/registry/CssPropertyRegistry.h"
 #include "style/selector/SelectorMatcher.h"
 #include "style/types/ComputedStyle.h"
@@ -106,6 +107,38 @@ RuleIndex build_rule_index(const Stylesheet& sheet, const MediaContext& media) {
     return index;
 }
 
+// Above anything a selector can reach: id=100, class=10, tag=1, so no realistic
+// selector chain approaches this.
+constexpr int kInlineStyleSpecificity = 1000000;
+
+// Folds one source of declarations into the cascade. Shared between selector
+// matches and the `style` attribute so the two cannot resolve conflicts by
+// different rules — `order` keeps counting across both, which is what makes a
+// later declaration win a tie.
+void merge_declarations(const std::vector<Declaration>& declarations, int specificity, MatchedDeclarations& matched,
+                        size_t& order) {
+    for (const auto& decl : declarations) {
+        if (decl.property == Property::Custom) {
+            if (decl.custom_property.empty()) {
+                ++order;
+                continue;
+            }
+            auto it = matched.custom_properties.find(decl.custom_property);
+            if (it == matched.custom_properties.end() ||
+                declaration_wins(decl.important, specificity, order, it->second)) {
+                matched.custom_properties[decl.custom_property] = {specificity, order, decl.value, decl.important};
+            }
+            ++order;
+            continue;
+        }
+        auto it = matched.properties.find(decl.property);
+        if (it == matched.properties.end() || declaration_wins(decl.important, specificity, order, it->second)) {
+            matched.properties[decl.property] = {specificity, order, decl.value, decl.important};
+        }
+        ++order;
+    }
+}
+
 MatchedDeclarations collect_matched_properties(const RuleIndex& index, const DOM::Node* node) {
     MatchedDeclarations matched;
 
@@ -145,27 +178,18 @@ MatchedDeclarations collect_matched_properties(const RuleIndex& index, const DOM
     size_t order = 0;
     for (const auto* candidate : candidates) {
         if (!matches_selector(node, *candidate->selector)) continue;
-        int spec = candidate->selector->specificity();
-        for (const auto& decl : candidate->rule->declarations) {
-            if (decl.property == Property::Custom) {
-                if (decl.custom_property.empty()) {
-                    ++order;
-                    continue;
-                }
-                auto it = matched.custom_properties.find(decl.custom_property);
-                if (it == matched.custom_properties.end() ||
-                    declaration_wins(decl.important, spec, order, it->second)) {
-                    matched.custom_properties[decl.custom_property] = {spec, order, decl.value, decl.important};
-                }
-                ++order;
-                continue;
-            }
-            auto it = matched.properties.find(decl.property);
-            if (it == matched.properties.end() || declaration_wins(decl.important, spec, order, it->second)) {
-                matched.properties[decl.property] = {spec, order, decl.value, decl.important};
-            }
-            ++order;
-        }
+        merge_declarations(candidate->rule->declarations, candidate->selector->specificity(), matched, order);
+    }
+
+    // The `style` attribute, last and loudest. CSS puts it in its own cascade
+    // layer above every author selector, which a specificity beyond anything a
+    // selector can reach models exactly — and because `declaration_wins` tests
+    // `!important` FIRST, an `!important` in a stylesheet still beats a plain
+    // inline declaration, which is the one case where the attribute does not win.
+    if (const auto* inline_css = element->find_attribute(Hummingbird::Html::AttributeNames::Style);
+        inline_css && !inline_css->empty()) {
+        Parser parser(*inline_css);
+        merge_declarations(parser.parse_declaration_block(), kInlineStyleSpecificity, matched, order);
     }
 
     return matched;

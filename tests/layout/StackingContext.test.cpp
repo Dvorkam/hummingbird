@@ -329,3 +329,87 @@ TEST(StackingContextTest, AHoistedBoxKeepsItsAncestorsClip) {
     // of sight.
     EXPECT_NE(fixture.hit(50.0f, 300.0f), "tall") << "clipped-away content must not be clickable";
 }
+
+// --- the demo page's own cards ------------------------------------------------
+//
+// example.dev/m10 is the acceptance case a person actually looks at, so its
+// markup is pinned here verbatim. These went in after the demo shipped LOOKING
+// broken while every test above passed: the page is written with `style="..."`
+// attributes, and the engine did not support them at all, so the cards were
+// rendering with no z-index, no position and no size. The ordering was right the
+// whole time and nothing here could tell. A demo that exercises a path the
+// suite does not is a demo that can only be checked by eye.
+
+namespace {
+// The demo's stylesheet, trimmed to what decides geometry and layering.
+const char* kDemoCss =
+    ".stage { height: 150px; position: relative; background-color: #eef1f8; } "
+    ".sq { position: absolute; height: 90px; width: 90px; } "
+    ".red { background-color: #c1121f; left: 20px; top: 20px; } "
+    ".green { background-color: #2a9d3f; left: 60px; top: 40px; } "
+    ".blue { background-color: #1b5fbf; left: 100px; top: 20px; }";
+}  // namespace
+
+TEST(StackingContextDemoTest, CardOneSortsThreeSquaresByZIndex) {
+    PaintOrderFixture fixture;
+    fixture.build(
+        "<div class='stage'><div class='sq blue' id='blue' style='z-index: 3'>b</div>"
+        "<div class='sq green' id='green' style='z-index: 2'>g</div>"
+        "<div class='sq red' id='red' style='z-index: 1'>r</div></div>",
+        kDemoCss);
+
+    EXPECT_EQ(fixture.painted_ids(), (std::vector<std::string>{"red", "green", "blue"}))
+        << "the squares must layer by z-index, not by the order they are written in";
+}
+
+TEST(StackingContextDemoTest, CardThreeHidesANegativeZIndexBehindItsPanel) {
+    PaintOrderFixture fixture;
+    fixture.build(
+        "<div class='stage'>"
+        "<div id='panel' style='background-color: #ffffff; height: 110px; margin: 20px;'>"
+        "<div class='sq red' id='red' style='z-index: -1; left: 60px; top: 40px;'>hidden</div>"
+        "<p id='ptext'>covered</p></div></div>",
+        kDemoCss);
+
+    EXPECT_LT(fixture.index_of("red"), fixture.index_of("panel"))
+        << "the square must hoist past its static panel and paint behind that panel's background";
+}
+
+// The pair the demo shows side by side, which is the clearest statement of the
+// rule: one declaration on the WRAPPER decides which square wins, and the two
+// halves must disagree or the demo proves nothing.
+TEST(StackingContextDemoTest, CardFourTurnsOnWhetherTheWrapperNamesAZIndex) {
+    const char* markup_head = "<div class='stage'><div id='wrap' style='position: relative;";
+    const char* markup_tail =
+        "'><div class='sq green' id='green' style='z-index: 9'>g</div></div>"
+        "<div class='sq blue' id='blue' style='z-index: 2'>b</div></div>";
+    {
+        // z-index: auto — green's 9 competes with blue's 2 and wins.
+        PaintOrderFixture fixture;
+        fixture.build(std::string(markup_head) + markup_tail, kDemoCss);
+        EXPECT_GT(fixture.index_of("green"), fixture.index_of("blue"));
+    }
+    {
+        // z-index: 0 — the wrapper is now a context, so green is sealed inside it
+        // and the whole wrapper sorts at 0, below blue's 2.
+        PaintOrderFixture fixture;
+        fixture.build(std::string(markup_head) + " z-index: 0;" + markup_tail, kDemoCss);
+        EXPECT_LT(fixture.index_of("green"), fixture.index_of("blue"));
+    }
+}
+
+TEST(StackingContextDemoTest, CardFiveLiftsARelativeBoxAboveALaterBlock) {
+    PaintOrderFixture fixture;
+    fixture.build(
+        "<div id='outer' style='height: 90px; position: relative;'>"
+        "<div id='tinted' style='background-color: #fca311; height: 60px; left: 30px; position: relative;"
+        " top: 20px; width: 200px;'>rel</div>"
+        "<div id='plain' style='background-color: #9aa7bd; height: 60px; margin-top: -50px;"
+        " margin-left: 120px; width: 200px;'>later</div></div>",
+        "");
+
+    EXPECT_GT(fixture.index_of("tinted"), fixture.index_of("plain"))
+        << "position:relative alone must lift the box above an in-flow block written after it";
+    // And the boxes have to overlap, or the ordering above is unobservable.
+    EXPECT_TRUE(rect_intersects(Rect{30, 20, 200, 60}, Rect{120, 60, 200, 60}));
+}

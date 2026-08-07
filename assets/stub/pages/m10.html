@@ -36,6 +36,9 @@
       its own children by <code>z-index</code> and that was the whole model. It is now the real CSS 2.1 Appendix E
       order, built as one list for the whole document &mdash; which is also the list hit-testing walks backwards, so
       what you click is always what you see.</p>
+      <p class="note">Every card below states its layering with a <code>style</code> attribute rather than a class,
+      which is also a demo: until this page was first looked at, the engine ignored the <code>style</code> attribute
+      entirely. It now takes part in the cascade, outranking any selector.</p>
 
       <div class="card">
         <h2>z-index sorts the layers</h2>

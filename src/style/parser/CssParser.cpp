@@ -285,6 +285,10 @@ std::vector<Value> Parser::parse_value_list(bool* important) {
     return values;
 }
 
+std::vector<Declaration> Parser::parse_declaration_block() {
+    return parse_declarations();
+}
+
 std::vector<Declaration> Parser::parse_declarations() {
     std::vector<Declaration> decls;
     while (!eof() && peek().type != TokenType::RBrace) {
