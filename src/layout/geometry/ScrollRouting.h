@@ -137,7 +137,16 @@ inline Point scroll_at(RenderObject& tree, const Point& point, Point delta, cons
         }
         Point offset = candidate.node->scroll_offset();
         const Point before = offset;
-        delta = consume(offset, candidate.node->scroll_range(), delta);
+        const bool can_scroll_x = candidate.range.x > 0.0f && axis_is_user_scrollable(candidate.overflow_x);
+        const bool can_scroll_y = candidate.range.y > 0.0f && axis_is_user_scrollable(candidate.overflow_y);
+        const Point accepted{can_scroll_x ? delta.x : 0.0f, can_scroll_y ? delta.y : 0.0f};
+        const Point remainder = consume(offset, candidate.range, accepted);
+        // A box consumes only the axes whose overflow value permits user
+        // scrolling. Preserve the other component for an ancestor or viewport;
+        // eligibility on one axis must not make `overflow: hidden` scroll on
+        // the other.
+        if (can_scroll_x) delta.x = remainder.x;
+        if (can_scroll_y) delta.y = remainder.y;
         candidate.node->set_scroll_offset(offset);
         candidate.taken = Point{offset.x - before.x, offset.y - before.y};
         if (delta.x == 0.0f && delta.y == 0.0f) {

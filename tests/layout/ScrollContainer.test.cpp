@@ -793,3 +793,49 @@ TEST(ScrollContainerTest, AnAutoOverflowBoxStillCapturesTheWheelGesture) {
     EXPECT_FLOAT_EQ(remaining.y, 0.0f) << "a scrollable pane must take the gesture";
     EXPECT_FLOAT_EQ(box->scroll_offset().y, 120.0f);
 }
+
+TEST(ScrollContainerTest, AContainerConsumesOnlyItsUserScrollableAxis) {
+    const Rect viewport{0, 0, 800, 600};
+    const Point over_box{50.0f, 50.0f};
+
+    {
+        ScrollFixture fixture;
+        fixture.build(std::string(kBase) +
+                          "#box { width: 100px; height: 100px; overflow-x: hidden; overflow-y: auto; }"
+                          ".row { width: 300px; height: 300px; }",
+                      "1");
+        auto* box = fixture.box();
+        ASSERT_NE(box, nullptr);
+        ASSERT_EQ(box->get_children().size(), 1u);
+        box->get_children()[0]->set_rect(Rect{0.0f, 0.0f, 300.0f, 300.0f});
+        ASSERT_GT(box->scroll_range().x, 0.0f);
+        ASSERT_GT(box->scroll_range().y, 0.0f);
+
+        const Point remaining = Scroll::scroll_at(*fixture.root, over_box, Point{80.0f, 80.0f}, viewport);
+
+        EXPECT_FLOAT_EQ(box->scroll_offset().x, 0.0f) << "overflow-x:hidden must not move";
+        EXPECT_FLOAT_EQ(box->scroll_offset().y, 80.0f);
+        EXPECT_FLOAT_EQ(remaining.x, 80.0f) << "the rejected x delta must chain outward";
+        EXPECT_FLOAT_EQ(remaining.y, 0.0f);
+    }
+    {
+        ScrollFixture fixture;
+        fixture.build(std::string(kBase) +
+                          "#box { width: 100px; height: 100px; overflow-x: auto; overflow-y: hidden; }"
+                          ".row { width: 300px; height: 300px; }",
+                      "1");
+        auto* box = fixture.box();
+        ASSERT_NE(box, nullptr);
+        ASSERT_EQ(box->get_children().size(), 1u);
+        box->get_children()[0]->set_rect(Rect{0.0f, 0.0f, 300.0f, 300.0f});
+        ASSERT_GT(box->scroll_range().x, 0.0f);
+        ASSERT_GT(box->scroll_range().y, 0.0f);
+
+        const Point remaining = Scroll::scroll_at(*fixture.root, over_box, Point{80.0f, 80.0f}, viewport);
+
+        EXPECT_FLOAT_EQ(box->scroll_offset().x, 80.0f);
+        EXPECT_FLOAT_EQ(box->scroll_offset().y, 0.0f) << "overflow-y:hidden must not move";
+        EXPECT_FLOAT_EQ(remaining.x, 0.0f);
+        EXPECT_FLOAT_EQ(remaining.y, 80.0f) << "the rejected y delta must chain outward";
+    }
+}
