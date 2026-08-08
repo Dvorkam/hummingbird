@@ -19,10 +19,10 @@ This document lists third-party components used by Hummingbird and where their l
   header. Vendored from the same upstream commit as the rule data.
 - HTML named character references (`src/html/HtmlEntityData.h`, generated) — part
   of the HTML Standard, published by WHATWG under Creative Commons Attribution 4.0
-  International.  
+  International.
   Source: <https://html.spec.whatwg.org/entities.json>, pinned to the content hash
   recorded in the generated header and refreshed by
-  `scripts/update_html_entities.ps1`.  
+  `scripts/update_html_entities.ps1`.
   License text: <https://creativecommons.org/licenses/by/4.0/>
 
 ## Dependencies (via vcpkg)
