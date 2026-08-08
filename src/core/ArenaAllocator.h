@@ -42,6 +42,14 @@ private:
         size_t offset = 0;
     };
 
+    // AddressSanitizer annotations. No-ops in a normal build; under ASan they
+    // are what makes the arena's free space unreadable, so a pointer that
+    // outlives a `reset` is reported instead of silently reading plausible
+    // data. Without them a bump allocator is a sanitizer blind spot — the one
+    // big vector stays live, so every stale pointer into it looks valid.
+    static void poison_unused(Block& block);
+    static void unpoison_all(Block& block);
+
     size_t m_default_block_size = 0;
     size_t m_max_blocks = 0;
     std::vector<Block> m_blocks;

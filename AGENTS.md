@@ -31,6 +31,25 @@ from WHATWG's `entities.json`. Same rule — **never edit it by hand**; CI runs
 table to new additions, so the script *fails* when upstream's hash changes rather
 than adopting it silently; pass `-Latest` after reading what moved.
 
+## Sanitizers
+
+`-DHB_ENABLE_ASAN=ON` builds the suite under AddressSanitizer. It works locally
+on MSVC (which has shipped ASan since 16.9), not only in CI:
+
+```
+cmake -S . -B build-asan -G "Ninja Multi-Config" -DHB_ENABLE_ASAN=ON <your usual toolchain args>
+cmake --build build-asan --config Release --target HummingbirdTests
+$env:ASAN_OPTIONS = "detect_container_overflow=0"   # vcpkg deps are not instrumented
+./build-asan/tests/Release/HummingbirdTests.exe
+```
+
+Run it before committing anything that touches **object lifetime** — the arena,
+document teardown, or anything holding a `string_view` into a buffer it does not
+own. `ArenaAllocator` is annotated with ASan's poisoning API, without which a
+bump allocator is a blind spot: the backing vector stays live across a `reset`,
+so every stale pointer into it reads back plausible data. CI runs this nightly
+and on pushes to master (`.github/workflows/sanitizers.yml`), not per-PR.
+
 ## Workflow rules
 
 - If the current story conflicts with `doc/milestones/roadmap.md`, point it out and

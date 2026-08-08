@@ -48,7 +48,12 @@ std::string parsed_class(std::string_view css) {
 // parser because the attribute value is half of the comparison.
 bool styles_element(std::string_view css, std::string_view body_html) {
     Hummingbird::Core::ArenaAllocator arena(16384);
-    Hummingbird::Html::Parser html_parser(arena, "<html><body>" + std::string(body_html) + "</body></html>");
+    // The document text must outlive the parser: `Html::Parser` holds a
+    // `string_view`, so passing a temporary here reads freed memory during
+    // `parse()`. It did, for an hour, through 1254 green tests — AddressSanitizer
+    // caught it on its first run (T-CI-ASAN-LEG-1).
+    const std::string document = "<html><body>" + std::string(body_html) + "</body></html>";
+    Hummingbird::Html::Parser html_parser(arena, document);
     auto parsed = html_parser.parse();
     EXPECT_TRUE(parsed.dom != nullptr);
 

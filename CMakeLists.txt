@@ -36,6 +36,37 @@ if(HB_ENABLE_FUZZING)
     add_link_options(-fsanitize=address)
 endif()
 
+# AddressSanitizer (T-CI-ASAN-LEG-1). Separate from HB_ENABLE_FUZZING, which
+# turns ASan on as a side effect of instrumenting the parsers for libFuzzer and
+# is Clang-only; this one runs the ordinary test suite under ASan on whatever
+# compiler is to hand, which on Windows is MSVC.
+#
+# **Why this exists at all.** The DOM lives in an arena, and an arena reset only
+# rewinds an offset — freed storage stays mapped and reads back plausible data.
+# So a use-after-free here is silently benign in a normal build and becomes a
+# real fault only under a different allocator, a different platform, or memory
+# pressure. The motivating case: `DocumentPipeline::reset` must tear down
+# scripting BEFORE the DOM arena, and reversing those two lines was verified to
+# make **no test fail out of 1121**. That is the worst shape a bug can have.
+option(HB_ENABLE_ASAN "Build and run the test suite under AddressSanitizer" OFF)
+if(HB_ENABLE_ASAN)
+    if(HB_ENABLE_FUZZING)
+        message(FATAL_ERROR "HB_ENABLE_ASAN and HB_ENABLE_FUZZING both add -fsanitize=address; enable one.")
+    endif()
+    if(MSVC)
+        # /Zi so a report carries symbols rather than raw addresses. MSVC's ASan
+        # cannot coexist with incremental linking or with Debug's /RTC checks.
+        add_compile_options(/fsanitize=address /Zi)
+        add_link_options(/INCREMENTAL:NO /DEBUG)
+        string(REPLACE "/RTC1" "" CMAKE_CXX_FLAGS_DEBUG "${CMAKE_CXX_FLAGS_DEBUG}")
+    else()
+        # UBSan rides along on the compilers that have it: it is nearly free once
+        # a sanitized build exists, and it catches a different class entirely.
+        add_compile_options(-fsanitize=address,undefined -fno-omit-frame-pointer -g)
+        add_link_options(-fsanitize=address,undefined)
+    endif()
+endif()
+
 string(TOUPPER "${HB_LOG_LEVEL}" HB_LOG_LEVEL_UPPER)
 set(HB_LOG_LEVEL_NUM 1)
 if(HB_LOG_LEVEL_UPPER STREQUAL "OFF")
