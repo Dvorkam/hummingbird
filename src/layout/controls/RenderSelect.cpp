@@ -29,7 +29,7 @@ constexpr float kFallbackLineFactor = 1.3f;
 // An `<option>`'s label is its text content. `label=""` overrides it, which is
 // rare but is what the attribute is for.
 std::string label_of(const DOM::Element& option) {
-    if (const auto* label = option.find_attribute("label"); label && !label->empty()) {
+    if (const auto* label = option.find_attribute("label")) {
         return *label;
     }
     std::string text;

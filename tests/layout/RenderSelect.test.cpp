@@ -10,6 +10,8 @@
 // that a real page produced it, and a two-option fixture would have been within
 // an order of magnitude of correct even while broken.
 
+#include "layout/controls/RenderSelect.h"
+
 #include <gtest/gtest.h>
 
 #include <functional>
@@ -21,7 +23,6 @@
 #include "html/HtmlParser.h"
 #include "layout/RenderObject.h"
 #include "layout/TreeBuilder.h"
-#include "layout/controls/RenderSelect.h"
 #include "style/compute/StyleEngine.h"
 #include "style/parser/CssParser.h"
 #include "test_utils/TestGraphicsContext.h"
@@ -159,6 +160,19 @@ TEST(RenderSelectTest, TheSelectedOptionIsTheOneShown) {
     EXPECT_EQ(select->selected_label(), "Past Week");
 }
 
+TEST(RenderSelectTest, AnEmptyLabelAttributeOverridesOptionText) {
+    SelectFixture fixture;
+    fixture.build(
+        "<select>"
+        "<option>First</option>"
+        "<option selected label=''>This text must not be shown</option>"
+        "</select>");
+
+    auto* select = dynamic_cast<RenderSelect*>(fixture.find_tag("select"));
+    ASSERT_NE(select, nullptr);
+    EXPECT_TRUE(select->selected_label().empty());
+}
+
 // Sized to the WIDEST option, not the selected one — a control that resized
 // whenever the user picked something would be worse than one slightly too wide.
 TEST(RenderSelectTest, ItSizesToItsWidestOptionNotItsSelectedOne) {
@@ -280,8 +294,8 @@ TEST(RenderSelectTest, TheLabelIsDrawnInsideTheBoxUnderAuthorStyling) {
     // The baseline must sit inside the box, not below it — text drawn past the
     // bottom edge is the shape of "the control looks empty".
     EXPECT_GT(drawn.y, box.y) << "the label's baseline is above the box";
-    EXPECT_LE(drawn.y, box.y + box.height) << "the label's baseline fell below the box: " << drawn.y << " vs bottom "
-                                           << (box.y + box.height);
+    EXPECT_LE(drawn.y, box.y + box.height)
+        << "the label's baseline fell below the box: " << drawn.y << " vs bottom " << (box.y + box.height);
 }
 
 // --- the box has to hold the text a REAL font produces ------------------------
@@ -298,8 +312,7 @@ TEST(RenderSelectTest, TheLabelIsDrawnInsideTheBoxUnderAuthorStyling) {
 // test can see it.
 namespace {
 struct TallFontContext final : Hummingbird::Test::TestGraphicsContext {
-    Hummingbird::TextMetrics measure_text(const std::string& text,
-                                          const Hummingbird::TextStyle& style) override {
+    Hummingbird::TextMetrics measure_text(const std::string& text, const Hummingbird::TextStyle& style) override {
         const float font_size = style.font_size > 0.0f ? style.font_size : 16.0f;
         Hummingbird::TextMetrics metrics;
         metrics.width = static_cast<float>(text.size()) * font_size * 0.5f;
