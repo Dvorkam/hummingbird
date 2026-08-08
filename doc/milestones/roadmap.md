@@ -225,7 +225,7 @@ Detailed doc: [milestone9.md](milestone9.md) *(scope revalidated at kickoff 2026
 
 ---
 
-## Milestone 10: The Layouter II (Fixed/Sticky + Scroll Containers + Stacking) — Next
+## Milestone 10: The Layouter II (Fixed/Sticky + Scroll Containers + Stacking) — Active
 
 Detailed doc: [milestone10.md](milestone10.md) *(created 2026-07-26 from the backlog; scope revalidated at kickoff 2026-08-02 — read that doc's "What the 2026-08-02 revalidation changed" section before starting)*
 

@@ -1,6 +1,6 @@
 # Milestone 10: The Layouter II
 
-> **Status: Next — scope revalidated at kickoff triage 2026-08-02.** Created
+> **Status: Active — scope revalidated at kickoff triage 2026-08-02.** Created
 > 2026-07-26 by triaging `doc/TODOs.md` at the M9 kickoff; re-triaged against the
 > shipped v0.9.0 tree on 2026-08-02, when M9 closed. **Every Scope line below was
 > checked against the codebase on 2026-08-02** — the findings that changed a story

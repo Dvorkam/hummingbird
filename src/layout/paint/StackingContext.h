@@ -43,11 +43,8 @@ namespace Hummingbird::Layout::Stacking {
 // user clicking something other than what is drawn under the cursor) has
 // already shipped here twice.
 //
-// Four deliberate gaps, so the next reader does not mistake them for oversights:
+// Three deliberate gaps, so the next reader does not mistake them for oversights:
 //
-//   * `position: fixed` and `sticky` do not exist yet (10.1.1). Both always
-//     establish a stacking context; `establishes_stacking_context` gets one more
-//     condition when they land, and nothing else here changes.
 //   * `z-index` on a flex or grid ITEM applies without `position` (css-flexbox-1
 //     §5.4). This implements the CSS 2.1 rule only, so such a z-index is a
 //     silent no-op — `T-STACKING-FLEX-GRID-Z-1`.
