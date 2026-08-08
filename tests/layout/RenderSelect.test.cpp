@@ -160,17 +160,36 @@ TEST(RenderSelectTest, TheSelectedOptionIsTheOneShown) {
     EXPECT_EQ(select->selected_label(), "Past Week");
 }
 
-TEST(RenderSelectTest, AnEmptyLabelAttributeOverridesOptionText) {
+// An empty `label` attribute does NOT blank the option: HTML §4.10.10 takes the
+// attribute only "if there is one and its value is not the empty string". A
+// review pass briefly removed that condition on the reading that `label=""` is
+// a deliberate override; it is not, and the result was an option that rendered
+// blank where every browser shows its text.
+TEST(RenderSelectTest, AnEmptyLabelAttributeFallsBackToOptionText) {
     SelectFixture fixture;
     fixture.build(
         "<select>"
         "<option>First</option>"
-        "<option selected label=''>This text must not be shown</option>"
+        "<option selected label=''>This text must still be shown</option>"
         "</select>");
 
     auto* select = dynamic_cast<RenderSelect*>(fixture.find_tag("select"));
     ASSERT_NE(select, nullptr);
-    EXPECT_TRUE(select->selected_label().empty());
+    EXPECT_EQ(select->selected_label(), "This text must still be shown");
+}
+
+// The non-empty case is the one the attribute exists for, and it still wins.
+TEST(RenderSelectTest, ANonEmptyLabelAttributeOverridesOptionText) {
+    SelectFixture fixture;
+    fixture.build(
+        "<select>"
+        "<option>First</option>"
+        "<option selected label='Shown'>Not shown</option>"
+        "</select>");
+
+    auto* select = dynamic_cast<RenderSelect*>(fixture.find_tag("select"));
+    ASSERT_NE(select, nullptr);
+    EXPECT_EQ(select->selected_label(), "Shown");
 }
 
 // Sized to the WIDEST option, not the selected one — a control that resized

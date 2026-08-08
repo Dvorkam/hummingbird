@@ -26,10 +26,16 @@ constexpr float kDefaultControlWidth = 120.0f;
 // taller than the box that is supposed to contain it.
 constexpr float kFallbackLineFactor = 1.3f;
 
-// An `<option>`'s label is its text content. `label=""` overrides it, which is
-// rare but is what the attribute is for.
+// HTML §4.10.10: "The label of an `option` element is the value of the `label`
+// content attribute, if there is one **and its value is not the empty string**,
+// or, otherwise, the value of the element's `text` IDL attribute."
+//
+// The emptiness check is load-bearing, not defensive: `label=""` falls back to
+// the text rather than blanking the option. Note the `label` IDL *getter*
+// diverges — Chrome and Firefox return "" there — but this is the rendering
+// path, which the sentence above governs.
 std::string label_of(const DOM::Element& option) {
-    if (const auto* label = option.find_attribute("label")) {
+    if (const auto* label = option.find_attribute("label"); label && !label->empty()) {
         return *label;
     }
     std::string text;
