@@ -1090,9 +1090,12 @@ TEST(ScriptEngineTest, PropertyTelemetryDoesNotFireOnPropertiesThatExist) {
         "check('hasOwnProperty', typeof el.hasOwnProperty === 'function');"
         "check('location', location.pathname === '/a');"
         "check('navigator', navigator.language === 'en-US');"
-        // instanceof still works — the sentinel sits at the chain's end, so the
-        // real interfaces above it are untouched.
-        "check('instanceof', el instanceof Element && el instanceof EventTarget);"
+        // instanceof still works — including Object, whose prototype must stay
+        // behind the telemetry sentinel rather than being replaced by it.
+        "check('instanceof', el instanceof Element && el instanceof EventTarget && el instanceof Object);"
+        "check('document-object', document instanceof Object);"
+        "check('location-object', location instanceof Object);"
+        "check('navigator-object', navigator instanceof Object);"
         "true;",
         "inline");
     ASSERT_TRUE(result.ok) << result.error;

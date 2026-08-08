@@ -3205,7 +3205,11 @@ void QuickJSScriptEngine::install_failsoft_stubs() {
     // would bury the real signal in noise the instrument itself generated.
     var quiet = { then: 1, toJSON: 1, splice: 1, callee: 1, inspect: 1 };
     function missTrap(label) {
-      return new Proxy(Object.prototype, {
+      // Keep Object.prototype behind the sentinel. Proxying Object.prototype
+      // itself makes the proxy's own prototype null, cutting the watched
+      // object out of Object's prototype chain (`value instanceof Object`
+      // becomes false).
+      return new Proxy(Object.create(Object.prototype), {
         get: function (target, prop, receiver) {
           // Symbols are internal protocol (iterator, toPrimitive, hasInstance);
           // Object.prototype's own members are found, not missing.
