@@ -553,6 +553,25 @@ TEST(HtmlParserTest, MovesBodyOutOfHead) {
     EXPECT_EQ(body->get_tag_name(), TagNames::Body);
 }
 
+TEST(HtmlParserTest, FragmentSkeletonTagsCloseLikeOrdinaryElements) {
+    // Document parsing keeps its implied skeleton open, but fragment parsing
+    // has no implied skeleton. Treating </body> as special here left every
+    // following node nested inside a literal <body> inserted through innerHTML.
+    std::string_view html = "<body><p>inside</p></body><span>after</span>";
+    Hummingbird::Core::ArenaAllocator arena(4096);
+    Parser parser(arena, html, Parser::Mode::Fragment);
+    auto result = parser.parse();
+
+    ASSERT_NE(result.dom, nullptr);
+    ASSERT_EQ(result.dom->get_children().size(), 2u);
+    auto* body = dynamic_cast<Hummingbird::DOM::Element*>(result.dom->get_children()[0].get());
+    auto* span = dynamic_cast<Hummingbird::DOM::Element*>(result.dom->get_children()[1].get());
+    ASSERT_NE(body, nullptr);
+    ASSERT_NE(span, nullptr);
+    EXPECT_EQ(body->get_tag_name(), TagNames::Body);
+    EXPECT_EQ(span->get_tag_name(), TagNames::Span);
+}
+
 // --- T-HTML-ATTR-ENTITY-DECODE-1 -------------------------------------------
 namespace {
 // First element with the given id, anywhere in the tree.

@@ -200,14 +200,15 @@ void Parser::handle_end_tag(const EndTagToken& end_data, ParseState& state) {
     // the document happens to contain, and a stray one must not unwind the
     // stack past them. `</head>` moves the insertion point to the body, which
     // is what the following content wants.
-    if (lowered_end == Hummingbird::Html::TagNames::Head) {
+    if (m_mode == Mode::Document && lowered_end == Hummingbird::Html::TagNames::Head) {
         state.in_head_phase = false;
         if (state.open_elements.back() == state.head_element) {
             state.open_elements.back() = state.body_element;
         }
         return;
     }
-    if (lowered_end == Hummingbird::Html::TagNames::Body || lowered_end == Hummingbird::Html::TagNames::Html) {
+    if (m_mode == Mode::Document &&
+        (lowered_end == Hummingbird::Html::TagNames::Body || lowered_end == Hummingbird::Html::TagNames::Html)) {
         return;
     }
     pop_to_matching_ancestor(state, lowered_end);
