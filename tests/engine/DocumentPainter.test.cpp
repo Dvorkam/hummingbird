@@ -57,6 +57,12 @@ public:
     }
     std::vector<DrawnText> drawn;
 };
+
+class AlphaRecordingContext : public TestGraphicsContext {
+public:
+    void set_global_alpha(float alpha) override { alphas.push_back(alpha); }
+    std::vector<float> alphas;
+};
 }  // namespace
 
 TEST(DocumentPainterTest, ReusesDisplayListWhenInputsMatch) {
@@ -220,6 +226,47 @@ TEST(DocumentInputPainterTest, CheckboxRendersBoxAndCheckmark) {
     }
     EXPECT_GT(accent_rects, 1);  // blue border + blue checkmark dabs
     EXPECT_GT(white_rects, 0);   // the white interior
+}
+
+TEST(DocumentPainterTest, ControlOverlaysHonorStackingClipOpacityAndVisibility) {
+    namespace Css = Hummingbird::Css;
+    ArenaAllocator arena(2048);
+    ArenaPtr<Element> root = Element::create(arena, "div");
+    ArenaPtr<Element> input_element = Element::create(arena, "input");
+    input_element->set_attribute("value", "painted");
+    Element* input_dom = input_element.get();
+    root->append_child(std::move(input_element));
+
+    auto root_style = std::make_shared<Css::ComputedStyle>();
+    root_style->overflow_x = Css::ComputedStyle::Overflow::Hidden;
+    root_style->overflow_y = Css::ComputedStyle::Overflow::Hidden;
+    root_style->opacity = 0.5f;
+    root->set_computed_style(root_style);
+    auto input_style = std::make_shared<Css::ComputedStyle>();
+    input_style->opacity = 0.5f;
+    input_dom->set_computed_style(input_style);
+
+    auto render_root = BlockBox::create(root.get());
+    render_root->set_rect(Rect{0.0f, 0.0f, 50.0f, 50.0f});
+    auto render_input = BlockBox::create(input_dom);
+    render_input->set_rect(Rect{10.0f, 10.0f, 30.0f, 20.0f});
+    render_root->append_child(std::move(render_input));
+
+    DocumentInputController controller;
+    AlphaRecordingContext graphics;
+    controller.paint_controls(render_root.get(), graphics, Rect{0.0f, 0.0f, 200.0f, 200.0f}, 0.0f, false);
+
+    EXPECT_EQ(graphics.drawn_texts, (std::vector<std::string>{"painted"}));
+    EXPECT_EQ(graphics.push_clip_count, 1);
+    EXPECT_EQ(graphics.pop_clip_count, 1);
+    ASSERT_GE(graphics.alphas.size(), 2u);
+    EXPECT_FLOAT_EQ(graphics.alphas.front(), 0.25f);
+    EXPECT_FLOAT_EQ(graphics.alphas.back(), 1.0f);
+
+    input_style->visibility = Css::ComputedStyle::Visibility::Hidden;
+    graphics.drawn_texts.clear();
+    controller.paint_controls(render_root.get(), graphics, Rect{0.0f, 0.0f, 200.0f, 200.0f}, 0.0f, false);
+    EXPECT_TRUE(graphics.drawn_texts.empty()) << "visibility:hidden control overlay was still painted";
 }
 
 TEST(DocumentPainterTest, RebuildsDisplayListWhenInputsChange) {

@@ -265,9 +265,21 @@ void DocumentInputController::paint_controls(const Layout::RenderObject* render_
         if (!is_text_control_element(element)) {
             continue;
         }
+        const auto* style = entry.node->get_computed_style();
+        if (style && style->visibility != Css::ComputedStyle::Visibility::Visible) {
+            continue;
+        }
+        if (entry.clip) {
+            graphics.push_clip(*entry.clip);
+        }
+        graphics.set_global_alpha(entry.alpha);
         paint_input_control(*element, *entry.node, entry.absolute, entry.offset, graphics, repaint_background,
                             element == focused_input_, caret_, scroll_y);
+        if (entry.clip) {
+            graphics.pop_clip();
+        }
     }
+    graphics.set_global_alpha(1.0f);
 }
 
 }  // namespace Hummingbird::Engine
