@@ -166,6 +166,7 @@ function Build-Header([byte[]]$raw, [string]$sha256) {
 
 #pragma once
 
+#include <cstddef>
 #include <string_view>
 
 namespace Hummingbird::Html::EntityData {
@@ -185,7 +186,7 @@ struct NamedEntity {
 
 // The longest name in the table (`CounterClockwiseContourIntegral;`). The
 // decoder needs it to bound how far ahead of an '&' it is worth looking.
-inline constexpr size_t kMaxEntityNameLength = $maxNameLength;
+inline constexpr std::size_t kMaxEntityNameLength = $maxNameLength;
 
 inline constexpr NamedEntity kNamedEntities[] = {
 
@@ -198,7 +199,7 @@ inline constexpr NamedEntity kNamedEntities[] = {
     [void]$sb.Append(@"
 };
 
-inline constexpr size_t kNamedEntityCount = sizeof(kNamedEntities) / sizeof(kNamedEntities[0]);
+inline constexpr std::size_t kNamedEntityCount = sizeof(kNamedEntities) / sizeof(kNamedEntities[0]);
 
 }  // namespace Hummingbird::Html::EntityData
 "@)
