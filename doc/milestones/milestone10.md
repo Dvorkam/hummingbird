@@ -1321,7 +1321,24 @@ point. They are listed here because this milestone touches the files in question
       width for a measurement pass, with nothing comparing against it. The
       novinky.cz `c_bq` box is fixed and pinned by a regression test verified to
       fail without the change.
-- [ ] 10.10.7: Binding boilerplate *(promoted; before 10.2.2 adds ten more)*
+- [x] 10.10.7: Binding boilerplate — **DONE 2026-08-10**, before 10.2.2 as
+      planned. Four collapses onto the `magic` idiom the file already used: the
+      seven tree-navigation getters, the childNodes/children pair, classList
+      add/remove, and the `ReflectedAttr` enum-to-name switch — which existed
+      **twice**, in the getter and the setter, and had already drifted (only the
+      getter's copy knew `href`/`src` are URLs). Added the missing
+      `define_method_magic`; `define_getter_magic` had existed since
+      localStorage's `length`, so twelve magic-method registrations were
+      open-coding the `JS_NewCFunctionMagic`/`JS_SetPropertyStr` pair. Net -47
+      lines, no behaviour change (`wrap_node(nullptr)` is `JS_NULL`, so the
+      collapsed getters answer failures exactly as the seven separate ones did).
+      **The real finding was the test gap:** four of the seven relations
+      (`lastChild`, `nextSibling`, `previousSibling`, `previousElementSibling`)
+      had NO coverage, so a transposed magic value would have compiled and passed
+      all 1259 tests. Two tests close it, with text nodes interleaved between the
+      elements so `nextSibling` and `nextElementSibling` cannot return the same
+      node — a test that cannot distinguish two bindings covers neither. Proven
+      by injecting that transposition, watching it fail, and reverting.
 
 **Phase 2 — P0 proof target (Wikipedia desktop + old.reddit)**
 - [x] 10.9.2: History and document-lifecycle baseline — **DONE 2026-08-05.** Arena
