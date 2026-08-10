@@ -83,6 +83,10 @@ public:
     void layout(IGraphicsContext& context, const LayoutInput& input) {
         m_size_constraint = input.constraint;
         layout_impl(context, input);
+        // Children are final by now, so this box can union their extents in O(1)
+        // — bottom-up over the whole tree is O(N), where each box asking its own
+        // subtree would have been O(N * depth). See update_visual_overflow.
+        update_visual_overflow();
     }
     // The pass this box was last laid out in. Read by sizing helpers that are
     // called too deep to be handed the constraint directly.
@@ -115,6 +119,31 @@ public:
     // negative. Zero on both means the box is inert even if it is a scroll
     // container by type.
     Scroll::ScrollRange scroll_range() const;
+
+    // --- visual overflow (T-SCROLL-VISUAL-OVERFLOW-1) ------------------------
+    // How far this box's DESCENDANTS reach, in this box's own coordinates. It
+    // does NOT include the box's own border box — callers that want "everything
+    // this box covers" union the two, and scrollable overflow must not include
+    // it at all (seeding with the border box turns padding into phantom scroll
+    // range). x/y may be negative when content spills up or left.
+    //
+    // This exists because "what does this box cover" and "what can be reached by
+    // scrolling it" were both answered from the DIRECT CHILDREN's rects, which
+    // is wrong the moment a child that fits holds a grandchild that does not.
+    // They are one missing model, so they get one answer rather than two
+    // recursive guesses that can disagree.
+    //
+    // **Freshness rule.** This is a cache of the levels BELOW the children,
+    // refreshed bottom-up on the way out of layout and of positioning. The
+    // direct-child level is never read from here — `scroll_range` recomputes it
+    // live, because that is the level a caller can move with `set_rect` and it
+    // costs no more than the loop it replaced.
+    const Rect& visual_overflow() const { return m_visual_overflow; }
+
+    // Recomputes the cache from the children's already-current values. O(1) per
+    // box, so bottom-up over a tree is O(N) — where each box walking its own
+    // subtree would have been O(N * depth).
+    void update_visual_overflow();
 
     // A POSITIVE distance scrolled from the origin, matching `scrollTop` and the
     // document `scroll_y` it replaced, so painting subtracts it.
@@ -154,6 +183,10 @@ protected:
     explicit RenderObject(const DOM::Node* dom_node) : m_dom_node(dom_node) {}
 
     virtual void layout_impl(IGraphicsContext& context, const LayoutInput& input);
+    // The union itself, shared by the cache refresh and by `scroll_range` so the
+    // two cannot drift apart. Reads each child's rect live and each child's
+    // cached overflow for anything deeper.
+    Rect compute_descendant_overflow() const;
     SizeConstraint m_size_constraint = SizeConstraint::Definite;
     Point m_scroll_offset{};
     std::optional<Rect> m_visible_size_override{};
@@ -164,6 +197,9 @@ protected:
     RenderObject* m_parent = nullptr;
     std::vector<std::unique_ptr<RenderObject>> m_children;
     Rect m_rect;
+    // Defaults to the border box; update_visual_overflow unions the descendants
+    // in. Kept in this box's own coordinates so it survives the box moving.
+    Rect m_visual_overflow{};
     ResourceRef m_background_image{};
     bool m_has_absolute_descendant = false;
 };

@@ -27,6 +27,14 @@
       .green { background-color: #2a9d3f; left: 60px; top: 40px; }
       .blue { background-color: #1b5fbf; left: 100px; top: 20px; }
 
+      /* T-SCROLL-VISUAL-OVERFLOW-1 — the pane fits its wrapper; the wrapper does
+         not fit what is inside it, which is the whole point of the card. */
+      .overflow-pane { background-color: #eef1f8; border: 1px solid #cfd8ea; border-radius: 6px;
+                       height: 120px; overflow: auto; padding: 8px; }
+      .overflow-wrap { height: 40px; }
+      .overflow-tall { background-color: #ffffff; border: 1px solid #cfd8ea; border-radius: 4px;
+                       padding: 8px; }
+
       /* 10.1.1 — fixed, sticky, and the inset shorthand. */
       .fixed-badge { background-color: #14213d; border-radius: 6px; bottom: 16px; color: #ffffff;
                      font-size: 13px; font-weight: bold; padding: 8px 12px; position: fixed; right: 16px; }
@@ -320,6 +328,34 @@
         followed by <code>=</code> is a query parameter, not a character. <a href="?page=1&copy=2">This link</a>
         should still point at <code>?page=1&amp;copy=2</code> &mdash; if it points at
         <code>?page=1&copy;=2</code> the rule is broken.</p>
+      </div>
+
+      <div class="card">
+        <h2>Scrolling reaches what it can actually see</h2>
+        <p class="card-lead">Scroll geometry used to measure only a container&rsquo;s <em>direct children</em>.
+        A child that fits was taken as proof that nothing overflowed &mdash; even when that child held a
+        grandchild spilling well past it. The pane below is 120px tall and its inner wrapper fits inside it;
+        the striped block inside <em>that</em> does not. <strong>It should scroll.</strong></p>
+        <div class="overflow-pane">
+          <div class="overflow-wrap">
+            <div class="overflow-tall">
+              <p>1 &mdash; the wrapper around me fits the pane exactly&hellip;</p>
+              <p>2 &mdash; &hellip;but I am far taller than it is,</p>
+              <p>3 &mdash; so the pane has to count me as reachable content.</p>
+              <p>4 &mdash; before this landed, the pane reported nothing to scroll</p>
+              <p>5 &mdash; and everything from here down was painted but unreachable.</p>
+              <p>6 &mdash; you have reached the bottom.</p>
+            </div>
+          </div>
+        </div>
+        <p class="note">The same missing model broke <strong>where a wheel turn goes</strong>. Routing pruned any
+        subtree whose ancestor box missed the pointer, but <code>overflow: visible</code> lets a descendant paint
+        outside its ancestor &mdash; so a pane plainly visible under the cursor could be skipped before it was
+        ever considered. Both now read one visual-overflow rect, which is why they cannot disagree.</p>
+        <p class="note">Two things deliberately do <em>not</em> extend a scroll range. Content inside an
+        <code>overflow: hidden</code> descendant is clipped away, so there is nothing to scroll to; and a
+        <code>position: fixed</code> box never moves when an ancestor scrolls, so counting it would add scroll
+        distance that can never be used up &mdash; the badge in the corner of this page is exactly that case.</p>
       </div>
 
       <p class="note"><a href="https://example.dev/">&laquo; Back to the stub web</a></p>

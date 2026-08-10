@@ -63,6 +63,69 @@ bool RenderObject::is_scroll_container() const {
     return !propagates_overflow_to_viewport();
 }
 
+// Unions the children's border boxes AND their own visual overflow into this
+// box's. Because every child's value is already current when this runs, the
+// whole tree costs one pass rather than one subtree walk per box.
+//
+// Two descendants are deliberately left out:
+//
+//   * a child that CLIPS contributes its border box and nothing from inside it.
+//     Its overflow is hidden or reachable only by scrolling IT, so it is not
+//     part of what this box covers or can scroll to.
+//   * a `fixed` child contributes nothing at all. It does not move when an
+//     ancestor scrolls, so "scroll down to reach it" is meaningless, and
+//     counting it would give the page a scroll range it can never use up — the
+//     classic symptom of a fixed footer adding infinite empty scroll.
+//
+// `absolute` children ARE included. Strictly, CSS counts an absolutely
+// positioned box only towards the scrollable overflow of its containing block,
+// so one whose containing block sits OUTSIDE this box is over-counted here;
+// that case is noted on T-SCROLL-VISUAL-OVERFLOW-1 rather than guessed at,
+// because the containing block is top-down information this bottom-up pass does
+// not have.
+Rect RenderObject::compute_descendant_overflow() const {
+    // Starts at the box's own origin, NOT its border box. Scrollable overflow is
+    // about content that escapes the padding box, so a box's own size must not
+    // seed it — seeding with the border box makes every padded container report
+    // a phantom scroll range exactly equal to its padding.
+    float left = 0.0f;
+    float top = 0.0f;
+    float right = 0.0f;
+    float bottom = 0.0f;
+
+    for (const auto& child : m_children) {
+        if (!child) {
+            continue;
+        }
+        const auto* child_style = child->get_computed_style();
+        if (child_style && child_style->position == Css::ComputedStyle::Position::Fixed) {
+            continue;
+        }
+        const Rect& child_rect = child->get_rect();
+        // The child's own border box always counts.
+        left = std::min(left, child_rect.x);
+        top = std::min(top, child_rect.y);
+        right = std::max(right, child_rect.x + child_rect.width);
+        bottom = std::max(bottom, child_rect.y + child_rect.height);
+
+        // Plus whatever escapes the child — unless the child clips, in which
+        // case its border box is already the whole story.
+        if (child->is_scroll_container()) {
+            continue;
+        }
+        const Rect& escaped = child->visual_overflow();
+        left = std::min(left, child_rect.x + escaped.x);
+        top = std::min(top, child_rect.y + escaped.y);
+        right = std::max(right, child_rect.x + escaped.x + escaped.width);
+        bottom = std::max(bottom, child_rect.y + escaped.y + escaped.height);
+    }
+    return Rect{left, top, right - left, bottom - top};
+}
+
+void RenderObject::update_visual_overflow() {
+    m_visual_overflow = compute_descendant_overflow();
+}
+
 Scroll::ScrollRange RenderObject::scroll_range() const {
     const auto* style = get_computed_style();
     const Metrics::Insets insets = Metrics::compute_insets(style);
@@ -73,16 +136,18 @@ Scroll::ScrollRange RenderObject::scroll_range() const {
     const float content_height = m_visible_size_override ? m_visible_size_override->height
                                                          : std::max(0.0f, m_rect.height - insets.top - insets.bottom);
 
-    float far_right = 0.0f;
-    float far_bottom = 0.0f;
-    for (const auto& child : m_children) {
-        if (!child) {
-            continue;
-        }
-        const Rect& child_rect = child->get_rect();
-        far_right = std::max(far_right, child_rect.x + child_rect.width);
-        far_bottom = std::max(far_bottom, child_rect.y + child_rect.height);
-    }
+    // Computed live rather than read from the cache: the direct children's rects
+    // are the level most likely to have moved since the last layout, and doing
+    // this level here costs exactly what the old direct-children loop cost. The
+    // cache supplies only what is DEEPER, which layout and positioning refresh
+    // bottom-up.
+    //
+    // Only the end edges matter: CSS scrollable overflow does not extend in the
+    // negative direction, so content spilling up or left is unreachable rather
+    // than scrollable — the same as in a browser.
+    const Rect overflow = compute_descendant_overflow();
+    const float far_right = std::max(0.0f, overflow.x + overflow.width);
+    const float far_bottom = std::max(0.0f, overflow.y + overflow.height);
     // Child positions include this box's leading insets, so take them back off to
     // express the extent in content-box space.
     const float scrollable_width = std::max(0.0f, far_right - insets.left);

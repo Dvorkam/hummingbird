@@ -43,10 +43,35 @@ inline std::vector<ScrollCandidate> scroll_candidates_at(RenderObject& tree, con
     Traversal::traverse_render_tree(
         tree, Point{0.0f, 0.0f},
         [&](RenderObject& node, const Rect& absolute, const Point&) {
-            if (!rect_contains_point(absolute, point)) {
-                // A box that does not contain the pointer cannot be scrolled by
-                // it, and neither can anything inside it.
-                return Traversal::TraverseAction::SkipChildren;
+            const bool contains = rect_contains_point(absolute, point);
+            if (!contains) {
+                // The pointer is outside this box — but `overflow: visible` lets
+                // a descendant paint outside it, and such a descendant can be a
+                // scroll container in its own right. Pruning on the BORDER box
+                // therefore loses panes that are plainly visible under the
+                // cursor, which is half of T-SCROLL-VISUAL-OVERFLOW-1.
+                //
+                // The visual overflow rect is the honest bound: it covers this
+                // box and everything escaping it, so a pointer outside THAT
+                // cannot be over anything inside. Pruning on it keeps the walk
+                // as narrow as the old border-box test in the common case —
+                // without it every wheel tick would walk the entire tree.
+                // `visual_overflow` covers the descendants only, so union it
+                // with the border box to get everything this subtree can reach.
+                const Rect& overflow = node.visual_overflow();
+                const float left = std::min(0.0f, overflow.x);
+                const float top = std::min(0.0f, overflow.y);
+                const float right = std::max(absolute.width, overflow.x + overflow.width);
+                const float bottom = std::max(absolute.height, overflow.y + overflow.height);
+                const Rect reach{absolute.x + left, absolute.y + top, right - left, bottom - top};
+                // A box that clips cannot let anything escape, so its border box
+                // is already the whole story.
+                if (node.is_scroll_container() || !rect_contains_point(reach, point)) {
+                    return Traversal::TraverseAction::SkipChildren;
+                }
+                // Keep descending: a descendant may still be under the pointer,
+                // but this box itself is not a candidate.
+                return Traversal::TraverseAction::Continue;
             }
             const auto* style = node.get_computed_style();
             if (!style || !node.is_scroll_container()) {

@@ -179,6 +179,12 @@ bool apply_positioning_recursive(RenderObject& node, IGraphicsContext& context, 
         }
     }
     node.set_has_absolute_descendant(has_absolute);
+    // Positioning MOVED boxes after layout computed their overflow, so the value
+    // layout left behind is stale for anything out of flow. Recomputing on the
+    // way out costs O(1) per box — the children above are already current — and
+    // it is what lets an absolutely positioned descendant extend the scroll
+    // range of the container it escapes into.
+    node.update_visual_overflow();
     return has_absolute;
 }
 }  // namespace

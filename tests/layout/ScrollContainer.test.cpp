@@ -839,3 +839,168 @@ TEST(ScrollContainerTest, AContainerConsumesOnlyItsUserScrollableAxis) {
         EXPECT_FLOAT_EQ(remaining.y, 80.0f) << "the rejected y delta must chain outward";
     }
 }
+
+// --- visual overflow (T-SCROLL-VISUAL-OVERFLOW-1) ----------------------------
+//
+// Both halves of that ticket are one missing model. Scroll geometry used to
+// measure only DIRECT children's border boxes, and hit routing used to prune any
+// subtree whose ancestor border box missed the pointer — so a grandchild that
+// overflowed a child that fits was unreachable, and a pane painted outside an
+// `overflow: visible` ancestor never saw the wheel. These pin both, and pin the
+// two things that must NOT contribute.
+
+namespace {
+// A document built from real markup, laid out AND positioned — positioning
+// matters here because it is what moves out-of-flow boxes, and an absolutely
+// positioned descendant is one of the cases under test.
+struct MarkupFixture {
+    Hummingbird::Core::ArenaAllocator arena{65536, 32};
+    Hummingbird::Test::TestGraphicsContext context;
+    Hummingbird::Core::ArenaPtr<Hummingbird::DOM::Node> dom;
+    std::unique_ptr<RenderObject> root;
+
+    void build(const std::string& body_html, const std::string& css) {
+        const std::string document = "<html><body>" + body_html + "</body></html>";
+        Hummingbird::Html::Parser parser(arena, document);
+        auto parsed = parser.parse();
+        dom = std::move(parsed.dom);
+        Parser css_parser(css);
+        auto sheet = css_parser.parse();
+        StyleEngine engine;
+        engine.apply(sheet, dom.get());
+        TreeBuilder builder;
+        root = builder.build(dom.get());
+        root->layout(context, Rect{0, 0, 800, 600});
+        Positioning::apply_positioning(*root, context, Rect{0, 0, 800, 600});
+    }
+
+    RenderObject* by_id(const std::string& id) const {
+        RenderObject* found = nullptr;
+        std::function<void(RenderObject*)> visit = [&](RenderObject* node) {
+            if (!node || found) return;
+            if (const auto* element = dynamic_cast<const Element*>(node->get_dom_node())) {
+                if (const auto* value = element->find_attribute("id"); value && *value == id) {
+                    found = node;
+                    return;
+                }
+            }
+            for (const auto& child : node->get_children()) visit(child.get());
+        };
+        visit(root.get());
+        return found;
+    }
+};
+}  // namespace
+
+// The core case: the child FITS, so the old direct-children measurement saw no
+// overflow at all, while the grandchild is painted 300px down and could not be
+// scrolled to.
+TEST(ScrollContainerTest, AGrandchildOverflowingAFittingChildExtendsTheRange) {
+    MarkupFixture fixture;
+    fixture.build("<div id='box'><div id='wrap'><div id='deep'></div></div></div>",
+                  "#box { width: 100px; height: 100px; overflow: auto; }"
+                  "#wrap { height: 50px; }"
+                  "#deep { height: 300px; }");
+
+    auto* box = fixture.by_id("box");
+    ASSERT_NE(box, nullptr);
+    auto* wrap = fixture.by_id("wrap");
+    ASSERT_NE(wrap, nullptr);
+    ASSERT_LE(wrap->get_rect().height, 100.0f) << "the child must FIT, or the case is vacuous";
+
+    EXPECT_GT(box->scroll_range().y, 0.0f) << "the grandchild is painted outside and must be reachable";
+}
+
+// An `overflow: hidden` box between the two clips its own content, so nothing
+// inside it is reachable by scrolling the outer box. This is the case that stops
+// the walk being "recurse until something looks big".
+TEST(ScrollContainerTest, AClippingChildKeepsItsOverflowToItself) {
+    MarkupFixture fixture;
+    fixture.build("<div id='box'><div id='wrap'><div id='deep'></div></div></div>",
+                  "#box { width: 100px; height: 100px; overflow: auto; }"
+                  "#wrap { height: 50px; overflow: hidden; }"
+                  "#deep { height: 300px; }");
+
+    auto* box = fixture.by_id("box");
+    ASSERT_NE(box, nullptr);
+    EXPECT_FLOAT_EQ(box->scroll_range().y, 0.0f) << "the clip hides it, so there is nothing to scroll to";
+}
+
+// An absolutely positioned descendant is laid out by the positioning pass, after
+// layout has already computed overflow — so this also pins that the pass
+// refreshes what it moved.
+//
+// It is deliberately a GRANDchild inside a wrapper that fits. As a direct child
+// its border box was already counted by the old measurement, so that version of
+// this test passed without the fix and proved nothing.
+TEST(ScrollContainerTest, AnAbsolutelyPositionedDescendantExtendsTheRange) {
+    MarkupFixture fixture;
+    fixture.build("<div id='box'><div id='wrap'><div id='abs'></div></div></div>",
+                  "#box { position: relative; width: 100px; height: 100px; overflow: auto; }"
+                  "#wrap { height: 20px; }"
+                  "#abs { position: absolute; top: 0; left: 0; width: 50px; height: 400px; }");
+
+    auto* box = fixture.by_id("box");
+    ASSERT_NE(box, nullptr);
+    auto* wrap = fixture.by_id("wrap");
+    ASSERT_NE(wrap, nullptr);
+    ASSERT_LE(wrap->get_rect().height, 100.0f) << "the wrapper must FIT, or the case is vacuous";
+
+    EXPECT_GT(box->scroll_range().y, 0.0f) << "an absolute descendant is still content to scroll to";
+}
+
+// A fixed descendant does NOT move when an ancestor scrolls, so scrolling can
+// never bring it into view. Counting it would give the page a scroll range it
+// can never use up — a fixed footer adding endless empty scroll.
+TEST(ScrollContainerTest, AFixedDescendantDoesNotExtendTheRange) {
+    MarkupFixture fixture;
+    fixture.build("<div id='box'><div id='fix'></div></div>",
+                  "#box { position: relative; width: 100px; height: 100px; overflow: auto; }"
+                  "#fix { position: fixed; top: 0; left: 0; width: 50px; height: 400px; }");
+
+    auto* box = fixture.by_id("box");
+    ASSERT_NE(box, nullptr);
+    EXPECT_FLOAT_EQ(box->scroll_range().y, 0.0f) << "a fixed box cannot be scrolled to";
+}
+
+// The routing half. The pane is painted well below its ancestor's border box
+// because that ancestor leaves `overflow: visible`, so it is plainly visible
+// under the cursor — and used to be pruned before it was ever considered.
+TEST(ScrollContainerTest, APanePaintedOutsideAVisibleAncestorStillTakesTheWheel) {
+    MarkupFixture fixture;
+    fixture.build("<div id='outer'><div id='pane'><div id='tall'></div></div></div>",
+                  "#outer { height: 10px; }"
+                  "#pane { height: 100px; overflow: auto; }"
+                  "#tall { height: 500px; }");
+
+    auto* outer = fixture.by_id("outer");
+    ASSERT_NE(outer, nullptr);
+    auto* pane = fixture.by_id("pane");
+    ASSERT_NE(pane, nullptr);
+    ASSERT_GT(pane->scroll_range().y, 0.0f) << "the pane must be scrollable, or the case is vacuous";
+
+    // y = 50 is below the 10px ancestor but inside the 100px pane.
+    const Point over_pane{50.0f, 50.0f};
+    ASSERT_GT(over_pane.y, outer->get_rect().height) << "the pointer must be OUTSIDE the ancestor's border box";
+
+    Scroll::scroll_at(*fixture.root, over_pane, Point{0.0f, 40.0f}, Rect{0, 0, 800, 600});
+    EXPECT_FLOAT_EQ(pane->scroll_offset().y, 40.0f) << "the wheel must reach a pane painted outside its ancestor";
+}
+
+// The same shape with the ancestor CLIPPING: now the pane really is not under
+// the pointer, because the ancestor cut it off, and the gesture must not reach
+// it. This is what keeps the looser pruning honest.
+TEST(ScrollContainerTest, AClippingAncestorStillPrunesThePaneBeneathIt) {
+    MarkupFixture fixture;
+    fixture.build("<div id='outer'><div id='pane'><div id='tall'></div></div></div>",
+                  "#outer { height: 10px; overflow: hidden; }"
+                  "#pane { height: 100px; overflow: auto; }"
+                  "#tall { height: 500px; }");
+
+    auto* pane = fixture.by_id("pane");
+    ASSERT_NE(pane, nullptr);
+    ASSERT_GT(pane->scroll_range().y, 0.0f) << "the pane is scrollable in itself";
+
+    Scroll::scroll_at(*fixture.root, Point{50.0f, 50.0f}, Point{0.0f, 40.0f}, Rect{0, 0, 800, 600});
+    EXPECT_FLOAT_EQ(pane->scroll_offset().y, 0.0f) << "the clip means nothing of the pane is under the pointer";
+}
