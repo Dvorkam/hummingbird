@@ -142,6 +142,108 @@ TEST(ScriptEngineTest, ClassListDatasetAndAttributesThroughBindings) {
     EXPECT_TRUE(host.consume_mutations());
 }
 
+// The seven tree-navigation getters share one body and select with `magic`
+// (10.10.7). That collapse is only safe if each enumerator is wired to the
+// property it claims, and four of the seven had NO test at all when it was
+// made — a transposed pair would have shipped silently and been found by a page.
+//
+// The fixture puts a text node BETWEEN every element for one reason: without
+// them `nextSibling` and `nextElementSibling` return the same node, and a test
+// that cannot tell two bindings apart does not cover either of them. Here every
+// one of the seven has a distinct correct answer.
+TEST(ScriptEngineTest, TreeNavigationGettersEachResolveTheirOwnRelation) {
+    Hummingbird::Core::ArenaAllocator arena(8192, 8);
+    auto root = Hummingbird::DOM::Element::create(arena, "div");
+    root->set_attribute("id", "root");
+
+    const auto add_para = [&](const char* id) {
+        auto para = Hummingbird::DOM::Element::create(arena, "p");
+        para->set_attribute("id", id);
+        root->append_child(std::move(para));
+    };
+    root->append_child(Hummingbird::DOM::Text::create(arena, "lead"));
+    add_para("a");
+    root->append_child(Hummingbird::DOM::Text::create(arena, "mid"));
+    add_para("b");
+    root->append_child(Hummingbird::DOM::Text::create(arena, "tail"));
+    add_para("c");
+
+    Hummingbird::Engine::DocumentScriptHost host;
+    host.reset(root.get(), &arena);
+
+    auto engine = Hummingbird::create_script_engine();
+    ASSERT_NE(engine, nullptr);
+    engine->bind_host(&host);
+
+    // `nodeType` distinguishes a text node (3) from an element (1), which is how
+    // the sibling-vs-element-sibling pairs are told apart.
+    auto result = engine->eval(
+        "var b = document.getElementById('b');"
+        "var root = document.getElementById('root');"
+        "var name = function (n) { return n === null ? 'null' : (n.nodeType === 3 ? 'text' : n.id); };"
+        "root.setAttribute('data-result', ["
+        "  'parent=' + name(b.parentNode),"
+        "  'first=' + name(root.firstChild),"
+        "  'last=' + name(root.lastChild),"
+        "  'next=' + name(b.nextSibling),"
+        "  'prev=' + name(b.previousSibling),"
+        "  'nextEl=' + name(b.nextElementSibling),"
+        "  'prevEl=' + name(b.previousElementSibling),"
+        "  'childNodes=' + root.childNodes.length,"
+        "  'children=' + root.children.length"
+        "].join(' '));",
+        "inline");
+    ASSERT_TRUE(result.ok) << result.error;
+
+    auto* found = host.get_element_by_id("root");
+    ASSERT_NE(found, nullptr);
+    EXPECT_EQ(host.get_attribute(found, "data-result"),
+              "parent=root "
+              "first=text "
+              "last=c "
+              "next=text "
+              "prev=text "
+              "nextEl=c "
+              "prevEl=a "
+              // Six children counting the three text nodes, three counting only
+              // elements — the pair that catches a ChildNodes/Children swap.
+              "childNodes=6 "
+              "children=3");
+}
+
+// The element-sibling getters must stop at the edges rather than wrapping or
+// returning the adjacent text node.
+TEST(ScriptEngineTest, ElementSiblingGettersReturnNullAtTheEdges) {
+    Hummingbird::Core::ArenaAllocator arena(8192, 8);
+    auto root = Hummingbird::DOM::Element::create(arena, "div");
+    root->set_attribute("id", "root");
+    auto only = Hummingbird::DOM::Element::create(arena, "p");
+    only->set_attribute("id", "only");
+    root->append_child(Hummingbird::DOM::Text::create(arena, "before"));
+    root->append_child(std::move(only));
+    root->append_child(Hummingbird::DOM::Text::create(arena, "after"));
+
+    Hummingbird::Engine::DocumentScriptHost host;
+    host.reset(root.get(), &arena);
+
+    auto engine = Hummingbird::create_script_engine();
+    ASSERT_NE(engine, nullptr);
+    engine->bind_host(&host);
+
+    auto result = engine->eval(
+        "var only = document.getElementById('only');"
+        "document.getElementById('root').setAttribute('data-result',"
+        "  (only.nextElementSibling === null) + '/' + (only.previousElementSibling === null) + '/' +"
+        "  (only.nextSibling === null) + '/' + (only.previousSibling === null));",
+        "inline");
+    ASSERT_TRUE(result.ok) << result.error;
+
+    auto* found = host.get_element_by_id("root");
+    ASSERT_NE(found, nullptr);
+    // No element neighbours, but the text nodes on both sides are still there.
+    EXPECT_EQ(host.get_attribute(found, "data-result"), "true/true/false/false");
+}
+
 TEST(ScriptEngineTest, FormControlSurfaceThroughBindings) {
     Hummingbird::Core::ArenaAllocator arena(4096, 4);
     auto root = Hummingbird::DOM::Element::create(arena, "form");

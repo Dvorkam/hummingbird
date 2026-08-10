@@ -498,78 +498,58 @@ JSValue QuickJSScriptEngine::js_node_set_text_content(JSContext* ctx, JSValueCon
     return JS_UNDEFINED;
 }
 
-JSValue QuickJSScriptEngine::js_node_get_parent_node(JSContext* ctx, JSValueConst this_val, int /*argc*/,
-                                                     JSValueConst* /*argv*/) {
+// One body for the seven tree-navigation getters. A relation that cannot be
+// answered — no engine, no host, no node, or simply no such neighbour — is
+// `null`, which `wrap_node(nullptr)` already produces, so there is a single
+// return path rather than one per failure.
+JSValue QuickJSScriptEngine::js_node_get_relation(JSContext* ctx, JSValueConst this_val, int magic) {
     auto* engine = engine_from_context(ctx);
     if (!engine || !engine->host_) return JS_NULL;
     auto* node = engine->node_from_value(this_val);
-    return engine->wrap_node(node ? engine->host_->parent_node(node) : nullptr);
+    if (!node) return JS_NULL;
+
+    DOM::Node* related = nullptr;
+    switch (static_cast<NodeRelation>(magic)) {
+        case NodeRelation::ParentNode:
+            related = engine->host_->parent_node(node);
+            break;
+        case NodeRelation::FirstChild:
+            related = engine->host_->first_child(node);
+            break;
+        case NodeRelation::LastChild:
+            related = engine->host_->last_child(node);
+            break;
+        case NodeRelation::NextSibling:
+            related = engine->host_->next_sibling(node);
+            break;
+        case NodeRelation::PreviousSibling:
+            related = engine->host_->previous_sibling(node);
+            break;
+        case NodeRelation::NextElementSibling:
+            related = engine->host_->next_element_sibling(node);
+            break;
+        case NodeRelation::PreviousElementSibling:
+            related = engine->host_->previous_element_sibling(node);
+            break;
+    }
+    return engine->wrap_node(related);
 }
 
-JSValue QuickJSScriptEngine::js_node_get_first_child(JSContext* ctx, JSValueConst this_val, int /*argc*/,
-                                                     JSValueConst* /*argv*/) {
-    auto* engine = engine_from_context(ctx);
-    if (!engine || !engine->host_) return JS_NULL;
-    auto* node = engine->node_from_value(this_val);
-    return engine->wrap_node(node ? engine->host_->first_child(node) : nullptr);
-}
-
-JSValue QuickJSScriptEngine::js_node_get_last_child(JSContext* ctx, JSValueConst this_val, int /*argc*/,
-                                                    JSValueConst* /*argv*/) {
-    auto* engine = engine_from_context(ctx);
-    if (!engine || !engine->host_) return JS_NULL;
-    auto* node = engine->node_from_value(this_val);
-    return engine->wrap_node(node ? engine->host_->last_child(node) : nullptr);
-}
-
-JSValue QuickJSScriptEngine::js_node_get_next_sibling(JSContext* ctx, JSValueConst this_val, int /*argc*/,
-                                                      JSValueConst* /*argv*/) {
-    auto* engine = engine_from_context(ctx);
-    if (!engine || !engine->host_) return JS_NULL;
-    auto* node = engine->node_from_value(this_val);
-    return engine->wrap_node(node ? engine->host_->next_sibling(node) : nullptr);
-}
-
-JSValue QuickJSScriptEngine::js_node_get_previous_sibling(JSContext* ctx, JSValueConst this_val, int /*argc*/,
-                                                          JSValueConst* /*argv*/) {
-    auto* engine = engine_from_context(ctx);
-    if (!engine || !engine->host_) return JS_NULL;
-    auto* node = engine->node_from_value(this_val);
-    return engine->wrap_node(node ? engine->host_->previous_sibling(node) : nullptr);
-}
-
-JSValue QuickJSScriptEngine::js_node_get_next_element_sibling(JSContext* ctx, JSValueConst this_val, int /*argc*/,
-                                                              JSValueConst* /*argv*/) {
-    auto* engine = engine_from_context(ctx);
-    if (!engine || !engine->host_) return JS_NULL;
-    auto* node = engine->node_from_value(this_val);
-    return engine->wrap_node(node ? engine->host_->next_element_sibling(node) : nullptr);
-}
-
-JSValue QuickJSScriptEngine::js_node_get_previous_element_sibling(JSContext* ctx, JSValueConst this_val, int /*argc*/,
-                                                                  JSValueConst* /*argv*/) {
-    auto* engine = engine_from_context(ctx);
-    if (!engine || !engine->host_) return JS_NULL;
-    auto* node = engine->node_from_value(this_val);
-    return engine->wrap_node(node ? engine->host_->previous_element_sibling(node) : nullptr);
-}
-
-JSValue QuickJSScriptEngine::js_node_get_child_nodes(JSContext* ctx, JSValueConst this_val, int /*argc*/,
-                                                     JSValueConst* /*argv*/) {
+// `childNodes` and `children`. An unanswerable list is an empty array, never
+// `null` — script iterates the result without checking it.
+JSValue QuickJSScriptEngine::js_node_get_node_list(JSContext* ctx, JSValueConst this_val, int magic) {
     auto* engine = engine_from_context(ctx);
     if (!engine || !engine->host_) return JS_NewArray(ctx);
     auto* node = engine->node_from_value(this_val);
     if (!node) return JS_NewArray(ctx);
-    return engine->wrap_node_list(engine->host_->child_nodes(node));
-}
 
-JSValue QuickJSScriptEngine::js_node_get_children(JSContext* ctx, JSValueConst this_val, int /*argc*/,
-                                                  JSValueConst* /*argv*/) {
-    auto* engine = engine_from_context(ctx);
-    if (!engine || !engine->host_) return JS_NewArray(ctx);
-    auto* node = engine->node_from_value(this_val);
-    if (!node) return JS_NewArray(ctx);
-    return engine->wrap_node_list(engine->host_->child_elements(node));
+    switch (static_cast<NodeListKind>(magic)) {
+        case NodeListKind::ChildNodes:
+            return engine->wrap_node_list(engine->host_->child_nodes(node));
+        case NodeListKind::Children:
+            return engine->wrap_node_list(engine->host_->child_elements(node));
+    }
+    return JS_NewArray(ctx);
 }
 
 // --- Node methods ----------------------------------------------------------
@@ -677,40 +657,42 @@ JSValue QuickJSScriptEngine::js_element_remove_attribute(JSContext* ctx, JSValue
 // would be a differently-wrong answer rather than a right one — the same
 // wrong-shape trap this story exists to close. `getAttribute('href')` still
 // returns the raw value, which is the documented way to ask for it.
+// The enum-to-attribute-name mapping, in ONE place. The getter and the setter
+// each used to carry their own copy of this switch, which is how they came to
+// disagree: only the getter's copy knew that `href` and `src` are URLs. A
+// mapping that lives in two places is a mapping that will drift, and adding a
+// reflected attribute meant remembering to edit both.
+const char* QuickJSScriptEngine::reflected_attr_name(ReflectedAttr attr, bool* is_url) {
+    if (is_url) {
+        *is_url = attr == ReflectedAttr::Href || attr == ReflectedAttr::Src;
+    }
+    switch (attr) {
+        case ReflectedAttr::Id:
+            return "id";
+        case ReflectedAttr::Title:
+            return "title";
+        case ReflectedAttr::Name:
+            return "name";
+        case ReflectedAttr::Type:
+            return "type";
+        case ReflectedAttr::Alt:
+            return "alt";
+        case ReflectedAttr::Href:
+            return "href";
+        case ReflectedAttr::Src:
+            return "src";
+    }
+    return "";
+}
+
 JSValue QuickJSScriptEngine::js_node_get_reflected_attr(JSContext* ctx, JSValueConst this_val, int magic) {
     auto* engine = engine_from_context(ctx);
     if (!engine || !engine->host_) return JS_NewString(ctx, "");
     auto* node = engine->node_from_value(this_val);
     if (!node) return JS_NewString(ctx, "");
 
-    const auto part = static_cast<ReflectedAttr>(magic);
-    const char* name = "";
     bool is_url = false;
-    switch (part) {
-        case ReflectedAttr::Id:
-            name = "id";
-            break;
-        case ReflectedAttr::Title:
-            name = "title";
-            break;
-        case ReflectedAttr::Name:
-            name = "name";
-            break;
-        case ReflectedAttr::Type:
-            name = "type";
-            break;
-        case ReflectedAttr::Alt:
-            name = "alt";
-            break;
-        case ReflectedAttr::Href:
-            name = "href";
-            is_url = true;
-            break;
-        case ReflectedAttr::Src:
-            name = "src";
-            is_url = true;
-            break;
-    }
+    const char* name = reflected_attr_name(static_cast<ReflectedAttr>(magic), &is_url);
 
     // An absent reflected string attribute is "" — never undefined. That is the
     // whole point: `undefined` throws at the use site, "" degrades.
@@ -732,31 +714,9 @@ JSValue QuickJSScriptEngine::js_node_set_reflected_attr(JSContext* ctx, JSValueC
     if (!node) return JS_UNDEFINED;
     const char* text = JS_ToCString(ctx, value);
     if (!text) return JS_UNDEFINED;
-    const auto part = static_cast<ReflectedAttr>(magic);
-    const char* name = "";
-    switch (part) {
-        case ReflectedAttr::Id:
-            name = "id";
-            break;
-        case ReflectedAttr::Title:
-            name = "title";
-            break;
-        case ReflectedAttr::Name:
-            name = "name";
-            break;
-        case ReflectedAttr::Type:
-            name = "type";
-            break;
-        case ReflectedAttr::Alt:
-            name = "alt";
-            break;
-        case ReflectedAttr::Href:
-            name = "href";
-            break;
-        case ReflectedAttr::Src:
-            name = "src";
-            break;
-    }
+    // The URL flag is a read-side concern only, so it is discarded here — see
+    // the comment on the getter.
+    const char* name = reflected_attr_name(static_cast<ReflectedAttr>(magic), nullptr);
     // Writing stores the raw value, per spec: reflection resolves on read only.
     engine->host_->set_attribute(node, name, text);
     JS_FreeCString(ctx, text);
@@ -989,32 +949,24 @@ JSValue QuickJSScriptEngine::js_get_elements_by_tag_name(JSContext* ctx, JSValue
 
 // --- DOMTokenList (classList) ---------------------------------------------
 
-JSValue QuickJSScriptEngine::js_token_list_add(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv) {
+// `classList.add` and `classList.remove`: both take a variadic token list and
+// differ only in which host call each token goes to.
+JSValue QuickJSScriptEngine::js_token_list_mutate(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv,
+                                                  int magic) {
     auto* engine = engine_from_context(ctx);
     if (!engine || !engine->host_) return JS_UNDEFINED;
     auto* node = engine->node_from_opaque(this_val, engine->token_list_class_id_);
     if (!node) return JS_UNDEFINED;
+    const auto op = static_cast<TokenListOp>(magic);
     for (int i = 0; i < argc; ++i) {
         const char* token = JS_ToCString(ctx, argv[i]);
-        if (token) {
+        if (!token) continue;
+        if (op == TokenListOp::Add) {
             engine->host_->class_list_add(node, token);
-            JS_FreeCString(ctx, token);
-        }
-    }
-    return JS_UNDEFINED;
-}
-
-JSValue QuickJSScriptEngine::js_token_list_remove(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv) {
-    auto* engine = engine_from_context(ctx);
-    if (!engine || !engine->host_) return JS_UNDEFINED;
-    auto* node = engine->node_from_opaque(this_val, engine->token_list_class_id_);
-    if (!node) return JS_UNDEFINED;
-    for (int i = 0; i < argc; ++i) {
-        const char* token = JS_ToCString(ctx, argv[i]);
-        if (token) {
+        } else {
             engine->host_->class_list_remove(node, token);
-            JS_FreeCString(ctx, token);
         }
+        JS_FreeCString(ctx, token);
     }
     return JS_UNDEFINED;
 }
@@ -1898,12 +1850,13 @@ void QuickJSScriptEngine::install_node_prototype() {
     define_getter(node_proto, "nodeType", js_node_get_node_type);
     define_getter(node_proto, "nodeName", js_node_get_node_name);
     define_accessor(node_proto, "textContent", js_node_get_text_content, js_node_set_text_content);
-    define_getter(node_proto, "parentNode", js_node_get_parent_node);
-    define_getter(node_proto, "firstChild", js_node_get_first_child);
-    define_getter(node_proto, "lastChild", js_node_get_last_child);
-    define_getter(node_proto, "nextSibling", js_node_get_next_sibling);
-    define_getter(node_proto, "previousSibling", js_node_get_previous_sibling);
-    define_getter(node_proto, "childNodes", js_node_get_child_nodes);
+    define_getter_magic(node_proto, "parentNode", js_node_get_relation, static_cast<int>(NodeRelation::ParentNode));
+    define_getter_magic(node_proto, "firstChild", js_node_get_relation, static_cast<int>(NodeRelation::FirstChild));
+    define_getter_magic(node_proto, "lastChild", js_node_get_relation, static_cast<int>(NodeRelation::LastChild));
+    define_getter_magic(node_proto, "nextSibling", js_node_get_relation, static_cast<int>(NodeRelation::NextSibling));
+    define_getter_magic(node_proto, "previousSibling", js_node_get_relation,
+                        static_cast<int>(NodeRelation::PreviousSibling));
+    define_getter_magic(node_proto, "childNodes", js_node_get_node_list, static_cast<int>(NodeListKind::ChildNodes));
     define_method(node_proto, "appendChild", js_node_append_child, 1);
     define_method(node_proto, "insertBefore", js_node_insert_before, 2);
     define_method(node_proto, "removeChild", js_node_remove_child, 1);
@@ -1911,9 +1864,11 @@ void QuickJSScriptEngine::install_node_prototype() {
 
     // --- Element: attributes, selectors, element-only traversal --------------
     define_getter(element_proto, "tagName", js_node_get_tag_name);
-    define_getter(element_proto, "nextElementSibling", js_node_get_next_element_sibling);
-    define_getter(element_proto, "previousElementSibling", js_node_get_previous_element_sibling);
-    define_getter(element_proto, "children", js_node_get_children);
+    define_getter_magic(element_proto, "nextElementSibling", js_node_get_relation,
+                        static_cast<int>(NodeRelation::NextElementSibling));
+    define_getter_magic(element_proto, "previousElementSibling", js_node_get_relation,
+                        static_cast<int>(NodeRelation::PreviousElementSibling));
+    define_getter_magic(element_proto, "children", js_node_get_node_list, static_cast<int>(NodeListKind::Children));
     define_accessor(element_proto, "className", js_node_get_class_name, js_node_set_class_name);
     // Reflected content attributes. `id` is on Element; the rest are strictly
     // per-interface in the DOM (href on HTMLAnchorElement, src on HTMLImageElement,
@@ -2062,8 +2017,8 @@ void QuickJSScriptEngine::install_token_list_prototype() {
         return;
     }
     JSValue proto = JS_NewObject(context_);
-    define_method(proto, "add", js_token_list_add, 1);
-    define_method(proto, "remove", js_token_list_remove, 1);
+    define_method_magic(proto, "add", js_token_list_mutate, 1, static_cast<int>(TokenListOp::Add));
+    define_method_magic(proto, "remove", js_token_list_mutate, 1, static_cast<int>(TokenListOp::Remove));
     define_method(proto, "toggle", js_token_list_toggle, 1);
     define_method(proto, "contains", js_token_list_contains, 1);
     JS_SetClassProto(context_, token_list_class_id_, proto);
@@ -2108,17 +2063,11 @@ void QuickJSScriptEngine::define_accessor(JSValueConst proto, const char* name, 
 
 JSValue QuickJSScriptEngine::make_storage_object(int magic) {
     JSValue obj = JS_NewObject(context_);
-    JS_SetPropertyStr(context_, obj, "getItem",
-                      JS_NewCFunctionMagic(context_, js_storage_get_item, "getItem", 1, JS_CFUNC_generic_magic, magic));
-    JS_SetPropertyStr(context_, obj, "setItem",
-                      JS_NewCFunctionMagic(context_, js_storage_set_item, "setItem", 2, JS_CFUNC_generic_magic, magic));
-    JS_SetPropertyStr(
-        context_, obj, "removeItem",
-        JS_NewCFunctionMagic(context_, js_storage_remove_item, "removeItem", 1, JS_CFUNC_generic_magic, magic));
-    JS_SetPropertyStr(context_, obj, "clear",
-                      JS_NewCFunctionMagic(context_, js_storage_clear, "clear", 0, JS_CFUNC_generic_magic, magic));
-    JS_SetPropertyStr(context_, obj, "key",
-                      JS_NewCFunctionMagic(context_, js_storage_key, "key", 1, JS_CFUNC_generic_magic, magic));
+    define_method_magic(obj, "getItem", js_storage_get_item, 1, magic);
+    define_method_magic(obj, "setItem", js_storage_set_item, 2, magic);
+    define_method_magic(obj, "removeItem", js_storage_remove_item, 1, magic);
+    define_method_magic(obj, "clear", js_storage_clear, 0, magic);
+    define_method_magic(obj, "key", js_storage_key, 1, magic);
     // `length` is a magic getter, whose call convention (ctx, this, magic) differs
     // from the generic form, so it is registered through JS_CFUNC_getter_magic
     // with the standard quickjs cast to the union function type.
@@ -2134,6 +2083,16 @@ void QuickJSScriptEngine::define_method(JSValueConst proto, const char* name, JS
     JS_SetPropertyStr(context_, proto, name, JS_NewCFunction(context_, method, name, length));
 }
 
+// The magic counterpart. `define_getter_magic` has existed since localStorage's
+// `length`, but the method form did not, so every magic method open-coded the
+// JS_NewCFunctionMagic/JS_SetPropertyStr pair — twelve times, each spelling out
+// `JS_CFUNC_generic_magic` again.
+void QuickJSScriptEngine::define_method_magic(JSValueConst proto, const char* name, JSCFunctionMagic* method,
+                                              int length, int magic) {
+    JS_SetPropertyStr(context_, proto, name,
+                      JS_NewCFunctionMagic(context_, method, name, length, JS_CFUNC_generic_magic, magic));
+}
+
 void QuickJSScriptEngine::install_console_bindings() {
     if (console_ready_ || !context_) {
         return;
@@ -2145,9 +2104,7 @@ void QuickJSScriptEngine::install_console_bindings() {
     // the object existing was not the same as the object being usable.
     JSValue console = JS_NewObject(context_);
     const auto add = [&](const char* name, ConsoleLevel level) {
-        JS_SetPropertyStr(
-            context_, console, name,
-            JS_NewCFunctionMagic(context_, js_console_log, name, 1, JS_CFUNC_generic_magic, static_cast<int>(level)));
+        define_method_magic(console, name, js_console_log, 1, static_cast<int>(level));
     };
     add("log", ConsoleLevel::Info);
     add("info", ConsoleLevel::Info);
@@ -2288,17 +2245,11 @@ void QuickJSScriptEngine::install_window_bindings() {
     // history (9.6.1). pushState/replaceState share one callback via magic; the
     // traversal trio does the same with its delta.
     JSValue history = JS_NewObject(context_);
-    JS_SetPropertyStr(context_, history, "pushState",
-                      JS_NewCFunctionMagic(context_, js_history_push_state, "pushState", 3, JS_CFUNC_generic_magic, 0));
-    JS_SetPropertyStr(
-        context_, history, "replaceState",
-        JS_NewCFunctionMagic(context_, js_history_push_state, "replaceState", 3, JS_CFUNC_generic_magic, 1));
-    JS_SetPropertyStr(context_, history, "back",
-                      JS_NewCFunctionMagic(context_, js_history_go, "back", 0, JS_CFUNC_generic_magic, -1));
-    JS_SetPropertyStr(context_, history, "forward",
-                      JS_NewCFunctionMagic(context_, js_history_go, "forward", 0, JS_CFUNC_generic_magic, 1));
-    JS_SetPropertyStr(context_, history, "go",
-                      JS_NewCFunctionMagic(context_, js_history_go, "go", 1, JS_CFUNC_generic_magic, 0));
+    define_method_magic(history, "pushState", js_history_push_state, 3, 0);
+    define_method_magic(history, "replaceState", js_history_push_state, 3, 1);
+    define_method_magic(history, "back", js_history_go, 0, -1);
+    define_method_magic(history, "forward", js_history_go, 0, 1);
+    define_method_magic(history, "go", js_history_go, 1, 0);
     define_getter_magic(history, "state", js_history_get_state, 0);
     define_getter_magic(history, "length", js_history_get_length, 0);
     JS_SetPropertyStr(context_, global, "history", history);  // transfers the ref
