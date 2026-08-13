@@ -83,7 +83,40 @@ public:
     virtual void set_disabled(DOM::Node* node, bool disabled) = 0;
     virtual void set_focused(DOM::Node* node, bool focused) = 0;
 
-    // --- document.cookie (8.1.5) ---
+    // --- Scroll geometry (10.2.2) ---
+    // Every one of these numbers comes from the same render object, so they are
+    // answered together: one struct rather than six virtuals (the shape
+    // DocumentPart and StorageKind already use), and one lookup rather than six
+    // for `el.scrollTop + el.clientHeight >= el.scrollHeight`, which is how
+    // pages ask "am I at the bottom" and would otherwise cost six tree walks.
+    //
+    // A null `node` means the VIEWPORT — the scrolling element for the document.
+    // That is not a convenience: `document.scrollingElement.scrollTop` and
+    // `window.scrollY` have to agree with each other and with the page's own
+    // scroll position, and routing them through one answer is what makes that
+    // true by construction.
+    struct ScrollMetrics {
+        float scroll_left = 0.0f;
+        float scroll_top = 0.0f;
+        // The full scrollable content size, INCLUDING what overflows.
+        float scroll_width = 0.0f;
+        float scroll_height = 0.0f;
+        // The visible content box, excluding borders and scrollbars.
+        float client_width = 0.0f;
+        float client_height = 0.0f;
+        // False when the node has no render object at all — display:none, or a
+        // script reading geometry before the first layout. Distinguishing that
+        // from a genuine zero matters: a page that branches on scrollHeight
+        // would otherwise treat "not laid out yet" as "nothing to scroll".
+        bool laid_out = false;
+    };
+    virtual ScrollMetrics scroll_metrics(DOM::Node* node) = 0;
+
+    // Moves a scroll container. The host CLAMPS to the container's range, so a
+    // read after a write returns what was actually applied rather than what was
+    // asked for — `el.scrollTop = 1e9` then reading back gives the maximum,
+    // which is the behaviour pages use to scroll to the bottom.
+    virtual void set_scroll_position(DOM::Node* node, float left, float top) = 0;
     // The script-visible cookie string for the current document: same-origin,
     // non-HttpOnly cookies only. Empty when there are none, or when no cookie
     // jar is wired up.

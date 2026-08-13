@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -10,6 +11,12 @@
 #include "core/platform_api/ScriptEngineFactory.h"
 #include "core/utils/Url.h"
 #include "engine/script/DocumentScriptHost.h"
+#include "html/HtmlParser.h"
+#include "layout/RenderObject.h"
+#include "layout/TreeBuilder.h"
+#include "style/compute/StyleEngine.h"
+#include "style/parser/CssParser.h"
+#include "test_utils/TestGraphicsContext.h"
 
 TEST(ScriptEngineTest, EvalSucceedsInQuickJsEngine) {
     auto engine = Hummingbird::create_script_engine();
@@ -2226,4 +2233,172 @@ TEST(ScriptEngineTest, LocationComponentsFollowPushState) {
                            "true;",
                            "inline")
                     .ok);
+}
+
+// --- scroll geometry (story 10.2.2) -----------------------------------------
+//
+// These go end to end on purpose: DOM -> style -> render tree -> layout -> host
+// -> binding -> JS. The numbers only mean anything if they come from a box that
+// was really laid out, and a host stubbed to return fixed values would assert
+// that the binding can read a struct rather than that `el.scrollTop` reports
+// where the pane actually is.
+namespace {
+struct ScrollScriptFixture {
+    Hummingbird::Core::ArenaAllocator arena{65536, 32};
+    Hummingbird::Test::TestGraphicsContext context;
+    Hummingbird::Core::ArenaPtr<Hummingbird::DOM::Node> dom;
+    std::unique_ptr<Hummingbird::Layout::RenderObject> render_tree;
+    Hummingbird::Engine::DocumentScriptHost host;
+    std::unique_ptr<Hummingbird::IScriptEngine> engine;
+
+    void build(const std::string& body_html, const std::string& css) {
+        const std::string document = "<html><body>" + body_html + "</body></html>";
+        Hummingbird::Html::Parser parser(arena, document);
+        auto parsed = parser.parse();
+        dom = std::move(parsed.dom);
+
+        Hummingbird::Css::Parser css_parser(css);
+        auto sheet = css_parser.parse();
+        Hummingbird::Css::StyleEngine style_engine;
+        style_engine.apply(sheet, dom.get());
+
+        Hummingbird::Layout::TreeBuilder builder;
+        render_tree = builder.build(dom.get());
+        render_tree->layout(context, Hummingbird::Layout::Rect{0, 0, 800, 600});
+
+        host.reset(dom.get(), &arena);
+        host.set_render_tree(render_tree.get());
+        engine = Hummingbird::create_script_engine();
+        engine->bind_host(&host);
+    }
+
+    // Runs `expression` and returns what it evaluated to, as a string, by
+    // routing it back through an attribute the host can read.
+    std::string eval_to_string(const std::string& expression) {
+        const auto result = engine->eval("document.getElementById('pane').setAttribute('data-out', String(" +
+                                             expression + "));",
+                                         "inline");
+        EXPECT_TRUE(result.ok) << result.error;
+        auto* pane = host.get_element_by_id("pane");
+        EXPECT_NE(pane, nullptr);
+        return pane ? host.get_attribute(pane, "data-out") : std::string{};
+    }
+};
+}  // namespace
+
+TEST(ScriptEngineTest, ScrollMetricsReportTheLaidOutBox) {
+    ScrollScriptFixture fixture;
+    fixture.build("<div id='pane'><div id='tall'></div></div>",
+                  "#pane { width: 200px; height: 100px; overflow: auto; }"
+                  "#tall { height: 500px; }");
+
+    // clientHeight is the visible content box; scrollHeight includes the
+    // overflow. Their difference IS the scroll range, which is the arithmetic
+    // every "am I at the bottom" check on the web is built from.
+    EXPECT_EQ(fixture.eval_to_string("document.getElementById('pane').clientHeight"), "100");
+    EXPECT_EQ(fixture.eval_to_string("document.getElementById('pane').scrollHeight"), "500");
+    EXPECT_EQ(fixture.eval_to_string("document.getElementById('pane').clientWidth"), "200");
+    // Nothing has scrolled yet.
+    EXPECT_EQ(fixture.eval_to_string("document.getElementById('pane').scrollTop"), "0");
+}
+
+TEST(ScriptEngineTest, WritingScrollTopMovesThePaneAndReadsBack) {
+    ScrollScriptFixture fixture;
+    fixture.build("<div id='pane'><div id='tall'></div></div>",
+                  "#pane { width: 200px; height: 100px; overflow: auto; }"
+                  "#tall { height: 500px; }");
+
+    EXPECT_EQ(fixture.eval_to_string("(document.getElementById('pane').scrollTop = 120, "
+                                     "document.getElementById('pane').scrollTop)"),
+              "120");
+
+    // And the ENGINE moved, not just the number: the binding is only useful if
+    // the pane it reports on actually scrolled.
+    auto* pane = fixture.host.get_element_by_id("pane");
+    ASSERT_NE(pane, nullptr);
+    EXPECT_FLOAT_EQ(fixture.host.scroll_metrics(pane).scroll_top, 120.0f);
+}
+
+// `el.scrollTop = 1e9` is how a page scrolls a log or a chat pane to the
+// bottom. It must land at the maximum rather than storing an impossible offset
+// that later reads report back.
+TEST(ScriptEngineTest, AnOversizedScrollTopClampsToTheBottom) {
+    ScrollScriptFixture fixture;
+    fixture.build("<div id='pane'><div id='tall'></div></div>",
+                  "#pane { width: 200px; height: 100px; overflow: auto; }"
+                  "#tall { height: 500px; }");
+
+    // 500 of content in 100 of viewport leaves 400 of travel.
+    EXPECT_EQ(fixture.eval_to_string("(document.getElementById('pane').scrollTop = 1e9, "
+                                     "document.getElementById('pane').scrollTop)"),
+              "400");
+}
+
+// The two axes share one host call, so writing one must not reset the other.
+TEST(ScriptEngineTest, TheTwoScrollAxesAreIndependent) {
+    ScrollScriptFixture fixture;
+    // The horizontal overflow comes from `white-space: nowrap` text rather than
+    // an explicit `width`, because an explicit width wider than its container is
+    // currently clamped to fit (T-LAYOUT-EXPLICIT-WIDTH-CLAMP-1). Long unwrapped
+    // text is how real pages get a horizontal scrollbar anyway — code blocks and
+    // URLs — so this is the more representative fixture regardless.
+    fixture.build("<div id='pane'><div id='wide'>aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa</div>"
+                  "<div id='tall'></div></div>",
+                  "#pane { width: 100px; height: 100px; overflow: auto; }"
+                  "#wide { white-space: nowrap; }"
+                  "#tall { height: 500px; }");
+
+    // Both axes genuinely overflow, or the case proves nothing.
+    ASSERT_EQ(fixture.eval_to_string("document.getElementById('pane').scrollWidth > "
+                                     "document.getElementById('pane').clientWidth"),
+              "true");
+
+    EXPECT_EQ(fixture.eval_to_string("(function () {"
+                                     "  var p = document.getElementById('pane');"
+                                     "  p.scrollTop = 50;"
+                                     "  p.scrollLeft = 70;"
+                                     "  return p.scrollLeft + '/' + p.scrollTop;"
+                                     "})()"),
+              "70/50");
+
+    // And in the other order, because "writes the field it was given" and
+    // "preserves the field it was not" are different failures.
+    EXPECT_EQ(fixture.eval_to_string("(function () {"
+                                     "  var p = document.getElementById('pane');"
+                                     "  p.scrollLeft = 10;"
+                                     "  p.scrollTop = 20;"
+                                     "  return p.scrollLeft + '/' + p.scrollTop;"
+                                     "})()"),
+              "10/20");
+}
+
+// A non-finite assignment is 0 per CSSOM, not "ignore the write". A page that
+// computes an offset from an empty measurement gets NaN, and scrolling to the
+// top is a far better answer than leaving the pane where it was and pretending.
+TEST(ScriptEngineTest, ANonFiniteScrollTopBecomesZero) {
+    ScrollScriptFixture fixture;
+    fixture.build("<div id='pane'><div id='tall'></div></div>",
+                  "#pane { width: 200px; height: 100px; overflow: auto; }"
+                  "#tall { height: 500px; }");
+
+    EXPECT_EQ(fixture.eval_to_string("(function () {"
+                                     "  var p = document.getElementById('pane');"
+                                     "  p.scrollTop = 200;"
+                                     "  p.scrollTop = NaN;"
+                                     "  return p.scrollTop;"
+                                     "})()"),
+              "0");
+}
+
+// An element with no box reports 0 rather than undefined. `undefined` would
+// poison arithmetic into NaN, turning a missing measurement into a wrong scroll
+// position instead of a harmless one.
+TEST(ScriptEngineTest, AnUnlaidOutElementReportsZeroNotUndefined) {
+    ScrollScriptFixture fixture;
+    fixture.build("<div id='pane'><div id='gone'></div></div>",
+                  "#pane { width: 200px; height: 100px; overflow: auto; }"
+                  "#gone { display: none; }");
+
+    EXPECT_EQ(fixture.eval_to_string("typeof document.getElementById('gone').scrollHeight"), "number");
+    EXPECT_EQ(fixture.eval_to_string("document.getElementById('gone').scrollHeight"), "0");
 }

@@ -87,6 +87,24 @@ private:
     enum class NodeListKind { ChildNodes = 0, Children };
     static JSValue js_node_get_node_list(JSContext* ctx, JSValueConst this_val, int magic);
 
+    // Scroll geometry (10.2.2). All six read one `ScrollMetrics`, so they share
+    // a body and pick a field with `magic` — the same shape as the traversal
+    // getters above, and the reason this story adds one function rather than
+    // six near-identical ones.
+    enum class ScrollMetric {
+        ScrollTop = 0,
+        ScrollLeft,
+        ScrollWidth,
+        ScrollHeight,
+        ClientWidth,
+        ClientHeight,
+    };
+    static JSValue js_node_get_scroll_metric(JSContext* ctx, JSValueConst this_val, int magic);
+    // Only the two offsets are writable; the other four are read-only in the
+    // DOM, and silently accepting a write to `scrollHeight` would be worse than
+    // ignoring it because the page would believe it took effect.
+    static JSValue js_node_set_scroll_offset(JSContext* ctx, JSValueConst this_val, JSValueConst value, int magic);
+
     static JSValue js_node_get_class_name(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv);
     static JSValue js_node_set_class_name(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv);
     static JSValue js_node_get_inner_html(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv);

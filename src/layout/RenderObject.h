@@ -161,6 +161,10 @@ public:
         m_visible_size_override = Rect{0.0f, 0.0f, width, height};
     }
     bool has_visible_size_override() const { return m_visible_size_override.has_value(); }
+    // The override's size, or {0,0} when unset — check has_visible_size_override
+    // first. Read by `clientWidth`/`clientHeight` (10.2.2), which must report the
+    // WINDOW for the viewport rather than the root box's document-sized rect.
+    Rect visible_size() const { return m_visible_size_override.value_or(Rect{}); }
     // Inline-level for PAINTING ORDER: inline content is painted after every
     // block background in its stacking context (CSS 2.1 Appendix E step 5, story
     // 10.3.1), so text is never buried under a box that merely comes later in

@@ -49,6 +49,8 @@ public:
     void clear();
     // Routes JS focus()/blur() to the caret target (wired by the pipeline).
     void set_focus_sink(std::function<void(DOM::Element*, bool)> sink);
+    // The laid-out tree the scroll-geometry bindings read (10.2.2).
+    void set_render_tree(Layout::RenderObject* root);
     void set_cookie_accessors(std::function<std::string()> reader, std::function<void(std::string_view)> writer);
     void set_storage_accessor(std::function<Core::StorageArea*()> accessor);
     // fetch (9.1.1): supplied by the Tab, which owns the loader and the URL.

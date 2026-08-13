@@ -10,6 +10,8 @@
 #include "html/HtmlAttributeNames.h"
 #include "html/HtmlParser.h"
 #include "html/HtmlTagMetadata.h"
+#include "layout/RenderObject.h"
+#include "layout/geometry/metrics/LayoutMetricsUtils.h"
 #include "style/compute/Stylesheet.h"
 #include "style/parser/CssParser.h"
 #include "style/selector/SelectorMatcher.h"
@@ -471,6 +473,80 @@ void DocumentScriptHost::set_disabled(DOM::Node* node, bool disabled) {
         element->remove_attribute("disabled");
     }
     mutated_ = true;
+}
+
+void DocumentScriptHost::set_render_tree(Layout::RenderObject* root) {
+    render_root_ = root;
+    // Dropped wholesale rather than diffed: a render tree is rebuilt, not
+    // patched, so every entry is stale at once and there is nothing to keep.
+    render_lookup_.clear();
+    render_lookup_built_ = false;
+}
+
+Layout::RenderObject* DocumentScriptHost::render_object_for(const DOM::Node* node) {
+    if (!render_root_ || !node) return nullptr;
+    if (!render_lookup_built_) {
+        // One walk, then O(1) per ask. Built on first use rather than on every
+        // layout, because most documents never read scroll geometry at all and
+        // would otherwise pay for a map nothing reads.
+        std::function<void(Layout::RenderObject*)> index = [&](Layout::RenderObject* current) {
+            if (!current) return;
+            if (const auto* dom = current->get_dom_node()) {
+                // First writer wins: one DOM node can produce several boxes
+                // (anonymous wrappers, inline fragments), and the outermost is
+                // the one whose geometry the DOM property means.
+                render_lookup_.emplace(dom, current);
+            }
+            for (const auto& child : current->get_children()) {
+                index(child.get());
+            }
+        };
+        index(render_root_);
+        render_lookup_built_ = true;
+    }
+    const auto it = render_lookup_.find(node);
+    return it == render_lookup_.end() ? nullptr : it->second;
+}
+
+IScriptHost::ScrollMetrics DocumentScriptHost::scroll_metrics(DOM::Node* node) {
+    ScrollMetrics metrics;
+    // A null node is the document's scrolling element — the viewport, which is
+    // the render tree's root box.
+    Layout::RenderObject* box = node ? render_object_for(node) : render_root_;
+    if (!box) return metrics;
+    metrics.laid_out = true;
+
+    const auto* style = box->get_computed_style();
+    const Layout::Metrics::Insets insets = Layout::Metrics::compute_insets(style);
+    const Layout::Rect& rect = box->get_rect();
+    const Layout::Scroll::ScrollRange range = box->scroll_range();
+    const Layout::Point& offset = box->scroll_offset();
+
+    // clientWidth/Height is the CONTENT box: what is visible inside the padding,
+    // excluding borders. The viewport substitutes the window for its own box,
+    // because the root box spans the whole document (story 10.2.1.1).
+    if (box->has_visible_size_override()) {
+        metrics.client_width = box->visible_size().width;
+        metrics.client_height = box->visible_size().height;
+    } else {
+        metrics.client_width = std::max(0.0f, rect.width - insets.left - insets.right);
+        metrics.client_height = std::max(0.0f, rect.height - insets.top - insets.bottom);
+    }
+    // scrollWidth/Height is the visible content box PLUS whatever overflows it,
+    // which is exactly what the scroll range measures.
+    metrics.scroll_width = metrics.client_width + range.x;
+    metrics.scroll_height = metrics.client_height + range.y;
+    metrics.scroll_left = offset.x;
+    metrics.scroll_top = offset.y;
+    return metrics;
+}
+
+void DocumentScriptHost::set_scroll_position(DOM::Node* node, float left, float top) {
+    Layout::RenderObject* box = node ? render_object_for(node) : render_root_;
+    if (!box) return;
+    // set_scroll_offset clamps to the container's range, so a read afterwards
+    // reports what was applied — `el.scrollTop = 1e9` lands at the bottom.
+    box->set_scroll_offset(Layout::Point{left, top});
 }
 
 void DocumentScriptHost::set_focused(DOM::Node* node, bool focused) {

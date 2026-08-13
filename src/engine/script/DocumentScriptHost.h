@@ -6,6 +6,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -18,6 +19,10 @@ namespace Hummingbird::DOM {
 class Element;
 class Node;
 }  // namespace Hummingbird::DOM
+
+namespace Hummingbird::Layout {
+class RenderObject;
+}  // namespace Hummingbird::Layout
 
 namespace Hummingbird::Engine {
 
@@ -112,6 +117,15 @@ public:
     void set_disabled(DOM::Node* node, bool disabled) override;
     void set_focused(DOM::Node* node, bool focused) override;
 
+    ScrollMetrics scroll_metrics(DOM::Node* node) override;
+    void set_scroll_position(DOM::Node* node, float left, float top) override;
+
+    // The laid-out tree the geometry above is read from. Pushed by the pipeline
+    // after every layout rather than fetched on demand: a render tree is
+    // rebuilt wholesale, so a cached pointer would dangle, and pushing makes the
+    // one moment it changes the one moment the lookup cache is dropped.
+    void set_render_tree(Layout::RenderObject* root);
+
     std::string get_document_cookie() override;
     void set_document_cookie(std::string_view value) override;
 
@@ -164,8 +178,17 @@ private:
     // render tree never dereference a destroyed node (dom_arena_ownership.md).
     void detach_children(DOM::Node* node);
 
+    // The render object a DOM node was laid out into, or null. Walks the tree on
+    // a miss and remembers the answer: `el.scrollTop` in a loop is ordinary page
+    // code, and a tree walk per read would make it quadratic. The map is dropped
+    // wholesale by set_render_tree, which is the only moment it can go stale.
+    Layout::RenderObject* render_object_for(const DOM::Node* node);
+
     DOM::Node* root_ = nullptr;
     Core::ArenaAllocator* arena_ = nullptr;
+    Layout::RenderObject* render_root_ = nullptr;
+    std::unordered_map<const DOM::Node*, Layout::RenderObject*> render_lookup_;
+    bool render_lookup_built_ = false;
     bool mutated_ = false;
     int dispatch_depth_ = 0;  // >1 while a dispatch is nested inside another
     FocusSink focus_sink_;

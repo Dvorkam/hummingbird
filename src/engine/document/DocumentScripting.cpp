@@ -18,6 +18,10 @@ void DocumentScripting::reset() {
     controller_->clear();
 }
 
+void DocumentScripting::set_render_tree(Layout::RenderObject* root) {
+    controller_->set_render_tree(root);
+}
+
 void DocumentScripting::set_focus_sink(std::function<void(DOM::Element*, bool)> sink) {
     controller_->set_focus_sink(std::move(sink));
 }

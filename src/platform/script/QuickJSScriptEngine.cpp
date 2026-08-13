@@ -535,6 +535,70 @@ JSValue QuickJSScriptEngine::js_node_get_relation(JSContext* ctx, JSValueConst t
     return engine->wrap_node(related);
 }
 
+// The six scroll-geometry properties, all from one host read (10.2.2).
+//
+// An element with no render object reports 0 rather than undefined or null.
+// That is the DOM's answer for a box that is not laid out, and it is also the
+// safe one: `undefined` propagates into arithmetic as NaN, which turns a
+// missing measurement into a silently wrong scroll position rather than a
+// harmless zero.
+JSValue QuickJSScriptEngine::js_node_get_scroll_metric(JSContext* ctx, JSValueConst this_val, int magic) {
+    auto* engine = engine_from_context(ctx);
+    if (!engine || !engine->host_) return JS_NewInt32(ctx, 0);
+    // A null node is `document.scrollingElement` / the viewport, which is what
+    // the host reads when handed nothing.
+    const auto metrics = engine->host_->scroll_metrics(engine->node_from_value(this_val));
+
+    float value = 0.0f;
+    switch (static_cast<ScrollMetric>(magic)) {
+        case ScrollMetric::ScrollTop:
+            value = metrics.scroll_top;
+            break;
+        case ScrollMetric::ScrollLeft:
+            value = metrics.scroll_left;
+            break;
+        case ScrollMetric::ScrollWidth:
+            value = metrics.scroll_width;
+            break;
+        case ScrollMetric::ScrollHeight:
+            value = metrics.scroll_height;
+            break;
+        case ScrollMetric::ClientWidth:
+            value = metrics.client_width;
+            break;
+        case ScrollMetric::ClientHeight:
+            value = metrics.client_height;
+            break;
+    }
+    return JS_NewFloat64(ctx, static_cast<double>(value));
+}
+
+JSValue QuickJSScriptEngine::js_node_set_scroll_offset(JSContext* ctx, JSValueConst this_val, JSValueConst value,
+                                                       int magic) {
+    auto* engine = engine_from_context(ctx);
+    if (!engine || !engine->host_) return JS_UNDEFINED;
+    double requested = 0.0;
+    if (JS_ToFloat64(ctx, &requested, value) != 0) {
+        // Per CSSOM, a non-finite or unparseable assignment is treated as 0
+        // rather than ignored — `el.scrollTop = undefined` scrolls to the top.
+        requested = 0.0;
+    }
+    if (!std::isfinite(requested)) {
+        requested = 0.0;
+    }
+
+    DOM::Node* node = engine->node_from_value(this_val);
+    // Read-modify-write: the two axes share one host call, so setting one must
+    // preserve the other rather than zeroing it.
+    const auto metrics = engine->host_->scroll_metrics(node);
+    const float left = static_cast<ScrollMetric>(magic) == ScrollMetric::ScrollLeft ? static_cast<float>(requested)
+                                                                                    : metrics.scroll_left;
+    const float top = static_cast<ScrollMetric>(magic) == ScrollMetric::ScrollTop ? static_cast<float>(requested)
+                                                                                  : metrics.scroll_top;
+    engine->host_->set_scroll_position(node, left, top);
+    return JS_UNDEFINED;
+}
+
 // `childNodes` and `children`. An unanswerable list is an empty array, never
 // `null` — script iterates the result without checking it.
 JSValue QuickJSScriptEngine::js_node_get_node_list(JSContext* ctx, JSValueConst this_val, int magic) {
@@ -1870,6 +1934,20 @@ void QuickJSScriptEngine::install_node_prototype() {
                         static_cast<int>(NodeRelation::PreviousElementSibling));
     define_getter_magic(element_proto, "children", js_node_get_node_list, static_cast<int>(NodeListKind::Children));
     define_accessor(element_proto, "className", js_node_get_class_name, js_node_set_class_name);
+    // Scroll geometry (10.2.2). The two offsets are read/write; the four
+    // measurements are read-only, which is what the DOM specifies.
+    define_accessor_magic(element_proto, "scrollTop", js_node_get_scroll_metric, js_node_set_scroll_offset,
+                          static_cast<int>(ScrollMetric::ScrollTop));
+    define_accessor_magic(element_proto, "scrollLeft", js_node_get_scroll_metric, js_node_set_scroll_offset,
+                          static_cast<int>(ScrollMetric::ScrollLeft));
+    define_getter_magic(element_proto, "scrollWidth", js_node_get_scroll_metric,
+                        static_cast<int>(ScrollMetric::ScrollWidth));
+    define_getter_magic(element_proto, "scrollHeight", js_node_get_scroll_metric,
+                        static_cast<int>(ScrollMetric::ScrollHeight));
+    define_getter_magic(element_proto, "clientWidth", js_node_get_scroll_metric,
+                        static_cast<int>(ScrollMetric::ClientWidth));
+    define_getter_magic(element_proto, "clientHeight", js_node_get_scroll_metric,
+                        static_cast<int>(ScrollMetric::ClientHeight));
     // Reflected content attributes. `id` is on Element; the rest are strictly
     // per-interface in the DOM (href on HTMLAnchorElement, src on HTMLImageElement,
     // …), but this engine has no per-tag interface hierarchy — the same deliberate

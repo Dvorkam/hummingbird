@@ -77,6 +77,10 @@ std::optional<std::string> resolve_onload_handler(const DOM::Node* node) {
 
 DocumentScriptController::DocumentScriptController(ScriptEnginePtr engine) : script_engine_(std::move(engine)) {}
 
+void DocumentScriptController::set_render_tree(Layout::RenderObject* root) {
+    script_host_.set_render_tree(root);
+}
+
 void DocumentScriptController::set_focus_sink(std::function<void(DOM::Element*, bool)> sink) {
     script_host_.set_focus_sink(std::move(sink));
 }

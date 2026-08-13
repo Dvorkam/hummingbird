@@ -278,6 +278,10 @@ void DocumentPipeline::apply_styles_and_layout(IGraphicsContext& graphics, const
     // makes N DOM mutations produces exactly one pass, not N (7.4.1).
     ++style_layout_passes_;
     relayout(graphics, viewport);
+    // AFTER layout, not after the render tree is built: the scroll-geometry
+    // bindings read rects and scroll ranges, which are only meaningful once the
+    // boxes have been sized and positioned (10.2.2).
+    scripting_->set_render_tree(model_->render_tree());
 }
 
 bool DocumentPipeline::rebuild_and_layout(IGraphicsContext& graphics, const Layout::Rect& viewport,
