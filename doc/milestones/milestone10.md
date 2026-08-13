@@ -1432,7 +1432,29 @@ point. They are listed here because this milestone touches the files in question
       parser depth-caps `:not()` nesting rather than trusting untrusted input.
       Three older tests had to move their example selector — they used
       `:first-child` and `:not()` precisely *because* those were unsupported.
-- [ ] 10.2.2: The scroll script surface
+- [x] 10.2.2: The scroll script surface — **DONE 2026-08-13.** `scrollTop`/
+      `scrollLeft` (read+write), `scrollWidth`/`scrollHeight`/`clientWidth`/
+      `clientHeight`, `window.scrollX`/`scrollY` (+ the `pageXOffset` aliases),
+      `scrollTo`/`scrollBy` on both window and elements, `scrollIntoView()`, the
+      throttled `scroll` event, and `navigate_fragment` routed through
+      scrollIntoView. **There was no geometry surface on `IScriptHost` at all**,
+      so the story's real content was the bridge: offsets live on `RenderObject`,
+      scripts address DOM nodes, and nothing mapped between them. The laid-out
+      tree is PUSHED to the host after every layout (a render tree is rebuilt
+      wholesale, so a cached pointer would dangle) which also makes the one
+      moment it changes the one moment the DOM→box map is dropped. All six
+      properties come from one `ScrollMetrics` read — `el.scrollTop +
+      el.clientHeight >= el.scrollHeight` is how pages ask "am I at the bottom",
+      and six virtuals would have made that six tree walks. **Writing the page is
+      not writing the root box:** the document's offset lives in `TabLayoutState`
+      so it survives a rebuild, so script writes route back through a sink or the
+      next sync silently undoes them. **The `scroll` throttle is a per-frame DIFF**
+      rather than a notification at each scroll source — wheel, script write,
+      scrollIntoView, fragment link and reflow re-clamp are five sources that
+      would each have to be kept in step, where a diff catches all of them and
+      cannot fire twice in one frame. Found and filed rather than worked around:
+      `T-LAYOUT-EXPLICIT-WIDTH-CLAMP-1` (an explicit `width` is clamped to its
+      containing block, so a 500px child of a 100px pane lays out at 100px).
 - [ ] 10.1.2: Static Position For `auto` Insets
 - [ ] 10.9.1: The style-apply freeze *(after 10.5.1; see
       `T-CSS-SIBLING-INDEX-COST-1`, which this pass now also carries)*
