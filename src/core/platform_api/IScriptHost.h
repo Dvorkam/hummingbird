@@ -117,6 +117,16 @@ public:
     // asked for — `el.scrollTop = 1e9` then reading back gives the maximum,
     // which is the behaviour pages use to scroll to the bottom.
     virtual void set_scroll_position(DOM::Node* node, float left, float top) = 0;
+
+    // Brings `node` into view by scrolling whatever actually needs to move —
+    // which may be a pane, the page, or both, since an element inside a
+    // scrollable pane that is itself off-screen needs each of them.
+    //
+    // This is a host operation rather than arithmetic in the binding because
+    // only the host knows the box tree: the chain of scroll containers between
+    // the element and the viewport is exactly what has to be walked, and the
+    // binding layer holds opaque DOM handles by design.
+    virtual void scroll_into_view(DOM::Node* node) = 0;
     // The script-visible cookie string for the current document: same-origin,
     // non-HttpOnly cookies only. Empty when there are none, or when no cookie
     // jar is wired up.

@@ -156,6 +156,18 @@ Tab::Tab(std::unique_ptr<INetwork> network, std::unique_ptr<INetwork> fallback_n
             jar->store_from_header(navigation_lifecycle_.requested_url(), value, Core::CookieClock::now());
         });
 
+    // window.scrollTo / scrollBy / scrollIntoView reaching the PAGE (10.2.2).
+    // The document's scroll position lives here rather than on the render tree
+    // because it has to survive a rebuild, so a script write has to come back
+    // to it — writing the root box directly would be undone by the next sync.
+    // TabLayoutState clamps against the real content height, which is why the
+    // sink hands it the raw request rather than a pre-clamped value.
+    document_pipeline_->set_viewport_scroll_sink([this](float top) {
+        layout_state_.scroll_to(top);
+        document_pipeline_->set_viewport_scroll_offset(layout_state_.scroll_y);
+        mark_dirty("script_scroll");
+    });
+
     // window.localStorage (8.2.2). Same shape as cookies: the manager is shared
     // per profile, the origin is read lazily from the current URL, and an opaque
     // origin (or no manager) yields nullptr so the store degrades to empty.
@@ -433,6 +445,18 @@ bool Tab::advance_animation_tick() {
 }
 
 void Tab::process_scheduled_scripts(IGraphicsContext& graphics, const Layout::Rect& viewport) {
+    // Scroll events first, and OUTSIDE the timer gate below: a page can scroll
+    // with no timer or animation frame pending at all, and gating this on those
+    // would mean a wheel turn fires `scroll` only if something else happened to
+    // be scheduled. This is the once-per-frame flush, so it is also the throttle
+    // (story 10.2.2).
+    if (document_pipeline_->has_dom_tree()) {
+        if (document_pipeline_->dispatch_scroll_events().mutated) {
+            (void)rebuild_document_and_sync_layout(graphics, viewport, "tick:scroll_listener_mutation");
+            mark_dirty("scroll_listener_mutation");
+        }
+    }
+
     const auto now = Core::Clock::now();
     const bool active = document_pipeline_->has_dom_tree() && (document_pipeline_->has_pending_timers() ||
                                                                document_pipeline_->has_pending_animation_frames());
@@ -626,6 +650,16 @@ Tab::FragmentResult Tab::navigate_fragment(std::string_view url, IGraphicsContex
     if (result.mutated) {
         (void)rebuild_document_and_sync_layout(graphics, viewport, "navigate_fragment:hashchange_mutation");
         mark_dirty();
+    }
+    // Story 10.2.2: land on the target. AFTER any hashchange rebuild, because a
+    // listener that rewrites the page moves the very box we are scrolling to —
+    // scrolling first would aim at geometry that no longer exists.
+    //
+    // Routed through scrollIntoView rather than a document offset so a target
+    // inside a pane scrolls THAT pane. Wikipedia's ToC is the case: its article
+    // sits in its own scroll container, and moving the document does nothing.
+    if (document_pipeline_->scroll_to_fragment(url)) {
+        mark_dirty("navigate_fragment:scroll");
     }
     return {result.hash_changed, result.mutated};
 }

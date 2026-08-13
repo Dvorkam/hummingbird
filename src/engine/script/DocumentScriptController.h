@@ -6,6 +6,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 #include "core/platform_api/IScriptEngine.h"
@@ -51,6 +52,14 @@ public:
     void set_focus_sink(std::function<void(DOM::Element*, bool)> sink);
     // The laid-out tree the scroll-geometry bindings read (10.2.2).
     void set_render_tree(Layout::RenderObject* root);
+    void set_viewport_scroll_sink(std::function<void(float)> sink);
+    // Scrolls the element named by a URL fragment into view (10.2.2). Returns
+    // false when the document has no such target, which is a real answer: a
+    // `#name` that matches nothing must leave the page where it is.
+    bool scroll_fragment_into_view(DOM::Node* dom_root, Core::ArenaAllocator* arena, std::string_view fragment);
+    // Fires `scroll` at every container that moved since the last frame (10.2.2).
+    ScriptDispatchResult dispatch_scroll_events(DOM::Node* dom_root, Core::ArenaAllocator* arena,
+                                                Layout::RenderObject* render_tree);
     void set_cookie_accessors(std::function<std::string()> reader, std::function<void(std::string_view)> writer);
     void set_storage_accessor(std::function<Core::StorageArea*()> accessor);
     // fetch (9.1.1): supplied by the Tab, which owns the loader and the URL.
@@ -104,6 +113,10 @@ private:
 
     ScriptEnginePtr script_engine_;
     DocumentScriptHost script_host_;
+    // Last dispatched scroll position per container, keyed by DOM node (the
+    // render tree is rebuilt wholesale, so box pointers do not survive between
+    // frames). Null key == the page. Cleared with the document.
+    std::unordered_map<const DOM::Node*, Layout::Point> last_scroll_positions_;
 };
 
 }  // namespace Hummingbird::Engine

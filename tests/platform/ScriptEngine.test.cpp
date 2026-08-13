@@ -2402,3 +2402,144 @@ TEST(ScriptEngineTest, AnUnlaidOutElementReportsZeroNotUndefined) {
     EXPECT_EQ(fixture.eval_to_string("typeof document.getElementById('gone').scrollHeight"), "number");
     EXPECT_EQ(fixture.eval_to_string("document.getElementById('gone').scrollHeight"), "0");
 }
+
+// --- window scroll surface + scrollIntoView (10.2.2) -------------------------
+
+// `window.scrollY` must read the same position the page is actually at, which
+// is why it goes through the same host call as `el.scrollTop` rather than a
+// second source of truth that can drift.
+TEST(ScriptEngineTest, WindowScrollReadsThePageThroughTheSameHostCall) {
+    ScrollScriptFixture fixture;
+    fixture.build("<div id='pane'><div id='tall'></div></div>", "#tall { height: 2000px; }");
+
+    // The root box is the viewport scroll container (story 10.2.1.1).
+    fixture.render_tree->set_visible_size_override(800, 600);
+    fixture.render_tree->set_scroll_offset(Hummingbird::Layout::Point{0.0f, 250.0f});
+
+    EXPECT_EQ(fixture.eval_to_string("window.scrollY"), "250");
+    // The legacy spelling is an alias, not an omission — shipped code still uses it.
+    EXPECT_EQ(fixture.eval_to_string("window.pageYOffset"), "250");
+    EXPECT_EQ(fixture.eval_to_string("window.scrollX"), "0");
+}
+
+// `scrollTo({top})` must not reset the axis it was not given. The dictionary
+// form is what modern code writes, and an engine that only understood the
+// positional form would scroll to NaN — silently, and to the top.
+TEST(ScriptEngineTest, ScrollToAcceptsBothArgumentForms) {
+    ScrollScriptFixture fixture;
+    fixture.build("<div id='pane'><div id='wide'>aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa</div>"
+                  "<div id='tall'></div></div>",
+                  "#pane { width: 100px; height: 100px; overflow: auto; }"
+                  "#wide { white-space: nowrap; }"
+                  "#tall { height: 500px; }");
+
+    // Positional form.
+    EXPECT_EQ(fixture.eval_to_string("(function () {"
+                                     "  var p = document.getElementById('pane');"
+                                     "  p.scrollTo(30, 40);"
+                                     "  return p.scrollLeft + '/' + p.scrollTop;"
+                                     "})()"),
+              "30/40");
+
+    // Dictionary form naming ONE axis: the other must hold its value.
+    EXPECT_EQ(fixture.eval_to_string("(function () {"
+                                     "  var p = document.getElementById('pane');"
+                                     "  p.scrollTo({ top: 90 });"
+                                     "  return p.scrollLeft + '/' + p.scrollTop;"
+                                     "})()"),
+              "30/90");
+
+    // scrollBy is relative to where it already is.
+    EXPECT_EQ(fixture.eval_to_string("(function () {"
+                                     "  var p = document.getElementById('pane');"
+                                     "  p.scrollBy({ top: 10, left: 5 });"
+                                     "  return p.scrollLeft + '/' + p.scrollTop;"
+                                     "})()"),
+              "35/100");
+}
+
+// `behavior: 'smooth'` must not make the call fail. There is no animation clock
+// here, so the jump is instant — but landing in the right place beats refusing.
+TEST(ScriptEngineTest, SmoothBehaviourIsAcceptedAndJumps) {
+    ScrollScriptFixture fixture;
+    fixture.build("<div id='pane'><div id='tall'></div></div>",
+                  "#pane { width: 200px; height: 100px; overflow: auto; }"
+                  "#tall { height: 500px; }");
+
+    EXPECT_EQ(fixture.eval_to_string("(function () {"
+                                     "  var p = document.getElementById('pane');"
+                                     "  p.scrollTo({ top: 200, behavior: 'smooth' });"
+                                     "  return p.scrollTop;"
+                                     "})()"),
+              "200");
+}
+
+// scrollIntoView scrolls the element's OWN scroll container. This is the
+// Wikipedia table-of-contents shape: the article sits in a pane, and scrolling
+// the document instead would move nothing the reader can see.
+TEST(ScriptEngineTest, ScrollIntoViewMovesTheNearestScrollContainer) {
+    ScrollScriptFixture fixture;
+    // Trailing content matters: without something BELOW the target there is not
+    // enough travel to bring it to the top, and the pane would stop at its
+    // maximum instead — which is the separate case pinned below.
+    fixture.build("<div id='pane'><div id='spacer'></div><div id='target'>here</div><div id='tail'></div></div>",
+                  "#pane { width: 200px; height: 100px; overflow: auto; }"
+                  "#spacer { height: 400px; }"
+                  "#target { height: 20px; }"
+                  "#tail { height: 300px; }");
+
+    auto* pane = fixture.host.get_element_by_id("pane");
+    ASSERT_NE(pane, nullptr);
+    ASSERT_FLOAT_EQ(fixture.host.scroll_metrics(pane).scroll_top, 0.0f);
+
+    const auto result = fixture.engine->eval("document.getElementById('target').scrollIntoView();", "inline");
+    ASSERT_TRUE(result.ok) << result.error;
+
+    // The target starts 400px down, so the pane scrolls exactly that far to put
+    // it at the start edge — `block: "start"`, scrollIntoView's default.
+    EXPECT_FLOAT_EQ(fixture.host.scroll_metrics(pane).scroll_top, 400.0f);
+}
+
+// A target near the END cannot be aligned to the top: there is not enough
+// content below it to scroll that far. The container stops at its maximum and
+// the target is visible anyway, which is what a browser does — the alternative,
+// storing an offset past the end, would show blank space.
+TEST(ScriptEngineTest, ScrollIntoViewClampsWhenTheTargetCannotReachTheTop) {
+    ScrollScriptFixture fixture;
+    fixture.build("<div id='pane'><div id='spacer'></div><div id='target'>here</div></div>",
+                  "#pane { width: 200px; height: 100px; overflow: auto; }"
+                  "#spacer { height: 400px; }"
+                  "#target { height: 20px; }");
+
+    const auto result = fixture.engine->eval("document.getElementById('target').scrollIntoView();", "inline");
+    ASSERT_TRUE(result.ok) << result.error;
+
+    auto* pane = fixture.host.get_element_by_id("pane");
+    ASSERT_NE(pane, nullptr);
+    const auto metrics = fixture.host.scroll_metrics(pane);
+    // 420 of content in 100 of viewport leaves 320 of travel, and that is where
+    // it lands.
+    EXPECT_FLOAT_EQ(metrics.scroll_top, metrics.scroll_height - metrics.client_height);
+    EXPECT_FLOAT_EQ(metrics.scroll_top, 320.0f);
+    // What actually matters: the target is inside the visible box afterwards.
+    const float target_top = 400.0f - metrics.scroll_top;
+    EXPECT_GE(target_top, 0.0f);
+    EXPECT_LE(target_top + 20.0f, metrics.client_height);
+}
+
+// An element already visible must not move anything: scrollIntoView aligns to
+// the start edge, and a target at the top is already there.
+TEST(ScriptEngineTest, ScrollIntoViewOnAVisibleElementIsANoOp) {
+    ScrollScriptFixture fixture;
+    fixture.build("<div id='pane'><div id='target'>here</div><div id='spacer'></div></div>",
+                  "#pane { width: 200px; height: 100px; overflow: auto; }"
+                  "#target { height: 20px; }"
+                  "#spacer { height: 400px; }");
+
+    const auto result = fixture.engine->eval("document.getElementById('target').scrollIntoView();", "inline");
+    ASSERT_TRUE(result.ok) << result.error;
+
+    auto* pane = fixture.host.get_element_by_id("pane");
+    ASSERT_NE(pane, nullptr);
+    EXPECT_FLOAT_EQ(fixture.host.scroll_metrics(pane).scroll_top, 0.0f);
+}

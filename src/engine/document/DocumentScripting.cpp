@@ -22,6 +22,10 @@ void DocumentScripting::set_render_tree(Layout::RenderObject* root) {
     controller_->set_render_tree(root);
 }
 
+void DocumentScripting::set_viewport_scroll_sink(std::function<void(float)> sink) {
+    controller_->set_viewport_scroll_sink(std::move(sink));
+}
+
 void DocumentScripting::set_focus_sink(std::function<void(DOM::Element*, bool)> sink) {
     controller_->set_focus_sink(std::move(sink));
 }
@@ -92,6 +96,16 @@ void DocumentScripting::set_location(std::string_view url) {
 
 DocumentScripting::DispatchResult DocumentScripting::navigate_fragment(DocumentModel& model, std::string_view url) {
     auto result = controller_->navigate_fragment(model.dom_root(), model.dom_arena(), url);
+    return {result.handled, result.mutated, result.default_prevented};
+}
+
+bool DocumentScripting::scroll_fragment_into_view(DocumentModel& model, std::string_view fragment) {
+    return controller_->scroll_fragment_into_view(model.dom_root(), model.dom_arena(), fragment);
+}
+
+DocumentScripting::DispatchResult DocumentScripting::dispatch_scroll_events(DocumentModel& model,
+                                                                            Layout::RenderObject* render_tree) {
+    auto result = controller_->dispatch_scroll_events(model.dom_root(), model.dom_arena(), render_tree);
     return {result.handled, result.mutated, result.default_prevented};
 }
 

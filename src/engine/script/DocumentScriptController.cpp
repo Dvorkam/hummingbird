@@ -81,6 +81,10 @@ void DocumentScriptController::set_render_tree(Layout::RenderObject* root) {
     script_host_.set_render_tree(root);
 }
 
+void DocumentScriptController::set_viewport_scroll_sink(std::function<void(float)> sink) {
+    script_host_.set_viewport_scroll_sink(std::move(sink));
+}
+
 void DocumentScriptController::set_focus_sink(std::function<void(DOM::Element*, bool)> sink) {
     script_host_.set_focus_sink(std::move(sink));
 }
@@ -114,6 +118,85 @@ DocumentScriptController::ScriptDispatchResult DocumentScriptController::navigat
     }
     const bool hash_changed = script_engine_->navigate_fragment(url);
     return {hash_changed, script_host_.consume_mutations(), false};
+}
+
+bool DocumentScriptController::scroll_fragment_into_view(DOM::Node* dom_root, Core::ArenaAllocator* arena,
+                                                         std::string_view fragment) {
+    if (fragment.empty()) return false;
+    if (!bind_host(dom_root, arena)) return false;
+    auto* target = script_host_.get_element_by_id(fragment);
+    if (!target) return false;
+    script_host_.scroll_into_view(target);
+    return true;
+}
+
+// Story 10.2.2. The scroll event is throttled to one per frame per container,
+// and this is where that is enforced — by DIFFING positions once a frame rather
+// than by counting events at each place a scroll can originate.
+//
+// That choice is deliberate. Scrolling has several sources (the wheel, a script
+// write, scrollIntoView, a fragment link, a reflow that re-clamps an offset),
+// and a per-source notification would have to be added to each of them and kept
+// in step forever. A diff catches all of them by construction and cannot fire
+// twice for one frame no matter how many of them ran.
+//
+// Positions are keyed by DOM node, not by render object: the render tree is
+// rebuilt wholesale on mutation, so box pointers do not survive between frames
+// while the nodes they came from do.
+DocumentScriptController::ScriptDispatchResult DocumentScriptController::dispatch_scroll_events(
+    DOM::Node* dom_root, Core::ArenaAllocator* arena, Layout::RenderObject* render_tree) {
+    if (!render_tree || !script_engine_) {
+        return {};
+    }
+
+    // Collect first, dispatch second. A listener may mutate the DOM and force a
+    // render-tree rebuild, which would invalidate a walk still in progress.
+    struct Moved {
+        DOM::Node* target;  // null == the page
+        Layout::Point position;
+    };
+    std::vector<Moved> moved;
+    std::unordered_map<const DOM::Node*, Layout::Point> current;
+
+    std::function<void(Layout::RenderObject*, bool)> visit = [&](Layout::RenderObject* box, bool is_root) {
+        if (!box) return;
+        if (is_root || box->is_scroll_container()) {
+            // The page reports as a null target; a pane reports as its element.
+            DOM::Node* node = is_root ? nullptr : const_cast<DOM::Node*>(box->get_dom_node());
+            if (is_root || node) {
+                const Layout::Point position = box->scroll_offset();
+                const DOM::Node* key = node;
+                current[key] = position;
+                const auto previous = last_scroll_positions_.find(key);
+                const bool changed = previous == last_scroll_positions_.end()
+                                         ? (position.x != 0.0f || position.y != 0.0f)
+                                         : (previous->second.x != position.x || previous->second.y != position.y);
+                if (changed) {
+                    moved.push_back({node, position});
+                }
+            }
+        }
+        for (const auto& child : box->get_children()) {
+            visit(child.get(), false);
+        }
+    };
+    visit(render_tree, true);
+
+    // Record BEFORE dispatching: a listener that scrolls something else must
+    // fire on the NEXT frame, not recursively on this one.
+    last_scroll_positions_ = std::move(current);
+    if (moved.empty()) {
+        return {};
+    }
+
+    DispatchScope scope(script_host_);
+    if (!bind_host(dom_root, arena)) {
+        return {};
+    }
+    for (const auto& entry : moved) {
+        script_engine_->dispatch_scroll_event(entry.target);
+    }
+    return {true, script_host_.consume_mutations(), false};
 }
 
 void DocumentScriptController::clear() {

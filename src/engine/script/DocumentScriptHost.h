@@ -119,6 +119,14 @@ public:
 
     ScrollMetrics scroll_metrics(DOM::Node* node) override;
     void set_scroll_position(DOM::Node* node, float left, float top) override;
+    void scroll_into_view(DOM::Node* node) override;
+
+    // The PAGE's scroll position is not the render root's — it lives in the
+    // Tab, because it has to survive render-tree rebuilds. Reads can come
+    // straight off the root box (it is synced from the Tab every frame), but a
+    // write has to go back the other way or the next sync overwrites it.
+    using ViewportScrollSink = std::function<void(float top)>;
+    void set_viewport_scroll_sink(ViewportScrollSink sink) { viewport_scroll_sink_ = std::move(sink); }
 
     // The laid-out tree the geometry above is read from. Pushed by the pipeline
     // after every layout rather than fetched on demand: a render tree is
@@ -187,6 +195,7 @@ private:
     DOM::Node* root_ = nullptr;
     Core::ArenaAllocator* arena_ = nullptr;
     Layout::RenderObject* render_root_ = nullptr;
+    ViewportScrollSink viewport_scroll_sink_;
     std::unordered_map<const DOM::Node*, Layout::RenderObject*> render_lookup_;
     bool render_lookup_built_ = false;
     bool mutated_ = false;

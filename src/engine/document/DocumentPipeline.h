@@ -123,6 +123,9 @@ public:
     // document.cookie accessors (8.1.5), forwarded to the script host.
     void set_cookie_accessors(std::function<std::string()> reader, std::function<void(std::string_view)> writer);
     void set_storage_accessor(std::function<Core::StorageArea*()> accessor);
+    // window.scrollTo/scrollBy and scrollIntoView reaching the page (10.2.2).
+    // Supplied by the Tab, which owns the document's scroll position.
+    void set_viewport_scroll_sink(std::function<void(float)> sink);
     // fetch (9.1.1): the Tab supplies both, because only it knows the resource
     // loader and the URL of the document currently loaded.
     void set_fetch_sink(std::function<std::uint64_t(const ScriptFetchRequest&)> sink);
@@ -188,6 +191,11 @@ public:
     };
     void set_location(std::string_view url);
     FragmentNavResult navigate_fragment(std::string_view url);
+    // Scrolls a `#anchor` target into view (10.2.2). False when the document
+    // has no such element, which must leave the page where it is.
+    bool scroll_to_fragment(std::string_view url);
+    // One `scroll` event per container that moved this frame (10.2.2).
+    ScriptDispatchResult dispatch_scroll_events();
     // Returns/clears a script-initiated location.hash change (7.7.3).
     std::optional<std::string> consume_location_change();
     // History API MVP (9.6.1). pushState/replaceState are reported for the Tab

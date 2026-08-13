@@ -599,6 +599,112 @@ JSValue QuickJSScriptEngine::js_node_set_scroll_offset(JSContext* ctx, JSValueCo
     return JS_UNDEFINED;
 }
 
+namespace {
+// `scrollTo(x, y)` and `scrollTo({left, top, behavior})` are the same method.
+// The dictionary form is what modern code writes, and a page passing one to an
+// engine that only understands the positional form would scroll to (NaN, NaN)
+// — silently, and to the top.
+struct ScrollArgs {
+    double left = 0.0;
+    double top = 0.0;
+    bool has_left = false;
+    bool has_top = false;
+};
+
+double finite_or_zero(double value) {
+    return std::isfinite(value) ? value : 0.0;
+}
+
+bool read_option(JSContext* ctx, JSValueConst options, const char* name, double& out) {
+    JSValue member = JS_GetPropertyStr(ctx, options, name);
+    if (JS_IsUndefined(member) || JS_IsException(member)) {
+        JS_FreeValue(ctx, member);
+        return false;
+    }
+    double value = 0.0;
+    const bool ok = JS_ToFloat64(ctx, &value, member) == 0;
+    JS_FreeValue(ctx, member);
+    if (!ok) return false;
+    out = finite_or_zero(value);
+    return true;
+}
+
+ScrollArgs parse_scroll_args(JSContext* ctx, int argc, JSValueConst* argv) {
+    ScrollArgs args;
+    if (argc >= 1 && JS_IsObject(argv[0])) {
+        args.has_left = read_option(ctx, argv[0], "left", args.left);
+        args.has_top = read_option(ctx, argv[0], "top", args.top);
+        // `behavior: "smooth"` is accepted and ignored: this engine has no
+        // animation clock, and jumping to the right place beats refusing.
+        return args;
+    }
+    if (argc >= 1) {
+        double value = 0.0;
+        if (JS_ToFloat64(ctx, &value, argv[0]) == 0) {
+            args.left = finite_or_zero(value);
+            args.has_left = true;
+        }
+    }
+    if (argc >= 2) {
+        double value = 0.0;
+        if (JS_ToFloat64(ctx, &value, argv[1]) == 0) {
+            args.top = finite_or_zero(value);
+            args.has_top = true;
+        }
+    }
+    return args;
+}
+}  // namespace
+
+// scrollTo / scrollBy, shared by `window` and elements. On `window` the
+// receiver is not a node, so `node_from_value` yields null — which the host
+// already reads as "the page", so the two spellings need no separate path.
+JSValue QuickJSScriptEngine::js_scroll_move(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv,
+                                            int magic) {
+    auto* engine = engine_from_context(ctx);
+    if (!engine || !engine->host_) return JS_UNDEFINED;
+    DOM::Node* node = engine->node_from_value(this_val);
+
+    const ScrollArgs args = parse_scroll_args(ctx, argc, argv);
+    const auto metrics = engine->host_->scroll_metrics(node);
+    const bool relative = static_cast<ScrollMove>(magic) == ScrollMove::By;
+
+    // An axis the caller did not mention keeps its current value. That is the
+    // difference between `scrollTo({top: 100})` moving one axis and it silently
+    // resetting the other to zero.
+    const double base_left = relative ? metrics.scroll_left : 0.0;
+    const double base_top = relative ? metrics.scroll_top : 0.0;
+    const double left = args.has_left ? base_left + args.left : metrics.scroll_left;
+    const double top = args.has_top ? base_top + args.top : metrics.scroll_top;
+
+    engine->host_->set_scroll_position(node, static_cast<float>(left), static_cast<float>(top));
+    return JS_UNDEFINED;
+}
+
+JSValue QuickJSScriptEngine::js_node_scroll_into_view(JSContext* ctx, JSValueConst this_val, int /*argc*/,
+                                                      JSValueConst* /*argv*/) {
+    auto* engine = engine_from_context(ctx);
+    if (!engine || !engine->host_) return JS_UNDEFINED;
+    // The argument (`true`/`false`, or an options dictionary) selects alignment.
+    // Only `block: "start"` is implemented, which is the default and what an
+    // in-page anchor wants, so the argument is accepted and ignored rather than
+    // making the call fail.
+    engine->host_->scroll_into_view(engine->node_from_value(this_val));
+    return JS_UNDEFINED;
+}
+
+JSValue QuickJSScriptEngine::js_window_get_scroll(JSContext* ctx, JSValueConst /*this_val*/, int magic) {
+    auto* engine = engine_from_context(ctx);
+    if (!engine || !engine->host_) return JS_NewInt32(ctx, 0);
+    // Null node: the page. Reading through the same host call as the element
+    // properties is what keeps `window.scrollY` and the page's actual position
+    // from drifting apart.
+    const auto metrics = engine->host_->scroll_metrics(nullptr);
+    const auto axis = static_cast<ScrollMetric>(magic);
+    const float value = axis == ScrollMetric::ScrollLeft ? metrics.scroll_left : metrics.scroll_top;
+    return JS_NewFloat64(ctx, static_cast<double>(value));
+}
+
 // `childNodes` and `children`. An unanswerable list is an empty array, never
 // `null` — script iterates the result without checking it.
 JSValue QuickJSScriptEngine::js_node_get_node_list(JSContext* ctx, JSValueConst this_val, int magic) {
@@ -1948,6 +2054,9 @@ void QuickJSScriptEngine::install_node_prototype() {
                         static_cast<int>(ScrollMetric::ClientWidth));
     define_getter_magic(element_proto, "clientHeight", js_node_get_scroll_metric,
                         static_cast<int>(ScrollMetric::ClientHeight));
+    define_method_magic(element_proto, "scrollTo", js_scroll_move, 2, static_cast<int>(ScrollMove::To));
+    define_method_magic(element_proto, "scrollBy", js_scroll_move, 2, static_cast<int>(ScrollMove::By));
+    define_method(element_proto, "scrollIntoView", js_node_scroll_into_view, 0);
     // Reflected content attributes. `id` is on Element; the rest are strictly
     // per-interface in the DOM (href on HTMLAnchorElement, src on HTMLImageElement,
     // …), but this engine has no per-tag interface hierarchy — the same deliberate
@@ -2332,6 +2441,18 @@ void QuickJSScriptEngine::install_window_bindings() {
     define_getter_magic(history, "length", js_history_get_length, 0);
     JS_SetPropertyStr(context_, global, "history", history);  // transfers the ref
 
+    // window scroll surface (10.2.2). `pageXOffset`/`pageYOffset` are the older
+    // spelling of the same values and still appear in shipped code, so they are
+    // aliases rather than omissions.
+    define_getter_magic(global, "scrollX", js_window_get_scroll, static_cast<int>(ScrollMetric::ScrollLeft));
+    define_getter_magic(global, "scrollY", js_window_get_scroll, static_cast<int>(ScrollMetric::ScrollTop));
+    define_getter_magic(global, "pageXOffset", js_window_get_scroll, static_cast<int>(ScrollMetric::ScrollLeft));
+    define_getter_magic(global, "pageYOffset", js_window_get_scroll, static_cast<int>(ScrollMetric::ScrollTop));
+    define_method_magic(global, "scrollTo", js_scroll_move, 2, static_cast<int>(ScrollMove::To));
+    define_method_magic(global, "scrollBy", js_scroll_move, 2, static_cast<int>(ScrollMove::By));
+    // `scroll` is a synonym for `scrollTo`, not a separate method.
+    define_method_magic(global, "scroll", js_scroll_move, 2, static_cast<int>(ScrollMove::To));
+
     JS_SetPropertyStr(context_, global, "location", location);               // transfers the ref
     JS_SetPropertyStr(context_, global, "localStorage", local_storage);      // transfers the ref
     JS_SetPropertyStr(context_, global, "sessionStorage", session_storage);  // transfers the ref
@@ -2638,6 +2759,36 @@ bool QuickJSScriptEngine::apply_popstate(std::string_view url, std::string_view 
     // Whether a listener mutated the DOM is the controller's to report — it owns
     // the host's mutation epoch, exactly as it does for hashchange. Returning
     // true here means only "the event was dispatched".
+    return true;
+}
+
+// Story 10.2.2. Fired once per frame per container that moved, by whoever is
+// diffing scroll positions — never per input event. An unthrottled scroll event
+// on a whole-document-relayout engine is a hang, not a feature.
+bool QuickJSScriptEngine::dispatch_scroll_event(DOM::Node* target) {
+    if (!context_) {
+        return false;
+    }
+    // A null target is the page, whose scroll event belongs to the window —
+    // which is where pages actually listen for it. It must become the window
+    // SENTINEL rather than staying null: dispatch_event walks an ancestor chain
+    // for anything that is not a sentinel, and a null node has none to walk.
+    const bool is_page = target == nullptr;
+    DOM::Node* actual_target = is_page ? window_target() : target;
+
+    JSValue event = make_event("scroll", actual_target);
+    // `scroll` is not cancelable — it reports a move that already happened, so
+    // preventDefault would have nothing to prevent. It bubbles from the
+    // document but NOT from an element (DOM spec), which matters: a bubbling
+    // element scroll would fire every ancestor's handler on every pane move.
+    JS_SetPropertyStr(context_, event, "cancelable", JS_FALSE);
+    JS_SetPropertyStr(context_, event, "bubbles", is_page ? JS_TRUE : JS_FALSE);
+    {
+        ScriptEntryScope entry(script_entry_depth_);
+        dispatch_event(actual_target, "scroll", event);
+    }
+    JS_FreeValue(context_, event);
+    drain_microtasks();
     return true;
 }
 

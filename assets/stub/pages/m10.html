@@ -27,6 +27,13 @@
       .green { background-color: #2a9d3f; left: 60px; top: 40px; }
       .blue { background-color: #1b5fbf; left: 100px; top: 20px; }
 
+      /* 10.2.2 — the scroll script surface. */
+      .script-pane { background-color: #ffffff; border: 1px solid #cfd8ea; border-radius: 6px;
+                     height: 120px; overflow: auto; }
+      .pane-row { border-bottom: 1px solid #eef1f8; padding: 8px 10px; }
+      .readout { background-color: #14213d; border-radius: 4px; color: #ffffff; font-family: monospace;
+                 font-size: 13px; padding: 6px 10px; }
+
       /* T-SCROLL-VISUAL-OVERFLOW-1 — the pane fits its wrapper; the wrapper does
          not fit what is inside it, which is the whole point of the card. */
       .overflow-pane { background-color: #eef1f8; border: 1px solid #cfd8ea; border-radius: 6px;
@@ -357,6 +364,79 @@
         <code>position: fixed</code> box never moves when an ancestor scrolls, so counting it would add scroll
         distance that can never be used up &mdash; the badge in the corner of this page is exactly that case.</p>
       </div>
+
+      <div class="card">
+        <h2>Scripts can read and move the scroll position</h2>
+        <p class="card-lead">Until this landed, <code>scrollTop</code>, <code>scrollHeight</code>,
+        <code>scrollIntoView</code> and <code>window.scrollY</code> did not exist at all &mdash; reading one gave
+        <code>undefined</code>, and a page doing arithmetic on it got <code>NaN</code>. The buttons below drive
+        the pane; the readout under them is live and updates from the <code>scroll</code> event.</p>
+
+        <div id="scroll-pane" class="script-pane">
+          <div class="pane-row">row 1</div>
+          <div class="pane-row">row 2</div>
+          <div class="pane-row">row 3</div>
+          <div class="pane-row">row 4</div>
+          <div class="pane-row" id="scroll-target">row 5 &mdash; the scrollIntoView target</div>
+          <div class="pane-row">row 6</div>
+          <div class="pane-row">row 7</div>
+          <div class="pane-row">row 8</div>
+        </div>
+
+        <p>
+          <button id="scroll-down">scrollBy(+60)</button>
+          <button id="scroll-up">scrollBy(-60)</button>
+          <button id="scroll-top">scrollTo(0)</button>
+          <button id="scroll-bottom">scrollTop = 1e9</button>
+          <button id="scroll-into">row 5.scrollIntoView()</button>
+        </p>
+        <p class="readout" id="scroll-readout">scrollTop 0 &middot; scrollHeight 0 &middot; clientHeight 0</p>
+        <p class="readout" id="scroll-events">scroll events: 0 &middot; window.scrollY: 0</p>
+
+        <p class="note"><strong>Two of those buttons are the interesting ones.</strong>
+        <code>scrollTop = 1e9</code> must land at the bottom rather than storing an impossible offset &mdash;
+        that is how a chat or log pane scrolls to its end, and the readout should show
+        <code>scrollTop</code> equal to <code>scrollHeight &minus; clientHeight</code>, not a billion. And
+        <code>scrollIntoView()</code> scrolls the <em>pane</em>, not the page: the same call on Wikipedia's
+        table of contents has to move the article's own container, because scrolling the document would move
+        nothing the reader can see.</p>
+
+        <p class="note">The event count is throttled to <strong>one per frame per container</strong>, deliberately.
+        A single wheel gesture changes the offset many times, and firing a listener for each would run the page's
+        handler dozens of times per gesture &mdash; on an engine that relayouts the whole document that is a hang,
+        not a feature. Drag through the pane and watch the count climb slowly rather than exploding.</p>
+
+        <p class="note">The counter is driven by a real <code>scroll</code> listener on the pane, so if it moves
+        when you use the wheel directly, the event is reaching script from the input path as well as from these
+        buttons.</p>
+      </div>
+
+      <script>
+        (function () {
+          var pane = document.getElementById('scroll-pane');
+          var readout = document.getElementById('scroll-readout');
+          var events = document.getElementById('scroll-events');
+          var count = 0;
+          function refresh() {
+            readout.textContent =
+              'scrollTop ' + Math.round(pane.scrollTop) +
+              ' · scrollHeight ' + Math.round(pane.scrollHeight) +
+              ' · clientHeight ' + Math.round(pane.clientHeight) +
+              ' · max ' + Math.round(pane.scrollHeight - pane.clientHeight);
+            events.textContent = 'scroll events: ' + count + ' · window.scrollY: ' + Math.round(window.scrollY);
+          }
+          pane.addEventListener('scroll', function () { count += 1; refresh(); });
+          document.getElementById('scroll-down').addEventListener('click', function () { pane.scrollBy({ top: 60 }); refresh(); });
+          document.getElementById('scroll-up').addEventListener('click', function () { pane.scrollBy({ top: -60 }); refresh(); });
+          document.getElementById('scroll-top').addEventListener('click', function () { pane.scrollTo({ top: 0 }); refresh(); });
+          document.getElementById('scroll-bottom').addEventListener('click', function () { pane.scrollTop = 1e9; refresh(); });
+          document.getElementById('scroll-into').addEventListener('click', function () {
+            document.getElementById('scroll-target').scrollIntoView();
+            refresh();
+          });
+          refresh();
+        })();
+      </script>
 
       <p class="note"><a href="https://example.dev/">&laquo; Back to the stub web</a></p>
       <div class="fixed-badge">fixed &mdash; I do not scroll</div>

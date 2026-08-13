@@ -542,11 +542,67 @@ IScriptHost::ScrollMetrics DocumentScriptHost::scroll_metrics(DOM::Node* node) {
 }
 
 void DocumentScriptHost::set_scroll_position(DOM::Node* node, float left, float top) {
-    Layout::RenderObject* box = node ? render_object_for(node) : render_root_;
+    if (!node) {
+        // The page. Its offset lives in the Tab so it can survive a render-tree
+        // rebuild, so writing the root box here would be undone by the next
+        // sync. The sink clamps against the real content height.
+        if (viewport_scroll_sink_) {
+            viewport_scroll_sink_(top);
+        }
+        return;
+    }
+    Layout::RenderObject* box = render_object_for(node);
     if (!box) return;
     // set_scroll_offset clamps to the container's range, so a read afterwards
     // reports what was applied — `el.scrollTop = 1e9` lands at the bottom.
     box->set_scroll_offset(Layout::Point{left, top});
+}
+
+void DocumentScriptHost::scroll_into_view(DOM::Node* node) {
+    Layout::RenderObject* target = render_object_for(node);
+    if (!target || !render_root_) return;
+
+    // Climb from the target to the root, scrolling every container on the way
+    // that can move. BOTTOM-UP is not a stylistic choice: scrolling an inner
+    // pane changes where the target sits inside the outer one, so each outer
+    // decision has to be made after the inner move, not from the original
+    // geometry. An element inside a scrollable pane that is itself off-screen
+    // needs both to move, which is the case that makes this a walk at all.
+    //
+    // `x`/`y` track the target's position relative to whichever ancestor is
+    // being considered, accumulated as we climb, because a box's rect is
+    // relative to its parent rather than to the document.
+    float x = 0.0f;
+    float y = 0.0f;
+    for (Layout::RenderObject* child = target; child->get_parent() != nullptr; child = child->get_parent()) {
+        x += child->get_rect().x;
+        y += child->get_rect().y;
+
+        Layout::RenderObject* parent = child->get_parent();
+        const bool is_viewport = parent == render_root_;
+        if (!is_viewport && !parent->is_scroll_container()) {
+            continue;
+        }
+        const Layout::Scroll::ScrollRange range = parent->scroll_range();
+        if (range.x <= 0.0f && range.y <= 0.0f) {
+            continue;  // a container with nothing to give
+        }
+        if (is_viewport) {
+            // The page's offset belongs to the Tab, not to the root box.
+            if (viewport_scroll_sink_) {
+                viewport_scroll_sink_(y);
+            }
+            continue;
+        }
+        // Align the target with the container's start edge, which is what
+        // `scrollIntoView()` with no argument means (`block: "start"`).
+        parent->set_scroll_offset(Layout::Point{x, y});
+        // Read back what was actually applied — the container clamps — and
+        // rebase, because the target has now moved with it.
+        const Layout::Point& applied = parent->scroll_offset();
+        x -= applied.x;
+        y -= applied.y;
+    }
 }
 
 void DocumentScriptHost::set_focused(DOM::Node* node, bool focused) {

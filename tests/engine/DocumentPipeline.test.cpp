@@ -1847,3 +1847,91 @@ TEST(DocumentPipelineTest, AnImageReservesItsIntrinsicSizeDuringLayout) {
     EXPECT_GE(after->get_rect().y, hero->get_rect().y + hero->get_rect().height)
         << "content after an image must clear it";
 }
+
+// --- the scroll event and its throttle (story 10.2.2) ------------------------
+//
+// The throttle is the load-bearing part. An unthrottled scroll event on a
+// whole-document-relayout engine is a hang, not a feature: a single wheel
+// gesture produces many offset changes, and firing a listener for each would
+// run the page's handler dozens of times per gesture.
+//
+// It is enforced by DIFFING scroll positions once per frame rather than by
+// counting events at each place a scroll can originate, so these tests drive
+// the offset directly and then ask how many events came out.
+TEST(DocumentPipelineTest, ScrollEventFiresOncePerFrameNotOncePerMove) {
+    const std::string html = R"HTML(
+<!doctype html>
+<html>
+  <head><style>
+    body { margin: 0; padding: 0; }
+    #pane { width: 100px; height: 100px; overflow: auto; }
+    #tall { height: 900px; }
+  </style></head>
+  <body>
+    <div id="pane"><div id="tall"></div></div>
+    <p id="count">0</p>
+    <script>
+      window.__scrolls = 0;
+      document.getElementById('pane').addEventListener('scroll', function () {
+        window.__scrolls += 1;
+        document.getElementById('count').textContent = String(window.__scrolls);
+      });
+    </script>
+  </body>
+</html>
+)HTML";
+
+    ResourceStore store;
+    auto provider = Hummingbird::create_resource_provider();
+    ASSERT_NE(provider, nullptr);
+    auto engine = Hummingbird::create_script_engine();
+    ASSERT_NE(engine, nullptr);
+
+    DocumentPipeline pipeline(&store, provider.get(), nullptr, std::move(engine));
+    TestGraphicsContext graphics;
+    Rect viewport{0, 0, 200, 200};
+
+    ASSERT_TRUE(pipeline.parse_html(html));
+    pipeline.apply_styles_and_layout(graphics, viewport, "https://example.dev");
+    // run_scripts reports whether the DOM MUTATED, and registering a listener
+    // does not — so its return value says nothing here.
+    (void)pipeline.run_scripts();
+    pipeline.apply_styles_and_layout(graphics, viewport, "https://example.dev");
+
+    // The listener is registered but nothing has moved: no event.
+    EXPECT_FALSE(pipeline.dispatch_scroll_events().handled) << "an unmoved document must not fire scroll";
+
+    // Find the pane and move it SEVERAL times, as one wheel gesture would.
+    const auto* root = pipeline.render_root();
+    ASSERT_NE(root, nullptr);
+    std::function<Hummingbird::Layout::RenderObject*(const Hummingbird::Layout::RenderObject*)> find_pane =
+        [&](const Hummingbird::Layout::RenderObject* node) -> Hummingbird::Layout::RenderObject* {
+        if (!node) return nullptr;
+        if (const auto* element = dynamic_cast<const Hummingbird::DOM::Element*>(node->get_dom_node())) {
+            if (const auto* id = element->find_attribute("id"); id && *id == "pane") {
+                return const_cast<Hummingbird::Layout::RenderObject*>(node);
+            }
+        }
+        for (const auto& child : node->get_children()) {
+            if (auto* found = find_pane(child.get())) return found;
+        }
+        return nullptr;
+    };
+    auto* pane = find_pane(root);
+    ASSERT_NE(pane, nullptr);
+
+    pane->set_scroll_offset(Point{0.0f, 10.0f});
+    pane->set_scroll_offset(Point{0.0f, 20.0f});
+    pane->set_scroll_offset(Point{0.0f, 30.0f});
+
+    // Three moves, ONE frame, one event.
+    EXPECT_TRUE(pipeline.dispatch_scroll_events().handled);
+
+    // A frame in which nothing moved fires nothing — the throttle must not
+    // become "fire every frame once anything has ever scrolled".
+    EXPECT_FALSE(pipeline.dispatch_scroll_events().handled) << "a still frame must not fire scroll";
+
+    // Moving again is a new frame and a new event.
+    pane->set_scroll_offset(Point{0.0f, 60.0f});
+    EXPECT_TRUE(pipeline.dispatch_scroll_events().handled);
+}

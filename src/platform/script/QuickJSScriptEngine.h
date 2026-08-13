@@ -105,6 +105,15 @@ private:
     // ignoring it because the page would believe it took effect.
     static JSValue js_node_set_scroll_offset(JSContext* ctx, JSValueConst this_val, JSValueConst value, int magic);
 
+    // scrollTo/scrollBy, on both `window` and elements. `magic` selects absolute
+    // vs relative; the receiver decides WHICH box, and a `window` call resolves
+    // to a null node, which the host reads as the page.
+    enum class ScrollMove { To = 0, By };
+    static JSValue js_scroll_move(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv, int magic);
+    static JSValue js_node_scroll_into_view(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv);
+    // window.scrollX / scrollY / pageXOffset / pageYOffset.
+    static JSValue js_window_get_scroll(JSContext* ctx, JSValueConst this_val, int magic);
+
     static JSValue js_node_get_class_name(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv);
     static JSValue js_node_set_class_name(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv);
     static JSValue js_node_get_inner_html(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv);
@@ -337,6 +346,7 @@ private:
     // honoring stopPropagation / stopImmediatePropagation.
     enum class DispatchPhase { Capture, Target, Bubble };
     void dispatch_event(DOM::Node* target, const std::string& type, JSValueConst event);
+    bool dispatch_scroll_event(DOM::Node* target) override;
     // Invokes the `node`'s listeners that match `type` and the phase's capture
     // filter (capture-only / all / bubble-only), with `this` == the node's
     // EventTarget value; honors stopImmediatePropagation within the node.

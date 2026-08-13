@@ -12,6 +12,7 @@
 #include "core/platform_api/IGraphicsContext.h"
 #include "core/platform_api/InputEvent.h"
 #include "core/utils/Log.h"
+#include "core/utils/Url.h"
 #include "engine/document/DocumentInputUtils.h"
 #include "engine/document/DocumentInteraction.h"
 #include "engine/document/DocumentModel.h"
@@ -230,6 +231,10 @@ std::vector<std::string> DocumentPipeline::external_script_srcs() const {
 void DocumentPipeline::set_cookie_accessors(std::function<std::string()> reader,
                                             std::function<void(std::string_view)> writer) {
     scripting_->set_cookie_accessors(std::move(reader), std::move(writer));
+}
+
+void DocumentPipeline::set_viewport_scroll_sink(std::function<void(float)> sink) {
+    scripting_->set_viewport_scroll_sink(std::move(sink));
 }
 
 void DocumentPipeline::set_storage_accessor(std::function<Core::StorageArea*()> accessor) {
@@ -457,6 +462,19 @@ void DocumentPipeline::set_location(std::string_view url) {
 DocumentPipeline::FragmentNavResult DocumentPipeline::navigate_fragment(std::string_view url) {
     auto result = scripting_->navigate_fragment(*model_, url);
     return {result.handled, result.mutated};
+}
+
+DocumentPipeline::ScriptDispatchResult DocumentPipeline::dispatch_scroll_events() {
+    auto result = scripting_->dispatch_scroll_events(*model_, model_->render_tree());
+    return {result.handled, result.mutated, result.default_prevented};
+}
+
+bool DocumentPipeline::scroll_to_fragment(std::string_view url) {
+    // Story 10.2.2. `#anchor` scrolls the target's NEAREST scroll container, not
+    // unconditionally the page — which is the whole reason this goes through
+    // scroll_into_view rather than computing a document offset. On a page whose
+    // article sits in its own pane, scrolling the document does nothing visible.
+    return scripting_->scroll_fragment_into_view(*model_, Core::url_fragment(url));
 }
 
 DocumentPipeline::TimerRunResult DocumentPipeline::run_timers(double now_ms) {

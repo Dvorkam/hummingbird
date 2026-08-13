@@ -41,6 +41,16 @@ public:
         scroll_y -= delta_px;
         clamp_scroll(viewport_height);
     }
+
+    // An ABSOLUTE position, as `window.scrollTo` and `scrollIntoView` ask for
+    // (10.2.2), clamped against the content already measured. Uses the last
+    // known viewport rather than taking one: a script can scroll before any
+    // resize, and the alternative — making the caller supply a height it does
+    // not have — is how a scroll ends up clamped against zero.
+    void scroll_to(float y) {
+        scroll_y = y;
+        clamp_scroll(last_viewport.height);
+    }
 };
 
 }  // namespace Hummingbird::Engine
