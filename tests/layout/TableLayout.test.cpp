@@ -721,3 +721,4 @@ TEST(TableLayoutTest, ACentredChildDoesNotBalloonItsCell) {
     EXPECT_LE(laid_out->get_rect().width, 400.0f)
         << "the cell ballooned to " << laid_out->get_rect().width << "px from a 164px child";
 }
+
