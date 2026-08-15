@@ -1,5 +1,7 @@
 #include <gtest/gtest.h>
 
+#include <functional>
+
 #include "core/ArenaAllocator.h"
 #include "core/dom/DomFactory.h"
 #include "core/dom/Element.h"
@@ -663,4 +665,59 @@ TEST(TableLayoutTest, KeepsMixedSectionRowsAlignedWithAbsoluteAndPercentHints) {
     EXPECT_NEAR(body_second_cell->get_rect().x, body_first_cell->get_rect().width, 0.01f);
     EXPECT_NEAR(head_second_cell->get_rect().x, body_second_cell->get_rect().x, 0.01f);
     EXPECT_LE(body_first_cell->get_rect().width + body_second_cell->get_rect().width, table_render->get_rect().width);
+}
+
+// T-LAYOUT-AUTO-WIDTH-BALLOON-1, the table half.
+//
+// A cell's intrinsic width is measured by laying it out at a 100000px probe and
+// then deriving a width from its content. That derivation existed in THREE
+// places — max_content_width, BlockBox's shrink-to-fit, and here — and all three
+// added the child's laid-out x, which is a placement decision made against the
+// probe. A child centred with `margin: 0 auto` therefore sits at x ≈ 50000 and
+// reports ~50000px of content.
+//
+// One cell measuring wrong is then summed across the row, which is how the
+// reported Wikipedia `<th class='navbox-title'>` reached 303014px.
+TEST(TableLayoutTest, ACentredChildDoesNotBalloonItsCell) {
+    Hummingbird::Core::ArenaAllocator arena(8192);
+    auto body = DomFactory::create_element(arena, TagNames::Body);
+    auto table = DomFactory::create_element(arena, TagNames::Table);
+    auto row = DomFactory::create_element(arena, TagNames::Tr);
+    auto cell = DomFactory::create_element(arena, TagNames::Td);
+    cell->set_attribute("id", "cell");
+    auto centred = DomFactory::create_element(arena, TagNames::Div);
+    centred->set_attribute("id", "centred");
+    cell->append_child(std::move(centred));
+    row->append_child(std::move(cell));
+    table->append_child(std::move(row));
+    body->append_child(std::move(table));
+
+    Parser parser(
+        "body, table, tr, td, div { margin: 0; padding: 0; }"
+        "#centred { width: 164px; height: 32px; margin: 0 auto; }");
+    auto sheet = parser.parse();
+    StyleEngine engine;
+    engine.apply(sheet, body.get());
+
+    TreeBuilder builder;
+    auto render_root = builder.build(body.get());
+    ASSERT_NE(render_root, nullptr);
+
+    Hummingbird::Test::TestGraphicsContext context;
+    render_root->layout(context, Rect{0, 0, 400, 200});
+
+    std::function<RenderObject*(RenderObject*)> find_cell = [&](RenderObject* node) -> RenderObject* {
+        if (!node) return nullptr;
+        if (const auto* element = dynamic_cast<const Element*>(node->get_dom_node())) {
+            if (const auto* id = element->find_attribute("id"); id && *id == "cell") return node;
+        }
+        for (const auto& child : node->get_children()) {
+            if (auto* found = find_cell(child.get())) return found;
+        }
+        return nullptr;
+    };
+    auto* laid_out = find_cell(render_root.get());
+    ASSERT_NE(laid_out, nullptr);
+    EXPECT_LE(laid_out->get_rect().width, 400.0f)
+        << "the cell ballooned to " << laid_out->get_rect().width << "px from a 164px child";
 }

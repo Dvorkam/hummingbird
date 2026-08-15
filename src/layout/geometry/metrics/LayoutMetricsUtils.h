@@ -113,6 +113,44 @@ inline float resolve_border_box_height(const Css::ComputedStyle* style, float he
 // measurement layout encodes them in the child x positions: inline siblings
 // advance rightward (max = end of line = their sum), block siblings stack at
 // the same left edge (max = the widest one).
+//
+// **That last clause is only true when nothing MOVED the block child.**
+// `margin: 0 auto` centres it, and centring is computed from the box being
+// measured — so under a 100000px probe a centred child sits at x ≈ 50000, and
+// `x + width` reports a max-content width of ~50000 for content a few hundred
+// pixels wide. That is T-LAYOUT-AUTO-WIDTH-BALLOON-1, seen live as a
+// `<h1 flex-shrink-0>` measuring 50082px around a 164px logo — exactly
+// 50000 + 164/2.
+//
+// So the x position is trusted only where it means something. An INLINE-level
+// child's x is a running sum along the line and is load-bearing. A BLOCK-level
+// child's x is a placement decision made against the measurement width, so it is
+// rebuilt here from the child's own margins instead. Auto margins contribute
+// nothing to an intrinsic size, which is both correct per CSS and the whole
+// point: they are free space, and there is no free space to distribute when the
+// question is how narrow the box could be.
+inline float max_content_width(RenderObject& box);
+
+// The furthest right edge reached by `box`'s children, in `box`'s coordinates.
+// Shared by max_content_width and by BlockBox's shrink-to-fit, which each had
+// their own copy of this loop and so each had their own copy of the balloon bug.
+inline float intrinsic_content_right(RenderObject& box, const Insets& insets) {
+    float content_right = insets.left;
+    for (const auto& child : box.get_children()) {
+        const auto* child_style = child->get_computed_style();
+        const float margin_right = (child_style && !child_style->margin_right_auto) ? child_style->margin.right : 0.0f;
+        const float child_width = max_content_width(*child);
+        float child_left = child->get_rect().x;
+        if (!static_cast<bool>(child->Inline())) {
+            // Rebuilt rather than read: see above.
+            const float margin_left = (child_style && !child_style->margin_left_auto) ? child_style->margin.left : 0.0f;
+            child_left = insets.left + margin_left;
+        }
+        content_right = std::max(content_right, child_left + child_width + margin_right);
+    }
+    return content_right;
+}
+
 inline float max_content_width(RenderObject& box) {
     const auto* style = box.get_computed_style();
     // An explicit, non-percentage width is authoritative; the box was laid out to it.
@@ -125,13 +163,7 @@ inline float max_content_width(RenderObject& box) {
     }
     // Block-level: it stretched to fill, so size it from its content instead.
     Insets insets = compute_insets(style);
-    float content_right = insets.left;
-    for (const auto& child : box.get_children()) {
-        const auto* child_style = child->get_computed_style();
-        float margin_right = child_style ? child_style->margin.right : 0.0f;
-        content_right = std::max(content_right, child->get_rect().x + max_content_width(*child) + margin_right);
-    }
-    return content_right + insets.right;
+    return intrinsic_content_right(box, insets) + insets.right;
 }
 
 inline BoxMetrics compute_box_metrics(const Css::ComputedStyle* style, const Rect& bounds, Rect& rect,

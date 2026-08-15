@@ -310,13 +310,11 @@ void InlineBlockBox::layout_impl(IGraphicsContext& context, const LayoutInput& i
     // from content instead, or it balloons this inline-block's shrink-to-fit
     // width to ~kInlineAtomicLayoutWidth (T-LAYOUT-SHRINK-TO-FIT-1, same bug as
     // T-LAYOUT-TABLE-INTRINSIC-BLOCK-1).
-    float content_right = inset_left;
-    for (const auto& child : m_children) {
-        const auto* child_style = child->get_computed_style();
-        float margin_right = child_style ? child_style->margin.right : 0.0f;
-        float right = child->get_rect().x + Metrics::max_content_width(*child) + margin_right;
-        content_right = std::max(content_right, right);
-    }
+    // Shared with max_content_width rather than copied. This loop existed twice,
+    // and both copies added the child's laid-out x — which is a placement made
+    // against the probe width, so a `margin: 0 auto` child reported ~50000px of
+    // content (T-LAYOUT-AUTO-WIDTH-BALLOON-1).
+    const float content_right = Metrics::intrinsic_content_right(*this, insets);
 
     float required_width = content_right + inset_right;
     if (required_width < inset_left + inset_right) {

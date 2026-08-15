@@ -130,16 +130,18 @@ float RenderTableCell::measure_intrinsic_width(IGraphicsContext& context) {
     float inset_left = padding_left + border_left;
     float inset_right = padding_right + border_right;
 
-    float content_right = inset_left;
-    for (const auto& child : m_children) {
-        const auto* child_style = child->get_computed_style();
-        float margin_right = child_style ? child_style->margin.right : 0.0f;
-        // Use the child's content width, not its rendered width: a display:block
-        // child stretched to fill the measurement box would otherwise report
-        // ~100000px and balloon this column (T-LAYOUT-TABLE-INTRINSIC-BLOCK-1).
-        float right = child->get_rect().x + Metrics::max_content_width(*child) + margin_right;
-        content_right = std::max(content_right, right);
-    }
+    // Use the child's content width, not its rendered width: a display:block
+    // child stretched to fill the measurement box would otherwise report
+    // ~100000px and balloon this column (T-LAYOUT-TABLE-INTRINSIC-BLOCK-1).
+    //
+    // Shared with max_content_width and BlockBox's shrink-to-fit rather than
+    // copied a third time. All three copies added the child's laid-out x, which
+    // is a placement made against the measurement width — so a centred child
+    // reported tens of thousands of pixels of content
+    // (T-LAYOUT-AUTO-WIDTH-BALLOON-1). One cell measuring wrong is then summed
+    // across the row, which is how a Wikipedia navbox reached 303014px.
+    const Metrics::Insets measure_insets{inset_left, inset_right, 0.0f, 0.0f};
+    const float content_right = Metrics::intrinsic_content_right(*this, measure_insets);
 
     float required_width = content_right + inset_right;
     float minimum_width = inset_left + inset_right;

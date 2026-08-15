@@ -463,3 +463,99 @@ TEST(FlexLayoutTest, BlockDescendantDoesNotBalloonRowItemShrinkToFitWidth) {
     EXPECT_LT(a->get_rect().width, 200.0f) << "flex item ballooned to " << a->get_rect().width;
     EXPECT_FLOAT_EQ(b->get_rect().x, a->get_rect().width);
 }
+
+// --- T-LAYOUT-AUTO-WIDTH-BALLOON-1 -------------------------------------------
+//
+// A flex item with `flex-shrink: 0` and an auto width is measured by laying it
+// out at a 100000px probe and then deriving a sane width from its content
+// (`Metrics::max_content_width`). That derivation walked the children and took
+// `child.rect.x + max_content_width(child)` — the child's laid-out POSITION plus
+// its width.
+//
+// The position is only meaningful when the measurement layout encoded a running
+// sum in it, which is true of inline siblings advancing rightward. It is NOT
+// true of a block child CENTERED by `margin: 0 auto`: under a 100000px probe
+// such a child sits at x ≈ 50000, and adding that to its width reports a
+// max-content width of ~50000 + w/2 for a box whose content is `w` wide.
+//
+// Reported live as `<h1 class='flex-shrink-0 …'> rect=(36,130 50082x100)`, which
+// is exactly 50000 + 164/2 for a 164px-wide centred child.
+TEST(FlexLayoutTest, ACentredChildDoesNotBalloonItsFlexItemsBasis) {
+    Hummingbird::Core::ArenaAllocator arena{8192};
+    Hummingbird::Test::TestGraphicsContext context;
+
+    auto body = DomFactory::create_element(arena, "body");
+    auto container = DomFactory::create_element(arena, "div");
+    container->set_attribute("id", "c");
+    auto item = DomFactory::create_element(arena, "div");
+    item->set_attribute("id", "item");
+    auto centred = DomFactory::create_element(arena, "div");
+    centred->set_attribute("id", "centred");
+    item->append_child(std::move(centred));
+    container->append_child(std::move(item));
+    body->append_child(std::move(container));
+
+    const std::string css =
+        "body, div { margin: 0; padding: 0; }"
+        "#c { display: flex; width: 800px; }"
+        // `flex-shrink: 0` is what makes the bad basis stick: the item keeps
+        // whatever size it was given rather than being squeezed back.
+        "#item { flex-shrink: 0; height: 100px; }"
+        "#centred { width: 164px; height: 100px; margin: 0 auto; }";
+    Parser parser(css);
+    auto sheet = parser.parse();
+    StyleEngine engine;
+    engine.apply(sheet, body.get());
+
+    TreeBuilder builder;
+    auto render_root = builder.build(body.get());
+    ASSERT_NE(render_root, nullptr);
+    render_root->layout(context, Rect{0, 0, 800, 600});
+
+    auto* laid_out = find_by_id(render_root.get(), "item");
+    ASSERT_NE(laid_out, nullptr);
+    // The item's content is 164px wide. Anything in the tens of thousands is the
+    // probe width leaking through the centring offset.
+    EXPECT_LE(laid_out->get_rect().width, 800.0f)
+        << "the flex item ballooned to " << laid_out->get_rect().width << "px from a 164px child";
+}
+
+// The other half of T-LAYOUT-AUTO-WIDTH-BALLOON-1: content centred by
+// `text-align: center` rather than by auto margins. The reported case was a
+// Wikipedia `<th class='navbox-title'>` at 303014px wide.
+//
+// Inline children's x IS trusted by the measurement (it encodes their running
+// sum along the line), so if alignment also shifts them, the same probe offset
+// rides in through a different door.
+TEST(FlexLayoutTest, CentredTextDoesNotBalloonItsFlexItemsBasis) {
+    Hummingbird::Core::ArenaAllocator arena{8192};
+    Hummingbird::Test::TestGraphicsContext context;
+
+    auto body = DomFactory::create_element(arena, "body");
+    auto container = DomFactory::create_element(arena, "div");
+    container->set_attribute("id", "c");
+    auto item = DomFactory::create_element(arena, "div");
+    item->set_attribute("id", "item");
+    item->append_child(DomFactory::create_text(arena, "Navbox title"));
+    container->append_child(std::move(item));
+    body->append_child(std::move(container));
+
+    const std::string css =
+        "body, div { margin: 0; padding: 0; }"
+        "#c { display: flex; width: 800px; }"
+        "#item { flex-shrink: 0; height: 32px; text-align: center; }";
+    Parser parser(css);
+    auto sheet = parser.parse();
+    StyleEngine engine;
+    engine.apply(sheet, body.get());
+
+    TreeBuilder builder;
+    auto render_root = builder.build(body.get());
+    ASSERT_NE(render_root, nullptr);
+    render_root->layout(context, Rect{0, 0, 800, 600});
+
+    auto* laid_out = find_by_id(render_root.get(), "item");
+    ASSERT_NE(laid_out, nullptr);
+    EXPECT_LE(laid_out->get_rect().width, 800.0f)
+        << "the flex item ballooned to " << laid_out->get_rect().width << "px from one short line of text";
+}

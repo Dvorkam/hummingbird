@@ -75,12 +75,31 @@ and on pushes to master (`.github/workflows/sanitizers.yml`), not per-PR.
     keep working on the task — do not derail, and do not paper over it.
 - **Note code smells you notice.** The codebase should get healthier over time,
   not worse. When work surfaces a design smell — shotgun surgery (one feature
-  forces the same mechanical edit across many files/layers), duplicated logic,
-  a leaky abstraction, a boilerplate-heavy extension point — file it in
-  `doc/TODOs.md` as a `refactor`/tech-debt `T-*` story, even if you don't act on
-  it now. Don't refactor mid-feature (keep the diff focused and mirror the
-  established pattern), but don't let the observation evaporate either. Prefer
-  paying the debt down at the next natural touch point.
+  forces the same mechanical edit across many files/layers), a leaky abstraction,
+  a boilerplate-heavy extension point — file it in `doc/TODOs.md` as a
+  `refactor`/tech-debt `T-*` story, even if you don't act on it now. Don't
+  refactor mid-feature (keep the diff focused and mirror the established
+  pattern), but don't let the observation evaporate either. Prefer paying the
+  debt down at the next natural touch point.
+- **DUPLICATED LOGIC IS THE EXCEPTION TO "don't refactor mid-feature."** When you
+  find the same logic in two or more places, collapse it to one:
+  - **immediately**, if the extraction is simple — a shared helper, a common
+    parameter, one call site replacing a copied loop;
+  - **as the very next task after the current one**, if it is not. Say so
+    explicitly in the commit message and file the `T-*` story before moving on.
+
+  Only defer past that when the deduplication is genuinely a design decision in
+  its own right, and then it must be filed with the reason.
+
+  *This rule is stronger than the general smell rule because duplicated logic
+  does not just cost effort later — it silently multiplies bugs.
+  `T-LAYOUT-AUTO-WIDTH-BALLOON-1` was one defect living in THREE copies of the
+  same twelve-line loop (`max_content_width`, `BlockBox`'s shrink-to-fit,
+  `RenderTableCell::measure_intrinsic_width`). Two earlier stories had each
+  patched one copy, which is why the balloon kept coming back on real pages long
+  after it was "fixed": every fix reached one third of the code. Extracting the
+  loop first would have made all three correct in one edit — and would have made
+  the second and third fixes unnecessary.*
 - **Check the shape of your own diff before committing.** If one self-contained
   feature touched more than ~10 files, stop and look at *how* they changed:
 
