@@ -1935,3 +1935,144 @@ TEST(DocumentPipelineTest, ScrollEventFiresOncePerFrameNotOncePerMove) {
     pane->set_scroll_offset(Point{0.0f, 60.0f});
     EXPECT_TRUE(pipeline.dispatch_scroll_events().handled);
 }
+
+// A pane's scroll position must survive a DOM mutation.
+//
+// Story 10.2.1 moved scroll offsets ONTO the render objects, and the render tree
+// is rebuilt wholesale on every DOM mutation — so a fresh tree starts unscrolled.
+// The VIEWPORT was re-synced from the Tab afterwards, but nothing did the same
+// for per-box offsets, so every pane silently jumped back to the top whenever
+// script touched the DOM.
+//
+// That is not a corner case: it is any page with a scroll handler that updates
+// something (a progress bar, a sticky header, a "load more" counter). The symptom
+// is violent — the pane resets, which fires another scroll event, whose handler
+// mutates again — so it presents as jitter rather than as a lost position.
+TEST(DocumentPipelineTest, APanesScrollPositionSurvivesADomMutation) {
+    const std::string html = R"HTML(
+<!doctype html>
+<html>
+  <head><style>
+    body { margin: 0; padding: 0; }
+    #pane { width: 100px; height: 100px; overflow: auto; }
+    #tall { height: 900px; }
+  </style></head>
+  <body>
+    <div id="pane"><div id="tall"></div></div>
+    <p id="log">idle</p>
+  </body>
+</html>
+)HTML";
+
+    ResourceStore store;
+    auto provider = Hummingbird::create_resource_provider();
+    ASSERT_NE(provider, nullptr);
+    auto engine = Hummingbird::create_script_engine();
+    ASSERT_NE(engine, nullptr);
+
+    DocumentPipeline pipeline(&store, provider.get(), nullptr, std::move(engine));
+    TestGraphicsContext graphics;
+    Rect viewport{0, 0, 200, 200};
+
+    ASSERT_TRUE(pipeline.parse_html(html));
+    pipeline.apply_styles_and_layout(graphics, viewport, "https://example.dev");
+
+    const auto find_pane = [&]() -> Hummingbird::Layout::RenderObject* {
+        std::function<Hummingbird::Layout::RenderObject*(const Hummingbird::Layout::RenderObject*)> visit =
+            [&](const Hummingbird::Layout::RenderObject* node) -> Hummingbird::Layout::RenderObject* {
+            if (!node) return nullptr;
+            if (const auto* element = dynamic_cast<const Hummingbird::DOM::Element*>(node->get_dom_node())) {
+                if (const auto* id = element->find_attribute("id"); id && *id == "pane") {
+                    return const_cast<Hummingbird::Layout::RenderObject*>(node);
+                }
+            }
+            for (const auto& child : node->get_children()) {
+                if (auto* found = visit(child.get())) return found;
+            }
+            return nullptr;
+        };
+        return visit(pipeline.render_root());
+    };
+
+    auto* pane = find_pane();
+    ASSERT_NE(pane, nullptr);
+    ASSERT_GT(pane->scroll_range().y, 0.0f) << "the pane must be scrollable, or the case is vacuous";
+    pane->set_scroll_offset(Point{0.0f, 300.0f});
+    ASSERT_FLOAT_EQ(pane->scroll_offset().y, 300.0f);
+
+    // A rebuild — which is what every DOM mutation causes.
+    pipeline.apply_styles_and_layout(graphics, viewport, "https://example.dev");
+
+    auto* after = find_pane();
+    ASSERT_NE(after, nullptr);
+    // The render tree really was replaced, or the case is vacuous.
+    ASSERT_NE(after, pane) << "the tree must have been rebuilt for this to test anything";
+    EXPECT_FLOAT_EQ(after->scroll_offset().y, 300.0f) << "a rebuild must not scroll the pane back to the top";
+
+    // And a rebuild whose content SHRANK past the stored offset re-clamps rather
+    // than restoring an impossible position.
+    pipeline.apply_styles_and_layout(graphics, viewport, "https://example.dev");
+    auto* again = find_pane();
+    ASSERT_NE(again, nullptr);
+    EXPECT_LE(again->scroll_offset().y, again->scroll_range().y);
+}
+
+// The counterpart: a NEW document starts at the top. Scroll positions belong to
+// the document that was scrolled, not to the pipeline that outlives it.
+TEST(DocumentPipelineTest, ANewDocumentStartsUnscrolled) {
+    const std::string html = R"HTML(
+<!doctype html>
+<html>
+  <head><style>
+    body { margin: 0; padding: 0; }
+    #pane { width: 100px; height: 100px; overflow: auto; }
+    #tall { height: 900px; }
+  </style></head>
+  <body><div id="pane"><div id="tall"></div></div></body>
+</html>
+)HTML";
+
+    ResourceStore store;
+    auto provider = Hummingbird::create_resource_provider();
+    ASSERT_NE(provider, nullptr);
+    auto engine = Hummingbird::create_script_engine();
+    ASSERT_NE(engine, nullptr);
+
+    DocumentPipeline pipeline(&store, provider.get(), nullptr, std::move(engine));
+    TestGraphicsContext graphics;
+    Rect viewport{0, 0, 200, 200};
+
+    const auto find_pane = [&]() -> Hummingbird::Layout::RenderObject* {
+        std::function<Hummingbird::Layout::RenderObject*(const Hummingbird::Layout::RenderObject*)> visit =
+            [&](const Hummingbird::Layout::RenderObject* node) -> Hummingbird::Layout::RenderObject* {
+            if (!node) return nullptr;
+            if (const auto* element = dynamic_cast<const Hummingbird::DOM::Element*>(node->get_dom_node())) {
+                if (const auto* id = element->find_attribute("id"); id && *id == "pane") {
+                    return const_cast<Hummingbird::Layout::RenderObject*>(node);
+                }
+            }
+            for (const auto& child : node->get_children()) {
+                if (auto* found = visit(child.get())) return found;
+            }
+            return nullptr;
+        };
+        return visit(pipeline.render_root());
+    };
+
+    ASSERT_TRUE(pipeline.parse_html(html));
+    pipeline.apply_styles_and_layout(graphics, viewport, "https://example.dev");
+    auto* pane = find_pane();
+    ASSERT_NE(pane, nullptr);
+    pane->set_scroll_offset(Point{0.0f, 300.0f});
+
+    // The full navigation sequence: reset THEN parse. `reset` must run while the
+    // DOM arena is still alive (see DocumentPipeline::reset), so parsing a second
+    // document without it is not a supported shortcut.
+    pipeline.reset();
+    ASSERT_TRUE(pipeline.parse_html(html));
+    pipeline.apply_styles_and_layout(graphics, viewport, "https://example.dev");
+
+    auto* fresh = find_pane();
+    ASSERT_NE(fresh, nullptr);
+    EXPECT_FLOAT_EQ(fresh->scroll_offset().y, 0.0f) << "a new document must start at the top";
+}

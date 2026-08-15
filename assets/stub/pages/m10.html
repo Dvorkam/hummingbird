@@ -396,10 +396,14 @@
         <p class="note"><strong>Two of those buttons are the interesting ones.</strong>
         <code>scrollTop = 1e9</code> must land at the bottom rather than storing an impossible offset &mdash;
         that is how a chat or log pane scrolls to its end, and the readout should show
-        <code>scrollTop</code> equal to <code>scrollHeight &minus; clientHeight</code>, not a billion. And
-        <code>scrollIntoView()</code> scrolls the <em>pane</em>, not the page: the same call on Wikipedia's
-        table of contents has to move the article's own container, because scrolling the document would move
-        nothing the reader can see.</p>
+        <code>scrollTop</code> equal to <code>scrollHeight &minus; clientHeight</code>, not a billion.</p>
+
+        <p class="note"><code>scrollIntoView()</code> moves <strong>every scroll container between the row and
+        the window</strong>, not just one. With no argument it means <code>block: "start"</code>, so it aligns
+        the row to the top of the pane <em>and</em> the pane to the top of the page &mdash; both will move, and
+        that is what a real browser does. The half that matters for Wikipedia is the pane: its article sits in
+        its own scroll container, so a version that only moved the document would leave the reader looking at
+        exactly the same text.</p>
 
         <p class="note">The event count is throttled to <strong>one per frame per container</strong>, deliberately.
         A single wheel gesture changes the offset many times, and firing a listener for each would run the page's

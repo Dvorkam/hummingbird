@@ -8,6 +8,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
@@ -254,6 +255,15 @@ private:
     std::unique_ptr<DocumentRenderer> renderer_;
     std::unique_ptr<DocumentStyleCoordinator> style_coordinator_;
     std::unique_ptr<DocumentScripting> scripting_;
+    // Per-box scroll offsets, keyed by DOM node, carried across a render-tree
+    // rebuild (T-SCROLL-REBUILD-RESET-1). The tree is rebuilt wholesale on every
+    // DOM mutation and a fresh one starts unscrolled; the VIEWPORT was already
+    // re-synced from the Tab, and this is the same guarantee for every other
+    // scroll container. Keyed by node because box pointers do not survive.
+    std::unordered_map<const DOM::Node*, Layout::Point> preserved_scroll_offsets_;
+    void capture_scroll_offsets();
+    void restore_scroll_offsets();
+
     std::unordered_set<std::string> visited_urls_;
     std::string current_document_url_;
     size_t style_layout_passes_ = 0;  // 7.4.1 invalidation budget instrumentation

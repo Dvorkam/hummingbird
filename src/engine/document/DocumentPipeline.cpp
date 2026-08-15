@@ -184,6 +184,63 @@ void DocumentPipeline::set_viewport_scroll_offset(float scroll_y) {
     }
 }
 
+// T-SCROLL-REBUILD-RESET-1. Story 10.2.1 moved scroll offsets ONTO the render
+// objects, and the render tree is rebuilt wholesale on every DOM mutation, so a
+// fresh tree starts unscrolled. The viewport was re-synced from the Tab
+// afterwards (see sync_viewport_scroll); nothing did the same for panes, so any
+// script that touched the DOM sent every scroll container back to the top.
+//
+// The failure is worse than a lost position: a scroll handler that updates
+// something mutates the DOM, which resets the pane, which is another scroll,
+// which fires the handler again — so it presents as jitter and an endlessly
+// climbing event count rather than as a single jump.
+//
+// Keyed by DOM node because render objects do not survive the rebuild; the nodes
+// they were built from do.
+void DocumentPipeline::capture_scroll_offsets() {
+    auto* root = model_->render_tree();
+    if (!root) return;
+    preserved_scroll_offsets_.clear();
+    std::function<void(const Layout::RenderObject*)> visit = [&](const Layout::RenderObject* box) {
+        if (!box) return;
+        // The root is the viewport, whose position the Tab owns and re-applies.
+        if (box != root && box->is_scroll_container()) {
+            if (const auto* node = box->get_dom_node()) {
+                const Layout::Point offset = box->scroll_offset();
+                if (offset.x != 0.0f || offset.y != 0.0f) {
+                    preserved_scroll_offsets_[node] = offset;
+                }
+            }
+        }
+        for (const auto& child : box->get_children()) {
+            visit(child.get());
+        }
+    };
+    visit(root);
+}
+
+void DocumentPipeline::restore_scroll_offsets() {
+    if (preserved_scroll_offsets_.empty()) return;
+    auto* root = model_->render_tree();
+    if (!root) return;
+    std::function<void(Layout::RenderObject*)> visit = [&](Layout::RenderObject* box) {
+        if (!box) return;
+        if (box != root && box->is_scroll_container()) {
+            if (const auto* node = box->get_dom_node()) {
+                if (const auto it = preserved_scroll_offsets_.find(node); it != preserved_scroll_offsets_.end()) {
+                    // set_scroll_offset clamps, so a pane whose content SHRANK
+                    // lands at its new maximum rather than past the end.
+                    box->set_scroll_offset(it->second);
+                }
+            }
+        }
+        for (const auto& child : box->get_children()) {
+            visit(child.get());
+        }
+    };
+    visit(root);
+}
+
 void DocumentPipeline::invalidate_display_list() {
     renderer_->invalidate_display_list();
 }
@@ -203,10 +260,16 @@ void DocumentPipeline::reset() {
     scripting_->reset();
     interaction_->reset();
     model_->reset();
+    preserved_scroll_offsets_.clear();
     renderer_->reset();
 }
 
 bool DocumentPipeline::parse_html(std::string_view html) {
+    // A NEW document starts at the top. Scroll positions belong to the document
+    // that was scrolled, not to the pipeline — carrying them into the next parse
+    // would restore a previous page's offsets onto whatever happened to reuse
+    // the same node addresses (T-SCROLL-REBUILD-RESET-1).
+    preserved_scroll_offsets_.clear();
     auto result = model_->parse_html(html);
     if (!result.ok && result.arena_failed) {
         reset();
@@ -274,6 +337,9 @@ void DocumentPipeline::apply_styles_and_layout(IGraphicsContext& graphics, const
     // Flag anchors whose target has been visited before styling, so `:visited`
     // and the vlink color resolve during this apply (T-HIST-1).
     model_->mark_visited_links(visited_urls_, base_url);
+    // Before the tree is replaced: the boxes holding these offsets are about to
+    // be destroyed (T-SCROLL-REBUILD-RESET-1).
+    capture_scroll_offsets();
     if (!style_coordinator_->apply_styles_and_build(base_url, media)) {
         return;
     }
@@ -283,6 +349,10 @@ void DocumentPipeline::apply_styles_and_layout(IGraphicsContext& graphics, const
     // makes N DOM mutations produces exactly one pass, not N (7.4.1).
     ++style_layout_passes_;
     relayout(graphics, viewport);
+    // AFTER layout, so each pane's offset is clamped against the range its NEW
+    // content actually has — restoring before layout would clamp against the
+    // old one (T-SCROLL-REBUILD-RESET-1).
+    restore_scroll_offsets();
     // AFTER layout, not after the render tree is built: the scroll-geometry
     // bindings read rects and scroll ranges, which are only meaningful once the
     // boxes have been sized and positioned (10.2.2).
