@@ -722,3 +722,126 @@ TEST(TableLayoutTest, ACentredChildDoesNotBalloonItsCell) {
         << "the cell ballooned to " << laid_out->get_rect().width << "px from a 164px child";
 }
 
+
+// --- T-LAYOUT-TABLE-NO-SHRINK-1 ----------------------------------------------
+//
+// Automatic table layout could only ever GROW columns: apply_target_width
+// returned immediately when the max-content sum already exceeded the target, so
+// a table whose content did not fit simply kept its max-content width. A
+// Wikipedia navbox holding one long unwrappable line laid out 125000px wide
+// inside a 1000px viewport.
+//
+// CSS 2.1 §17.5.2.2 wants each column between its min-content and max-content
+// width, sharing the space in proportion to what it wanted beyond its minimum.
+namespace {
+// A cell holding `count` links, each a long word, so its max-content width is
+// far wider than any viewport while its min-content is one word.
+Hummingbird::Core::ArenaPtr<Element> build_wide_row_table(Hummingbird::Core::ArenaAllocator& arena, int count) {
+    auto body = DomFactory::create_element(arena, TagNames::Body);
+    auto table = DomFactory::create_element(arena, TagNames::Table);
+    auto row = DomFactory::create_element(arena, TagNames::Tr);
+    auto cell = DomFactory::create_element(arena, TagNames::Td);
+    cell->set_attribute("id", "wide");
+    for (int i = 0; i < count; ++i) {
+        auto link = DomFactory::create_element(arena, "a");
+        link->append_child(DomFactory::create_text(arena, "SolarEclipseOfMarch1970"));
+        cell->append_child(std::move(link));
+    }
+    row->append_child(std::move(cell));
+    table->append_child(std::move(row));
+    body->append_child(std::move(table));
+    return body;
+}
+}  // namespace
+
+TEST(TableLayoutTest, ATableTooWideForItsSpaceShrinksInsteadOfOverflowing) {
+    Hummingbird::Core::ArenaAllocator arena(1 << 20, 32);
+    auto body = build_wide_row_table(arena, 400);
+
+    Parser parser("body, table, tr, td, a { margin: 0; padding: 0; }");
+    auto sheet = parser.parse();
+    StyleEngine engine;
+    engine.apply(sheet, body.get());
+
+    TreeBuilder builder;
+    auto render_root = builder.build(body.get());
+    ASSERT_NE(render_root, nullptr);
+
+    Hummingbird::Test::TestGraphicsContext context;
+    const Rect viewport{0, 0, 1000, 600};
+    render_root->layout(context, viewport);
+
+    auto* table_render = dynamic_cast<RenderTable*>(render_root->get_children()[0].get());
+    ASSERT_NE(table_render, nullptr);
+    // Before the fix this was ~86000px: the max-content width, unconstrained.
+    EXPECT_LE(table_render->get_rect().width, viewport.width)
+        << "the table laid out at " << table_render->get_rect().width << "px in a 1000px viewport";
+}
+
+// The other end of the rule: a column is never squeezed below its min-content,
+// because that would not make the table fit either — it would only push the
+// text outside its own cell. Here one unbreakable word is wider than the
+// viewport, so the table is ALLOWED to overflow, and must do so at min-content
+// rather than at max-content.
+TEST(TableLayoutTest, AColumnIsNeverSqueezedBelowItsMinContent) {
+    Hummingbird::Core::ArenaAllocator arena(1 << 20, 32);
+    auto body = DomFactory::create_element(arena, TagNames::Body);
+    auto table = DomFactory::create_element(arena, TagNames::Table);
+    auto row = DomFactory::create_element(arena, TagNames::Tr);
+    auto cell = DomFactory::create_element(arena, TagNames::Td);
+    cell->set_attribute("id", "wide");
+    // One unbreakable token, far wider than the tiny viewport below.
+    cell->append_child(DomFactory::create_text(arena, "Supercalifragilisticexpialidocious"));
+    row->append_child(std::move(cell));
+    table->append_child(std::move(row));
+    body->append_child(std::move(table));
+
+    Parser parser("body, table, tr, td { margin: 0; padding: 0; }");
+    auto sheet = parser.parse();
+    StyleEngine engine;
+    engine.apply(sheet, body.get());
+
+    TreeBuilder builder;
+    auto render_root = builder.build(body.get());
+    ASSERT_NE(render_root, nullptr);
+
+    Hummingbird::Test::TestGraphicsContext context;
+    render_root->layout(context, Rect{0, 0, 40, 200});
+
+    auto* table_render = dynamic_cast<RenderTable*>(render_root->get_children()[0].get());
+    ASSERT_NE(table_render, nullptr);
+    // It cannot fit, so it overflows — but only as far as the word demands, and
+    // it must not collapse to nothing.
+    EXPECT_GT(table_render->get_rect().width, 40.0f) << "an unbreakable word must not be squeezed below itself";
+}
+
+// A table that already FITS must be untouched: the shrink path is only for the
+// case that does not fit, and a regression here would resize every table on
+// every page.
+TEST(TableLayoutTest, ATableThatFitsIsNotShrunk) {
+    Hummingbird::Core::ArenaAllocator arena(1 << 20, 32);
+    auto body = build_wide_row_table(arena, 2);
+
+    Parser parser("body, table, tr, td, a { margin: 0; padding: 0; }");
+    auto sheet = parser.parse();
+    StyleEngine engine;
+    engine.apply(sheet, body.get());
+
+    TreeBuilder builder;
+    auto render_root = builder.build(body.get());
+    ASSERT_NE(render_root, nullptr);
+
+    Hummingbird::Test::TestGraphicsContext context;
+    render_root->layout(context, Rect{0, 0, 1000, 600});
+
+    auto* table_render = dynamic_cast<RenderTable*>(render_root->get_children()[0].get());
+    ASSERT_NE(table_render, nullptr);
+    auto* cell = dynamic_cast<RenderTableCell*>(
+        dynamic_cast<RenderTableRow*>(table_render->get_children()[0].get())->get_children()[0].get());
+    ASSERT_NE(cell, nullptr);
+    // Two short links on one line: this fits easily, so the cell keeps its
+    // natural width rather than being wrapped or stretched.
+    EXPECT_GT(cell->get_rect().width, 0.0f);
+    EXPECT_LE(cell->get_rect().width, 1000.0f);
+    EXPECT_EQ(cell->get_rect().height, 16.0f) << "it must still be one line, not wrapped by a spurious shrink";
+}

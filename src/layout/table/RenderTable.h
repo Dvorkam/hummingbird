@@ -61,6 +61,9 @@ public:
     void layout_impl(IGraphicsContext& context, const LayoutInput& input) override;
     void paint_self(IGraphicsContext& context, const Point& offset) const override;
     float measure_intrinsic_width(IGraphicsContext& context);
+    // The narrowest this cell can be — the other half automatic table layout
+    // needs when the max-content sum does not fit (T-LAYOUT-TABLE-NO-SHRINK-1).
+    float measure_min_intrinsic_width(IGraphicsContext& context);
 
 private:
     explicit RenderTableCell(const DOM::Node* dom_node) : BlockBox(dom_node) {}

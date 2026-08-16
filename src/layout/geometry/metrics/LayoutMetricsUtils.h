@@ -99,59 +99,59 @@ inline float resolve_border_box_height(const Css::ComputedStyle* style, float he
     return height + insets.top + insets.bottom;
 }
 
-// Max-content (preferred) width of `box`, which has already been laid out at an
-// oversized measurement width (e.g. RenderTableCell::measure_intrinsic_width,
-// FlexBox's row-direction basis probe, InlineBlockBox::measure_inline) so inline
-// content sits at its natural, unwrapped positions. Reading a child's rendered
-// rect width is wrong for a block-level child: a block stretches to fill the
-// measurement box, which balloons the measured width (T-LAYOUT-TABLE-INTRINSIC-
-// BLOCK-1, T-LAYOUT-SHRINK-TO-FIT-1). Inline-level boxes (inline, inline-block,
-// replaced, text) are already sized to their content, so their width is
-// trusted; only block-level boxes are derived from their content — the
-// furthest child margin-box right edge, so an empty block collapses to its own
-// insets. The furthest-right rule captures both formatting contexts because the
-// measurement layout encodes them in the child x positions: inline siblings
-// advance rightward (max = end of line = their sum), block siblings stack at
-// the same left edge (max = the widest one).
+// Which intrinsic size is being asked for. Both share one traversal because they
+// differ only in what they ask of each child, and in whether a child's laid-out
+// x means anything — not in how a box is decomposed.
 //
-// **That last clause is only true when nothing MOVED the block child.**
-// `margin: 0 auto` centres it, and centring is computed from the box being
-// measured — so under a 100000px probe a centred child sits at x ≈ 50000, and
-// `x + width` reports a max-content width of ~50000 for content a few hundred
-// pixels wide. That is T-LAYOUT-AUTO-WIDTH-BALLOON-1, seen live as a
-// `<h1 flex-shrink-0>` measuring 50082px around a 164px logo — exactly
-// 50000 + 164/2.
+// In BOTH cases the box must already have been laid out at the matching probe
+// width, because these read the result of that layout rather than re-running it:
 //
-// So the x position is trusted only where it means something. An INLINE-level
-// child's x is a running sum along the line and is load-bearing. A BLOCK-level
-// child's x is a placement decision made against the measurement width, so it is
-// rebuilt here from the child's own margins instead. Auto margins contribute
-// nothing to an intrinsic size, which is both correct per CSS and the whole
-// point: they are free space, and there is no free space to distribute when the
-// question is how narrow the box could be.
-inline float max_content_width(RenderObject& box);
+// MaxContent — the width the content takes if nothing wraps. Lay out at an
+//   oversized probe first (RenderTableCell::measure_intrinsic_width, FlexBox's
+//   row-direction basis probe, InlineBlockBox::measure_inline) so inline runs
+//   sit at their natural unwrapped positions.
+// MinContent — the narrowest the content can be, i.e. its longest unbreakable
+//   unit. Lay out at the smallest POSITIVE width first, so every run has
+//   wrapped as hard as it can. Not zero: a wrap width of 0 means "never wrap"
+//   (see RenderTableCell::measure_min_intrinsic_width).
+enum class IntrinsicSize { MinContent, MaxContent };
+
+inline float intrinsic_width(RenderObject& box, IntrinsicSize which);
 
 // The furthest right edge reached by `box`'s children, in `box`'s coordinates.
-// Shared by max_content_width and by BlockBox's shrink-to-fit, which each had
-// their own copy of this loop and so each had their own copy of the balloon bug.
-inline float intrinsic_content_right(RenderObject& box, const Insets& insets) {
+// Shared by max_content_width, BlockBox's shrink-to-fit and the table cell
+// measurement, which each had their own copy of this loop and so each had their
+// own copy of the balloon bug (T-LAYOUT-AUTO-WIDTH-BALLOON-1).
+inline float intrinsic_content_right(RenderObject& box, const Insets& insets,
+                                     IntrinsicSize which = IntrinsicSize::MaxContent) {
     float content_right = insets.left;
     for (const auto& child : box.get_children()) {
         const auto* child_style = child->get_computed_style();
         const float margin_right = (child_style && !child_style->margin_right_auto) ? child_style->margin.right : 0.0f;
-        const float child_width = max_content_width(*child);
-        float child_left = child->get_rect().x;
-        if (!static_cast<bool>(child->Inline())) {
-            // Rebuilt rather than read: see above.
-            const float margin_left = (child_style && !child_style->margin_left_auto) ? child_style->margin.left : 0.0f;
-            child_left = insets.left + margin_left;
-        }
+        const float child_width = intrinsic_width(*child, which);
+        const float margin_left = (child_style && !child_style->margin_left_auto) ? child_style->margin.left : 0.0f;
+
+        // A child's laid-out x is trusted ONLY where it encodes a running sum:
+        // inline siblings advancing along an unwrapped line during a max-content
+        // pass. A block child's x is a placement made against the measurement
+        // width (`margin: 0 auto` centres it), and under a min-content pass
+        // every child has wrapped onto its own line, so the answer is the widest
+        // child rather than any sum.
+        const bool position_is_meaningful = which == IntrinsicSize::MaxContent && static_cast<bool>(child->Inline());
+        const float child_left = position_is_meaningful ? child->get_rect().x : insets.left + margin_left;
+
         content_right = std::max(content_right, child_left + child_width + margin_right);
     }
     return content_right;
 }
 
-inline float max_content_width(RenderObject& box) {
+// Reading a child's rendered rect width is wrong for a BLOCK-level child: it
+// stretched to fill the measurement box, which balloons the measured width
+// (T-LAYOUT-TABLE-INTRINSIC-BLOCK-1, T-LAYOUT-SHRINK-TO-FIT-1). Inline-level
+// boxes (inline, inline-block, replaced, text) are already sized to their own
+// content, so their width is trusted; only block-level boxes are derived from
+// their children, and an empty block collapses to its own insets.
+inline float intrinsic_width(RenderObject& box, IntrinsicSize which) {
     const auto* style = box.get_computed_style();
     // An explicit, non-percentage width is authoritative; the box was laid out to it.
     if (style && style->width.has_value() && !style->width->has_percent) {
@@ -163,7 +163,14 @@ inline float max_content_width(RenderObject& box) {
     }
     // Block-level: it stretched to fill, so size it from its content instead.
     Insets insets = compute_insets(style);
-    return intrinsic_content_right(box, insets) + insets.right;
+    return intrinsic_content_right(box, insets, which) + insets.right;
+}
+
+inline float max_content_width(RenderObject& box) {
+    return intrinsic_width(box, IntrinsicSize::MaxContent);
+}
+inline float min_content_width(RenderObject& box) {
+    return intrinsic_width(box, IntrinsicSize::MinContent);
 }
 
 inline BoxMetrics compute_box_metrics(const Css::ComputedStyle* style, const Rect& bounds, Rect& rect,
