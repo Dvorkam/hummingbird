@@ -845,3 +845,73 @@ TEST(TableLayoutTest, ATableThatFitsIsNotShrunk) {
     EXPECT_LE(cell->get_rect().width, 1000.0f);
     EXPECT_EQ(cell->get_rect().height, 16.0f) << "it must still be one line, not wrapped by a spurious shrink";
 }
+
+// T-LAYOUT-TABLE-CELL-DOUBLE-WIDTH-1.
+//
+// `width` on a `<td>`/`<th>` is a hint the COLUMN algorithm reads; the column
+// width it produces is then the cell's width. Applying the declaration a second
+// time while laying the cell out resolves it twice — and for a percentage the
+// second resolution is against the width the first one produced.
+//
+// Wikipedia's navbox group cells carry `width: 1%`. The column was correctly
+// sized to the cell's min-content (112px here), and the cell then took 1% OF
+// THAT — 1.12px of content inside 32px of padding, so every label overflowed its
+// own cell. Reported live as `rect=(71.6667,403 32.8389x54)`, which is exactly
+// 32 + 1% of 112.
+TEST(TableLayoutTest, APercentWidthCellIsNotResolvedTwice) {
+    Hummingbird::Core::ArenaAllocator arena(1 << 20, 32);
+    auto body = DomFactory::create_element(arena, TagNames::Body);
+    auto table = DomFactory::create_element(arena, TagNames::Table);
+    auto row = DomFactory::create_element(arena, TagNames::Tr);
+    auto group = DomFactory::create_element(arena, TagNames::Th);
+    group->set_attribute("id", "group");
+    group->append_child(DomFactory::create_text(arena, "Performers"));
+    auto list = DomFactory::create_element(arena, TagNames::Td);
+    list->set_attribute("id", "list");
+    for (int i = 0; i < 60; ++i) {
+        auto link = DomFactory::create_element(arena, "a");
+        link->append_child(DomFactory::create_text(arena, "SomePerformerName"));
+        list->append_child(std::move(link));
+    }
+    row->append_child(std::move(group));
+    row->append_child(std::move(list));
+    table->append_child(std::move(row));
+    body->append_child(std::move(table));
+
+    Parser parser(
+        "body, table, tr, th, td, a { margin: 0; padding: 0; }"
+        "#group { width: 1%; padding: 4px 16px; }");
+    auto sheet = parser.parse();
+    StyleEngine engine;
+    engine.apply(sheet, body.get());
+
+    TreeBuilder builder;
+    auto root = builder.build(body.get());
+    ASSERT_NE(root, nullptr);
+    Hummingbird::Test::TestGraphicsContext ctx;
+
+    std::function<RenderObject*(RenderObject*, const std::string&)> find =
+        [&](RenderObject* n, const std::string& id) -> RenderObject* {
+        if (!n) return nullptr;
+        if (const auto* e = dynamic_cast<const Element*>(n->get_dom_node())) {
+            if (const auto* a = e->find_attribute("id"); a && *a == id) return n;
+        }
+        for (const auto& c : n->get_children()) {
+            if (auto* f = find(c.get(), id)) return f;
+        }
+        return nullptr;
+    };
+
+    auto* cell = dynamic_cast<RenderTableCell*>(find(root.get(), "group"));
+    ASSERT_NE(cell, nullptr);
+    const float min_width = cell->measure_min_intrinsic_width(ctx);
+    ASSERT_GT(min_width, 32.0f) << "the label must measure wider than its own padding, or the case is vacuous";
+
+    root->layout(ctx, Rect{0, 0, 400, 600});
+
+    auto* laid_out = find(root.get(), "group");
+    ASSERT_NE(laid_out, nullptr);
+    // The label must fit inside its cell rather than spilling out of it.
+    EXPECT_GE(laid_out->get_rect().width, min_width)
+        << "the cell collapsed to " << laid_out->get_rect().width << "px, below its own min-content of " << min_width;
+}

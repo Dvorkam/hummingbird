@@ -7,6 +7,7 @@
 #include "layout/RenderObject.h"
 #include "layout/flow/inline/IInlineParticipant.h"
 #include "layout/geometry/Geometry.h"
+#include "layout/geometry/metrics/LayoutMetricsUtils.h"
 
 namespace Hummingbird {
 namespace DOM {
@@ -26,6 +27,14 @@ public:
 
 protected:
     explicit BlockBox(const DOM::Node* dom_node) : RenderObject(dom_node) {}
+
+    // How this box's OWN `width`/`min-width`/`max-width` take part in its
+    // layout. A table cell overrides this to `Ignore`, because the column
+    // algorithm has already consumed those as sizing hints and the column width
+    // it produced is now the cell's width — re-applying them here would resolve
+    // the same declaration a second time, against a bound the declaration
+    // itself created (T-LAYOUT-TABLE-CELL-DOUBLE-WIDTH-1).
+    virtual Metrics::BoxWidthPolicy box_width_policy() const { return Metrics::BoxWidthPolicy::WidthAndMax; }
 };
 
 class InlineBlockBox : public BlockBox, public IInlineParticipant {

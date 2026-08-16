@@ -65,6 +65,15 @@ public:
     // needs when the max-content sum does not fit (T-LAYOUT-TABLE-NO-SHRINK-1).
     float measure_min_intrinsic_width(IGraphicsContext& context);
 
+protected:
+    // The COLUMN owns a cell's width. `width` on a `<td>`/`<th>` is a hint the
+    // column algorithm already read; applying it again while laying the cell out
+    // resolves it twice — and for a percentage, the second resolution is against
+    // the column width the first one produced. `width: 1%` then collapsed a
+    // Wikipedia navbox group cell to 1% of its own column
+    // (T-LAYOUT-TABLE-CELL-DOUBLE-WIDTH-1).
+    Metrics::BoxWidthPolicy box_width_policy() const override { return Metrics::BoxWidthPolicy::Ignore; }
+
 private:
     explicit RenderTableCell(const DOM::Node* dom_node) : BlockBox(dom_node) {}
 };
