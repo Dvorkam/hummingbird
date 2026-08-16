@@ -1018,3 +1018,4 @@ TEST(TableLayoutTest, APercentColumnHintDoesNotForceTheTablePastItsContainer) {
     EXPECT_GT(table_render->get_rect().width, viewport.width * 0.9f)
         << "the navbox collapsed to " << table_render->get_rect().width << "px";
 }
+

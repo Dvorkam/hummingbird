@@ -1,12 +1,15 @@
 #include "layout/table/TableColumnLayout.h"
 
 #include <algorithm>
+#include <cstdlib>
 #include <numeric>
 #include <optional>
+#include <string>
 #include <string_view>
 
 #include "core/dom/Element.h"
 #include "core/dom/ElementUtils.h"
+#include "core/utils/Log.h"
 #include "core/utils/ParseUtils.h"
 #include "core/utils/StringUtils.h"
 #include "html/HtmlAttributeNames.h"
@@ -438,9 +441,33 @@ TableColumnLayoutResult compute_table_column_layout(RenderTable& table, IGraphic
     // No ceiling during an intrinsic pass: `available_width` is then a ~100000px
     // probe, and a max-content measurement must report the real max-content so
     // the ancestor asking the question gets a true answer.
+    // Column-plan tracing (HB_DEBUG_TABLE_COLUMNS). Every table width bug in this
+    // family presented as a wrong FINAL number with its cause several steps
+    // back — a min that was too large, a target resolved against the wrong
+    // basis, a hint applied as a floor. Printing the whole plan turns a
+    // guess-and-rebuild loop into one page load.
+    static const bool trace = std::getenv("HB_DEBUG_TABLE_COLUMNS") != nullptr;
+
     const float fit_ceiling =
         is_intrinsic_measurement(constraint) ? 0.0f : (target_width > 0.0f ? target_width : available_width);
     content_width = shrink_columns_to_fit(column_widths, intrinsics.min, content_width, fit_ceiling);
+
+    if (trace) {
+        std::string columns;
+        for (size_t i = 0; i < column_widths.size(); ++i) {
+            columns += " [" + std::to_string(i) + "] min=" + std::to_string(intrinsics.min[i]) +
+                       " final=" + std::to_string(column_widths[i]);
+            if (i < column_hints.percent.size() && column_hints.percent[i] > 0.0f) {
+                columns += " pct=" + std::to_string(column_hints.percent[i]);
+            }
+            if (i < column_hints.absolute.size() && column_hints.absolute[i] > 0.0f) {
+                columns += " abs=" + std::to_string(column_hints.absolute[i]);
+            }
+        }
+        HB_LOG_WARN("[table-columns] cols=" << column_widths.size() << " avail=" << available_width
+                                            << " target=" << target_width << " ceiling=" << fit_ceiling
+                                            << " content=" << content_width << columns);
+    }
     return {std::move(column_widths), content_width};
 }
 
