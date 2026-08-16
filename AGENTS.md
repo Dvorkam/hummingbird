@@ -100,6 +100,31 @@ and on pushes to master (`.github/workflows/sanitizers.yml`), not per-PR.
   after it was "fixed": every fix reached one third of the code. Extracting the
   loop first would have made all three correct in one edit — and would have made
   the second and third fixes unnecessary.*
+- **Giving an existing value a NEW role? Read its producers first.** Before you
+  consume a value in a new direction, context, or pass, open every site that
+  computes it. A latent error in a value is invisible while the value is only
+  used one way, and becomes load-bearing the instant it is used another way.
+
+  *`target_width` could only ever GROW a table. `resolve_table_target_width`
+  returned the raw percentage NUMBER for `width: 100%` — asking for a 100px
+  table — and that was harmless for a month, because 100 never widens a wider
+  table. Making the same value the SHRINK ceiling turned it into a squeeze, and
+  Wikipedia's navbox collapsed to a third of the page. The producer was twenty
+  lines long and the bug had its own comment saying so ("No percentage
+  resolution here yet"). Two minutes of reading would have caught it; a live
+  browsing report caught it instead.*
+- **A reported bug's fixture reproduces the REPORTED attributes.** When a report
+  arrives with concrete values — an inspector line, a computed style, a rect —
+  build the regression fixture from those, not from a simplified idea of the
+  shape. Simplifying is how a fixture passes while the real page still fails.
+
+  *Two table bugs shipped in one week with the evidence already in hand: the
+  first report contained `width=1%` and `width=100%`, and the fixtures written
+  from it used neither. Both bugs needed exactly those declarations, and the
+  combination of the two (a percent cell beside a percent cell inside a percent
+  table) is what neither idealised fixture could produce. This extends
+  "test the pipeline's real input" — that rule is about how a fixture is
+  BUILT, this one is about whether it is still the reported case afterwards.*
 - **Check the shape of your own diff before committing.** If one self-contained
   feature touched more than ~10 files, stop and look at *how* they changed:
 
