@@ -915,3 +915,48 @@ TEST(TableLayoutTest, APercentWidthCellIsNotResolvedTwice) {
     EXPECT_GE(laid_out->get_rect().width, min_width)
         << "the cell collapsed to " << laid_out->get_rect().width << "px, below its own min-content of " << min_width;
 }
+
+// A CSS percentage table width must resolve against the containing block, not
+// be used as a pixel count.
+//
+// `resolve_table_target_width` returned `style->width->percent` directly, so
+// `width: 100%` asked for a 100-PIXEL table. That was invisible while a target
+// width could only GROW a table — a 100px target never widens a wider one — and
+// turned into a squeeze the moment the target also became the shrink ceiling
+// (T-LAYOUT-TABLE-NO-SHRINK-1). Wikipedia's navbox is `width: 100%`, and it
+// collapsed from the full 960px page width to its 341px min-content.
+TEST(TableLayoutTest, APercentTableWidthResolvesAgainstItsContainer) {
+    Hummingbird::Core::ArenaAllocator arena(1 << 20, 32);
+    auto body = DomFactory::create_element(arena, TagNames::Body);
+    auto table = DomFactory::create_element(arena, TagNames::Table);
+    table->set_attribute("id", "navbox");
+    auto row = DomFactory::create_element(arena, TagNames::Tr);
+    auto label = DomFactory::create_element(arena, TagNames::Th);
+    label->append_child(DomFactory::create_text(arena, "Performers"));
+    auto list = DomFactory::create_element(arena, TagNames::Td);
+    list->append_child(DomFactory::create_text(arena, "A Sun"));
+    row->append_child(std::move(label));
+    row->append_child(std::move(list));
+    table->append_child(std::move(row));
+    body->append_child(std::move(table));
+
+    Parser parser(
+        "body, table, tr, th, td { margin: 0; padding: 0; }"
+        "#navbox { width: 100%; }");
+    auto sheet = parser.parse();
+    StyleEngine engine;
+    engine.apply(sheet, body.get());
+
+    TreeBuilder builder;
+    auto root = builder.build(body.get());
+    ASSERT_NE(root, nullptr);
+    Hummingbird::Test::TestGraphicsContext ctx;
+    root->layout(ctx, Rect{0, 0, 960, 600});
+
+    auto* table_render = dynamic_cast<RenderTable*>(root->get_children()[0].get());
+    ASSERT_NE(table_render, nullptr);
+    // Its content is a few short words, so anything near 960 can only have come
+    // from the percentage resolving; anything near 100 is the raw number.
+    EXPECT_NEAR(table_render->get_rect().width, 960.0f, 1.0f)
+        << "the table laid out at " << table_render->get_rect().width << "px in a 960px container";
+}

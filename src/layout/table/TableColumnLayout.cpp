@@ -69,8 +69,21 @@ std::optional<ParsedWidth> parse_width_value(std::string_view value) {
 float resolve_table_target_width(const DOM::Element& element, const Css::ComputedStyle* style, float available_width,
                                  SizeConstraint constraint) {
     if (style && style->width.has_value()) {
-        // No percentage resolution here yet (matches prior single-float behavior).
-        return std::max(0.0f, style->width->has_percent ? style->width->percent : style->width->px);
+        if (style->width->has_percent) {
+            // Resolved against the containing block, exactly as the `width="N%"`
+            // ATTRIBUTE path below already did. This used to return the
+            // percentage NUMBER as if it were pixels, so `width: 100%` asked for
+            // a 100px table — which was invisible while the only thing target
+            // width could do was GROW a table (a 100px target never grows a
+            // wider one), and became a squeeze the moment it also became the
+            // shrink ceiling. Wikipedia's navbox is `width: 100%`, and it
+            // collapsed from 960px to its 341px min-content.
+            if (is_intrinsic_measurement(constraint)) {
+                return 0.0f;  // a percentage is auto during a probe: see below
+            }
+            return std::max(0.0f, available_width * (style->width->percent / 100.0f));
+        }
+        return std::max(0.0f, style->width->px);
     }
     auto attr = DOM::find_attribute_value(element, Hummingbird::Html::AttributeNames::Width);
     if (!attr) {
