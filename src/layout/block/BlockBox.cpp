@@ -146,9 +146,22 @@ void BlockBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) 
             continue;
         }
         auto align = style ? style->text_align : Css::ComputedStyle::TextAlign::Left;
-        // Avoid using text-align during intrinsic measurement with oversized widths.
-        if (align != Css::ComputedStyle::TextAlign::Left && is_intrinsic_measurement(constraint) &&
-            !(style && style->width.has_value())) {
+        // Alignment NEVER affects an intrinsic size. It distributes free space,
+        // and an intrinsic measurement is asking how much space the content
+        // needs — a question whose answer cannot depend on where leftover space
+        // is placed. So it is neutralised for the whole measuring pass.
+        //
+        // This used to make an exception for a box with an explicit `width`, on
+        // the reasoning that such a box is measured at its real width rather
+        // than at a probe. That stopped being true for table cells, whose width
+        // declaration is owned by the column algorithm and therefore ignored
+        // during their own layout (T-LAYOUT-TABLE-CELL-DOUBLE-WIDTH-1): the cell
+        // is measured at the full 100000px probe while still carrying the
+        // `width` that suppressed this guard. Wikipedia's `.navbox-group` is
+        // `text-align: right; width: 1%`, so its label was pushed to x≈99948 and
+        // the column reported a max-content width of exactly 100000
+        // (T-LAYOUT-ALIGN-INFLATES-INTRINSIC-1).
+        if (align != Css::ComputedStyle::TextAlign::Left && is_intrinsic_measurement(constraint)) {
             align = Css::ComputedStyle::TextAlign::Left;
         }
         float line_height_hint =

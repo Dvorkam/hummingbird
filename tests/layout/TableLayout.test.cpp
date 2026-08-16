@@ -1019,3 +1019,83 @@ TEST(TableLayoutTest, APercentColumnHintDoesNotForceTheTablePastItsContainer) {
         << "the navbox collapsed to " << table_render->get_rect().width << "px";
 }
 
+
+// T-LAYOUT-ALIGN-INFLATES-INTRINSIC-1.
+//
+// Alignment never affects an intrinsic size: it distributes free space, and an
+// intrinsic measurement asks how much space the content NEEDS. BlockBox
+// neutralised `text-align` during a measuring pass — but made an exception for a
+// box with an explicit `width`, on the reasoning that such a box is measured at
+// its real width rather than at a probe.
+//
+// That stopped being true for table cells, whose `width` is owned by the column
+// algorithm and therefore ignored during their own layout: the cell is measured
+// at the full 100000px probe while still carrying the `width` that suppressed
+// the guard. Wikipedia's `.navbox-group` is `text-align: right; width: 1%`, so
+// its label was pushed to x≈99948 and the column reported a max-content width of
+// exactly 100000 — which then took nearly the whole shrink budget and squeezed
+// the real content column to its minimum.
+//
+// The two declarations TOGETHER are the case; either alone is harmless.
+TEST(TableLayoutTest, RightAlignedCellWithAWidthDoesNotReportTheProbeAsItsMaxContent) {
+    Hummingbird::Core::ArenaAllocator arena(1 << 20, 32);
+    auto body = DomFactory::create_element(arena, TagNames::Body);
+    auto table = DomFactory::create_element(arena, TagNames::Table);
+    table->set_attribute("id", "navbox");
+    auto row = DomFactory::create_element(arena, TagNames::Tr);
+    auto group = DomFactory::create_element(arena, TagNames::Th);
+    group->set_attribute("id", "group");
+    group->append_child(DomFactory::create_text(arena, "Former"));
+    auto list = DomFactory::create_element(arena, TagNames::Td);
+    list->set_attribute("id", "list");
+    for (int i = 0; i < 30; ++i) {
+        auto link = DomFactory::create_element(arena, "a");
+        link->append_child(DomFactory::create_text(arena, "Anthony Neely"));
+        list->append_child(std::move(link));
+    }
+    row->append_child(std::move(group));
+    row->append_child(std::move(list));
+    table->append_child(std::move(row));
+    body->append_child(std::move(table));
+
+    Parser parser(
+        "body, table, tr, th, td, a { margin: 0; padding: 0; }"
+        "#navbox { width: 100%; }"
+        // Both declarations, exactly as the page has them.
+        "#group { width: 1%; text-align: right; padding: 4px 16px; }"
+        "#list { width: 100%; }");
+    auto sheet = parser.parse();
+    StyleEngine engine;
+    engine.apply(sheet, body.get());
+
+    TreeBuilder builder;
+    auto root = builder.build(body.get());
+    ASSERT_NE(root, nullptr);
+    Hummingbird::Test::TestGraphicsContext ctx;
+    root->layout(ctx, Rect{0, 0, 960, 600});
+
+    std::function<RenderObject*(RenderObject*, const std::string&)> find =
+        [&](RenderObject* n, const std::string& id) -> RenderObject* {
+        if (!n) return nullptr;
+        if (const auto* e = dynamic_cast<const Element*>(n->get_dom_node())) {
+            if (const auto* a = e->find_attribute("id"); a && *a == id) return n;
+        }
+        for (const auto& c : n->get_children()) {
+            if (auto* f = find(c.get(), id)) return f;
+        }
+        return nullptr;
+    };
+    auto* group_cell = find(root.get(), "group");
+    auto* list_cell = find(root.get(), "list");
+    ASSERT_NE(group_cell, nullptr);
+    ASSERT_NE(list_cell, nullptr);
+
+    // The label column holds one short word: it must stay narrow, and the
+    // content column must get the space. Before the fix the label column took
+    // 361px of a 478px table while the list was squeezed to 117px.
+    EXPECT_LT(group_cell->get_rect().width, 200.0f)
+        << "the label column took " << group_cell->get_rect().width << "px for one short word";
+    EXPECT_GT(list_cell->get_rect().width, group_cell->get_rect().width)
+        << "the content column (" << list_cell->get_rect().width << "px) lost to the label column ("
+        << group_cell->get_rect().width << "px)";
+}
