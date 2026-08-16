@@ -960,3 +960,61 @@ TEST(TableLayoutTest, APercentTableWidthResolvesAgainstItsContainer) {
     EXPECT_NEAR(table_render->get_rect().width, 960.0f, 1.0f)
         << "the table laid out at " << table_render->get_rect().width << "px in a 960px container";
 }
+
+// A percentage column width must not force the table past its container.
+//
+// Built from the reported markup rather than an idealised version of it: a
+// Wikipedia navbox row is a `width: 1%` group cell beside a `width: 100%` list
+// cell, inside a `width: 100%` table. Those three declarations together are the
+// case, and no simplified fixture reproduces it.
+//
+// Percentage hints were briefly treated as FLOORS on the shrink, so the list
+// column's floor became ~99% of the table and the group column's real
+// min-content pushed the total past the target. The shrink concluded it could
+// not fit, fell back to the minimums, and the navbox overflowed the page —
+// reported live as a 1109px title cell in a 960px container.
+TEST(TableLayoutTest, APercentColumnHintDoesNotForceTheTablePastItsContainer) {
+    Hummingbird::Core::ArenaAllocator arena(1 << 20, 32);
+    auto body = DomFactory::create_element(arena, TagNames::Body);
+    auto table = DomFactory::create_element(arena, TagNames::Table);
+    table->set_attribute("id", "navbox");
+    auto row = DomFactory::create_element(arena, TagNames::Tr);
+    auto group = DomFactory::create_element(arena, TagNames::Th);
+    group->set_attribute("id", "group");
+    group->append_child(DomFactory::create_text(arena, "Performers"));
+    auto list = DomFactory::create_element(arena, TagNames::Td);
+    list->set_attribute("id", "list");
+    for (int i = 0; i < 40; ++i) {
+        auto link = DomFactory::create_element(arena, "a");
+        link->append_child(DomFactory::create_text(arena, "SomePerformerName"));
+        list->append_child(std::move(link));
+    }
+    row->append_child(std::move(group));
+    row->append_child(std::move(list));
+    table->append_child(std::move(row));
+    body->append_child(std::move(table));
+
+    Parser parser(
+        "body, table, tr, th, td, a { margin: 0; padding: 0; }"
+        "#navbox { width: 100%; }"
+        "#group { width: 1%; padding: 4px 16px; }"
+        "#list { width: 100%; }");
+    auto sheet = parser.parse();
+    StyleEngine engine;
+    engine.apply(sheet, body.get());
+
+    TreeBuilder builder;
+    auto root = builder.build(body.get());
+    ASSERT_NE(root, nullptr);
+    Hummingbird::Test::TestGraphicsContext ctx;
+    const Rect viewport{0, 0, 960, 600};
+    root->layout(ctx, viewport);
+
+    auto* table_render = dynamic_cast<RenderTable*>(root->get_children()[0].get());
+    ASSERT_NE(table_render, nullptr);
+    EXPECT_LE(table_render->get_rect().width, viewport.width + 0.5f)
+        << "the navbox overflowed its container at " << table_render->get_rect().width << "px";
+    // ...and it should genuinely FILL it, not collapse — `width: 100%` still means something.
+    EXPECT_GT(table_render->get_rect().width, viewport.width * 0.9f)
+        << "the navbox collapsed to " << table_render->get_rect().width << "px";
+}

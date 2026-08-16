@@ -413,7 +413,16 @@ TableColumnLayoutResult compute_table_column_layout(RenderTable& table, IGraphic
     // the page asked for — otherwise fitting the table silently overrides the
     // author, which is a different wrong answer than overflowing.
     apply_column_absolute_min_widths(intrinsics.min, column_hints.absolute);
-    apply_column_percent_min_widths(intrinsics.min, column_hints.percent, target_width);
+    // PERCENTAGES ARE DELIBERATELY NOT FLOORS. A percentage column width is a
+    // proportional preference, not a promise, and treating it as a hard minimum
+    // guarantees overflow the moment any other column needs room: Wikipedia's
+    // navbox list cell is `width: 100%`, so its floor became ~99% of the table
+    // and the group column's 84px min-content pushed the total past the target.
+    // The shrink then saw min > target, concluded it could not fit, and used the
+    // minimums — overflowing the page by exactly that excess.
+    //
+    // As a grow weight (apply_target_width, above) the percentage still does its
+    // job; it just may not force a table wider than its container.
     float content_width = sum_widths(column_widths);
     // Grow to the target if there is room, shrink toward min-content if there is
     // not. Only one of the two can apply, and each returns `content_width`
