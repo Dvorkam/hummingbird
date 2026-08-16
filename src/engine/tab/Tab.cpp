@@ -55,7 +55,7 @@ void maybe_log_tab_dirty(std::string_view reason, bool dirty) {
     static int log_count = 0;
     ++log_count;
     if (log_count <= 20 || (log_count % 120) == 0) {
-        HB_LOG_WARN("[tab-debug] dirty reason=" << reason << " count=" << log_count);
+        HB_LOG_INFO("[tab-debug] dirty reason=" << reason << " count=" << log_count);
     }
 }
 
@@ -756,7 +756,7 @@ void Tab::scroll_by(float delta_px, float viewport_height) {
     document_pipeline_->set_viewport_scroll_offset(layout_state_.scroll_y);
     mark_dirty();
     if (tab_dirty_debug_enabled()) {
-        HB_LOG_WARN("[tab-debug] scroll_by delta_px=" << delta_px << " viewport_h=" << viewport_height
+        HB_LOG_INFO("[tab-debug] scroll_by delta_px=" << delta_px << " viewport_h=" << viewport_height
                                                       << " new_scroll_y=" << layout_state_.scroll_y
                                                       << " content_h=" << layout_state_.content_height);
     }
@@ -1060,7 +1060,7 @@ void Tab::update_layout_state(const Layout::Rect& viewport, std::string_view rea
     mark_dirty();
     if (layout_state_debug_enabled()) {
         const float max_scroll = std::max(0.0f, layout_state_.content_height - viewport.height);
-        HB_LOG_WARN("[layout-debug] reason="
+        HB_LOG_INFO("[layout-debug] reason="
                     << reason << " viewport_h=" << viewport.height << " content_h_old=" << old_content_height
                     << " content_h_new=" << layout_state_.content_height << " scroll_old=" << old_scroll_y
                     << " scroll_new=" << layout_state_.scroll_y << " max_scroll=" << max_scroll);

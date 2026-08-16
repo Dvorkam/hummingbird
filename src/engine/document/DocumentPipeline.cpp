@@ -378,7 +378,7 @@ void DocumentPipeline::relayout(IGraphicsContext& graphics, const Layout::Rect& 
     bind_resource_resolver(graphics);
     renderer_->relayout(graphics, viewport);
     if (relayout_debug_enabled()) {
-        HB_LOG_WARN("[layout-debug] relayout content_h=" << renderer_->content_height());
+        HB_LOG_INFO("[layout-debug] relayout content_h=" << renderer_->content_height());
     }
 }
 

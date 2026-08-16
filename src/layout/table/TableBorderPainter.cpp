@@ -45,7 +45,7 @@ void paint_table_cell_fallback_border(const RenderTableCell& cell, IGraphicsCont
             log_table_grid_decision(cell, style, legacy, "skip_css_border");
             if (seam_verbose) {
                 const Rect& rect = cell.get_rect();
-                HB_LOG_WARN("[table-debug] skip fallback grid due css border table_class='"
+                HB_LOG_INFO("[table-debug] skip fallback grid due css border table_class='"
                             << table_class << "' class='" << class_name << "' rect=(" << rect.x << "," << rect.y << ","
                             << rect.width << "," << rect.height << ") border=(" << bw.top << "," << bw.right << ","
                             << bw.bottom << "," << bw.left << ")");
@@ -69,7 +69,7 @@ void paint_table_cell_fallback_border(const RenderTableCell& cell, IGraphicsCont
     log_table_grid_decision(cell, style, legacy, "draw_fallback_grid");
 
     if (seam_verbose) {
-        HB_LOG_WARN("[table-debug] draw fallback grid table_class='"
+        HB_LOG_INFO("[table-debug] draw fallback grid table_class='"
                     << table_class << "' class='" << class_name << "' abs=(" << abs.x << "," << abs.y << ","
                     << abs.width << "," << abs.height << ") snapped=(" << left << "," << top << "," << right << ","
                     << bottom << ")");

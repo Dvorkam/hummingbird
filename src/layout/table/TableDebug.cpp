@@ -171,7 +171,7 @@ void log_table_grid_decision(const RenderTableCell& cell, const Css::ComputedSty
         return;
     }
 
-    HB_LOG_WARN("[table-grid-debug] decision="
+    HB_LOG_INFO("[table-grid-debug] decision="
                 << decision << " table_class='" << table_class << "' cell_class='" << cell_class
                 << "' legacy_border_found=" << legacy.found << " legacy_border_raw='" << legacy.raw
                 << "' legacy_border_parsed=" << (legacy.parsed ? std::to_string(*legacy.parsed) : "n/a")
@@ -214,7 +214,7 @@ void log_table_seam_anomaly(const RenderTableCell& cell) {
     if (!warn_once.should_log(key)) {
         return;
     }
-    HB_LOG_WARN("[table-debug] seam " << (delta < 0.0f ? "overlap" : "gap") << " table_class='"
+    HB_LOG_INFO("[table-debug] seam " << (delta < 0.0f ? "overlap" : "gap") << " table_class='"
                                       << table_class_for_cell(cell) << "' prev_right=" << previous_right
                                       << " current_left=" << cell.get_rect().x << " delta=" << delta);
 }

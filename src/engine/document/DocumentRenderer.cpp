@@ -63,7 +63,7 @@ void DocumentRenderer::relayout(IGraphicsContext& graphics, const Layout::Rect& 
                                     << "x" << viewport.height);
     if (relayout_debug_enabled()) {
         const auto& root = render_tree->get_rect();
-        HB_LOG_WARN("[layout-debug] relayout root_rect=(" << root.x << "," << root.y << "," << root.width << ","
+        HB_LOG_INFO("[layout-debug] relayout root_rect=(" << root.x << "," << root.y << "," << root.width << ","
                                                           << root.height << ") content_h=" << content_height_);
     }
 }

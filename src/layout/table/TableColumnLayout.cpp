@@ -464,7 +464,7 @@ TableColumnLayoutResult compute_table_column_layout(RenderTable& table, IGraphic
                 columns += " abs=" + std::to_string(column_hints.absolute[i]);
             }
         }
-        HB_LOG_WARN("[table-columns] cols=" << column_widths.size() << " avail=" << available_width
+        HB_LOG_INFO("[table-columns] cols=" << column_widths.size() << " avail=" << available_width
                                             << " target=" << target_width << " ceiling=" << fit_ceiling
                                             << " content=" << content_width << columns);
     }
