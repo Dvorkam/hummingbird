@@ -20,6 +20,35 @@ class RenderObject;
 
 namespace Hummingbird::Layout::FlowLayout {
 
+// The width inline content may occupy before it wraps.
+//
+// **Zero is a SENTINEL meaning "never wrap"** — it is how `white-space: nowrap`
+// is expressed, and `InlineLineBuilder::should_wrap` bails on `max_width <= 0`.
+// A min-content pass therefore may never arrive at zero by arithmetic: measuring
+// in zero width returns the WIDEST possible line rather than the narrowest,
+// which is exactly backwards (T-LAYOUT-WRAP-WIDTH-SENTINEL-1).
+//
+// That is not hypothetical. A table cell with `padding: 4px 8px` measured at a
+// 1px min-content probe has a content band of `1 - 16` clamped to 0, so its text
+// laid out unwrapped and the cell reported a min-content of 1188px for one
+// paragraph. The column then could not be shrunk below that and Wikipedia's
+// message boxes overflowed a 1024px viewport by 215px.
+//
+// So a min-content pass asks for the smallest POSITIVE width: every run wraps at
+// its first opportunity, each unbreakable unit lands on its own line, and the
+// widest line IS the min-content width. Which is what the pass means.
+constexpr float kMinContentWrapWidth = 0.01f;
+
+inline float resolve_wrap_width(const Css::ComputedStyle* style, float band_width, SizeConstraint constraint) {
+    if (style && style->whitespace == Css::ComputedStyle::WhiteSpace::NoWrap) {
+        return 0.0f;  // the sentinel: content that cannot wrap at all
+    }
+    if (constraint == SizeConstraint::MinContent) {
+        return kMinContentWrapWidth;
+    }
+    return band_width;
+}
+
 struct LineCursor {
     float x = 0.0f;
     float y = 0.0f;

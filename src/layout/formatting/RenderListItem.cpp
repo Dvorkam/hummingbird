@@ -194,8 +194,7 @@ void RenderListItem::layout_impl(IGraphicsContext& context, const LayoutInput& i
                 FloatLayout::compute_float_band(floats, cursor.y, line_height_hint, metrics.insets.left + marker_offset,
                                                 metrics.insets.left + marker_offset + metrics.content_width);
         }
-        float wrap_width =
-            (style && style->whitespace == Css::ComputedStyle::WhiteSpace::NoWrap) ? 0.0f : (band.right - band.left);
+        float wrap_width = FlowLayout::resolve_wrap_width(style, band.right - band.left, constraint);
         bool no_wrap = style && style->whitespace == Css::ComputedStyle::WhiteSpace::NoWrap;
         bool text_overflow_ellipsis = style && style->text_overflow == Css::ComputedStyle::TextOverflow::Ellipsis;
         cursor.x = std::max(cursor.x, band.left);

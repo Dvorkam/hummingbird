@@ -176,8 +176,7 @@ void BlockBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) 
             band = FloatLayout::compute_float_band(floats, cursor.y, line_height_hint, metrics.insets.left,
                                                    metrics.insets.left + metrics.content_width);
         }
-        float wrap_width =
-            (style && style->whitespace == Css::ComputedStyle::WhiteSpace::NoWrap) ? 0.0f : (band.right - band.left);
+        float wrap_width = FlowLayout::resolve_wrap_width(style, band.right - band.left, constraint);
         bool no_wrap = style && style->whitespace == Css::ComputedStyle::WhiteSpace::NoWrap;
         bool text_overflow_ellipsis = style && style->text_overflow == Css::ComputedStyle::TextOverflow::Ellipsis;
         bool at_block_first_line =

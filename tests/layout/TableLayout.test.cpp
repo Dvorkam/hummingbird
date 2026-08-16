@@ -1099,3 +1099,74 @@ TEST(TableLayoutTest, RightAlignedCellWithAWidthDoesNotReportTheProbeAsItsMaxCon
         << "the content column (" << list_cell->get_rect().width << "px) lost to the label column ("
         << group_cell->get_rect().width << "px)";
 }
+
+// A PADDED cell's min-content must still be its longest word.
+//
+// The min-content pass measures at the smallest positive width. With
+// `padding: 4px 8px` that band becomes `probe - 16`, clamped to zero — and zero
+// is the "never wrap" sentinel, so the text laid out unwrapped and the cell
+// reported its MAX-content as its minimum. The column could then not be shrunk
+// below it, and Wikipedia's message boxes overflowed a 1024px viewport by 215px
+// (`content=1196.27` against `ceiling=949` in the column trace).
+//
+// The padding is the whole point of the fixture: without it the bug does not
+// appear, because the band never reaches zero.
+TEST(TableLayoutTest, APaddedCellsMinContentIsItsLongestWordNotItsWholeLine) {
+    Hummingbird::Core::ArenaAllocator arena(1 << 20, 32);
+    auto body = DomFactory::create_element(arena, TagNames::Body);
+    auto table = DomFactory::create_element(arena, TagNames::Table);
+    table->set_attribute("id", "ambox");
+    auto row = DomFactory::create_element(arena, TagNames::Tr);
+    auto image = DomFactory::create_element(arena, TagNames::Td);
+    image->set_attribute("id", "image");
+    auto text = DomFactory::create_element(arena, TagNames::Td);
+    text->set_attribute("id", "text");
+    text->append_child(DomFactory::create_text(
+        arena,
+        "This article documents a current event. Information may change rapidly as the event progresses, and "
+        "initial news reports may be unreliable."));
+    row->append_child(std::move(image));
+    row->append_child(std::move(text));
+    table->append_child(std::move(row));
+    body->append_child(std::move(table));
+
+    Parser parser(
+        "body, table, tr, td { margin: 0; padding: 0; }"
+        "#text { width: 100%; padding: 4px 8px; }"
+        "#image { padding: 2px 0 2px 8px; }");
+    auto sheet = parser.parse();
+    StyleEngine engine;
+    engine.apply(sheet, body.get());
+
+    TreeBuilder builder;
+    auto root = builder.build(body.get());
+    ASSERT_NE(root, nullptr);
+    Hummingbird::Test::TestGraphicsContext ctx;
+
+    std::function<RenderObject*(RenderObject*, const std::string&)> find =
+        [&](RenderObject* n, const std::string& id) -> RenderObject* {
+        if (!n) return nullptr;
+        if (const auto* e = dynamic_cast<const Element*>(n->get_dom_node())) {
+            if (const auto* a = e->find_attribute("id"); a && *a == id) return n;
+        }
+        for (const auto& c : n->get_children()) {
+            if (auto* f = find(c.get(), id)) return f;
+        }
+        return nullptr;
+    };
+    auto* cell = dynamic_cast<RenderTableCell*>(find(root.get(), "text"));
+    ASSERT_NE(cell, nullptr);
+    const float min_width = cell->measure_min_intrinsic_width(ctx);
+    const float max_width = cell->measure_intrinsic_width(ctx);
+    ASSERT_GT(max_width, 500.0f) << "the sentence must be long, or the case is vacuous";
+    EXPECT_LT(min_width, max_width * 0.5f)
+        << "min-content came back as " << min_width << " against a max-content of " << max_width
+        << " — the text did not wrap";
+
+    // And end to end: the table fits a viewport far narrower than its max-content.
+    root->layout(ctx, Rect{0, 0, 1024, 600});
+    auto* table_render = dynamic_cast<RenderTable*>(root->get_children()[0].get());
+    ASSERT_NE(table_render, nullptr);
+    EXPECT_LE(table_render->get_rect().width, 1024.0f)
+        << "the message box overflowed at " << table_render->get_rect().width << "px";
+}
