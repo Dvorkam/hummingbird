@@ -158,7 +158,13 @@ void FlexBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
             }
         }
         if (!basis && child_style) {
-            if (row && child_style->width.has_value()) {
+            // `length_constrains`, not a bare resolve: a percentage needs a
+            // definite containing block, and during an intrinsic pass there is
+            // none — `metrics.content_width` is then a ~100000px probe. Without
+            // this the item's basis becomes a fraction of the probe, which is
+            // the same shape as the 22129px `<td>` story 10.4.1 was written to
+            // fix (see doc/dev_guide/width_resolution.md).
+            if (row && child_style->width.has_value() && Metrics::length_constrains(*child_style->width, constraint)) {
                 float resolved = Metrics::resolve_axis_length(*child_style->width, metrics.content_width);
                 basis = Metrics::resolve_border_box_width(child_style, resolved, child_insets);
             } else if (!row && child_style->height.has_value() &&

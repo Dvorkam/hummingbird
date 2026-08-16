@@ -559,3 +559,52 @@ TEST(FlexLayoutTest, CentredTextDoesNotBalloonItsFlexItemsBasis) {
     EXPECT_LE(laid_out->get_rect().width, 800.0f)
         << "the flex item ballooned to " << laid_out->get_rect().width << "px from one short line of text";
 }
+
+// T-LAYOUT-FLEX-PERCENT-INTRINSIC-1.
+//
+// A percentage needs a definite containing block. During an intrinsic pass there
+// is none — the "container width" is a ~100000px probe — so a percentage does
+// not constrain and the box falls back to auto. Story 10.4.1 established that in
+// `Metrics::length_constrains`; the flex basis path resolved `width` without it,
+// so a `width: 50%` item measured under the probe took half of THAT as its
+// basis. Same shape as the 22129px `<td>` 10.4.1 was written to fix.
+//
+// The flex container is itself inside a shrink-to-fit box, which is what forces
+// the intrinsic measurement to happen at all.
+TEST(FlexLayoutTest, APercentWidthFlexItemDoesNotResolveAgainstTheMeasurementProbe) {
+    Hummingbird::Core::ArenaAllocator arena{1 << 20, 32};
+    Hummingbird::Test::TestGraphicsContext context;
+
+    auto body = DomFactory::create_element(arena, "body");
+    auto shrink = DomFactory::create_element(arena, "div");
+    shrink->set_attribute("id", "shrink");
+    auto container = DomFactory::create_element(arena, "div");
+    container->set_attribute("id", "c");
+    auto item = DomFactory::create_element(arena, "div");
+    item->set_attribute("id", "item");
+    item->append_child(DomFactory::create_text(arena, "half"));
+    container->append_child(std::move(item));
+    shrink->append_child(std::move(container));
+    body->append_child(std::move(shrink));
+
+    const std::string css =
+        "body, div { margin: 0; padding: 0; }"
+        // inline-block forces a shrink-to-fit measurement of the subtree.
+        "#shrink { display: inline-block; }"
+        "#c { display: flex; }"
+        "#item { width: 50%; height: 20px; }";
+    Parser parser(css);
+    auto sheet = parser.parse();
+    StyleEngine engine;
+    engine.apply(sheet, body.get());
+
+    TreeBuilder builder;
+    auto render_root = builder.build(body.get());
+    ASSERT_NE(render_root, nullptr);
+    render_root->layout(context, Rect{0, 0, 800, 600});
+
+    auto* laid_out = find_by_id(render_root.get(), "item");
+    ASSERT_NE(laid_out, nullptr);
+    EXPECT_LE(laid_out->get_rect().width, 800.0f)
+        << "the item resolved 50% against the measurement probe: " << laid_out->get_rect().width << "px";
+}

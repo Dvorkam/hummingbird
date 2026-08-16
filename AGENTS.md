@@ -11,6 +11,10 @@ rules; keep this file thin — detailed rules live in the linked docs.
 - `doc/milestones/roadmap.md` — milestone index and statuses. The active milestone's
   `doc/milestones/milestoneN.md` defines the current scope and story format.
 - `doc/TODOs.md` — live backlog index.
+- `doc/dev_guide/width_resolution.md` — **read before reading `style->width` in a
+  new place.** Which layer owns each box's width and what it resolves against.
+  Seven defects in one fortnight were the same defect; this is the contract that
+  was missing.
 - `doc/dev_guide/` — step-by-step guides for recurring workflows (e.g. adding CSS
   properties). Check for a matching guide before implementing; if you repeat a
   workflow that has no guide, add one.
