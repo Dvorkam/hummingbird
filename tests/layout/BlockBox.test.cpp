@@ -824,3 +824,109 @@ TEST(LayoutInputTest, DefaultsToADefiniteLayoutAndCarriesAnExplicitConstraint) {
     EXPECT_TRUE(is_intrinsic_measurement(measuring.constraint));
     EXPECT_FALSE(is_intrinsic_measurement(implicit.constraint));
 }
+
+// --- used width: §10.3.3 and §10.4 (T-LAYOUT-EXPLICIT-WIDTH-CLAMP-1) ---------
+//
+// `compute_box_metrics` is the shared width resolver — see
+// doc/dev_guide/width_resolution.md — so these pin the two rules every caller
+// inherits from it.
+namespace {
+struct WidthFixture {
+    Hummingbird::Core::ArenaAllocator arena{1 << 20, 32};
+    Hummingbird::Test::TestGraphicsContext context;
+    Hummingbird::Core::ArenaPtr<Element> body;
+    std::unique_ptr<RenderObject> root;
+
+    void build(const std::string& css) {
+        body = DomFactory::create_element(arena, Tag::Body);
+        auto parent = DomFactory::create_element(arena, Tag::Div);
+        parent->set_attribute("id", "parent");
+        auto child = DomFactory::create_element(arena, Tag::Div);
+        child->set_attribute("id", "child");
+        parent->append_child(std::move(child));
+        body->append_child(std::move(parent));
+
+        Parser parser("body, div { margin: 0; padding: 0; } " + css);
+        auto sheet = parser.parse();
+        StyleEngine engine;
+        engine.apply(sheet, body.get());
+        TreeBuilder builder;
+        root = builder.build(body.get());
+        ASSERT_NE(root, nullptr);
+        root->layout(context, Rect{0, 0, 800, 600});
+    }
+
+    float width_of(std::string_view id) {
+        auto* node = find_by_id(root.get(), id);
+        return node ? node->get_rect().width : -1.0f;
+    }
+};
+}  // namespace
+
+// CSS 2.1 §10.3.3: an explicit width IS the used width. It is not capped by the
+// space available — the child overflows, which is one of the ordinary ways a
+// page gets a horizontal scrollbar. The resolver used to `std::min` it against
+// the parent, silently overriding the author.
+TEST(BlockBoxTest, AnExplicitWidthIsNotCappedByItsParent) {
+    WidthFixture fixture;
+    fixture.build(
+        "#parent { width: 100px; }"
+        "#child { width: 500px; height: 10px; }");
+
+    EXPECT_FLOAT_EQ(fixture.width_of("parent"), 100.0f);
+    EXPECT_FLOAT_EQ(fixture.width_of("child"), 500.0f)
+        << "the child was clamped to its parent instead of overflowing it";
+}
+
+// §10.4: max-width clamps the tentative width, then min-width clamps THAT. The
+// order is the rule, not an implementation detail — min-width wins a conflict,
+// which is only true if it is applied last.
+TEST(BlockBoxTest, MinWidthBeatsMaxWidthWhenTheyConflict) {
+    WidthFixture fixture;
+    fixture.build(
+        "#parent { width: 800px; }"
+        "#child { min-width: 200px; max-width: 100px; height: 10px; }");
+
+    EXPECT_FLOAT_EQ(fixture.width_of("child"), 200.0f)
+        << "max-width overrode min-width; the spec says min-width wins";
+}
+
+// The ordinary clamping still works in both directions.
+TEST(BlockBoxTest, MaxWidthClampsAnExplicitWidthAndMinWidthRaisesIt) {
+    {
+        WidthFixture fixture;
+        fixture.build(
+            "#parent { width: 800px; }"
+            "#child { width: 600px; max-width: 300px; height: 10px; }");
+        EXPECT_FLOAT_EQ(fixture.width_of("child"), 300.0f);
+    }
+    {
+        WidthFixture fixture;
+        fixture.build(
+            "#parent { width: 800px; }"
+            "#child { width: 50px; min-width: 120px; height: 10px; }");
+        EXPECT_FLOAT_EQ(fixture.width_of("child"), 120.0f);
+    }
+}
+
+// A percentage still resolves against the containing block rather than
+// overflowing it — the fix is about explicit lengths, not about percentages.
+TEST(BlockBoxTest, APercentageWidthStillFitsItsContainingBlock) {
+    WidthFixture fixture;
+    fixture.build(
+        "#parent { width: 400px; }"
+        "#child { width: 50%; height: 10px; }");
+
+    EXPECT_FLOAT_EQ(fixture.width_of("child"), 200.0f);
+}
+
+// `box-sizing: border-box` means the declared width INCLUDES padding and
+// border, so an explicit width is exact rather than growing by its insets.
+TEST(BlockBoxTest, AnExplicitWidthIsExactUnderBorderBoxSizing) {
+    WidthFixture fixture;
+    fixture.build(
+        "#parent { width: 800px; }"
+        "#child { width: 300px; padding: 0 20px; box-sizing: border-box; height: 10px; }");
+
+    EXPECT_FLOAT_EQ(fixture.width_of("child"), 300.0f);
+}

@@ -807,7 +807,6 @@ TEST(ScrollContainerTest, AContainerConsumesOnlyItsUserScrollableAxis) {
         auto* box = fixture.box();
         ASSERT_NE(box, nullptr);
         ASSERT_EQ(box->get_children().size(), 1u);
-        box->get_children()[0]->set_rect(Rect{0.0f, 0.0f, 300.0f, 300.0f});
         ASSERT_GT(box->scroll_range().x, 0.0f);
         ASSERT_GT(box->scroll_range().y, 0.0f);
 
@@ -827,7 +826,6 @@ TEST(ScrollContainerTest, AContainerConsumesOnlyItsUserScrollableAxis) {
         auto* box = fixture.box();
         ASSERT_NE(box, nullptr);
         ASSERT_EQ(box->get_children().size(), 1u);
-        box->get_children()[0]->set_rect(Rect{0.0f, 0.0f, 300.0f, 300.0f});
         ASSERT_GT(box->scroll_range().x, 0.0f);
         ASSERT_GT(box->scroll_range().y, 0.0f);
 

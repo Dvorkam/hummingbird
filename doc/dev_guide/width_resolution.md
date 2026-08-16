@@ -1,11 +1,12 @@
 # Width resolution: who resolves what, against which basis
 
-Seven defects in a fortnight were the same defect: **a width declaration
-resolved in the wrong place, or against the wrong basis, or twice.** They cost
-about an hour each to fix and most of a day each to *find*, because the symptom
-is always a wrong number a long way from its cause.
+Nine defects in a fortnight were the same defect: **a width declaration resolved
+in the wrong place, against the wrong basis, twice, or in the wrong order.** The
+first seven cost about an hour each to fix and most of a day each to *find*,
+because the symptom is always a wrong number a long way from its cause.
 
-This document exists so the eighth is caught by reading rather than by browsing.
+The last two cost minutes, because they were found by reading this document's own
+questions rather than by browsing a page. That is what it is for.
 It states, for each declaration, **who owns the resolution** and **what it
 resolves against**. If you are about to read `style->width` in a new place, the
 answer is almost certainly "don't — call the owner".
@@ -30,6 +31,11 @@ needs:
   during an intrinsic pass it does not constrain and the box falls back to
   `auto`. Story 10.4.1 established this; skipping it is how a percentage
   resolves against the ~100000px measurement probe.
+* **The §10.3.3 / §10.4 sequence, in order.** An explicit `width` IS the used
+  width — it is not capped by the space available, so a wider child overflows.
+  Then `max-width` clamps that, and then `min-width` clamps the result. The
+  order is the rule: `min-width` wins a conflict, which is only true if it is
+  applied last.
 
 **If you resolve a width without going through it, you are re-implementing both
 of those rules, and history says you will get one of them wrong.**
@@ -65,18 +71,10 @@ is merely inconvenient to share.
 ## Known divergences
 
 Recorded rather than fixed, so the map is honest about the code as it stands.
+Two of the divergences this document originally listed were fixed while writing
+it — the flex percentage guard and the explicit-width clamp — because both were
+found by asking questions the map's own structure poses.
 
-* **`compute_box_metrics` CLAMPS an explicit width** —
-  `target_width = std::min(target_width, resolved)`, so `width: 500px` inside a
-  100px parent lays out at 100px. CSS 2.1 §10.3.3 makes an explicit width the
-  *used* width; a wider child overflows.
-  → `T-LAYOUT-EXPLICIT-WIDTH-CLAMP-1`
-* **Flex does not apply `length_constrains`** — `FlexBox` resolves
-  `child_style->width` against `metrics.content_width` with no intrinsic-pass
-  guard, so a percentage flex item measured under a probe resolves against it.
-  This is the same shape as the 22129px `<td>` that 10.4.1 was written to fix,
-  still live on the flex path.
-  → `T-LAYOUT-FLEX-PERCENT-INTRINSIC-1`
 * **`RenderRule` and `RenderSelect` resolve width themselves**, bypassing
   `compute_box_metrics`. `RenderSelect` additionally adds insets unconditionally,
   so it ignores `box-sizing: border-box`.
@@ -95,7 +93,7 @@ Recorded rather than fixed, so the map is honest about the code as it stands.
 5. Zero: is a zero width meaningful in your path, or a sentinel? A wrap width of
    0 means "never wrap" (`T-LAYOUT-WRAP-WIDTH-SENTINEL-1`).
 
-## The seven
+## The nine
 
 For anyone wondering whether this is over-documented for one property:
 
@@ -108,6 +106,12 @@ For anyone wondering whether this is over-documented for one property:
 | 5 | percent-hint-as-floor | a proportional preference treated as a hard minimum |
 | 6 | `T-LAYOUT-ALIGN-INFLATES-INTRINSIC-1` | alignment allowed to inflate an intrinsic width |
 | 7 | `T-LAYOUT-WRAP-WIDTH-SENTINEL-1` | a measuring width that collided with a sentinel |
+| 8 | `T-LAYOUT-FLEX-PERCENT-INTRINSIC-1` | a percentage resolved against the measurement probe |
+| 9 | `T-LAYOUT-EXPLICIT-WIDTH-CLAMP-1` | an explicit width capped by the space available, and min/max applied in the wrong order |
 
-Numbers 3–6 were each made visible by the fix before them. That is the
-signature of a missing contract rather than of seven unrelated mistakes.
+Numbers 3-6 were each made visible by the fix before them — the signature of a
+missing contract rather than of unrelated mistakes. Numbers 8 and 9 were found
+by reading rather than by browsing, and 9 had a **second** defect hiding in the
+same eight lines: `min-width` was applied before `max-width`, so max won a
+conflict the spec gives to min. Neither had any test coverage, which is how a
+change to the engine's shared width resolver could pass 1294 tests untouched.

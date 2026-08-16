@@ -180,9 +180,25 @@ inline BoxMetrics compute_box_metrics(const Css::ComputedStyle* style, const Rec
     float target_width = bounds.width;
     bool constrained = false;
 
+    // CSS 2.1 §10.3.3: an explicit `width` IS the used width. It is NOT capped
+    // by the space available — a wider child simply overflows its parent, which
+    // is one of the ordinary ways a page produces a horizontal scrollbar. This
+    // used to be `std::min(target_width, resolved)`, which silently overrode the
+    // author: a `width: 500px` child of a 100px parent laid out at 100px
+    // (T-LAYOUT-EXPLICIT-WIDTH-CLAMP-1).
     if (style && width_policy != BoxWidthPolicy::Ignore && style->width.has_value() &&
         length_constrains(*style->width, constraint)) {
-        float resolved = resolve_axis_length(*style->width, bounds.width);
+        target_width = resolve_axis_length(*style->width, bounds.width);
+        constrained = true;
+    }
+
+    // §10.4, and the ORDER is the rule rather than an implementation detail:
+    // max-width clamps the tentative width, then min-width clamps that result.
+    // Applying them the other way round lets max-width win a conflict, when the
+    // spec says min-width does — `min-width: 200px; max-width: 100px` is 200px.
+    if (style && width_policy == BoxWidthPolicy::WidthAndMax && style->max_width.has_value() &&
+        length_constrains(*style->max_width, constraint)) {
+        float resolved = resolve_axis_length(*style->max_width, bounds.width);
         target_width = std::min(target_width, resolved);
         constrained = true;
     }
@@ -190,12 +206,6 @@ inline BoxMetrics compute_box_metrics(const Css::ComputedStyle* style, const Rec
         length_constrains(*style->min_width, constraint)) {
         float resolved = resolve_axis_length(*style->min_width, bounds.width);
         target_width = std::max(target_width, resolved);
-        constrained = true;
-    }
-    if (style && width_policy == BoxWidthPolicy::WidthAndMax && style->max_width.has_value() &&
-        length_constrains(*style->max_width, constraint)) {
-        float resolved = resolve_axis_length(*style->max_width, bounds.width);
-        target_width = std::min(target_width, resolved);
         constrained = true;
     }
 
