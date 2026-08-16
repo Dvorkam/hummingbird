@@ -125,6 +125,16 @@ and on pushes to master (`.github/workflows/sanitizers.yml`), not per-PR.
   table) is what neither idealised fixture could produce. This extends
   "test the pipeline's real input" — that rule is about how a fixture is
   BUILT, this one is about whether it is still the reported case afterwards.*
+
+  **For anything style-driven, the reported case is the COMPUTED STYLE, not the
+  markup.** A third bug in that same run survived three fixtures, one of them
+  transcribed from the page's real HTML, because the declaration that mattered
+  (`text-align: right` on the cell) came from a stylesheet no fixture had. The
+  markup is only half the input. When a report is about layout or paint, ask for
+  the inspector's computed style — and if reproduction keeps failing against
+  what looks like the right shape, **that is the signal to stop guessing and
+  instrument**: one `HB_DEBUG_*` trace from the live page settled in a minute
+  what three rebuild-and-guess cycles could not.
 - **Check the shape of your own diff before committing.** If one self-contained
   feature touched more than ~10 files, stop and look at *how* they changed:
 
