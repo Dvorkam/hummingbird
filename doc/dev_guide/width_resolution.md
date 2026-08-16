@@ -92,6 +92,11 @@ found by asking questions the map's own structure poses.
    measurement? If not, it will resolve against a ~100000px probe.
 5. Zero: is a zero width meaningful in your path, or a sentinel? A wrap width of
    0 means "never wrap" (`T-LAYOUT-WRAP-WIDTH-SENTINEL-1`).
+6. Are you **changing a width after laying out the children**? Then you have
+   invalidated them, and they need laying out again at the new width. Resolving
+   correctly is only half of it — a right answer computed against a basis that
+   is later replaced is a stale answer
+   (`T-LAYOUT-INLINE-BLOCK-STALE-DESCENDANTS-1`).
 
 ## The nine
 
@@ -115,3 +120,16 @@ by reading rather than by browsing, and 9 had a **second** defect hiding in the
 same eight lines: `min-width` was applied before `max-width`, so max won a
 conflict the spec gives to min. Neither had any test coverage, which is how a
 change to the engine's shared width resolver could pass 1294 tests untouched.
+
+### The tenth is a different shape, and the map did not catch it
+
+`T-LAYOUT-INLINE-BLOCK-STALE-DESCENDANTS-1` produced the same symptom as all
+nine — a box ~100000px wide on a real page — but **every width in it resolved
+correctly, once, against the right basis.** An inline-block is measured at the
+probe, shrink-to-fit gives it a real width, and its descendants are never laid
+out again; they keep the geometry the probe gave them.
+
+So it is a staleness defect, not a resolution defect, and no amount of asking
+"who owns this width" would have found it. That is why question 6 above exists,
+and why the map is not sufficient on its own: it governs how a width is
+computed, not how long the answer stays true.
