@@ -1780,6 +1780,10 @@ anyone actually wanted, which is worth knowing when writing M11's.*
 
 ## Notes For Whoever Picks This Up
 
+* **Code-review P2 follow-ups live in
+  [`m10_review_p2.md`](m10_review_p2.md).** They cover viewport horizontal
+  scrolling, page-scroll event targeting, `document.scrollingElement`, and
+  timer/rAF scroll invalidation.
 * **Read `AGENTS.md` first**, then `doc/coding_constitution.md`. The rules that bite
   most on this milestone: never work around a bug, demo every user-visible feature,
   and file code smells rather than refactoring mid-story.
