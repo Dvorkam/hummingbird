@@ -117,6 +117,10 @@ add_executable(HummingbirdTests
 target_compile_definitions(HummingbirdTests PRIVATE
     HB_TEST_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures"
     HB_FUZZ_CORPUS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fuzz/corpus"
+    # The SHIPPED demo pages, so a test can pin the page a person actually
+    # looks at rather than a copy of it that drifts. See the demo tests in
+    # layout/Positioning.test.cpp.
+    HB_DEMO_PAGES_DIR="${CMAKE_SOURCE_DIR}/assets/stub/pages"
 )
 
 # Link the test executable against GTest and our libraries
