@@ -12,6 +12,7 @@
 #include "html/HtmlTagNames.h"
 #include "layout/block/FloatLayoutUtils.h"
 #include "layout/flow/FlowLayoutUtils.h"
+#include "layout/flow/inline/InlineLayoutUtils.h"
 #include "layout/flow/inline/InlineRef.h"
 #include "layout/flow/inline/InlineTypes.h"
 #include "layout/flow/inline/InlineVerticalAlignUtils.h"
@@ -26,7 +27,6 @@ class IGraphicsContext;
 
 namespace Hummingbird::Layout {
 
-constexpr float kInlineAtomicLayoutWidth = 100000.0f;
 constexpr float kMinInputContentWidth = 8.0f;
 constexpr float kMinInputContentHeight = 12.0f;
 // A checkbox is a small fixed square (MVP: not resizable via CSS yet, 7.2.6).
@@ -211,9 +211,9 @@ void InlineBlockBox::reset_inline_layout() {
 
 void InlineBlockBox::measure_inline(IGraphicsContext& context) {
     m_inline_atomic = true;
-    layout(context, {{0.0f, 0.0f, kInlineAtomicLayoutWidth, 0.0f}, SizeConstraint::MaxContent});
-    m_inline_measured_width = m_rect.width;
-    m_inline_measured_height = m_rect.height;
+    const auto measured = InlineLayout::measure_atomic_inline(context, *this);
+    m_inline_measured_width = measured.width;
+    m_inline_measured_height = measured.height;
 }
 
 void InlineBlockBox::collect_inline_runs(IGraphicsContext& context, std::vector<InlineRun>& runs) {
@@ -299,11 +299,14 @@ void InlineBlockBox::layout_impl(IGraphicsContext& context, const LayoutInput& i
     float inset_left = insets.left;
     float inset_right = insets.right;
 
-    // Children were laid out at the oversized kInlineAtomicLayoutWidth probe
+    // Children were laid out at the oversized InlineLayout::kInlineAtomicProbeWidth
     // above; a display:block child stretches to fill it, so derive its width
     // from content instead, or it balloons this inline-block's shrink-to-fit
-    // width to ~kInlineAtomicLayoutWidth (T-LAYOUT-SHRINK-TO-FIT-1, same bug as
-    // T-LAYOUT-TABLE-INTRINSIC-BLOCK-1).
+    // width to ~the probe (T-LAYOUT-SHRINK-TO-FIT-1, same bug as
+    // T-LAYOUT-TABLE-INTRINSIC-BLOCK-1). Note this reads the children's stale
+    // probe geometry ON PURPOSE — it is measuring, and the probe pass is what
+    // it is measuring. `measure_atomic_inline` lays them out again afterwards,
+    // once this has chosen the width (T-LAYOUT-INLINE-BLOCK-STALE-DESCENDANTS-1).
     // Shared with max_content_width rather than copied. This loop existed twice,
     // and both copies added the child's laid-out x — which is a placement made
     // against the probe width, so a `margin: 0 auto` child reported ~50000px of

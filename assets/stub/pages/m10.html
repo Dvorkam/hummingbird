@@ -80,7 +80,19 @@
       .w-\[96px\] { background-color: #2a9d3f; color: #ffffff; }
       .\32 xl\:rounded { background-color: #1b5fbf; border-radius: 8px; color: #ffffff; }
       .caf\e9 { background-color: #c1121f; color: #ffffff; }
-    </style>
+
+      .fit-columns { margin-top: 12px; }
+      .fit-column { display: inline-block; vertical-align: top; margin-right: 18px;
+                    border: 1px solid #cbd5e1; padding: 6px 10px; }
+      .fit-column ul { margin: 0; padding-left: 18px; }
+      .fit-column li { background: #eef2ff; padding: 2px 4px; margin-bottom: 2px; }
+      .stretch-host { position: relative; height: 150px; margin-top: 12px;
+                      border: 1px solid #cbd5e1; background: #f8fafc; }
+      .stretch-banner { position: absolute; left: 100px; right: 100px; top: 12px;
+                        border: 2px dashed #6366f1; padding: 8px; background: #fff; }
+      .stretch-banner p { margin: 0 0 8px 0; }
+      .stretch-half { width: 50%; background: #bfdbfe; padding: 4px; }
+</style>
   </head>
   <body>
     <div class="page">
@@ -441,6 +453,62 @@
           refresh();
         })();
       </script>
+
+      <div class="card">
+        <h2>A shrink-to-fit box sizes what is inside it</h2>
+        <p class="card-lead">An <code>inline-block</code> is measured by laying it out at a huge
+          probe width and taking the width its content actually needed. That answer is the box&rsquo;s
+          real width &mdash; so everything inside has to be laid out again at it. Until M10 only the
+          box itself was corrected, and every descendant kept the probe: on old.reddit these
+          <code>&lt;li&gt;</code> rows came out <strong>99969px</strong> wide, which is the probe minus
+          the padding above them.</p>
+        <p class="card-lead">Each column below is an <code>inline-block</code> holding a list. The
+          columns should sit side by side, each only as wide as its longest entry, and the striped
+          background of every row should stop at its own column&rsquo;s edge &mdash; not run off to the
+          right of the page.</p>
+        <div class="fit-columns">
+          <div class="fit-column">
+            <ul>
+              <li>Alpha</li>
+              <li>A rather longer entry</li>
+              <li>Beta</li>
+            </ul>
+          </div>
+          <div class="fit-column">
+            <ul>
+              <li>Short</li>
+              <li>Also short</li>
+            </ul>
+          </div>
+          <div class="fit-column">
+            <ul>
+              <li>The widest entry in this whole column</li>
+              <li>Tiny</li>
+            </ul>
+          </div>
+        </div>
+        <p class="note">If the page scrolls a very long way to the right, or the stripes extend past
+          the columns, the probe leaked into the laid-out boxes again.</p>
+      </div>
+
+      <div class="card">
+        <h2>A stretched box re-wraps what is inside it</h2>
+        <p class="card-lead">An absolutely positioned box with <em>both</em> <code>left</code> and
+          <code>right</code> set and no <code>width</code> stretches to fill the gap. It is first laid
+          out at its containing block&rsquo;s full width, so the stretch <em>narrows</em> it &mdash; and
+          the contents have to be laid out again, or they keep the line breaks and percentage widths
+          they were given when the box was wider.</p>
+        <div class="stretch-host">
+          <div class="stretch-banner">
+            <p>This paragraph should wrap inside the dashed box, not run past its right edge. The
+              dashed box is inset 100px from each side of its container, so it is considerably
+              narrower than the width its contents were first measured at.</p>
+            <div class="stretch-half">I am <code>width: 50%</code> &mdash; half of the dashed box</div>
+          </div>
+        </div>
+        <p class="note">The blue bar should be exactly half the dashed box&rsquo;s width. If it is
+          wider, it resolved its percentage against the pre-stretch width.</p>
+      </div>
 
       <p class="note"><a href="https://example.dev/">&laquo; Back to the stub web</a></p>
       <div class="fixed-badge">fixed &mdash; I do not scroll</div>

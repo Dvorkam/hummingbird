@@ -1,6 +1,7 @@
 #include "layout/geometry/PositioningUtils.h"
 
 #include <algorithm>
+#include <optional>
 
 #include "layout/RenderObject.h"
 #include "layout/geometry/metrics/LayoutMetricsUtils.h"
@@ -105,6 +106,10 @@ bool apply_positioning_recursive(RenderObject& node, IGraphicsContext& context, 
         // An auto size between two opposing insets stretches to fill the gap:
         // `top:0; bottom:0; height:auto` makes the box as tall as its container
         // (the DDG search button/magnifier). Auto margins on that axis count as 0.
+        //
+        // Both axes are resolved BEFORE either is applied, because applying one
+        // means re-entering layout, which recomputes the other from content.
+        std::optional<float> stretched_height;
         if (style->top.has_value() && style->bottom.has_value() && !style->height.has_value()) {
             float top = resolve_inset(*style->top, base.height);
             float bottom = resolve_inset(*style->bottom, base.height);
@@ -115,10 +120,10 @@ bool apply_positioning_recursive(RenderObject& node, IGraphicsContext& context, 
                 stretched = std::max(stretched, resolve_inset(*style->min_height, base.height));
             }
             if (stretched > 0.0f) {
-                rect.height = stretched;
-                node.set_rect(rect);
+                stretched_height = stretched;
             }
         }
+        std::optional<float> stretched_width;
         if (style->left.has_value() && style->right.has_value() && !style->width.has_value()) {
             float left = resolve_inset(*style->left, base.width);
             float right = resolve_inset(*style->right, base.width);
@@ -129,9 +134,38 @@ bool apply_positioning_recursive(RenderObject& node, IGraphicsContext& context, 
                 stretched = std::max(stretched, resolve_inset(*style->min_width, base.width));
             }
             if (stretched > 0.0f) {
-                rect.width = stretched;
-                node.set_rect(rect);
+                stretched_width = stretched;
             }
+        }
+
+        // Stretching used to be `rect.width = stretched; node.set_rect(rect)` —
+        // which resizes the BOX and leaves its contents laid out for the old
+        // size. Wrapped text kept its old line breaks and a percentage child
+        // resolved against a width the box no longer has
+        // (T-POSITION-STRETCH-RELAYOUT-1).
+        //
+        // Same defect as T-LAYOUT-INLINE-BLOCK-STALE-DESCENDANTS-1, fixed the
+        // same way and in the same change: a width decided after the children
+        // were laid out has invalidated them, so lay them out again. The
+        // shrink-to-fit branch above already did this; the stretch branch was
+        // the copy that did not.
+        //
+        // Only the WIDTH re-enters layout: height does not feed back into this
+        // engine's flow yet, so a second pass for it would be cost with no
+        // effect. The stretched height is still passed as the bounds height so
+        // that the basis is right the moment 10.4.2 propagates definite heights
+        // — at which point the `stretched_height` case will need a re-layout
+        // too, and this is the line to change.
+        if (stretched_width.has_value()) {
+            node.layout(context, LayoutInput{Rect{0.0f, 0.0f, *stretched_width, stretched_height.value_or(0.0f)},
+                                             SizeConstraint::Definite});
+            rect = node.get_rect();
+        }
+        if (stretched_height.has_value()) {
+            rect.height = *stretched_height;
+        }
+        if (stretched_width.has_value() || stretched_height.has_value()) {
+            node.set_rect(rect);
         }
 
         float x = base.x + resolve_horizontal_offset(style, base.width, rect.width);
