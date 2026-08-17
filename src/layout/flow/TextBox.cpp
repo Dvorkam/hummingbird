@@ -14,6 +14,7 @@
 #include "layout/flow/TextMeasurer.h"
 #include "layout/flow/TextOverflowUtils.h"
 #include "layout/flow/TextStyleUtils.h"
+#include "layout/flow/inline/InlineLayoutUtils.h"
 #include "layout/flow/inline/InlineVerticalAlignUtils.h"
 #include "layout/geometry/metrics/LayoutMetricsUtils.h"
 #include "layout/geometry/metrics/TextMetricsUtils.h"
@@ -24,7 +25,6 @@ namespace Hummingbird::Layout {
 TextBox::TextBox(const DOM::Text* dom_node) : RenderObject(dom_node) {}
 
 namespace {
-constexpr float kInlineMeasurementWidth = 100000.0f;
 constexpr float kDefaultFontSizePx = 16.0f;
 
 using Metrics::Insets;
@@ -312,7 +312,7 @@ void TextBox::measure_inline(IGraphicsContext& context) {
     float letter_spacing = style ? style->letter_spacing : 0.0f;
     m_rendered_text = TextLayoutUtils::build_rendered_text(get_dom_node()->get_text(), style);
     if (style && style->whitespace == Css::ComputedStyle::WhiteSpace::Preserve) {
-        layout(context, {{0.0f, 0.0f, kInlineMeasurementWidth, 0.0f}});
+        layout(context, {{0.0f, 0.0f, InlineLayout::kInlineAtomicProbeWidth, 0.0f}});
         InlineRun run;
         run.owner = this;
         run.local_index = 0;

@@ -101,6 +101,25 @@ void apply_ellipsis_to_first_line(IGraphicsContext& context, std::vector<InlineL
 
 }  // namespace
 
+AtomicInlineSize measure_atomic_inline(IGraphicsContext& context, RenderObject& box) {
+    box.layout(context, {Rect{0.0f, 0.0f, kInlineAtomicProbeWidth, 0.0f}, SizeConstraint::MaxContent});
+
+    // Shrink-to-fit has now chosen a used width. Lay the subtree out again at
+    // it, so the descendants agree with the box they are inside. Skipped only
+    // when there is nothing below to be stale — not as an optimisation, but so
+    // the second pass is obviously about descendants.
+    if (!box.get_children().empty()) {
+        const float used_width = box.get_rect().width;
+        box.layout(context, {Rect{0.0f, 0.0f, used_width, 0.0f}, SizeConstraint::Definite});
+    }
+
+    // Read the size AFTER the definite pass, not from the probe. They normally
+    // agree — the used width IS the max-content width, so nothing re-wraps —
+    // but if they ever disagree the definite pass is the one that describes
+    // the box being painted.
+    return {box.get_rect().width, box.get_rect().height};
+}
+
 void measure_inline_participants(IGraphicsContext& context, std::vector<std::unique_ptr<RenderObject>>& children,
                                  size_t& i) {
     while (i < children.size()) {

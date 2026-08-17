@@ -34,6 +34,32 @@ public:
     // existing tree and a second <body> in the middle of it would be nonsense.
     enum class Mode { Document, Fragment };
     Parser(Core::ArenaAllocator& arena, std::string_view html, Mode mode = Mode::Document);
+
+    // The source is borrowed, not copied: `Tokenizer` holds a `string_view` over
+    // it and reads it during `parse()`, which happens after this constructor
+    // returns. A temporary `std::string` argument is therefore always a bug —
+    // it is destroyed at the end of the constructor call and `parse()` reads
+    // freed memory.
+    //
+    // Deleting the rvalue overload turns that into a compile error. It is here
+    // because the mistake was made and shipped: a test built its HTML as
+    // `"<html><body>" + body + "</body></html>"` inline, and the result was a
+    // suite that passed three runs in a row and then reported a box at 700px
+    // instead of 400px. Undefined behaviour that usually works is the expensive
+    // kind, and the correct spelling (a named local) is one line away.
+    //
+    // Note this is NOT a hazard the CSS parser shares: `Css::Parser` copies its
+    // input into a member and tokenizes in its constructor, so a temporary is
+    // fine there. Only this one borrows and defers.
+    Parser(Core::ArenaAllocator&, std::string&&, Mode = Mode::Document) = delete;
+
+    // A string literal is safe — static storage outlives any parse — but
+    // `const char*` converts equally well to `string_view` and to `string`, so
+    // without this the deleted overload above would make every literal call
+    // site ambiguous. Exact match on the pointer, so this wins for literals and
+    // changes nothing else.
+    Parser(Core::ArenaAllocator& arena, const char* html, Mode mode = Mode::Document)
+        : Parser(arena, std::string_view(html), mode) {}
     struct Result {
         Core::ArenaPtr<DOM::Node> dom;
         std::vector<std::string> style_blocks;

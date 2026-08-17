@@ -1,12 +1,19 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <fstream>
+#include <functional>
+#include <sstream>
+#include <string>
 #include <string_view>
 #include <vector>
 
 #include "core/ArenaAllocator.h"
 #include "core/dom/DomFactory.h"
 #include "core/dom/Element.h"
+#include "core/dom/Node.h"
+#include "core/dom/Text.h"
+#include "html/HtmlParser.h"
 #include "layout/TreeBuilder.h"
 #include "layout/geometry/PositioningUtils.h"
 #include "style/compute/StyleEngine.h"
@@ -297,4 +304,268 @@ TEST(PositioningLayoutTest, ResolvesPercentOffsetsAgainstContainingBlock) {
     ASSERT_NE(abs_render, nullptr);
     EXPECT_FLOAT_EQ(abs_render->get_rect().x, 20.0f);
     EXPECT_FLOAT_EQ(abs_render->get_rect().y, 25.0f);
+}
+
+// --- T-POSITION-STRETCH-RELAYOUT-1 -------------------------------------------
+//
+// `left:0; right:0; width:auto` stretches a positioned box to fill the gap. The
+// stretch used to be `rect.width = stretched; node.set_rect(rect)` — it resized
+// the BOX and left the contents laid out for the width the box had before, which
+// for an out-of-flow box is its shrink-to-fit width.
+//
+// Same defect as T-LAYOUT-INLINE-BLOCK-STALE-DESCENDANTS-1: geometry decided
+// after the children were laid out, without laying them out again. The two were
+// filed nine days apart from separate reviews and fixed together.
+//
+// THE INSETS MUST BE NON-ZERO. With `left:0; right:0` the first layout pass
+// already used the full containing-block width, so the stretch computes the
+// same number it started with and nothing is ever stale — the first version of
+// these tests did exactly that and passed with the fix reverted.
+TEST(PositioningLayoutTest, AStretchedBoxLaysOutItsContentsAtTheStretchedWidth) {
+    Hummingbird::Core::ArenaAllocator arena(1 << 20, 32);
+    auto body = DomFactory::create_element(arena, "body");
+    auto container = DomFactory::create_element(arena, "div");
+    container->set_attribute("id", "container");
+    auto banner = DomFactory::create_element(arena, "div");
+    banner->set_attribute("id", "banner");
+    auto child = DomFactory::create_element(arena, "div");
+    child->set_attribute("id", "child");
+    banner->append_child(std::move(child));
+    container->append_child(std::move(banner));
+    body->append_child(std::move(container));
+
+    const char* css = R"(
+        body, div { margin: 0; padding: 0; }
+        #container { position: relative; width: 600px; height: 200px; }
+        #banner { position: absolute; left: 100px; right: 100px; }
+        #child { width: 50%; height: 10px; }
+    )";
+    Parser parser(css);
+    auto sheet = parser.parse();
+    StyleEngine engine;
+    engine.apply(sheet, body.get());
+
+    TreeBuilder builder;
+    auto render_root = builder.build(body.get());
+    ASSERT_NE(render_root, nullptr);
+
+    Hummingbird::Test::TestGraphicsContext context;
+    Rect viewport{0, 0, 800, 400};
+    render_root->layout(context, viewport);
+    Positioning::apply_positioning(*render_root, context, viewport);
+
+    auto* banner_box = find_by_id(render_root.get(), "banner");
+    auto* child_box = find_by_id(render_root.get(), "child");
+    ASSERT_NE(banner_box, nullptr);
+    ASSERT_NE(child_box, nullptr);
+
+    // The box itself always stretched correctly — that half was never broken,
+    // so assert it, or the child assertion could pass for the wrong reason.
+    ASSERT_FLOAT_EQ(banner_box->get_rect().width, 400.0f);
+    EXPECT_FLOAT_EQ(child_box->get_rect().width, 200.0f)
+        << "the percentage child resolved against the pre-stretch width, not the stretched one";
+}
+
+// The wrapping half of the same defect: an auto-width out-of-flow box is
+// shrink-to-fit, so before the stretch its text is on one long line. Stretching
+// without re-laying-out keeps those line breaks inside the new, wider box.
+TEST(PositioningLayoutTest, AStretchedBoxRewrapsItsText) {
+    Hummingbird::Core::ArenaAllocator arena(1 << 20, 32);
+    auto body = DomFactory::create_element(arena, "body");
+    auto container = DomFactory::create_element(arena, "div");
+    container->set_attribute("id", "container");
+    auto banner = DomFactory::create_element(arena, "div");
+    banner->set_attribute("id", "banner");
+    banner->append_child(DomFactory::create_text(
+        arena, "one two three four five six seven eight nine ten eleven twelve thirteen fourteen"));
+    container->append_child(std::move(banner));
+    body->append_child(std::move(container));
+
+    const char* css = R"(
+        body, div { margin: 0; padding: 0; }
+        #container { position: relative; width: 440px; height: 400px; }
+        #banner { position: absolute; left: 100px; right: 100px; }
+    )";
+    Parser parser(css);
+    auto sheet = parser.parse();
+    StyleEngine engine;
+    engine.apply(sheet, body.get());
+
+    TreeBuilder builder;
+    auto render_root = builder.build(body.get());
+    ASSERT_NE(render_root, nullptr);
+
+    Hummingbird::Test::TestGraphicsContext context;
+    Rect viewport{0, 0, 800, 600};
+    render_root->layout(context, viewport);
+    Positioning::apply_positioning(*render_root, context, viewport);
+
+    auto* banner_box = find_by_id(render_root.get(), "banner");
+    ASSERT_NE(banner_box, nullptr);
+    ASSERT_FLOAT_EQ(banner_box->get_rect().width, 240.0f);  // 440 - 100 - 100
+
+    // No text fragment may extend past the box that now contains it. Asserting
+    // on the fragments rather than on a line count keeps this about the
+    // observable: text outside its own box is what a reader sees.
+    float furthest_right = 0.0f;
+    std::function<void(const RenderObject*)> visit = [&](const RenderObject* node) {
+        if (!node) return;
+        furthest_right = std::max(furthest_right, node->get_rect().x + node->get_rect().width);
+        for (const auto& kid : node->get_children()) visit(kid.get());
+    };
+    for (const auto& kid : banner_box->get_children()) visit(kid.get());
+
+    EXPECT_LE(furthest_right, 240.0f) << "text kept its pre-stretch line breaks and ran to " << furthest_right << "px";
+    EXPECT_GT(banner_box->get_rect().height, 20.0f) << "the text did not wrap onto multiple lines at all";
+}
+
+// --- the shipped demo page ---------------------------------------------------
+//
+// example.dev/m10 is the acceptance case a person actually looks at, so it is
+// pinned here by LOADING IT, not by copying snippets of it.
+//
+// The copy-a-snippet approach was tried first and drifted within a single
+// commit: the page moved to a 210px host and a solid border while the test kept
+// a 150px host and a dashed one, so a test whose whole claim was "the demo
+// works" was pinning markup that no longer existed. The stacking demo tests in
+// StackingContext.test.cpp have the same weakness and predate this helper.
+namespace {
+struct ShippedDemoPage {
+    Hummingbird::Core::ArenaAllocator arena{1 << 22, 32};
+    Hummingbird::Test::TestGraphicsContext context;
+    std::string source;  // outlives the parser: Tokenizer borrows a view over it
+    Hummingbird::Core::ArenaPtr<Hummingbird::DOM::Node> dom;
+    std::unique_ptr<RenderObject> root;
+    Rect viewport{0, 0, 1024, 768};
+
+    // Returns false when the asset is missing, so the test says which page it
+    // could not find rather than dying on a null tree.
+    bool load(const std::string& page) {
+        std::ifstream file(std::string(HB_DEMO_PAGES_DIR) + "/" + page, std::ios::binary);
+        if (!file) return false;
+        std::ostringstream buffer;
+        buffer << file.rdbuf();
+        source = buffer.str();
+        if (source.empty()) return false;
+
+        Hummingbird::Html::Parser parser(arena, source);
+        auto parsed = parser.parse();
+        dom = std::move(parsed.dom);
+
+        // The page's OWN stylesheet, exactly as the browser would apply it.
+        // Copying a trimmed version here is what let the last attempt drift.
+        std::string css;
+        for (const auto& block : parsed.style_blocks) css += block;
+        Parser css_parser(css);
+        auto sheet = css_parser.parse();
+        StyleEngine engine;
+        engine.apply(sheet, dom.get());
+
+        TreeBuilder builder;
+        root = builder.build(dom.get());
+        if (!root) return false;
+        root->layout(context, viewport);
+        Positioning::apply_positioning(*root, context, viewport);
+        return true;
+    }
+
+    RenderObject* by_class(std::string_view wanted) const {
+        RenderObject* found = nullptr;
+        std::function<void(RenderObject*)> visit = [&](RenderObject* node) {
+            if (!node || found) return;
+            if (const auto* element = dynamic_cast<const Element*>(node->get_dom_node())) {
+                if (const auto* value = element->find_attribute("class")) {
+                    std::string_view haystack(*value);
+                    size_t at = haystack.find(wanted);
+                    // Whole-token match, so `.fit-column` does not match
+                    // `.fit-columns`.
+                    if (at != std::string_view::npos) {
+                        const bool left = at == 0 || haystack[at - 1] == ' ';
+                        const size_t end = at + wanted.size();
+                        const bool right = end == haystack.size() || haystack[end] == ' ';
+                        if (left && right) {
+                            found = node;
+                            return;
+                        }
+                    }
+                }
+            }
+            for (const auto& kid : node->get_children()) visit(kid.get());
+        };
+        visit(root.get());
+        return found;
+    }
+};
+}  // namespace
+
+// Card: "A shrink-to-fit box sizes what is inside it". Its visible claim is
+// that each column is only as wide as its content and every row's stripe stops
+// at its own column's edge.
+TEST(PositioningLayoutTest, ShippedDemoFitColumnsDoNotLeakTheProbe) {
+    ShippedDemoPage page;
+    ASSERT_TRUE(page.load("m10.html")) << "could not load the shipped m10 demo page";
+
+    auto* column = page.by_class("fit-column");
+    ASSERT_NE(column, nullptr) << "the fit-columns card is gone from the demo page";
+    ASSERT_LT(column->get_rect().width, 400.0f) << "the column failed to shrink to fit: " << column->get_rect().width;
+
+    float widest_row = 0.0f;
+    std::function<void(const RenderObject*)> visit = [&](const RenderObject* node) {
+        if (!node) return;
+        widest_row = std::max(widest_row, node->get_rect().width);
+        for (const auto& kid : node->get_children()) visit(kid.get());
+    };
+    for (const auto& kid : column->get_children()) visit(kid.get());
+    EXPECT_LE(widest_row, column->get_rect().width) << "a row would paint past its column at " << widest_row << "px";
+}
+
+// Card: "A stretched box re-wraps what is inside it". Its visible claim is that
+// the blue bar is half the outlined box and the text stays inside it.
+TEST(PositioningLayoutTest, ShippedDemoStretchBannerRewrapsAndHalvesCorrectly) {
+    ShippedDemoPage page;
+    ASSERT_TRUE(page.load("m10.html")) << "could not load the shipped m10 demo page";
+
+    auto* banner = page.by_class("stretch-banner");
+    auto* half = page.by_class("stretch-half");
+    ASSERT_NE(banner, nullptr) << "the stretch card is gone from the demo page";
+    ASSERT_NE(half, nullptr);
+
+    // Deliberately not asserting an exact banner width: that is a function of
+    // the page's own `.page { max-width }` and padding, and pinning it here
+    // would make every unrelated styling tweak fail this test. The RELATIONSHIP
+    // is what the card claims, and what the bug broke.
+    const float banner_width = banner->get_rect().width;
+    ASSERT_GT(banner_width, 0.0f);
+
+    const auto* banner_style = banner->get_computed_style();
+    ASSERT_NE(banner_style, nullptr);
+    const float content = banner_width - banner_style->border_width.left - banner_style->border_width.right -
+                          banner_style->padding.left - banner_style->padding.right;
+    const auto* half_style = half->get_computed_style();
+    ASSERT_NE(half_style, nullptr);
+    // `width: 50%` under content-box sizing is 50% of the CONTENT box, and the
+    // bar's own padding and border sit outside that. Reading these from the
+    // computed style rather than hard-coding them is the point of loading the
+    // real page: the first version of this assertion ignored the bar's 4px
+    // padding and failed at 258 against 250 — the test was wrong, not the
+    // engine, and a copied snippet would have hidden that by not having the
+    // padding at all.
+    const float half_insets = half_style->padding.left + half_style->padding.right + half_style->border_width.left +
+                              half_style->border_width.right;
+    const float half_border_box = content * 0.5f + half_insets;
+    EXPECT_NEAR(half->get_rect().width, half_border_box, 0.5f)
+        << "the 50% bar resolved against the pre-stretch width: " << half->get_rect().width << " against a " << content
+        << "px content box";
+
+    // And the paragraph re-wrapped inside the narrower box rather than keeping
+    // the line breaks it was given at the containing block's full width.
+    float furthest_right = 0.0f;
+    std::function<void(const RenderObject*)> visit = [&](const RenderObject* node) {
+        if (!node) return;
+        furthest_right = std::max(furthest_right, node->get_rect().x + node->get_rect().width);
+        for (const auto& kid : node->get_children()) visit(kid.get());
+    };
+    visit(banner);
+    EXPECT_LE(furthest_right, banner->get_rect().x + banner_width + 0.5f)
+        << "content ran past the stretched box to " << furthest_right << "px";
 }

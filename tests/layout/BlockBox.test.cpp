@@ -958,3 +958,129 @@ TEST(BlockBoxTest, AutoWidthConstraintsDoNotAddPaddingToTheAvailableWidth) {
             << "the binding content-box minimum was not converted to a border box once";
     }
 }
+
+// --- T-LAYOUT-INLINE-BLOCK-STALE-DESCENDANTS-1 -------------------------------
+//
+// An atomic inline is measured by laying it out at a ~100000px probe and taking
+// the shrink-to-fit result. That result is the box's USED width, so the subtree
+// has to be laid out again at it. It was not: `apply_inline_fragment` patched
+// only the atomic's own rect, and every descendant kept probe geometry.
+//
+// The atomic's own width was always right, which is what an inspector or a test
+// usually checks — so this reached a user as six `<li>` rects at 99969px on
+// old.reddit.com (100000 minus 31px of ancestor insets) rather than as a
+// failing assertion.
+namespace {
+struct AtomicInlineFixture {
+    Hummingbird::Core::ArenaAllocator arena{1 << 20, 32};
+    Hummingbird::Test::TestGraphicsContext context;
+    Hummingbird::Core::ArenaPtr<Element> body;
+    std::unique_ptr<RenderObject> root;
+
+    // `markup` is built by the caller so each test states its own shape.
+    void layout_with(Hummingbird::Core::ArenaPtr<Element> content, const std::string& css, float viewport = 800.0f) {
+        body = DomFactory::create_element(arena, Tag::Body);
+        body->append_child(std::move(content));
+
+        Parser parser("body, div, ul, li, span, p { margin: 0; padding: 0; } " + css);
+        auto sheet = parser.parse();
+        StyleEngine engine;
+        engine.apply(sheet, body.get());
+        TreeBuilder builder;
+        root = builder.build(body.get());
+        ASSERT_NE(root, nullptr);
+        root->layout(context, Rect{0, 0, viewport, 600});
+    }
+
+    float width_of(std::string_view id) {
+        auto* node = find_by_id(root.get(), id);
+        return node ? node->get_rect().width : -1.0f;
+    }
+};
+}  // namespace
+
+TEST(BlockBoxTest, AnInlineBlocksDescendantsAreLaidOutAtItsUsedWidth) {
+    AtomicInlineFixture fixture;
+    auto column = DomFactory::create_element(fixture.arena, Tag::Div);
+    column->set_attribute("id", "column");
+    auto list = DomFactory::create_element(fixture.arena, Tag::Ul);
+    list->set_attribute("id", "list");
+    auto item = DomFactory::create_element(fixture.arena, Tag::Li);
+    item->set_attribute("id", "item");
+    item->append_child(DomFactory::create_text(fixture.arena, "Former"));
+    list->append_child(std::move(item));
+    column->append_child(std::move(list));
+    fixture.layout_with(std::move(column), "#column { display: inline-block; }");
+
+    const float column_width = fixture.width_of("column");
+    // The bug was never in the atomic itself, so guard that this stayed right —
+    // otherwise the assertions below could pass by everything being huge.
+    ASSERT_GT(column_width, 0.0f);
+    ASSERT_LT(column_width, 800.0f) << "the inline-block itself failed to shrink to fit";
+
+    EXPECT_LE(fixture.width_of("list"), column_width)
+        << "the <ul> kept the ~100000px measurement probe: " << fixture.width_of("list");
+    EXPECT_LE(fixture.width_of("item"), column_width)
+        << "the <li> kept the ~100000px measurement probe: " << fixture.width_of("item");
+}
+
+// Nested atomics: the inner one is measured during the outer one's probe pass,
+// so a fix that only re-lays-out the top level leaves the inner subtree stale.
+TEST(BlockBoxTest, ANestedInlineBlockAlsoReachesItsDescendants) {
+    AtomicInlineFixture fixture;
+    auto outer = DomFactory::create_element(fixture.arena, Tag::Div);
+    outer->set_attribute("id", "outer");
+    auto inner = DomFactory::create_element(fixture.arena, Tag::Div);
+    inner->set_attribute("id", "inner");
+    auto deep = DomFactory::create_element(fixture.arena, Tag::P);
+    deep->set_attribute("id", "deep");
+    deep->append_child(DomFactory::create_text(fixture.arena, "x"));
+    inner->append_child(std::move(deep));
+    outer->append_child(std::move(inner));
+    fixture.layout_with(std::move(outer), "#outer, #inner { display: inline-block; }");
+
+    const float outer_width = fixture.width_of("outer");
+    ASSERT_GT(outer_width, 0.0f);
+    ASSERT_LT(outer_width, 800.0f);
+    EXPECT_LE(fixture.width_of("inner"), outer_width);
+    EXPECT_LE(fixture.width_of("deep"), outer_width)
+        << "the innermost block kept probe geometry: " << fixture.width_of("deep");
+}
+
+// The observable, not the rect: a probe-wide descendant makes the document
+// claim ~100000px of scrollable width. Asserting here as well as on the rect is
+// deliberate — the rect is the cause, but this is what a user would report.
+TEST(BlockBoxTest, AnInlineBlockDoesNotGiveTheDocumentAPhantomScrollRange) {
+    AtomicInlineFixture fixture;
+    auto column = DomFactory::create_element(fixture.arena, Tag::Div);
+    column->set_attribute("id", "column");
+    auto list = DomFactory::create_element(fixture.arena, Tag::Ul);
+    auto item = DomFactory::create_element(fixture.arena, Tag::Li);
+    item->append_child(DomFactory::create_text(fixture.arena, "Former"));
+    list->append_child(std::move(item));
+    column->append_child(std::move(list));
+    fixture.layout_with(std::move(column), "#column { display: inline-block; }");
+
+    const Rect overflow = fixture.root->visual_overflow();
+    EXPECT_LT(overflow.x + overflow.width, 800.0f)
+        << "the document reported " << (overflow.x + overflow.width) << "px of visual overflow";
+}
+
+// InlineBox shares the atomic measurement helper, but its layout_impl sizes
+// itself from its own content cursor rather than stretching to the bounds — so
+// it never carried the probe in the first place. Pinned so that stays true, and
+// so the shared helper is not blamed for a defect this path does not have.
+TEST(BlockBoxTest, AnInlineWithInsetsDoesNotCarryTheProbe) {
+    AtomicInlineFixture fixture;
+    auto host = DomFactory::create_element(fixture.arena, Tag::Div);
+    host->set_attribute("id", "host");
+    auto span = DomFactory::create_element(fixture.arena, Tag::Span);
+    span->set_attribute("id", "chip");
+    span->append_child(DomFactory::create_text(fixture.arena, "chip"));
+    host->append_child(std::move(span));
+    fixture.layout_with(std::move(host), "#chip { padding: 4px; }");
+
+    const float chip = fixture.width_of("chip");
+    EXPECT_GT(chip, 0.0f);
+    EXPECT_LT(chip, 800.0f) << "an inline with insets measured at the probe: " << chip;
+}

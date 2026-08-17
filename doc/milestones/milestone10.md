@@ -1654,10 +1654,27 @@ is a scripting story sitting in a layout milestone, and M10 has been open since
       gutter decision remain, split out as `T-SCROLLBAR-INTERACTIVE-1`.
 
 **Phase 2.5 — release triage for `v0.10.0` (added 2026-08-17; section 10.11)**
-- [ ] 10.11.1: Inline-block descendants keep the ~100000px probe *(P1, release
-      blocker — do first; it is the only open defect that reaches a painted rect)*
-- [ ] 10.11.2: Opposing-inset stretch does not relay out contents *(P1, do WITH
-      10.11.1 — same defect shape, same fix pattern)*
+- [x] 10.11.1: Inline-block descendants keep the ~100000px probe — **DONE
+      2026-08-17** on `phase/stale-geometry`, with 10.11.2.
+- [x] 10.11.2: Opposing-inset stretch does not relay out contents — **DONE
+      2026-08-17** with 10.11.1. Sequencing them together paid: they are ONE
+      defect — *a size assigned after the children were laid out has invalidated
+      them* — and the correct pattern already existed twice in the codebase,
+      including ten lines above the stretch branch that got it wrong. Both now
+      re-enter layout at the decided size. `measure_atomic_inline` is shared by
+      `InlineBlockBox` and `InlineBox` so the two cannot drift, and the three
+      copies of the `100000.0f` probe constant collapsed into one
+      (`InlineLayout::kInlineAtomicProbeWidth`). **`InlineBox` turned out NOT to
+      have the defect** — its `layout_impl` sizes from its own content cursor
+      rather than stretching to the bounds — which fault injection proved rather
+      than assumed; it is pinned as a structural property, not credited as a fix.
+      **The first version of the 10.11.2 tests was vacuous**: with `left:0;
+      right:0` the initial layout already uses the full containing-block width,
+      so the stretch computes the number it started with and nothing is stale.
+      Non-zero insets are load-bearing in that fixture and are commented as such.
+      Eight tests, each verified against the behaviour it replaced (100000px for
+      the probe leak; 300 vs 200 and text running to 440px in a 240px box for the
+      stretch). Demo cards added to `m10.html` for both, and pinned.
 - [ ] 10.11.6: Verify or fix the Wikipedia 33000px container *(P2, reproduction
       attempt first — it may already be fixed by the width work)*
 - [ ] 10.11.3: Real-page layout fixtures + tree-wide invariants *(P2, release
@@ -1674,7 +1691,16 @@ is a scripting story sitting in a layout milestone, and M10 has been open since
 > here**: eight layout stories against a suite that can detect a balloon is a
 > different risk profile from eight without one.
 - [ ] 10.4.5: Percentage padding (the aspect-ratio box)
-- [ ] 10.4.2: Propagate Definite Containing-Block Heights
+- [ ] 10.4.2: Propagate Definite Containing-Block Heights — **two known
+      stale-height sites become live defects the moment this lands**, both found
+      by the grep `doc/dev_guide/width_resolution.md` now recommends, both
+      currently benign because a height does not feed back into flow layout:
+      `RenderTable`'s row pass stretches each cell to the row height after the
+      cell's children were laid out (`cell->set_rect(stretched)`), and
+      `PositioningUtils`' opposing-inset stretch deliberately re-enters layout
+      for the WIDTH only. Fix both here rather than rediscovering them —
+      10.11.1/10.11.2 established the pattern (re-enter layout at the decided
+      size) and the positioning site is commented with the line to change.
 - [ ] 10.4.3: Percentage Sizing For Inline Replaced Elements *(may fold into 10.4.1)*
 - [ ] 10.6.1: Flex Alignment Surface
 - [ ] 10.6.2: Full Grid — Template Areas + Auto-Placement

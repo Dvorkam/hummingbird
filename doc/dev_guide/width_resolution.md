@@ -133,3 +133,33 @@ So it is a staleness defect, not a resolution defect, and no amount of asking
 "who owns this width" would have found it. That is why question 6 above exists,
 and why the map is not sufficient on its own: it governs how a width is
 computed, not how long the answer stays true.
+
+**Fixed 2026-08-17, and asking question 6 immediately found the second one.**
+`PositioningUtils` implements opposing-inset stretch as `rect.width = stretched;
+set_rect(rect)` — the same shape, in a file nobody had connected to it. The two
+had been filed nine days apart, from separate reviews, as unrelated tickets.
+They are one defect:
+
+> **A size assigned after the children were laid out has invalidated them.**
+
+Both are fixed the same way — re-enter layout at the decided size — and the
+codebase already contained the correct pattern twice: the shrink-to-fit branch
+of `apply_positioning_recursive`, ten lines above the stretch branch that got it
+wrong, and `FlexBox`'s basis resolution. So this was never a hard problem, only
+an unstated one.
+
+Where to look for the rest: any `set_rect` that changes a width, and any
+assignment to `rect.width` outside a `layout_impl`. Both are cheap greps, and
+both are now on the checklist above rather than in anyone's memory.
+
+Running that grep on 2026-08-17 turned up exactly one more site, and it is worth
+knowing about rather than fixing: `RenderTable`'s row pass stretches every cell
+to the row height (`RenderTable.cpp`, `cell->set_rect(stretched)`). That is the
+same shape — a size assigned after the cell's children were laid out — but it
+changes only the HEIGHT, and in this engine a height does not feed back into
+flow layout, so nothing below it is stale today. **It becomes a real defect the
+moment story 10.4.2 propagates definite containing-block heights**, because
+percentage-height children will then resolve against the pre-stretch height.
+Noted in 10.4.2 rather than pre-emptively fixed: re-laying out every cell of
+every table for no observable change is cost without benefit, and the honest
+trigger is a story that has not run yet.

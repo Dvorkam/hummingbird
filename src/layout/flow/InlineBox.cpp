@@ -4,6 +4,7 @@
 #include <utility>
 #include <vector>
 
+#include "layout/flow/inline/InlineLayoutUtils.h"
 #include "layout/flow/inline/InlineRef.h"
 #include "layout/flow/inline/InlineTypes.h"
 #include "layout/flow/inline/InlineVerticalAlignUtils.h"
@@ -15,8 +16,6 @@
 namespace Hummingbird::Layout {
 
 namespace {
-constexpr float kInlineAtomicLayoutWidth = 100000.0f;
-
 struct ChildMargins {
     float left;
     float right;
@@ -46,9 +45,19 @@ void InlineBox::measure_inline(IGraphicsContext& context) {
 
     if (has_insets(style)) {
         m_inline_atomic = true;
-        layout(context, {{0.0f, 0.0f, kInlineAtomicLayoutWidth, 0.0f}, SizeConstraint::MaxContent});
-        m_inline_measured_width = m_rect.width;
-        m_inline_measured_height = m_rect.height;
+        // Same helper as InlineBlockBox, so the two atomic-inline measurements
+        // cannot drift apart. This path is NOT known to have produced the stale
+        // descendants that motivated the second pass — `layout_impl` below sets
+        // `m_rect.width` from its own content cursor rather than stretching to
+        // the bounds, so an inline's measured width does not carry the probe in
+        // the first place (pinned by AnInlineWithInsetsDoesNotCarryTheProbe).
+        // It goes through the shared path anyway: the cost is one layout of a
+        // subtree that is inline by construction, and the alternative is two
+        // spellings of the same operation, which is how the alignment rule came
+        // to be fixed in one of them and not the other.
+        const auto measured = InlineLayout::measure_atomic_inline(context, *this);
+        m_inline_measured_width = measured.width;
+        m_inline_measured_height = measured.height;
         return;
     }
 

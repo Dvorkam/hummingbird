@@ -19,6 +19,34 @@ class RenderObject;
 
 namespace Hummingbird::Layout::InlineLayout {
 
+// The width an atomic inline is measured at. Oversized on purpose: it is a
+// PROBE, so inline content sits at its natural unwrapped position and the
+// shrink-to-fit result is the max-content width. Nothing may compare against
+// it or treat it as a real containing block — see `SizeConstraint`, which
+// exists because two bugs did exactly that.
+inline constexpr float kInlineAtomicProbeWidth = 100000.0f;
+
+struct AtomicInlineSize {
+    float width = 0.0f;
+    float height = 0.0f;
+};
+
+// Measure an atomic inline (an inline-block, or an inline with insets) AND
+// leave its subtree laid out at the width it will actually be painted at.
+//
+// The second pass is not an optimisation detail, it is the CSS model:
+// shrink-to-fit DETERMINES a width, and the box is then laid out at that width
+// (CSS 2.1 §10.3.5). Measuring alone leaves every descendant holding the
+// geometry it was given at the probe — a block-level child stretched to fill
+// 100000px stays 100000px wide, because only the atomic's own `m_rect` is
+// patched up afterwards from the inline run.
+//
+// That was `T-LAYOUT-INLINE-BLOCK-STALE-DESCENDANTS-1`: six `<li>` rects at
+// 99969px on old.reddit.com — the probe minus 31px of ancestor insets. It
+// survived a long time because the atomic's OWN width was always correct, which
+// is what a test or an inspector usually looks at.
+AtomicInlineSize measure_atomic_inline(IGraphicsContext& context, RenderObject& box);
+
 struct InlineLayoutResult {
     std::vector<InlineFragment> fragments;
     std::vector<float> heights;
