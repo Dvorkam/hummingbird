@@ -206,20 +206,24 @@ void apply_margin_value(float& target, bool& auto_flag, const Value& value,
     target = StyleValueUtils::value_to_length(value, target, length_context);
 }
 
+// The single source of truth for "is this identifier a border-style keyword".
+// It has to be, because the value is recognised in TWO places — here, and in
+// the `border` shorthand expander — and the two lists disagreeing is exactly
+// how `dashed` came to be dropped: the shorthand did not know it, so
+// `border: 2px dashed red` left border-style at its initial `none` and painted
+// nothing at all while still reserving 2px (T-CSS-BORDER-STYLE-VALUES-1).
+std::optional<ComputedStyle::BorderStyle> border_style_from_ident(std::string_view ident) {
+#define HB_CSS_BORDER_STYLE_CASE(enum_name, value_name) \
+    if (ident == (value_name)) return ComputedStyle::BorderStyle::enum_name;
+    HB_CSS_BORDER_STYLES(HB_CSS_BORDER_STYLE_CASE)
+#undef HB_CSS_BORDER_STYLE_CASE
+    return std::nullopt;
+}
+
 void apply_border_style(ComputedStyle& style, const Value& value) {
     if (value.type != Value::Type::Identifier) return;
-    if (value.ident == ValueNames::None) {
-        style.border_style = ComputedStyle::BorderStyle::None;
-    } else if (value.ident == ValueNames::Solid) {
-        style.border_style = ComputedStyle::BorderStyle::Solid;
-    } else if (value.ident == ValueNames::Outset) {
-        style.border_style = ComputedStyle::BorderStyle::Outset;
-    } else if (value.ident == ValueNames::Inset) {
-        style.border_style = ComputedStyle::BorderStyle::Inset;
-    } else if (value.ident == ValueNames::Ridge) {
-        style.border_style = ComputedStyle::BorderStyle::Ridge;
-    } else if (value.ident == ValueNames::Groove) {
-        style.border_style = ComputedStyle::BorderStyle::Groove;
+    if (auto parsed = border_style_from_ident(value.ident)) {
+        style.border_style = *parsed;
     }
 }
 

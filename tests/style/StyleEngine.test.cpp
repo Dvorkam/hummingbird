@@ -2923,3 +2923,113 @@ TEST(StyleEngineTest, BothAxesVisibleStayVisible) {
     EXPECT_EQ(style->overflow_x, ComputedStyle::Overflow::Visible);
     EXPECT_EQ(style->overflow_y, ComputedStyle::Overflow::Visible);
 }
+
+// --- T-CSS-BORDER-STYLE-VALUES-1 / T-CSS-FLEX-FLOW-SHORTHAND-1 ---------------
+//
+// One defect in two shorthands: the expander did not recognise a component, so
+// it dropped it and the longhand kept its INITIAL value. Silent, and total.
+//
+// `border` knew five of the ten border-style keywords, so `border: 2px dashed`
+// applied the width and left border-style at `none` — and painting is gated on
+// the style, so the box reserved 2px on every edge and drew nothing.
+// `flex-flow` was not registered at all while both its longhands worked, so
+// `flex-flow: column wrap` left the container a non-wrapping row.
+namespace {
+Hummingbird::Core::ArenaPtr<Element> style_one_div(Hummingbird::Core::ArenaAllocator& arena, const std::string& css) {
+    auto body = DomFactory::create_element(arena, "body");
+    auto div = DomFactory::create_element(arena, "div");
+    div->set_attribute("id", "subject");
+    body->append_child(std::move(div));
+    Parser parser(css);
+    auto sheet = parser.parse();
+    StyleEngine engine;
+    engine.apply(sheet, body.get());
+    return body;
+}
+}  // namespace
+
+TEST(StyleEngineTest, EveryBorderStyleKeywordSurvivesTheShorthand) {
+    struct Case {
+        const char* keyword;
+        ComputedStyle::BorderStyle expected;
+        bool paints;
+    };
+    // All ten, so a future addition to the list cannot quietly skip the parser.
+    const Case cases[] = {
+        {"none", ComputedStyle::BorderStyle::None, false},    {"hidden", ComputedStyle::BorderStyle::Hidden, false},
+        {"solid", ComputedStyle::BorderStyle::Solid, true},   {"dashed", ComputedStyle::BorderStyle::Dashed, true},
+        {"dotted", ComputedStyle::BorderStyle::Dotted, true}, {"double", ComputedStyle::BorderStyle::Double, true},
+        {"outset", ComputedStyle::BorderStyle::Outset, true}, {"inset", ComputedStyle::BorderStyle::Inset, true},
+        {"ridge", ComputedStyle::BorderStyle::Ridge, true},   {"groove", ComputedStyle::BorderStyle::Groove, true},
+    };
+
+    for (const auto& test : cases) {
+        Hummingbird::Core::ArenaAllocator arena(8192);
+        auto body = style_one_div(arena, std::string("#subject { border: 2px ") + test.keyword + " #6366f1; }");
+        const auto style = body->get_children()[0]->get_computed_style();
+        ASSERT_NE(style, nullptr) << test.keyword;
+        EXPECT_EQ(style->border_style, test.expected) << "border: 2px " << test.keyword << " was not understood";
+        EXPECT_EQ(ComputedStyle::border_style_paints(style->border_style), test.paints)
+            << "border: 2px " << test.keyword << " paints the wrong way";
+        // `none` legitimately zeroes the width; every other keyword must keep it,
+        // or the declaration silently moves the box without drawing anything.
+        if (test.expected != ComputedStyle::BorderStyle::None) {
+            EXPECT_FLOAT_EQ(style->border_width.top, 2.0f) << "border: 2px " << test.keyword << " lost its width";
+        }
+        // The colour must survive alongside an unfamiliar style keyword.
+        if (test.paints) {
+            EXPECT_EQ(style->border_color.r, 0x63) << "border: 2px " << test.keyword << " lost its colour";
+        }
+    }
+}
+
+// `hidden` paints nothing, like `none` — but it is a DIFFERENT value, because
+// table border-conflict resolution treats it as the weakest rather than the
+// absent. Keeping them distinct now is what makes that implementable later.
+TEST(StyleEngineTest, BorderHiddenIsNotTheSameValueAsBorderNone) {
+    Hummingbird::Core::ArenaAllocator arena(8192);
+    auto body = style_one_div(arena, "#subject { border: 2px hidden red; }");
+    const auto style = body->get_children()[0]->get_computed_style();
+    ASSERT_NE(style, nullptr);
+    EXPECT_EQ(style->border_style, ComputedStyle::BorderStyle::Hidden);
+    EXPECT_NE(style->border_style, ComputedStyle::BorderStyle::None);
+    EXPECT_FALSE(ComputedStyle::border_style_paints(style->border_style));
+}
+
+TEST(StyleEngineTest, FlexFlowSetsBothLonghandsInEitherOrder) {
+    struct Case {
+        const char* value;
+        ComputedStyle::FlexDirection direction;
+        ComputedStyle::FlexWrap wrap;
+    };
+    const Case cases[] = {
+        {"column", ComputedStyle::FlexDirection::Column, ComputedStyle::FlexWrap::NoWrap},
+        {"wrap", ComputedStyle::FlexDirection::Row, ComputedStyle::FlexWrap::Wrap},
+        {"column wrap", ComputedStyle::FlexDirection::Column, ComputedStyle::FlexWrap::Wrap},
+        {"wrap column", ComputedStyle::FlexDirection::Column, ComputedStyle::FlexWrap::Wrap},
+        {"row-reverse wrap-reverse", ComputedStyle::FlexDirection::RowReverse, ComputedStyle::FlexWrap::WrapReverse},
+    };
+
+    for (const auto& test : cases) {
+        Hummingbird::Core::ArenaAllocator arena(8192);
+        auto body = style_one_div(arena, std::string("#subject { display: flex; flex-flow: ") + test.value + "; }");
+        const auto style = body->get_children()[0]->get_computed_style();
+        ASSERT_NE(style, nullptr) << test.value;
+        EXPECT_EQ(style->flex_direction, test.direction) << "flex-flow: " << test.value << " got the direction wrong";
+        EXPECT_EQ(style->flex_wrap, test.wrap) << "flex-flow: " << test.value << " got the wrap wrong";
+    }
+}
+
+// A shorthand RESETS what it does not mention. `flex-flow: wrap` after an
+// earlier `flex-direction: column` must give a wrapping ROW, not a wrapping
+// column — the easy implementation (emit only what was written) gets this wrong
+// and the bug is invisible until two rules interact.
+TEST(StyleEngineTest, FlexFlowResetsTheComponentItDoesNotMention) {
+    Hummingbird::Core::ArenaAllocator arena(8192);
+    auto body = style_one_div(arena, "#subject { flex-direction: column; flex-flow: wrap; }");
+    const auto style = body->get_children()[0]->get_computed_style();
+    ASSERT_NE(style, nullptr);
+    EXPECT_EQ(style->flex_direction, ComputedStyle::FlexDirection::Row)
+        << "flex-flow did not reset the flex-direction it omitted";
+    EXPECT_EQ(style->flex_wrap, ComputedStyle::FlexWrap::Wrap);
+}

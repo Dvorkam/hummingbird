@@ -39,7 +39,7 @@ void paint_table_cell_fallback_border(const RenderTableCell& cell, IGraphicsCont
             class_name.assign(*cls);
         }
     }
-    if (style && style->border_style != Css::ComputedStyle::BorderStyle::None) {
+    if (style && Css::ComputedStyle::border_style_paints(style->border_style)) {
         const auto& bw = style->border_width;
         if (bw.top > 0.0f || bw.right > 0.0f || bw.bottom > 0.0f || bw.left > 0.0f) {
             log_table_grid_decision(cell, style, legacy, "skip_css_border");

@@ -1679,8 +1679,28 @@ is a scripting story sitting in a layout milestone, and M10 has been open since
       attempt first — it may already be fixed by the width work)*
 - [ ] 10.11.3: Real-page layout fixtures + tree-wide invariants *(P2, release
       blocker; absorbs the close-out snapshot-harness item)*
-- [ ] 10.11.4: `flex-flow` shorthand *(P2, cheap and visibly wrong on two
-      validation-set sites)*
+- [x] 10.11.4: `flex-flow` shorthand — **DONE 2026-08-17** on
+      `phase/shorthand-sweep`, together with `T-CSS-BORDER-STYLE-VALUES-1`,
+      because they are one defect: **a shorthand meets a component it does not
+      recognise, drops it, and leaves the longhand at its INITIAL value.**
+      `flex-flow` was unregistered, so `flex-flow: column wrap` was dropped
+      whole; `border` knew five of the ten border-style keywords, so
+      `border: 2px dashed` applied the width, left the style at `none`, and
+      painted nothing while still moving the box. Both fixed, both with the
+      keyword list now existing exactly once.
+      **The sweep the ticket asked for was the real deliverable**, and it is
+      finished: two questions asked over the property registry — *which
+      shorthands are missing while all their longhands exist* (answer:
+      `flex-flow`, now fixed, and `grid-area`) and *which registered shorthands
+      expand to a longhand that does not exist* (answer: `outline`, missing
+      `outline-style`). Both remainders are filed with reasons rather than
+      half-done: `T-CSS-GRID-AREA-SHORTHAND-1` (the numeric form is twenty lines
+      but the NAMED form needs `grid-template-areas`, and shipping the numeric
+      half alone would recreate this very bug one layer up) and
+      `T-CSS-OUTLINE-STYLE-1` (a fidelity gap, not a no-op — outline painting
+      is not gated on a style, so it draws solid rather than vanishing).
+      `T-CSS-PER-EDGE-BORDER-STYLE-1` filed alongside as a modelling gap with no
+      user-visible symptom today.
 - [ ] 10.11.5: Unsupported-CSS notices to DEBUG *(P3, release hygiene — do during
       release prep, not before)*
 

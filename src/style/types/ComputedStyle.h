@@ -158,7 +158,23 @@ struct ComputedStyle {
     TextOverflow text_overflow = TextOverflow::Clip;
     enum class WordWrap { Normal, BreakWord };
     WordWrap word_wrap = WordWrap::Normal;
-    enum class BorderStyle { None, Solid, Outset, Inset, Ridge, Groove };
+    // Dashed/Dotted/Double currently PAINT as solid: the renderer has no dash
+    // support yet. That is a deliberate approximation in the same class as the
+    // font fallback - a visible border of the right width and colour is much
+    // closer to right than the nothing these used to draw
+    // (T-CSS-BORDER-STYLE-VALUES-1). Hidden paints nothing, like None, but is a
+    // distinct value because table border-conflict resolution treats it as the
+    // weakest rather than the absent (CSS 2.1 17.6.2.1).
+    enum class BorderStyle { None, Hidden, Solid, Dashed, Dotted, Double, Outset, Inset, Ridge, Groove };
+
+    // `none` and `hidden` are the only two that draw nothing. Asking through
+    // this rather than comparing against None keeps the three paint sites
+    // (PaintUtils, TableBorderPainter, DocumentInputPainter) from disagreeing
+    // the next time a value is added — which is the mistake that produced
+    // T-CSS-BORDER-STYLE-VALUES-1 one layer up, in the parser.
+    static constexpr bool border_style_paints(BorderStyle style) {
+        return style != BorderStyle::None && style != BorderStyle::Hidden;
+    }
     BorderStyle border_style = BorderStyle::None;
     EdgeSizes border_width;
     CornerRadii border_radius;

@@ -1081,10 +1081,11 @@ bool expand_border_shorthand(Property property, std::vector<Value>& values, cons
             border_color = value;
             continue;
         }
-        if (!border_style && value.type == Value::Type::Identifier &&
-            (value.ident == ValueNames::Solid || value.ident == ValueNames::Outset ||
-             value.ident == ValueNames::Inset || value.ident == ValueNames::Ridge ||
-             value.ident == ValueNames::Groove)) {
+        // Every border-style keyword, from the one list. This used to name
+        // five of the ten by hand, so `dashed`, `dotted`, `double` and `hidden`
+        // fell through: the width was applied, the style was not, and painting
+        // is gated on the style (T-CSS-BORDER-STYLE-VALUES-1).
+        if (!border_style && value.type == Value::Type::Identifier && ValueNames::is_border_style(value.ident)) {
             border_style = value;
         }
     }
@@ -1252,7 +1253,6 @@ bool expand_outline_shorthand(Property, std::vector<Value>& values, const ValueS
         }
     }
     return true;
-    return true;
 }
 
 bool expand_clip(Property property, std::vector<Value>& values, const ValueSink& out) {
@@ -1410,6 +1410,43 @@ bool expand_background_shorthand(Property, std::vector<Value>& values, const Val
     return true;
 }
 
+// `flex-flow: <flex-direction> || <flex-wrap>` — either order, either omitted.
+// A shorthand RESETS what it does not mention, so an omitted component emits
+// its initial value rather than being left alone; `flex-flow: wrap` after an
+// earlier `flex-direction: column` must give a wrapping ROW.
+bool expand_flex_flow_shorthand(Property, std::vector<Value>& values, const ValueSink& out) {
+    auto is_direction = [](std::string_view ident) {
+        return ident == ValueNames::Row || ident == ValueNames::RowReverse || ident == ValueNames::Column ||
+               ident == ValueNames::ColumnReverse;
+    };
+    auto is_wrap = [](std::string_view ident) {
+        return ident == ValueNames::NoWrap || ident == ValueNames::Wrap || ident == ValueNames::WrapReverse;
+    };
+
+    std::optional<Value> direction;
+    std::optional<Value> wrap;
+    for (const auto& value : values) {
+        if (value.type != Value::Type::Identifier) {
+            continue;
+        }
+        if (!direction && is_direction(value.ident)) {
+            direction = value;
+            continue;
+        }
+        if (!wrap && is_wrap(value.ident)) {
+            wrap = value;
+        }
+    }
+    // Nothing recognised: leave the declaration alone rather than resetting
+    // both longhands off a typo.
+    if (!direction && !wrap) {
+        return false;
+    }
+    out.emit(Property::FlexDirection, direction ? *direction : Value::identifier(std::string(ValueNames::Row)));
+    out.emit(Property::FlexWrap, wrap ? *wrap : Value::identifier(std::string(ValueNames::NoWrap)));
+    return true;
+}
+
 bool expand_flex_shorthand(Property, std::vector<Value>& values, const ValueSink& out) {
     // flex: none | auto | <grow> <shrink>? <basis>?
     std::optional<Value> grow;
@@ -1473,6 +1510,8 @@ ValueExpander expander_for(PropertyRegistry::ParserHook hook) {
             return expand_padding;
         case PropertyRegistry::ParserHook::parse_border_shorthand:
             return expand_border_shorthand;
+        case PropertyRegistry::ParserHook::parse_flex_flow_shorthand:
+            return expand_flex_flow_shorthand;
         case PropertyRegistry::ParserHook::parse_border_radius:
             return expand_border_radius;
         case PropertyRegistry::ParserHook::parse_font_shorthand:

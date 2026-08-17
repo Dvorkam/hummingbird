@@ -92,6 +92,26 @@
                         border: 2px solid #6366f1; padding: 8px; background: #fff; }
       .stretch-banner p { margin: 0 0 8px 0; }
       .stretch-half { width: 50%; background: #bfdbfe; padding: 4px; }
+
+      .bs-row { margin-top: 12px; }
+      .bs { display: inline-block; margin: 0 8px 8px 0; padding: 6px 10px; border-width: 3px;
+            border-color: #6366f1; font-size: 13px; }
+      .bs-solid { border-style: solid; }
+      .bs-dashed { border-style: dashed; }
+      .bs-dotted { border-style: dotted; }
+      .bs-double { border-style: double; }
+      .bs-groove { border-style: groove; }
+      .bs-ridge { border-style: ridge; }
+      .bs-inset { border-style: inset; }
+      .bs-outset { border-style: outset; }
+      .bs-hidden { border-style: hidden; }
+      .bs-none { border-style: none; }
+      .ff-demo { margin-top: 12px; }
+      .ff-col, .ff-wrap { display: flex; border: 1px solid #cbd5e1; padding: 6px;
+                          margin-bottom: 10px; background: #f8fafc; }
+      .ff-col { flex-flow: column; width: 120px; }
+      .ff-wrap { flex-flow: row wrap; width: 220px; }
+      .ff-col span, .ff-wrap span { background: #bfdbfe; padding: 4px 8px; margin: 2px; font-size: 13px; }
 </style>
   </head>
   <body>
@@ -508,6 +528,47 @@
         </div>
         <p class="note">The blue bar should be exactly half the outlined box&rsquo;s width. If it is
           wider, it resolved its percentage against the pre-stretch width.</p>
+      </div>
+
+      <div class="card">
+        <h2>Every border style draws a border</h2>
+        <p class="card-lead">A shorthand that meets a keyword it does not know used to drop it and
+          leave the longhand at its initial value. <code>border</code> knew five of the ten
+          <code>border-style</code> keywords, so <code>border: 3px dashed</code> applied the
+          <em>width</em> and left the style at <code>none</code> &mdash; and painting is gated on the
+          style. The declaration moved the box by 3px on every edge and drew nothing at all.</p>
+        <div class="bs-row">
+          <span class="bs bs-solid">solid</span><span class="bs bs-dashed">dashed</span
+          ><span class="bs bs-dotted">dotted</span><span class="bs bs-double">double</span
+          ><span class="bs bs-groove">groove</span><span class="bs bs-ridge">ridge</span
+          ><span class="bs bs-inset">inset</span><span class="bs bs-outset">outset</span
+          ><span class="bs bs-hidden">hidden</span><span class="bs bs-none">none</span>
+        </div>
+        <p class="note">Eight of these should show a box. <code>hidden</code> and <code>none</code>
+          should show none &mdash; they are the only two that draw nothing, and they stay distinct
+          values because table border conflicts treat them differently.
+          <strong>Dashed, dotted and double currently paint solid:</strong> the renderer has no dash
+          support yet, and a border of the right width and colour is much closer to right than the
+          nothing they used to draw.</p>
+      </div>
+
+      <div class="card">
+        <h2>A shorthand can reach a layout mode the longhands already had</h2>
+        <p class="card-lead">The engine could always stack a column and wrap a line &mdash;
+          <code>flex-direction</code> and <code>flex-wrap</code> both worked. What it could not do
+          was be <em>asked</em> through <code>flex-flow</code>, which was missing from the property
+          table entirely, so the whole declaration was dropped and the container stayed a
+          non-wrapping row. That is worse than an unimplemented feature: the capability exists and is
+          unreachable through the spelling most authors use.</p>
+        <p class="card-lead">Both boxes below are set only with <code>flex-flow</code>.</p>
+        <div class="ff-demo">
+          <div class="ff-col"><span>one</span><span>two</span><span>three</span></div>
+          <div class="ff-wrap"><span>1</span><span>2</span><span>3</span><span>4</span><span>5</span
+            ><span>6</span><span>7</span><span>8</span></div>
+        </div>
+        <p class="note">The left box is <code>flex-flow: column</code> and should stack. The right is
+          <code>flex-flow: row wrap</code> and should spill onto a second line rather than running
+          off the edge &mdash; the shape a portal&rsquo;s service grid uses.</p>
       </div>
 
       <p class="note"><a href="https://example.dev/">&laquo; Back to the stub web</a></p>
