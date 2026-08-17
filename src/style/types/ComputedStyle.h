@@ -162,9 +162,15 @@ struct ComputedStyle {
     // support yet. That is a deliberate approximation in the same class as the
     // font fallback - a visible border of the right width and colour is much
     // closer to right than the nothing these used to draw
-    // (T-CSS-BORDER-STYLE-VALUES-1). Hidden paints nothing, like None, but is a
-    // distinct value because table border-conflict resolution treats it as the
-    // weakest rather than the absent (CSS 2.1 17.6.2.1).
+    // (T-CSS-BORDER-STYLE-VALUES-1).
+    //
+    // `Hidden` paints nothing and computes its border-width to ZERO, exactly
+    // like `None` (CSS 2.1 border-width) — the width zeroing happens once at
+    // the end of the cascade in `StyleEngine::compute_node`. It is nonetheless
+    // a DISTINCT value: in table border conflict resolution `hidden` has the
+    // HIGHEST priority of all and suppresses every other border at that edge,
+    // where `none` is simply the weakest (CSS 2.1 17.6.2.1). This comment
+    // asserted the exact opposite until a review caught it.
     enum class BorderStyle { None, Hidden, Solid, Dashed, Dotted, Double, Outset, Inset, Ridge, Groove };
 
     // `none` and `hidden` are the only two that draw nothing. Asking through

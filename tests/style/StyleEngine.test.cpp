@@ -2971,10 +2971,15 @@ TEST(StyleEngineTest, EveryBorderStyleKeywordSurvivesTheShorthand) {
         EXPECT_EQ(style->border_style, test.expected) << "border: 2px " << test.keyword << " was not understood";
         EXPECT_EQ(ComputedStyle::border_style_paints(style->border_style), test.paints)
             << "border: 2px " << test.keyword << " paints the wrong way";
-        // `none` legitimately zeroes the width; every other keyword must keep it,
-        // or the declaration silently moves the box without drawing anything.
-        if (test.expected != ComputedStyle::BorderStyle::None) {
+        // CSS 2.1 border-width: the computed value is 0 when the style is
+        // `none` OR `hidden`. Every other keyword keeps its width, or the
+        // declaration silently moves the box without drawing anything.
+        // This test asserted 2px for `hidden` until a review caught it.
+        if (test.paints) {
             EXPECT_FLOAT_EQ(style->border_width.top, 2.0f) << "border: 2px " << test.keyword << " lost its width";
+        } else {
+            EXPECT_FLOAT_EQ(style->border_width.top, 0.0f)
+                << "border: 2px " << test.keyword << " must compute its width to zero";
         }
         // The colour must survive alongside an unfamiliar style keyword.
         if (test.paints) {
@@ -2994,6 +2999,80 @@ TEST(StyleEngineTest, BorderHiddenIsNotTheSameValueAsBorderNone) {
     EXPECT_EQ(style->border_style, ComputedStyle::BorderStyle::Hidden);
     EXPECT_NE(style->border_style, ComputedStyle::BorderStyle::None);
     EXPECT_FALSE(ComputedStyle::border_style_paints(style->border_style));
+    // It computes to zero width like `none` does, so it takes no layout space.
+    EXPECT_FLOAT_EQ(style->border_width.top, 0.0f);
+}
+
+// The zeroing is a COMPUTED-value rule, so it cannot depend on declaration
+// order: `border-width` before or after `border-style` must agree.
+TEST(StyleEngineTest, HiddenZeroesTheBorderWidthInEitherDeclarationOrder) {
+    {
+        Hummingbird::Core::ArenaAllocator arena(8192);
+        auto body = style_one_div(arena, "#subject { border-width: 4px; border-style: hidden; }");
+        EXPECT_FLOAT_EQ(body->get_children()[0]->get_computed_style()->border_width.top, 0.0f);
+    }
+    {
+        Hummingbird::Core::ArenaAllocator arena(8192);
+        auto body = style_one_div(arena, "#subject { border-style: hidden; border-width: 4px; }");
+        EXPECT_FLOAT_EQ(body->get_children()[0]->get_computed_style()->border_width.top, 0.0f);
+    }
+}
+
+// An invalid component invalidates the WHOLE declaration; it is not partially
+// applied. This is the defect the branch exists to remove, and the first cut of
+// these expanders recreated it one level down.
+TEST(StyleEngineTest, AnInvalidShorthandComponentDropsTheWholeDeclaration) {
+    {
+        Hummingbird::Core::ArenaAllocator arena(8192);
+        auto body = style_one_div(arena, "#subject { flex-direction: column; flex-flow: row potato; }");
+        const auto style = body->get_children()[0]->get_computed_style();
+        EXPECT_EQ(style->flex_direction, ComputedStyle::FlexDirection::Column)
+            << "an invalid flex-flow overrode the valid flex-direction before it";
+    }
+    {
+        Hummingbird::Core::ArenaAllocator arena(8192);
+        auto body = style_one_div(arena, "#subject { flex-flow: row column; }");
+        const auto style = body->get_children()[0]->get_computed_style();
+        EXPECT_EQ(style->flex_direction, ComputedStyle::FlexDirection::Row)
+            << "two directions in one flex-flow must invalidate it, not pick one";
+    }
+    {
+        Hummingbird::Core::ArenaAllocator arena(8192);
+        auto body = style_one_div(arena, "#subject { border: 3px solid red; border: 2px solid blue potato; }");
+        const auto style = body->get_children()[0]->get_computed_style();
+        EXPECT_FLOAT_EQ(style->border_width.top, 3.0f)
+            << "an invalid border shorthand partially overrode the valid one before it";
+    }
+}
+
+// var() resolves AFTER parse-time expansion, so a substituted shorthand has to
+// be expanded again. Without that the whole value reaches the shorthand's own
+// apply hook, which knows one longhand at most.
+TEST(StyleEngineTest, AShorthandBehindAVarIsStillExpanded) {
+    {
+        Hummingbird::Core::ArenaAllocator arena(8192);
+        auto body = style_one_div(arena, "#subject { --flow: column wrap; flex-flow: var(--flow); }");
+        const auto style = body->get_children()[0]->get_computed_style();
+        EXPECT_EQ(style->flex_direction, ComputedStyle::FlexDirection::Column);
+        EXPECT_EQ(style->flex_wrap, ComputedStyle::FlexWrap::Wrap) << "the wrap half of the var() was dropped";
+    }
+    {
+        // The single-component case is the one that used to lose EVERYTHING:
+        // `wrap` handed to apply_flex_direction means nothing at all.
+        Hummingbird::Core::ArenaAllocator arena(8192);
+        auto body = style_one_div(arena, "#subject { --w: wrap; flex-flow: var(--w); }");
+        const auto style = body->get_children()[0]->get_computed_style();
+        EXPECT_EQ(style->flex_wrap, ComputedStyle::FlexWrap::Wrap);
+        EXPECT_EQ(style->flex_direction, ComputedStyle::FlexDirection::Row);
+    }
+    {
+        // Not flex-specific: every shorthand had this hole.
+        Hummingbird::Core::ArenaAllocator arena(8192);
+        auto body = style_one_div(arena, "#subject { --b: 4px dashed red; border: var(--b); }");
+        const auto style = body->get_children()[0]->get_computed_style();
+        EXPECT_EQ(style->border_style, ComputedStyle::BorderStyle::Dashed);
+        EXPECT_FLOAT_EQ(style->border_width.top, 4.0f);
+    }
 }
 
 TEST(StyleEngineTest, FlexFlowSetsBothLonghandsInEitherOrder) {
@@ -3032,4 +3111,27 @@ TEST(StyleEngineTest, FlexFlowResetsTheComponentItDoesNotMention) {
     EXPECT_EQ(style->flex_direction, ComputedStyle::FlexDirection::Row)
         << "flex-flow did not reset the flex-direction it omitted";
     EXPECT_EQ(style->flex_wrap, ComputedStyle::FlexWrap::Wrap);
+}
+
+// `border: 0` is the ordinary way to remove a border, and it did not work: a
+// bare `0` tokenizes as a Number, and the expander only accepted a Length for
+// the width component, so the whole declaration emitted NOTHING and the border
+// it was meant to remove survived.
+//
+// Found 2026-08-17 by the strict-validation rewrite, which had to decide what
+// to do with a Number and so had to notice one was arriving. The DuckDuckGo
+// fixture in RenderSelect.test.cpp had been asserting the broken behaviour.
+TEST(StyleEngineTest, BorderZeroRemovesAnExistingBorder) {
+    Hummingbird::Core::ArenaAllocator arena(8192);
+    auto body = style_one_div(arena, "#subject { border: 3px solid red; border: 0; }");
+    const auto style = body->get_children()[0]->get_computed_style();
+    ASSERT_NE(style, nullptr);
+    EXPECT_FLOAT_EQ(style->border_width.top, 0.0f) << "border: 0 did not remove the border declared before it";
+    // NOT asserting that border-style resets to `none` here: the `border`
+    // shorthand does not yet reset the components it omits, so the style stays
+    // `solid` behind a zero width. Invisible today (a zero-width border paints
+    // nothing either way) and filed as T-CSS-SHORTHAND-RESET-OMITTED-1 rather
+    // than fixed alongside, because resetting `border`'s omitted WIDTH to its
+    // initial `medium` changes what `border: solid` renders — a real blast
+    // radius that belongs in its own change.
 }

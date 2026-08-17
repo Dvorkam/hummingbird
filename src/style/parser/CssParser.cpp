@@ -1069,15 +1069,36 @@ bool expand_border_shorthand(Property property, std::vector<Value>& values, cons
             return true;
         }
     }
+    // A `var()` cannot be validated here: its value does not exist until the
+    // cascade runs. Hand the declaration back unexpanded so it survives as the
+    // shorthand, and StyleEngine re-expands it after substitution
+    // (`property_expands_to_longhands`). Without this the strict validation
+    // below would treat `var(--x)` as an unrecognised component and drop the
+    // declaration — the invalid-input rule eating the one input it must not
+    // judge.
+    for (const auto& value : values) {
+        if (value.type == Value::Type::Identifier && value.ident.starts_with("var(")) {
+            return false;
+        }
+    }
+
     std::optional<Value> border_width;
     std::optional<Value> border_style;
     std::optional<Value> border_color;
+    // Each component may appear at most once and everything must be one of the
+    // three. An invalid declaration is dropped WHOLE rather than partially
+    // applied: `border: 2px solid red potato` must leave the border alone, not
+    // quietly keep the parts it recognised. Emitting nothing and returning
+    // `true` is how this says "consumed, and invalid" — returning false would
+    // make the caller emit the raw value instead.
     for (const auto& value : values) {
-        if (!border_width && value.type == Value::Type::Length) {
+        if (value.type == Value::Type::Length) {
+            if (border_width) return true;
             border_width = value;
             continue;
         }
-        if (!border_color && value.type == Value::Type::Color) {
+        if (value.type == Value::Type::Color) {
+            if (border_color) return true;
             border_color = value;
             continue;
         }
@@ -1085,16 +1106,30 @@ bool expand_border_shorthand(Property property, std::vector<Value>& values, cons
         // five of the ten by hand, so `dashed`, `dotted`, `double` and `hidden`
         // fell through: the width was applied, the style was not, and painting
         // is gated on the style (T-CSS-BORDER-STYLE-VALUES-1).
-        if (!border_style && value.type == Value::Type::Identifier && ValueNames::is_border_style(value.ident)) {
+        if (value.type == Value::Type::Identifier && ValueNames::is_border_style(value.ident)) {
+            if (border_style) return true;
             border_style = value;
+            continue;
         }
+        // A bare `0` is a width, and a colour keyword arrives as an Identifier
+        // when it is not one the tokenizer typed as a Color; neither is a
+        // reason to drop an otherwise valid declaration, so those two shapes
+        // are tolerated rather than rejected.
+        if (value.type == Value::Type::Number && value.number == 0.0f && !border_width) {
+            border_width = value;
+            continue;
+        }
+        if (value.type == Value::Type::Identifier && !border_color) {
+            border_color = value;
+            continue;
+        }
+        return true;
     }
     if (border_width) {
         out.emit(border_width_property_for(property), *border_width);
     }
     if (border_style) out.emit(Property::BorderStyle, *border_style);
     if (border_color) out.emit(Property::BorderColor, *border_color);
-    return true;
     return true;
 }
 
@@ -1423,24 +1458,48 @@ bool expand_flex_flow_shorthand(Property, std::vector<Value>& values, const Valu
         return ident == ValueNames::NoWrap || ident == ValueNames::Wrap || ident == ValueNames::WrapReverse;
     };
 
+    // A `var()` cannot be validated here: its value does not exist until the
+    // cascade runs. Hand the declaration back unexpanded so it survives as the
+    // shorthand, and StyleEngine re-expands it after substitution
+    // (`property_expands_to_longhands`). Without this the strict validation
+    // below would treat `var(--x)` as an unrecognised component and drop the
+    // declaration — the invalid-input rule eating the one input it must not
+    // judge.
+    for (const auto& value : values) {
+        if (value.type == Value::Type::Identifier && value.ident.starts_with("var(")) {
+            return false;
+        }
+    }
+
     std::optional<Value> direction;
     std::optional<Value> wrap;
+    // An INVALID declaration is dropped whole — it does not get partially
+    // applied. `flex-flow: column potato` must leave both longhands alone, not
+    // set the direction and reset the wrap. Emitting nothing and returning
+    // `true` is how this expander says "consumed, and the declaration is
+    // invalid": the caller only falls back to a raw emit when we return false.
+    //
+    // This is the same defect the branch exists to remove, one level down: a
+    // shorthand meeting something it does not recognise and quietly keeping
+    // the half it liked.
     for (const auto& value : values) {
         if (value.type != Value::Type::Identifier) {
-            continue;
+            return true;
         }
-        if (!direction && is_direction(value.ident)) {
+        if (is_direction(value.ident)) {
+            if (direction) return true;  // `flex-flow: row column`
             direction = value;
             continue;
         }
-        if (!wrap && is_wrap(value.ident)) {
+        if (is_wrap(value.ident)) {
+            if (wrap) return true;  // `flex-flow: wrap nowrap`
             wrap = value;
+            continue;
         }
+        return true;  // an identifier belonging to neither component
     }
-    // Nothing recognised: leave the declaration alone rather than resetting
-    // both longhands off a typo.
     if (!direction && !wrap) {
-        return false;
+        return true;
     }
     out.emit(Property::FlexDirection, direction ? *direction : Value::identifier(std::string(ValueNames::Row)));
     out.emit(Property::FlexWrap, wrap ? *wrap : Value::identifier(std::string(ValueNames::NoWrap)));
@@ -1561,6 +1620,10 @@ ValueExpander expander_for(PropertyRegistry::ParserHook hook) {
 }
 
 }  // namespace
+
+bool property_expands_to_longhands(Property property) {
+    return expander_for(PropertyRegistry::parser_hook(property)) != nullptr;
+}
 
 // Reads the value of a property whose grammar needs the RAW TOKEN STREAM rather
 // than a parsed value list - font-family's comma list, and the grid trio, whose

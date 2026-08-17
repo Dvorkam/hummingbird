@@ -39,7 +39,13 @@ void RenderRule::layout_impl(IGraphicsContext& /*context*/, const LayoutInput& i
     float h = kDefaultRuleHeight;
     if (style && style->height.has_value()) {
         h = resolve_axis(*style->height, bounds.height);
-    } else if (style && style->border_style == Css::ComputedStyle::BorderStyle::Solid) {
+        // Any style that DRAWS, not just `solid`. This asked for Solid alone
+        // until 2026-08-17, so an `<hr style="border: 2px dashed">` fell past
+        // it to the legacy dark fill and ignored the declared size and colour
+        // entirely (T-CSS-BORDER-STYLE-VALUES-1's consumer sweep missed this
+        // file, because the grep that found the other three sites looked for
+        // comparisons against `None`).
+    } else if (style && Css::ComputedStyle::border_style_paints(style->border_style)) {
         const auto& bw = style->border_width;
         float border_height = bw.top + bw.bottom;
         if (border_height > 0.0f) {
@@ -67,7 +73,7 @@ void RenderRule::paint_self(IGraphicsContext& context, const Point& offset) cons
     const auto* style = get_computed_style();
     bool has_background = style && style->background.has_value();
     bool has_border = false;
-    if (style && style->border_style == Css::ComputedStyle::BorderStyle::Solid) {
+    if (style && Css::ComputedStyle::border_style_paints(style->border_style)) {
         const auto& bw = style->border_width;
         has_border = bw.top > 0.0f || bw.right > 0.0f || bw.bottom > 0.0f || bw.left > 0.0f;
     }

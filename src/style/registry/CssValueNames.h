@@ -16,9 +16,10 @@ static constexpr std::string_view Ridge = "ridge";
 static constexpr std::string_view Groove = "groove";
 // The four border-style keywords the shorthand used to drop on the floor.
 // `hidden` is already defined above for overflow/visibility and is reused
-// here; it is NOT a synonym for `none` in a border, because table border
-// conflict resolution treats it as the weakest value rather than the absent
-// one (CSS 2.1 17.6.2.1).
+// here. It is NOT a synonym for `none`: both paint nothing and both compute
+// border-width to zero, but in a table `hidden` has the HIGHEST conflict
+// priority and suppresses every other border at that edge, where `none` is
+// simply the weakest (CSS 2.1 17.6.2.1).
 static constexpr std::string_view Dashed = "dashed";
 static constexpr std::string_view Dotted = "dotted";
 static constexpr std::string_view Double = "double";

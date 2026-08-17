@@ -591,9 +591,12 @@ TEST(PositioningLayoutTest, ShippedDemoBorderSwatchesPaintExceptNoneAndHidden) {
         ASSERT_NE(style, nullptr) << swatch.cls;
         EXPECT_EQ(Hummingbird::Css::ComputedStyle::border_style_paints(style->border_style), swatch.paints)
             << swatch.cls << " paints the wrong way";
-        // The width has to survive alongside the keyword, or the swatch shifts
-        // by 3px on every edge and still draws nothing — the original bug.
-        EXPECT_FLOAT_EQ(style->border_width.top, 3.0f) << swatch.cls << " lost its border width";
+        // A painting style keeps its declared width, or the swatch shifts by
+        // 3px on every edge and still draws nothing — the original bug. `none`
+        // and `hidden` compute their width to ZERO (CSS 2.1 border-width), so
+        // they take no layout space either.
+        EXPECT_FLOAT_EQ(style->border_width.top, swatch.paints ? 3.0f : 0.0f)
+            << swatch.cls << " has the wrong border width";
     }
 }
 
