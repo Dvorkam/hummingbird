@@ -453,9 +453,16 @@ void Tab::process_scheduled_scripts(IGraphicsContext& graphics, const Layout::Re
     if (document_pipeline_->has_dom_tree()) {
         const auto scroll_result = document_pipeline_->dispatch_scroll_events();
         if (scroll_result.handled) {
-            // A script write moves a pane's render object directly. The retained
-            // display list is keyed on viewport scroll, so an inner-pane move
-            // otherwise keeps painting the old position indefinitely.
+            // `handled` means SOME container moved this frame, not that a script
+            // moved it: the wheel paths already invalidate (Tab::scroll_at for a
+            // pane, the viewport-offset check for the page), so for those this is
+            // redundant but free. The case it exists for is a script write, which
+            // moves a pane's render object directly and reaches neither path —
+            // the retained display list is keyed on VIEWPORT scroll, so an
+            // inner-pane move otherwise keeps painting the old position
+            // indefinitely. Deliberately not narrowed to script writes: a
+            // condition that has to enumerate every way a box can move is the
+            // kind that goes stale the next time one is added.
             document_pipeline_->invalidate_display_list();
             mark_dirty("script_pane_scroll");
         }

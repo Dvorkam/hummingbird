@@ -49,10 +49,26 @@ inline float resolve_wrap_width(const Css::ComputedStyle* style, float band_widt
     return band_width;
 }
 
-// Alignment distributes spare space; it never contributes to the amount of
-// space content intrinsically needs. Keeping this decision here matters because
-// BlockBox and RenderListItem own separate inline-flow loops and must agree
-// during table, flex, and shrink-to-fit measurement probes.
+// Alignment NEVER affects an intrinsic size. It distributes free space, and an
+// intrinsic measurement is asking how much space the content needs — a question
+// whose answer cannot depend on where leftover space is placed. So it is
+// neutralised for the whole measuring pass.
+//
+// This used to make an exception for a box with an explicit `width`, on the
+// reasoning that such a box is measured at its real width rather than at a
+// probe. That stopped being true for table cells, whose width declaration is
+// owned by the column algorithm and therefore ignored during their own layout
+// (T-LAYOUT-TABLE-CELL-DOUBLE-WIDTH-1): the cell is measured at the full
+// 100000px probe while still carrying the `width` that suppressed the guard.
+// Wikipedia's `.navbox-group` is `text-align: right; width: 1%`, so its label
+// was pushed to x≈99948 and the column reported a max-content width of exactly
+// 100000 (T-LAYOUT-ALIGN-INFLATES-INTRINSIC-1).
+//
+// Shared rather than copied because BlockBox and RenderListItem own separate
+// inline-flow loops and must agree during table, flex and shrink-to-fit probes.
+// They did not: the rule was fixed in BlockBox only, and RenderListItem carried
+// the same defect until 2026-08-17 — a right-aligned `<li>` inflated its
+// column exactly as the cell had (RightAlignedListItemDoesNotInflateIntrinsicWidths).
 inline Css::ComputedStyle::TextAlign resolve_text_align(const Css::ComputedStyle* style, SizeConstraint constraint) {
     const auto align = style ? style->text_align : Css::ComputedStyle::TextAlign::Left;
     return is_intrinsic_measurement(constraint) ? Css::ComputedStyle::TextAlign::Left : align;

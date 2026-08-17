@@ -2351,10 +2351,12 @@ TEST(ScriptEngineTest, AnOversizedScrollTopClampsToTheBottom) {
 TEST(ScriptEngineTest, TheTwoScrollAxesAreIndependent) {
     ScrollScriptFixture fixture;
     // The horizontal overflow comes from `white-space: nowrap` text rather than
-    // an explicit `width`, because an explicit width wider than its container is
-    // currently clamped to fit (T-LAYOUT-EXPLICIT-WIDTH-CLAMP-1). Long unwrapped
-    // text is how real pages get a horizontal scrollbar anyway — code blocks and
-    // URLs — so this is the more representative fixture regardless.
+    // an explicit `width`. That began as a workaround — an explicit width wider
+    // than its container used to be clamped to fit — but
+    // T-LAYOUT-EXPLICIT-WIDTH-CLAMP-1 is fixed, so this fixture is now a choice
+    // rather than a constraint: long unwrapped text is how real pages get a
+    // horizontal scrollbar (code blocks and URLs), and the explicit-width route
+    // is covered by ClientAndScrollMetricsUseThePaddingBox above.
     fixture.build(
         "<div id='pane'><div id='wide'>aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa</div>"
         "<div id='tall'></div></div>",
