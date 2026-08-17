@@ -531,12 +531,13 @@
       </div>
 
       <div class="card">
-        <h2>Every border style draws a border</h2>
+        <h2>An unrecognised border style must not make the border vanish</h2>
         <p class="card-lead">A shorthand that meets a keyword it does not know used to drop it and
           leave the longhand at its initial value. <code>border</code> knew five of the ten
           <code>border-style</code> keywords, so <code>border: 3px dashed</code> applied the
           <em>width</em> and left the style at <code>none</code> &mdash; and painting is gated on the
-          style. The declaration moved the box by 3px on every edge and drew nothing at all.</p>
+          style. The declaration moved the box by 3px on every edge and drew nothing at all. That is
+          the bug this card is about; see the note below for what the renderer still cannot do.</p>
         <div class="bs-row">
           <span class="bs bs-solid">solid</span><span class="bs bs-dashed">dashed</span
           ><span class="bs bs-dotted">dotted</span><span class="bs bs-double">double</span
@@ -544,12 +545,16 @@
           ><span class="bs bs-inset">inset</span><span class="bs bs-outset">outset</span
           ><span class="bs bs-hidden">hidden</span><span class="bs bs-none">none</span>
         </div>
-        <p class="note">Eight of these should show a box. <code>hidden</code> and <code>none</code>
-          should show none &mdash; they are the only two that draw nothing, and they stay distinct
-          values because table border conflicts treat them differently.
-          <strong>Dashed, dotted and double currently paint solid:</strong> the renderer has no dash
-          support yet, and a border of the right width and colour is much closer to right than the
-          nothing they used to draw.</p>
+        <p class="note"><strong>Yes, all eight look identical &mdash; that is the honest state of
+          things.</strong> The renderer has exactly two border treatments: a solid stroke, or
+          nothing. Nothing paints dashes, dots, a double line or a bevel, so every keyword that
+          draws at all draws solid. What this card demonstrates is the <em>parser</em> fix: the
+          declaration now survives with its width and colour instead of being dropped on the floor.
+          Making these eight look different is a renderer story
+          (<code>T-PAINT-BORDER-STYLE-RENDERING-1</code>), not a parser one.</p>
+        <p class="note"><code>hidden</code> and <code>none</code> draw nothing, correctly &mdash;
+          they are the only two that should. They stay distinct values because table border
+          conflict resolution treats them differently.</p>
       </div>
 
       <div class="card">
