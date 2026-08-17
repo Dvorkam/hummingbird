@@ -1111,14 +1111,35 @@ bool expand_border_shorthand(Property property, std::vector<Value>& values, cons
             border_style = value;
             continue;
         }
-        // A bare `0` is a width, and a colour keyword arrives as an Identifier
-        // when it is not one the tokenizer typed as a Color; neither is a
-        // reason to drop an otherwise valid declaration, so those two shapes
-        // are tolerated rather than rejected.
+        // `thin`/`medium`/`thick` are border-WIDTH keywords, so they must be
+        // recognised here or strict validation drops the whole declaration.
+        // `border: thin solid red` is ordinary CSS, and the first cut of this
+        // validation rejected it outright — caught by probing real-world border
+        // values before merging rather than by a user losing every such border.
+        if (value.type == Value::Type::Identifier && !border_width) {
+            if (value.ident == ValueNames::Thin) {
+                border_width = Value::length_value(1.0f, Unit::Px);
+                continue;
+            }
+            if (value.ident == ValueNames::Medium) {
+                border_width = Value::length_value(3.0f, Unit::Px);
+                continue;
+            }
+            if (value.ident == ValueNames::Thick) {
+                border_width = Value::length_value(5.0f, Unit::Px);
+                continue;
+            }
+        }
+        // A bare `0` is a width.
         if (value.type == Value::Type::Number && value.number == 0.0f && !border_width) {
             border_width = value;
             continue;
         }
+        // A colour that the tokenizer did not type as a Color arrives as an
+        // Identifier — `currentColor`, and any named colour it does not know.
+        // Tolerated rather than rejected: dropping a border because we failed
+        // to recognise its colour would be the strictness working against the
+        // author, which is the opposite of the point.
         if (value.type == Value::Type::Identifier && !border_color) {
             border_color = value;
             continue;

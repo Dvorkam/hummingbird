@@ -23,6 +23,11 @@ static constexpr std::string_view Groove = "groove";
 static constexpr std::string_view Dashed = "dashed";
 static constexpr std::string_view Dotted = "dotted";
 static constexpr std::string_view Double = "double";
+// The three border-width keywords. CSS 2.1 leaves the exact lengths to the UA;
+// these are the values every major browser uses.
+static constexpr std::string_view Thin = "thin";
+static constexpr std::string_view Medium = "medium";
+static constexpr std::string_view Thick = "thick";
 static constexpr std::string_view Auto = "auto";
 static constexpr std::string_view Left = "left";
 static constexpr std::string_view Center = "center";

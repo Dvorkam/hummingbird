@@ -3135,3 +3135,52 @@ TEST(StyleEngineTest, BorderZeroRemovesAnExistingBorder) {
     // initial `medium` changes what `border: solid` renders — a real blast
     // radius that belongs in its own change.
 }
+
+// Strict validation must not reject CSS that real pages write. The first cut
+// of it dropped `border: thin solid red` and `border: medium solid red`
+// outright, because `thin`/`medium`/`thick` are border-WIDTH keywords the
+// expander did not know — a declaration that used to apply its style and colour
+// suddenly applied nothing.
+//
+// This is the risk that comes with "drop the whole declaration on anything
+// unrecognised": the stricter the rule, the more it costs to not recognise
+// something. Found by probing these forms before merging, not by a test that
+// existed. Each entry is a shape taken from real stylesheets.
+TEST(StyleEngineTest, RealWorldBorderShorthandsAllSurvive) {
+    struct Case {
+        const char* css;
+        float width;
+        ComputedStyle::BorderStyle style;
+    };
+    const Case cases[] = {
+        {"border: 1px solid red", 1.0f, ComputedStyle::BorderStyle::Solid},
+        {"border: thin solid red", 1.0f, ComputedStyle::BorderStyle::Solid},
+        {"border: medium solid red", 3.0f, ComputedStyle::BorderStyle::Solid},
+        {"border: thick solid red", 5.0f, ComputedStyle::BorderStyle::Solid},
+        {"border: 1px solid rgba(0,0,0,.1)", 1.0f, ComputedStyle::BorderStyle::Solid},
+        {"border: 1px solid currentColor", 1.0f, ComputedStyle::BorderStyle::Solid},
+        {"border: solid 1px red", 1.0f, ComputedStyle::BorderStyle::Solid},
+        {"border: 1px dashed #e5e7eb", 1.0f, ComputedStyle::BorderStyle::Dashed},
+        {"border: 2px dotted blue", 2.0f, ComputedStyle::BorderStyle::Dotted},
+    };
+    for (const auto& test : cases) {
+        Hummingbird::Core::ArenaAllocator arena(8192);
+        auto body = style_one_div(arena, std::string("#subject { ") + test.css + "; }");
+        const auto style = body->get_children()[0]->get_computed_style();
+        ASSERT_NE(style, nullptr) << test.css;
+        EXPECT_EQ(style->border_style, test.style) << test.css << " lost its style";
+        EXPECT_FLOAT_EQ(style->border_width.top, test.width) << test.css << " lost its width";
+    }
+}
+
+// The colour must survive too, including through the shorthand, or a border
+// silently paints the wrong colour rather than not painting at all.
+TEST(StyleEngineTest, ABorderShorthandKeepsItsColour) {
+    Hummingbird::Core::ArenaAllocator arena(8192);
+    auto body = style_one_div(arena, "#subject { border: 1px solid #e5e7eb; }");
+    const auto style = body->get_children()[0]->get_computed_style();
+    ASSERT_NE(style, nullptr);
+    EXPECT_EQ(style->border_color.r, 0xe5);
+    EXPECT_EQ(style->border_color.g, 0xe7);
+    EXPECT_EQ(style->border_color.b, 0xeb);
+}
