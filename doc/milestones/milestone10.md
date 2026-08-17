@@ -1261,6 +1261,171 @@ point. They are listed here because this milestone touches the files in question
 
 ---
 
+### 10.11 - Release Triage For `v0.10.0` (moved in from `doc/TODOs.md`, 2026-08-17)
+
+*These were open backlog tickets. They are here because each one is required by
+an item in "Milestone 10 Done When" above, or breaks a gate page. Everything
+else open against M10 on 2026-08-17 was re-homed to M11/M12 — see the triage
+note at the end of this section.*
+
+* **Story 10.11.1: An Inline-Block's Descendants Keep The ~100000px Probe
+  Geometry (T-LAYOUT-INLINE-BLOCK-STALE-DESCENDANTS-1)** [P1] — **release blocker**
+* **Goal:** make the subtree of a shrink-to-fit box agree with the width that box
+  actually ended up at.
+* **Scope:** `InlineBlockBox::measure_inline` lays the box out once at
+  `kInlineAtomicLayoutWidth` (100000px) with `SizeConstraint::MaxContent`, records
+  the shrink-to-fit result, and `apply_inline_fragment` then writes the final width
+  into **`m_rect` only**. No second layout pass happens, so every descendant keeps
+  the rect it got at the probe: a block-level child that stretched to fill 100000px
+  stays 100000px wide. The box itself is right and everything inside it is wrong,
+  which is why it survived. Reproduced minimally as
+  `<div style="display:inline-block"><ul><li>hello</li></ul></div>` at an 800px
+  viewport: **`col=52, list=100000, item=100000`**. `InlineBox::measure_inline` has
+  the identical structure for an inline with insets — check it in the same story
+  rather than fixing one copy (`AGENTS.md` dedupe rule). Descendant backgrounds and
+  borders paint 100000px wide, `text-align` centres against 100000, visual overflow
+  makes the document scroll range enormous, and hit-testing claims the whole strip.
+  Fix per the CSS model: shrink-to-fit determines a width, then the box is laid out
+  AT that width.
+* **Acceptance:** no descendant of an inline-block has a rect wider than the
+  inline-block's content box; the old.reddit footer's `<li>` measures its column
+  rather than 99969px.
+* **Tests:** the minimal fixture asserted on the DESCENDANT width (the parent
+  already passes today), a nested inline-block, an inline-with-padding case, and a
+  paint/overflow assertion so the regression is caught at the observable.
+* **Why it blocks the release:** two Done-When items. *"No sizing decision keys off
+  a hard-coded ~20000/100000 constant"* — story 10.4.1 deleted the thresholds, but
+  the probe still reaches a painted rect through this path. And *"old.reddit renders
+  a browsable front page"* — old.reddit is a gate page and its footer is where this
+  was found.
+* *Filed 2026-08-16 from `logs/log-260816-192817.log`: six `<li>` rects at exactly
+  **99969px**, which is 100000 minus 31px of ancestor insets. **The tenth member of
+  the width-resolution family and the first that is not a resolution defect** —
+  every width in it resolves correctly, once, against the right basis, and is then
+  invalidated. See `doc/dev_guide/width_resolution.md`, checklist question 6.*
+
+* **Story 10.11.2: Opposing Insets Resize A Positioned Box Without Relaying Out Its
+  Contents (T-POSITION-STRETCH-RELAYOUT-1)** [P1] — **do with 10.11.1**
+* **Goal:** make `left:0; right:0; width:auto` and its vertical counterpart
+  establish the size their descendants actually use.
+* **Scope:** `PositioningUtils::apply_positioning_recursive()` lays the node out and
+  then implements opposing-inset stretch by assigning `rect.width`/`rect.height`
+  directly. Wrapped text, percentage children and any width-dependent layout keep
+  geometry computed for the old size inside the new outer rect. Re-enter layout with
+  the resolved stretched bounds while avoiding a positioning recursion, and apply
+  box-sizing/min/max consistently.
+* **Acceptance:** text rewraps and a percentage child resolves against the stretched
+  content box on both axes.
+* **Tests:** absolute and fixed horizontal stretch plus a definite-height vertical case.
+* **Sequence with 10.11.1 deliberately.** *This is the same defect shape — a width
+  assigned to a rect after the children were laid out against the old one — and the
+  same fix pattern. They were filed nine days apart, from different reviews, and
+  nobody connected them until the width map grew a question about staleness. Doing
+  them together is the difference between two patches and one understood rule.*
+* *Filed 2026-08-08 during review of story 10.1.1.*
+
+* **Story 10.11.3: A Layout Fixture Built From Real Page Markup, With Tree-Wide
+  Invariants (T-TEST-REAL-PAGE-LAYOUT-CORPUS-1)** [P2] — **release blocker**
+* **Goal:** catch balloon/collapse regressions in the test suite rather than in a
+  live browsing report.
+* **Scope:** every layout bug in the 2026-08-13..16 run was found by the user
+  browsing, and each was reproducible in under 40 lines once the shape was known —
+  because real markup combines declarations that hand-written fixtures do not (a
+  `width: 100%` table containing a `width: 1%` cell beside a `width: 100%` cell,
+  with an unwrappable inline list inside). Add one fixture modelled on a Wikipedia
+  navbox and one on a Hacker News comment table, then assert INVARIANTS over the
+  whole tree rather than specific numbers: no box wider than its containing block
+  unless it establishes an overflow, no cell narrower than its own min-content, no
+  box positioned beyond the document extent. Expose the invariant walk as a shared
+  test helper so existing layout fixtures can opt in with one line — that is where
+  most of the value is, since it makes every current fixture a balloon detector.
+* **Acceptance:** the helper exists and runs over both new fixtures plus the
+  existing table/flex suites, and re-introducing any of this fortnight's width
+  defects trips it.
+* **Tests:** this IS the test.
+* **This absorbs the close-out item "snapshot regression harness over at least one
+  gate page".** *They were filed separately and are the same job: `DdgHomeLayout`
+  already establishes the pattern from M6, but DDG is not a gate page and a
+  golden-numbers snapshot would not have caught a single one of the ten width
+  defects — every one of them violates a PROPERTY. Build the invariant helper and
+  point it at a gate-page fixture; that satisfies both.*
+* *Filed 2026-08-16. The invariants matter more than the fixtures: a wrong number
+  needs a specific expectation, but a balloon violates a property, and properties
+  catch the bug you did not predict.*
+
+* **Story 10.11.4: `flex-flow` Is Dropped Although Both Its Longhands Are
+  Implemented (T-CSS-FLEX-FLOW-SHORTHAND-1)** [P2]
+* **Goal:** stop a supported layout mode from being unreachable through the spelling
+  most authors use.
+* **Scope:** `flex-direction` and `flex-wrap` are both in `CssPropertyList.inl` and
+  both work, but the `flex-flow` shorthand is not registered, so `flex-flow: column
+  wrap` is dropped whole and the container silently stays a ROW. 15 occurrences in
+  one browsing session. Two identifiers in either order, each optional, against
+  machinery that already exists.
+* **Acceptance:** all four forms set the same computed values as the equivalent
+  longhands, and the shorthand resets the omitted longhand to its initial value.
+* **Tests:** one parser case per form plus a layout test that `flex-flow: column`
+  stacks items.
+* **Also sweep for the same shape:** any shorthand absent from the registry whose
+  longhands are all present is the same silent no-op.
+* *Filed 2026-08-16. In the release cut because it is a **capability the engine has
+  and cannot be asked for** — a different and worse thing than an unimplemented
+  feature — and it is the cheap half of the user's "elements that should be in a
+  column are shown in a row" report on seznam.cz and novinky.cz. The expensive half
+  (multicol, grid shorthands) is a genuine gap and is deferred to M12.*
+
+* **Story 10.11.5: Unimplemented-CSS Notices Are Logged At WARN, Which Is What Ships
+  (T-LOG-COMPAT-GAP-LEVEL-1)** [P3] — **release hygiene**
+* **Goal:** keep the default log readable for someone who is not developing the engine.
+* **Scope:** `Unsupported CSS property encountered:` and `Unsupported CSS selector,
+  rule dropped:` fire at WARN, once per occurrence with no dedupe — **2,300 of the
+  2,636 warnings in `logs/log-260816-192817.log`**, including 343 for
+  `font-feature-settings` alone. They describe a known engine gap on a well-formed
+  page, so the level is wrong for a shipped default in exactly the way
+  `[table-columns]` was (moved to DEBUG 2026-08-16 at the user's request). Move both
+  to DEBUG; if a summary is wanted at WARN, route it through the existing
+  `[compat-summary]` aggregator that already collapses 50,366 font-family notices
+  into three lines.
+* **Acceptance:** a normal page load at default level produces no per-declaration
+  unsupported-CSS warnings, and the same information is reachable at DEBUG.
+* **Tests:** a log-level assertion per message.
+* *Filed 2026-08-16. Small, but this is a release: 0.10.0 is the first build where
+  the default log is something a user sees rather than something we grep. The signal
+  that mattered in that very session — six `<li>` rects at 99969px — was an INFO
+  line found by reading past 2,300 gap notices.*
+
+* **Story 10.11.6: Verify Or Fix The Wikipedia Container At Negative Y With A
+  33000px Height (T-LAYOUT-WIKIPEDIA-CONTAINER-1)** [P2] — **verify first**
+* **Goal:** confirm whether a known gate-page defect still reproduces before
+  spending on it.
+* **Scope:** reported 2026-08-06 from `en.wikipedia.org/wiki/Hello_(Adele_song)`:
+  `<div class='mw-page-container' rect=(8,-11994.2 1008x33520.6)`. **It has not
+  appeared in any log since**, and ten width-resolution defects have been fixed in
+  between, at least two of which (`T-LAYOUT-AUTO-WIDTH-BALLOON-1` and the
+  intrinsic-measurement leak) are plausible causes. **So the first deliverable is a
+  reproduction attempt, not a patch.** If it reproduces, it is a release blocker —
+  gate page, and it violates the Done-When line about box extents. If it does not,
+  close it with the evidence and write the regression test from the recorded rect.
+* **Acceptance:** either a fix with a test, or a documented close with the log
+  evidence and a test that pins the current correct behaviour.
+* *Filed 2026-08-06; re-triaged 2026-08-17. Listed as a story rather than closed on
+  a hunch — "we fixed some things in that area and haven't seen it since" is exactly
+  the reasoning that lets a bug survive a release.*
+
+**Triage note, 2026-08-17.** Eight further tickets were open against M10 and were
+re-homed rather than cut: `T-SCROLL-LATCH-TARGET-1`, `T-SCROLL-OFFSET-RECLAMP-1`,
+`T-SCROLL-ABSPOS-CONTAINING-BLOCK-1`, `T-PAINT-ABSOLUTE-ESCAPES-CLIP-1` and
+`T-FORM-SELECT-SIZING-RULES-1` to **M11**, which is the input/forms milestone and
+already holds `T-SCROLLBAR-INTERACTIVE-1` and `T-PAINT-ORDER-REBUILD-1`;
+`T-CSS-VAR-CYCLE-FALLBACK-1` and `T-DOM-ELEMENT-STYLE-1` to **M11**;
+`T-JS-UNDEFINED-PROPERTY-RESIDUE-1` to **M12** with the rest of the JS surface.
+None is a Done-When item and none breaks a gate page. `T-DOM-ELEMENT-STYLE-1` is
+the one that stings — it is P1 and it is the most-used DOM member missing — but it
+is a scripting story sitting in a layout milestone, and M10 has been open since
+2026-07-26.
+
+---
+
 ## Execution Order Checklist
 
 **Phase 0 — tooling and truth (days, not weeks; unblocks measurement)**
@@ -1457,7 +1622,16 @@ point. They are listed here because this milestone touches the files in question
       containing block, so a 500px child of a 100px pane lays out at 100px).
 - [ ] 10.1.2: Static Position For `auto` Insets
 - [ ] 10.9.1: The style-apply freeze *(after 10.5.1; see
-      `T-CSS-SIBLING-INDEX-COST-1`, which this pass now also carries)*
+      `T-CSS-SIBLING-INDEX-COST-1` and `T-STYLE-FONT-FAMILY-RESOLUTION-COST-1`,
+      which this pass now also carries)* — **the story's headline number is stale
+      and understated.** It was filed at `style apply ms=884` on lemonde.fr; the
+      2026-08-16 session measured **1133ms style apply and 1715ms stylesheet
+      update** on platform.claude.com at 3011 rules, with layout ~750ms in the same
+      passes. The story's opening instruction stands — measure before fixing — but
+      there are now two measured candidates rather than none: sibling-index
+      recomputation, and **50,366 font-family resolutions of 3 distinct values on
+      one lemonde load** (41,400 of them the same string). The compat-summary
+      dedupes the warning, so that cost is invisible at a glance.
 - [x] 10.0.2: The full named-entity table — **DONE 2026-08-07.** 32 hand-picked
       names replaced by all 2231, generated from WHATWG's `entities.json` by
       `scripts/update_html_entities.ps1` and pinned by CONTENT HASH rather than an
@@ -1479,7 +1653,26 @@ point. They are listed here because this milestone touches the files in question
 - [~] 10.2.3: Scrollbars — **indicator delivered 2026-08-06**; interaction and the
       gutter decision remain, split out as `T-SCROLLBAR-INTERACTIVE-1`.
 
+**Phase 2.5 — release triage for `v0.10.0` (added 2026-08-17; section 10.11)**
+- [ ] 10.11.1: Inline-block descendants keep the ~100000px probe *(P1, release
+      blocker — do first; it is the only open defect that reaches a painted rect)*
+- [ ] 10.11.2: Opposing-inset stretch does not relay out contents *(P1, do WITH
+      10.11.1 — same defect shape, same fix pattern)*
+- [ ] 10.11.6: Verify or fix the Wikipedia 33000px container *(P2, reproduction
+      attempt first — it may already be fixed by the width work)*
+- [ ] 10.11.3: Real-page layout fixtures + tree-wide invariants *(P2, release
+      blocker; absorbs the close-out snapshot-harness item)*
+- [ ] 10.11.4: `flex-flow` shorthand *(P2, cheap and visibly wrong on two
+      validation-set sites)*
+- [ ] 10.11.5: Unsupported-CSS notices to DEBUG *(P3, release hygiene — do during
+      release prep, not before)*
+
 **Phase 3 — layout model + CSS correctness**
+> **Triage 2026-08-17: none of Phase 3 or Phase 4 is a "Milestone 10 Done When"
+> item.** The release cut for `v0.10.0` is Phase 2 + Phase 2.5 + close-out. Phase 3
+> is real Layouter work and stays scoped as written, but it is a *milestone*
+> question, not a *release* one — see the decision recorded at the end of this
+> checklist.
 - [ ] 10.4.5: Percentage padding (the aspect-ratio box)
 - [ ] 10.4.2: Propagate Definite Containing-Block Heights
 - [ ] 10.4.3: Percentage Sizing For Inline Replaced Elements *(may fold into 10.4.1)*
@@ -1500,11 +1693,53 @@ point. They are listed here because this milestone touches the files in question
       10.10.11–13 are the first cut if the milestone runs tight)
 
 **Close-out (do not skip — these are Done-When items)**
-- [ ] Demo page under `assets/stub/pages/` for fixed, sticky, scroll containers and
-      z-index layering, with the "Added in M10" note *(AGENTS.md demo rule)*
-- [ ] Snapshot regression harness over at least one gate page
+- [x] Demo page under `assets/stub/pages/` for fixed, sticky, scroll containers and
+      z-index layering, with the "Added in M10" note *(AGENTS.md demo rule)* —
+      **DONE; `assets/stub/pages/m10.html` covers all four** (3 `position: fixed`
+      and 3 `position: sticky` cases, the scroll-container pane, the scroll script
+      surface, and six z-index sections pinned by `StackingContextDemoTest`).
+      Verified 2026-08-17; it had simply never been ticked. Keep adding to it as
+      10.11 lands — 10.11.4's `flex-flow` needs a demo row.
+- [ ] Snapshot regression harness over at least one gate page — **folded into
+      story 10.11.3**, which is the same job done as invariants rather than as
+      golden numbers. A numbers snapshot would not have caught any of the ten
+      width defects; each violates a property.
 - [ ] Second sweep over the validation set; file (do not fix) what it turns up
-- [ ] Re-triage `doc/TODOs.md` into `milestone11.md` at the M10 close
+      *(the 2026-08-16 sweep was the first real one — it produced 10.11.1, .4, .5
+      and the M12 multicol/grid classification)*
+- [x] Re-triage `doc/TODOs.md` into `milestone11.md` at the M10 close — **DONE
+      2026-08-17**, early rather than at close, because the backlog had grown to
+      thirteen open M10 tickets and it was no longer obvious which ones the
+      release actually needed. Six kept (section 10.11), eight re-homed.
+
+---
+
+### The one open release decision: Phase 3
+
+`v0.10.0` ships when the "Milestone 10 Done When" list is met. Checked against the
+tree on 2026-08-17, that list needs: **10.9.1** (the only Done-When item with a
+number attached — lemonde's style apply down an order of magnitude), **10.1.2**,
+**10.11.1** (the ~100000px constant reaching a painted rect, and old.reddit's
+footer), **10.11.3** (the harness), and the two remaining close-out lines.
+Everything else in Phase 2 is done.
+
+**Phase 3 and Phase 4 are not on that list.** They are eight and seven stories of
+genuine layout-model work — percentage heights, flex alignment, full grid, inline
+margins, legacy tags. Nothing in the Done-When contract asks for them, and nothing
+on a gate page has been reported as needing them.
+
+So the decision is what `v0.10.0` means, and it is not a decision the checklist can
+make:
+
+* **Ship on the contract** — release after Phase 2.5 and close-out, and open M11
+  with Phase 3 carried forward as "Layouter III". Fastest path to a release; the
+  milestone's own Done-When list is honoured exactly as written.
+* **Ship the milestone as scoped** — Phase 3 too, on the argument that a milestone
+  called "The Layouter II" that skips the layout-model work is a release in name.
+
+*Recorded 2026-08-17 as an open question rather than resolved, because both
+readings are defensible and the difference is roughly a week against roughly a
+month. Whoever decides: write the answer here.*
 
 ---
 
