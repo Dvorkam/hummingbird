@@ -66,8 +66,20 @@ float resolve_vertical_offset(const Css::ComputedStyle* style, float container_h
     return 0.0f;
 }
 
+// Whether a box's own height is DEFINITE — authored, rather than derived from
+// its content. A percentage height is definite only if the thing it resolves
+// against is, which is why this takes the answer for the containing block and
+// returns the answer for this box.
+bool height_is_definite(const Css::ComputedStyle* style, bool containing_is_definite) {
+    if (!style || !style->height.has_value()) {
+        return false;
+    }
+    return !style->height->has_percent || containing_is_definite;
+}
+
 bool apply_positioning_recursive(RenderObject& node, IGraphicsContext& context, const Rect& viewport,
-                                 const Rect& parent_abs, const ContainingBlock& containing) {
+                                 const Rect& parent_abs, const ContainingBlock& containing,
+                                 bool containing_height_definite) {
     const auto* style = node.get_computed_style();
     Rect rect = node.get_rect();
     Rect abs{parent_abs.x + rect.x, parent_abs.y + rect.y, rect.width, rect.height};
@@ -183,11 +195,32 @@ bool apply_positioning_recursive(RenderObject& node, IGraphicsContext& context, 
             float right = style->right->resolve(parent_abs.width);
             dx -= right;
         }
+        // CSS 2.1 §9.4.3: a percentage `top`/`bottom` on a relatively
+        // positioned box refers to the CONTAINING BLOCK'S HEIGHT — and when
+        // that height depends on content rather than being authored, the
+        // percentage cannot resolve and the offset is treated as auto, i.e. 0.
+        //
+        // Resolving it against the laid-out height anyway is how a box ends up
+        // thousands of pixels above the document: `bottom: 50%` inside an
+        // 8000px-tall auto-height parent shifted a box up by 4010px in the
+        // reproduction, and on en.wikipedia.org it put `.mw-page-container` at
+        // y = -11994 (T-LAYOUT-WIKIPEDIA-CONTAINER-1). Every box the logs
+        // caught with a large negative y was `position: relative`, which is the
+        // signature of exactly this.
+        //
+        // Percentage `left`/`right` are NOT gated: they resolve against the
+        // containing block's WIDTH, which is definite in essentially every case
+        // this engine produces.
+        const auto vertical_offset = [&](const Css::ComputedStyle::LengthValue& length) -> float {
+            if (length.has_percent && !containing_height_definite) {
+                return 0.0f;
+            }
+            return length.resolve(parent_abs.height);
+        };
         if (style->top.has_value()) {
-            dy += style->top->resolve(parent_abs.height);
+            dy += vertical_offset(*style->top);
         } else if (style->bottom.has_value()) {
-            float bottom = style->bottom->resolve(parent_abs.height);
-            dy -= bottom;
+            dy -= vertical_offset(*style->bottom);
         }
         rect.x += dx;
         rect.y += dy;
@@ -206,9 +239,16 @@ bool apply_positioning_recursive(RenderObject& node, IGraphicsContext& context, 
         next_containing = {padding_box, true};
     }
 
+    // What this box offers its children as a containing-block height. An
+    // out-of-flow box stretched between opposing insets has a definite height
+    // even without an authored one — the insets supplied it.
+    const bool stretched_by_insets = is_out_of_flow(style) && style && style->top.has_value() &&
+                                     style->bottom.has_value() && !style->height.has_value();
+    const bool own_height_definite = height_is_definite(style, containing_height_definite) || stretched_by_insets;
+
     bool has_absolute = is_out_of_flow(style);
     for (const auto& child : node.get_children()) {
-        if (apply_positioning_recursive(*child, context, viewport, abs, next_containing)) {
+        if (apply_positioning_recursive(*child, context, viewport, abs, next_containing, own_height_definite)) {
             has_absolute = true;
         }
     }
@@ -226,7 +266,9 @@ bool apply_positioning_recursive(RenderObject& node, IGraphicsContext& context, 
 void apply_positioning(RenderObject& root, IGraphicsContext& context, const Rect& viewport) {
     ContainingBlock containing{};
     Rect parent_abs{0.0f, 0.0f, 0.0f, 0.0f};
-    apply_positioning_recursive(root, context, viewport, parent_abs, containing);
+    // The viewport has an authored height, so a percentage offset against the
+    // root resolves normally.
+    apply_positioning_recursive(root, context, viewport, parent_abs, containing, true);
 }
 
 }  // namespace Hummingbird::Layout::Positioning

@@ -618,3 +618,102 @@ TEST(PositioningLayoutTest, ShippedDemoFlexFlowStacksAndWraps) {
     for (const auto& kid : wrapper->get_children()) lowest = std::max(lowest, kid->get_rect().y);
     EXPECT_GT(lowest, 0.0f) << "flex-flow: row wrap kept every item on one line";
 }
+
+// --- T-LAYOUT-WIKIPEDIA-CONTAINER-1 ------------------------------------------
+//
+// Reported 2026-08-06: `.mw-page-container` on en.wikipedia.org laid out at
+// y = -11994 in a 712px viewport. Three more boxes in the logs had the same
+// shape, and every one of them was `position: relative` — which is the whole
+// clue, because relative is the only path that moves a box by an offset.
+//
+// CSS 2.1 §9.4.3: a percentage `top`/`bottom` on a relatively positioned box
+// refers to the CONTAINING BLOCK'S HEIGHT. When that height comes from content
+// rather than from the author, the percentage cannot resolve, and the offset is
+// treated as auto — which for relative positioning means zero. Resolving it
+// against the laid-out height instead scales the shift with the document, so
+// the taller the page the further off-screen the box goes.
+namespace {
+struct RelativeOffsetFixture {
+    Hummingbird::Core::ArenaAllocator arena{1 << 20, 32};
+    Hummingbird::Test::TestGraphicsContext context;
+    Hummingbird::Core::ArenaPtr<Element> body;
+    std::unique_ptr<RenderObject> root;
+
+    void build(const std::string& css) {
+        body = DomFactory::create_element(arena, "body");
+        auto parent = DomFactory::create_element(arena, "div");
+        parent->set_attribute("id", "parent");
+        auto shifted = DomFactory::create_element(arena, "div");
+        shifted->set_attribute("id", "shifted");
+        auto filler = DomFactory::create_element(arena, "div");
+        filler->set_attribute("id", "filler");
+        parent->append_child(std::move(shifted));
+        parent->append_child(std::move(filler));
+        body->append_child(std::move(parent));
+
+        Parser parser("body, div { margin: 0; padding: 0; } " + css);
+        auto sheet = parser.parse();
+        StyleEngine engine;
+        engine.apply(sheet, body.get());
+        TreeBuilder builder;
+        root = builder.build(body.get());
+        ASSERT_NE(root, nullptr);
+        Rect viewport{0, 0, 800, 600};
+        root->layout(context, viewport);
+        Positioning::apply_positioning(*root, context, viewport);
+    }
+
+    float y_of(std::string_view id) {
+        auto* node = find_by_id(root.get(), id);
+        return node ? node->get_rect().y : -1.0f;
+    }
+};
+}  // namespace
+
+TEST(PositioningLayoutTest, APercentOffsetAgainstAnAutoHeightParentDoesNotMove) {
+    RelativeOffsetFixture fixture;
+    fixture.build(
+        "#filler { height: 8000px; }"
+        "#shifted { position: relative; bottom: 50%; height: 20px; }");
+
+    // The parent is 8020px tall from content alone. Before the fix this box
+    // sat at -4010 — half of that, and the same shape as Wikipedia's -11994.
+    EXPECT_FLOAT_EQ(fixture.y_of("shifted"), 0.0f) << "a percentage offset resolved against a content-derived height";
+}
+
+// The counterpart: when the containing block's height IS authored, the
+// percentage resolves normally. Without this the fix could be "ignore
+// percentages", which would be a different bug.
+TEST(PositioningLayoutTest, APercentOffsetAgainstADefiniteHeightStillResolves) {
+    RelativeOffsetFixture fixture;
+    fixture.build(
+        "#parent { height: 400px; }"
+        "#filler { height: 100px; }"
+        "#shifted { position: relative; top: 25%; height: 20px; }");
+
+    EXPECT_FLOAT_EQ(fixture.y_of("shifted"), 100.0f) << "25% of a definite 400px parent is 100px";
+}
+
+// A pixel offset never depended on the containing block, and must not start to.
+TEST(PositioningLayoutTest, APixelOffsetIsUnaffectedByTheParentsHeight) {
+    RelativeOffsetFixture fixture;
+    fixture.build(
+        "#filler { height: 8000px; }"
+        "#shifted { position: relative; top: 30px; height: 20px; }");
+
+    EXPECT_FLOAT_EQ(fixture.y_of("shifted"), 30.0f);
+}
+
+// Definiteness is inherited down the chain: a percentage height on the parent
+// is definite only if what IT resolves against is. Otherwise `height: 100%`
+// everywhere would quietly re-enable the bug.
+TEST(PositioningLayoutTest, APercentHeightParentIsOnlyDefiniteIfItsOwnParentIs) {
+    RelativeOffsetFixture fixture;
+    fixture.build(
+        "#parent { height: 100%; }"
+        "#filler { height: 8000px; }"
+        "#shifted { position: relative; bottom: 50%; height: 20px; }");
+
+    EXPECT_FLOAT_EQ(fixture.y_of("shifted"), 0.0f)
+        << "a percentage height parent was treated as definite without a definite basis";
+}
