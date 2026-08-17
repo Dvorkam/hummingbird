@@ -1394,6 +1394,35 @@ TEST(EngineTabTest, ManyMutationsInOneHandlerProduceExactlyOnePass) {
     EXPECT_EQ(harness.tab().style_layout_pass_count(), passes_before + 1);
 }
 
+TEST(EngineTabTest, ScriptPaneScrollRequestsARepaintOnTheNextFrame) {
+    const std::string html = R"HTML(
+<!doctype html>
+<html>
+  <head><style>
+    #pane { width: 100px; height: 100px; overflow: auto; }
+    #tall { height: 900px; }
+  </style></head>
+  <body>
+    <p id="hit" onclick="document.getElementById('pane').scrollTop = 300">click me</p>
+    <div id="pane"><div id="tall"></div></div>
+  </body>
+</html>
+)HTML";
+
+    auto network = std::make_unique<RoutingNetwork>();
+    network->set_response("https://scroll.test/", html);
+    auto fallback = std::make_unique<RoutingNetwork>();
+    HeadlessTabHarness harness(std::move(network), std::move(fallback), Hummingbird::create_resource_provider(),
+                               nullptr);
+    harness.navigate("https://scroll.test/");
+    ASSERT_TRUE(harness.tick());
+    EXPECT_FALSE(harness.tick()) << "the fixture must be idle before the scripted scroll";
+    harness.paint(false);  // establish a retained display list at scrollTop == 0
+
+    ASSERT_TRUE(harness.dispatch_click({12.0f, 12.0f}).handled);
+    EXPECT_TRUE(harness.tick()) << "a moved inner pane must invalidate retained paint and request a frame";
+}
+
 TEST(EngineTabTest, BackForwardNavigatesFullPageHistory) {
     // 7.6.1: navigating A -> B, then back returns to A and forward returns to B;
     // a fresh navigation from a mid-history point truncates the forward entries.

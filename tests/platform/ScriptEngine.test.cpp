@@ -2275,9 +2275,8 @@ struct ScrollScriptFixture {
     // Runs `expression` and returns what it evaluated to, as a string, by
     // routing it back through an attribute the host can read.
     std::string eval_to_string(const std::string& expression) {
-        const auto result = engine->eval("document.getElementById('pane').setAttribute('data-out', String(" +
-                                             expression + "));",
-                                         "inline");
+        const auto result = engine->eval(
+            "document.getElementById('pane').setAttribute('data-out', String(" + expression + "));", "inline");
         EXPECT_TRUE(result.ok) << result.error;
         auto* pane = host.get_element_by_id("pane");
         EXPECT_NE(pane, nullptr);
@@ -2300,6 +2299,20 @@ TEST(ScriptEngineTest, ScrollMetricsReportTheLaidOutBox) {
     EXPECT_EQ(fixture.eval_to_string("document.getElementById('pane').clientWidth"), "200");
     // Nothing has scrolled yet.
     EXPECT_EQ(fixture.eval_to_string("document.getElementById('pane').scrollTop"), "0");
+}
+
+TEST(ScriptEngineTest, ClientAndScrollMetricsUseThePaddingBox) {
+    ScrollScriptFixture fixture;
+    fixture.build("<div id='pane'><div id='tall'></div></div>",
+                  "#pane { width: 100px; height: 100px; padding: 10px; border: 2px solid; overflow: auto; }"
+                  "#tall { width: 200px; height: 500px; }");
+
+    // CSSOM client dimensions include padding and exclude borders. The scroll
+    // extent starts from that same padding box, then adds the overflow range.
+    EXPECT_EQ(fixture.eval_to_string("document.getElementById('pane').clientWidth"), "120");
+    EXPECT_EQ(fixture.eval_to_string("document.getElementById('pane').clientHeight"), "120");
+    EXPECT_EQ(fixture.eval_to_string("document.getElementById('pane').scrollWidth"), "220");
+    EXPECT_EQ(fixture.eval_to_string("document.getElementById('pane').scrollHeight"), "520");
 }
 
 TEST(ScriptEngineTest, WritingScrollTopMovesThePaneAndReadsBack) {
@@ -2342,11 +2355,12 @@ TEST(ScriptEngineTest, TheTwoScrollAxesAreIndependent) {
     // currently clamped to fit (T-LAYOUT-EXPLICIT-WIDTH-CLAMP-1). Long unwrapped
     // text is how real pages get a horizontal scrollbar anyway — code blocks and
     // URLs — so this is the more representative fixture regardless.
-    fixture.build("<div id='pane'><div id='wide'>aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa</div>"
-                  "<div id='tall'></div></div>",
-                  "#pane { width: 100px; height: 100px; overflow: auto; }"
-                  "#wide { white-space: nowrap; }"
-                  "#tall { height: 500px; }");
+    fixture.build(
+        "<div id='pane'><div id='wide'>aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa</div>"
+        "<div id='tall'></div></div>",
+        "#pane { width: 100px; height: 100px; overflow: auto; }"
+        "#wide { white-space: nowrap; }"
+        "#tall { height: 500px; }");
 
     // Both axes genuinely overflow, or the case proves nothing.
     ASSERT_EQ(fixture.eval_to_string("document.getElementById('pane').scrollWidth > "
@@ -2427,11 +2441,12 @@ TEST(ScriptEngineTest, WindowScrollReadsThePageThroughTheSameHostCall) {
 // positional form would scroll to NaN — silently, and to the top.
 TEST(ScriptEngineTest, ScrollToAcceptsBothArgumentForms) {
     ScrollScriptFixture fixture;
-    fixture.build("<div id='pane'><div id='wide'>aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa</div>"
-                  "<div id='tall'></div></div>",
-                  "#pane { width: 100px; height: 100px; overflow: auto; }"
-                  "#wide { white-space: nowrap; }"
-                  "#tall { height: 500px; }");
+    fixture.build(
+        "<div id='pane'><div id='wide'>aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa</div>"
+        "<div id='tall'></div></div>",
+        "#pane { width: 100px; height: 100px; overflow: auto; }"
+        "#wide { white-space: nowrap; }"
+        "#tall { height: 500px; }");
 
     // Positional form.
     EXPECT_EQ(fixture.eval_to_string("(function () {"

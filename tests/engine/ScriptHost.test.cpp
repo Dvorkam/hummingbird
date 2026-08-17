@@ -8,6 +8,7 @@
 #include "core/dom/Text.h"
 #include "engine/document/DocumentModel.h"
 #include "engine/script/DocumentScriptHost.h"
+#include "layout/block/BlockBox.h"
 
 namespace {
 using Hummingbird::NodeKind;
@@ -456,8 +457,9 @@ TEST(DocumentScriptHostTest, TraversalAccessorsSkipTextForElementSiblings) {
 // only confirm the assumption instead of testing it.
 TEST(DocumentScriptHostTest, ResolvesTheDocumentPartsFromParsedHtml) {
     Hummingbird::Engine::DocumentModel model;
-    ASSERT_TRUE(model.parse_html("<html><head><title>t</title></head>"
-                                 "<body><p id='hi'>hello</p></body></html>")
+    ASSERT_TRUE(model
+                    .parse_html("<html><head><title>t</title></head>"
+                                "<body><p id='hi'>hello</p></body></html>")
                     .ok);
 
     ArenaAllocator arena(4096, 4);
@@ -535,4 +537,19 @@ TEST(DocumentScriptHostTest, DocumentPartsExistEvenWhenTheMarkupOmitsThem) {
 TEST(DocumentScriptHostTest, DocumentPartsAreNullWithoutADocument) {
     DocumentScriptHost host;
     EXPECT_EQ(host.document_part(DocumentScriptHost::DocumentPart::Body), nullptr);
+}
+
+TEST(DocumentScriptHostTest, ClearDropsTheRenderTreeCache) {
+    ArenaAllocator arena(2048, 1);
+    auto root = Element::create(arena, "div");
+    auto render_root = Hummingbird::Layout::BlockBox::create(root.get());
+    render_root->set_rect({0.0f, 0.0f, 200.0f, 100.0f});
+
+    DocumentScriptHost host;
+    host.reset(root.get(), &arena);
+    host.set_render_tree(render_root.get());
+    ASSERT_TRUE(host.scroll_metrics(nullptr).laid_out);
+
+    host.clear();
+    EXPECT_FALSE(host.scroll_metrics(nullptr).laid_out) << "document teardown retained a pointer to its render tree";
 }

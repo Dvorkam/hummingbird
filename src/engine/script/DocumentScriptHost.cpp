@@ -237,6 +237,10 @@ void DocumentScriptHost::reset(DOM::Node* root, Core::ArenaAllocator* arena) {
 }
 
 void DocumentScriptHost::clear() {
+    // The render tree is torn down immediately after the script host during a
+    // document reset. Drop both the root pointer and its lazy DOM-to-render
+    // index while they are still known to belong to this document.
+    set_render_tree(nullptr);
     root_ = nullptr;
     arena_ = nullptr;
     mutated_ = false;
@@ -517,22 +521,26 @@ IScriptHost::ScrollMetrics DocumentScriptHost::scroll_metrics(DOM::Node* node) {
     metrics.laid_out = true;
 
     const auto* style = box->get_computed_style();
-    const Layout::Metrics::Insets insets = Layout::Metrics::compute_insets(style);
     const Layout::Rect& rect = box->get_rect();
     const Layout::Scroll::ScrollRange range = box->scroll_range();
     const Layout::Point& offset = box->scroll_offset();
 
-    // clientWidth/Height is the CONTENT box: what is visible inside the padding,
-    // excluding borders. The viewport substitutes the window for its own box,
-    // because the root box spans the whole document (story 10.2.1.1).
+    // clientWidth/Height is the PADDING box: padding is visible client area,
+    // while borders are not. Scrollbars are overlays in Hummingbird, so there
+    // is no scrollbar gutter to subtract. The viewport substitutes the window
+    // for its own box because the root spans the whole document (10.2.1.1).
     if (box->has_visible_size_override()) {
         metrics.client_width = box->visible_size().width;
         metrics.client_height = box->visible_size().height;
     } else {
-        metrics.client_width = std::max(0.0f, rect.width - insets.left - insets.right);
-        metrics.client_height = std::max(0.0f, rect.height - insets.top - insets.bottom);
+        const float border_left = style ? style->border_width.left : 0.0f;
+        const float border_right = style ? style->border_width.right : 0.0f;
+        const float border_top = style ? style->border_width.top : 0.0f;
+        const float border_bottom = style ? style->border_width.bottom : 0.0f;
+        metrics.client_width = std::max(0.0f, rect.width - border_left - border_right);
+        metrics.client_height = std::max(0.0f, rect.height - border_top - border_bottom);
     }
-    // scrollWidth/Height is the visible content box PLUS whatever overflows it,
+    // scrollWidth/Height is the visible padding box PLUS whatever overflows it,
     // which is exactly what the scroll range measures.
     metrics.scroll_width = metrics.client_width + range.x;
     metrics.scroll_height = metrics.client_height + range.y;

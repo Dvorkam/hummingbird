@@ -1925,7 +1925,19 @@ TEST(DocumentPipelineTest, ScrollEventFiresOncePerFrameNotOncePerMove) {
     pane->set_scroll_offset(Point{0.0f, 30.0f});
 
     // Three moves, ONE frame, one event.
-    EXPECT_TRUE(pipeline.dispatch_scroll_events().handled);
+    const auto first_frame = pipeline.dispatch_scroll_events();
+    EXPECT_TRUE(first_frame.handled);
+    EXPECT_TRUE(first_frame.mutated) << "the scroll listener did not update the count";
+    ASSERT_NE(pipeline.render_root(), nullptr);
+    const auto* count_after_first = find_render_by_id(pipeline.render_root(), "count");
+    ASSERT_NE(count_after_first, nullptr);
+    const auto read_count = [&]() -> std::string {
+        const auto* element = dynamic_cast<const Hummingbird::DOM::Element*>(count_after_first->get_dom_node());
+        if (!element || element->get_children().empty()) return {};
+        const auto* text = dynamic_cast<const Hummingbird::DOM::Text*>(element->get_children().front().get());
+        return text ? text->get_text() : std::string{};
+    };
+    EXPECT_EQ(read_count(), "1");
 
     // A frame in which nothing moved fires nothing — the throttle must not
     // become "fire every frame once anything has ever scrolled".
@@ -1933,7 +1945,34 @@ TEST(DocumentPipelineTest, ScrollEventFiresOncePerFrameNotOncePerMove) {
 
     // Moving again is a new frame and a new event.
     pane->set_scroll_offset(Point{0.0f, 60.0f});
-    EXPECT_TRUE(pipeline.dispatch_scroll_events().handled);
+    const auto second_frame = pipeline.dispatch_scroll_events();
+    EXPECT_TRUE(second_frame.handled);
+    EXPECT_TRUE(second_frame.mutated);
+    EXPECT_EQ(read_count(), "2");
+}
+
+TEST(DocumentPipelineTest, ANewDocumentDoesNotInheritScrollEventState) {
+    ResourceStore store;
+    auto provider = Hummingbird::create_resource_provider();
+    ASSERT_NE(provider, nullptr);
+    auto engine = Hummingbird::create_script_engine();
+    ASSERT_NE(engine, nullptr);
+
+    DocumentPipeline pipeline(&store, provider.get(), nullptr, std::move(engine));
+    TestGraphicsContext graphics;
+    const Rect viewport{0, 0, 200, 200};
+    const std::string tall_document = "<html><body style='margin:0'><div style='height:900px'></div></body></html>";
+
+    ASSERT_TRUE(pipeline.parse_html(tall_document));
+    pipeline.apply_styles_and_layout(graphics, viewport, "https://example.dev/old");
+    pipeline.sync_viewport_scroll(viewport, 120.0f);
+    ASSERT_TRUE(pipeline.dispatch_scroll_events().handled);
+
+    pipeline.reset();
+    ASSERT_TRUE(pipeline.parse_html("<html><body style='margin:0'>new</body></html>"));
+    pipeline.apply_styles_and_layout(graphics, viewport, "https://example.dev/new");
+    EXPECT_FALSE(pipeline.dispatch_scroll_events().handled)
+        << "the new page fired a synthetic scroll event from the old page's position";
 }
 
 // A pane's scroll position must survive a DOM mutation.

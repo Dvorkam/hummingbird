@@ -451,7 +451,15 @@ void Tab::process_scheduled_scripts(IGraphicsContext& graphics, const Layout::Re
     // be scheduled. This is the once-per-frame flush, so it is also the throttle
     // (story 10.2.2).
     if (document_pipeline_->has_dom_tree()) {
-        if (document_pipeline_->dispatch_scroll_events().mutated) {
+        const auto scroll_result = document_pipeline_->dispatch_scroll_events();
+        if (scroll_result.handled) {
+            // A script write moves a pane's render object directly. The retained
+            // display list is keyed on viewport scroll, so an inner-pane move
+            // otherwise keeps painting the old position indefinitely.
+            document_pipeline_->invalidate_display_list();
+            mark_dirty("script_pane_scroll");
+        }
+        if (scroll_result.mutated) {
             (void)rebuild_document_and_sync_layout(graphics, viewport, "tick:scroll_listener_mutation");
             mark_dirty("scroll_listener_mutation");
         }

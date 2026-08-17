@@ -206,6 +206,10 @@ void DocumentScriptController::clear() {
         script_engine_->reset_bindings();
     }
     script_host_.clear();
+    // DOM pointers are document-local keys. Keeping them across navigation can
+    // both synthesize a page-scroll event for the next document and alias a new
+    // pane whose arena allocation happens to reuse an old address.
+    last_scroll_positions_.clear();
 }
 
 bool DocumentScriptController::run_scripts(const std::vector<ScriptSource>& scripts, DOM::Node* dom_root,

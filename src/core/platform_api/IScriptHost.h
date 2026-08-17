@@ -101,7 +101,7 @@ public:
         // The full scrollable content size, INCLUDING what overflows.
         float scroll_width = 0.0f;
         float scroll_height = 0.0f;
-        // The visible content box, excluding borders and scrollbars.
+        // The visible padding box, excluding borders and scrollbar gutters.
         float client_width = 0.0f;
         float client_height = 0.0f;
         // False when the node has no render object at all — display:none, or a
