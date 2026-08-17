@@ -78,6 +78,8 @@ add_executable(HummingbirdTests
     # Both of these existed with tests in them and were never compiled: the
     # file list is explicit, and nothing checks it against the directory. Found
     # 2026-08-17 when a new RenderRule test "passed" by not existing.
+    test_utils/LayoutInvariants.cpp
+    layout/LayoutInvariants.test.cpp
     layout/RenderControl.test.cpp
     layout/RenderObject.test.cpp
     layout/RenderSelect.test.cpp
