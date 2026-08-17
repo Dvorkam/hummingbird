@@ -310,9 +310,17 @@ TEST(RenderSelectTest, TheLabelIsDrawnInsideTheBoxUnderAuthorStyling) {
     const Rect box = select->get_rect();
     EXPECT_GE(drawn.x, box.x) << "the label starts left of its own box";
     EXPECT_LE(drawn.x, box.x + box.width) << "the label starts right of its own box";
-    // The baseline must sit inside the box, not below it — text drawn past the
+    // The label must sit inside the box, not below it — text drawn past the
     // bottom edge is the shape of "the control looks empty".
-    EXPECT_GT(drawn.y, box.y) << "the label's baseline is above the box";
+    //
+    // `>=`, not `>`: this fixture is DDG's own `select { ... border: 0 }`, and
+    // with the border actually removed and `padding: 0 28px 0 12px` giving no
+    // top padding, the text legitimately starts at the top of the content box.
+    // It read `>` and passed until 2026-08-17 only because `border: 0` was
+    // silently ignored (a bare `0` tokenizes as a Number, and the border
+    // shorthand only accepted a Length), so the UA border supplied an inset the
+    // author had asked to remove. See BorderZeroRemovesAnExistingBorder.
+    EXPECT_GE(drawn.y, box.y) << "the label is drawn above its own box";
     EXPECT_LE(drawn.y, box.y + box.height)
         << "the label's baseline fell below the box: " << drawn.y << " vs bottom " << (box.y + box.height);
 }

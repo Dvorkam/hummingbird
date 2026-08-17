@@ -7,6 +7,12 @@ HB_CSS_PROPERTY(FlexDirection, FlexDirection, "flex-direction", "flex-direction"
                 ApplyHook::apply_flex_direction, PropertyFlags::LayoutAffecting)
 HB_CSS_PROPERTY(FlexWrap, FlexWrap, "flex-wrap", "flex-wrap", ParserHook::parse_identifier, ApplyHook::apply_flex_wrap,
                 PropertyFlags::LayoutAffecting)
+// `flex-flow` expands to the two above. It was missing while both longhands
+// worked, so `flex-flow: column wrap` was dropped whole and the container
+// silently stayed a row (T-CSS-FLEX-FLOW-SHORTHAND-1).
+HB_CSS_PROPERTY(FlexFlow, FlexFlow, "flex-flow", "flex-flow", ParserHook::parse_flex_flow_shorthand,
+                ApplyHook::apply_flex_direction, PropertyFlags::LayoutAffecting)
+
 HB_CSS_PROPERTY(JustifyContent, JustifyContent, "justify-content", "justify-content", ParserHook::parse_identifier,
                 ApplyHook::apply_justify_content, PropertyFlags::LayoutAffecting)
 HB_CSS_PROPERTY(AlignItems, AlignItems, "align-items", "align-items", ParserHook::parse_identifier,

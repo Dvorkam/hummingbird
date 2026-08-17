@@ -213,7 +213,7 @@ void paint_input_caret(const InputPaintData& data, IGraphicsContext& graphics, s
 // own control chrome; a synthetic focus ring on top of it fights their design.
 bool wants_synthetic_focus_ring(const Css::ComputedStyle* style) {
     if (!style) return true;
-    if (style->border_style == Css::ComputedStyle::BorderStyle::None) return false;
+    if (!Css::ComputedStyle::border_style_paints(style->border_style)) return false;
     const auto& width = style->border_width;
     return width.top > 0.0f || width.right > 0.0f || width.bottom > 0.0f || width.left > 0.0f;
 }

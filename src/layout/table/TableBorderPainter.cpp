@@ -39,7 +39,18 @@ void paint_table_cell_fallback_border(const RenderTableCell& cell, IGraphicsCont
             class_name.assign(*cls);
         }
     }
-    if (style && style->border_style != Css::ComputedStyle::BorderStyle::None) {
+    // `border-style: hidden` is the STRONGEST value in table border conflict
+    // resolution, not the weakest: it suppresses every border at this edge,
+    // including the legacy fallback grid this function would otherwise draw
+    // (CSS 2.1 17.6.2.1). Checking it before the width test matters because
+    // `hidden` also computes its widths to zero, so a width-based test sees
+    // "no border declared" and helpfully draws one — which is the opposite of
+    // what the author asked for.
+    if (style && style->border_style == Css::ComputedStyle::BorderStyle::Hidden) {
+        log_table_grid_decision(cell, style, legacy, "skip_border_hidden");
+        return;
+    }
+    if (style && Css::ComputedStyle::border_style_paints(style->border_style)) {
         const auto& bw = style->border_width;
         if (bw.top > 0.0f || bw.right > 0.0f || bw.bottom > 0.0f || bw.left > 0.0f) {
             log_table_grid_decision(cell, style, legacy, "skip_css_border");

@@ -14,6 +14,20 @@ static constexpr std::string_view Outset = "outset";
 static constexpr std::string_view Inset = "inset";
 static constexpr std::string_view Ridge = "ridge";
 static constexpr std::string_view Groove = "groove";
+// The four border-style keywords the shorthand used to drop on the floor.
+// `hidden` is already defined above for overflow/visibility and is reused
+// here. It is NOT a synonym for `none`: both paint nothing and both compute
+// border-width to zero, but in a table `hidden` has the HIGHEST conflict
+// priority and suppresses every other border at that edge, where `none` is
+// simply the weakest (CSS 2.1 17.6.2.1).
+static constexpr std::string_view Dashed = "dashed";
+static constexpr std::string_view Dotted = "dotted";
+static constexpr std::string_view Double = "double";
+// The three border-width keywords. CSS 2.1 leaves the exact lengths to the UA;
+// these are the values every major browser uses.
+static constexpr std::string_view Thin = "thin";
+static constexpr std::string_view Medium = "medium";
+static constexpr std::string_view Thick = "thick";
 static constexpr std::string_view Auto = "auto";
 static constexpr std::string_view Left = "left";
 static constexpr std::string_view Center = "center";
@@ -89,4 +103,35 @@ static constexpr std::string_view Px = "px";
 static constexpr std::string_view Em = "em";
 static constexpr std::string_view Rem = "rem";
 
+}  // namespace Hummingbird::Css::ValueNames
+
+// The border-style keywords, in ONE place. Two sites need this list — the
+// `border` shorthand expander, which must recognise a keyword in order to
+// consume it, and the applier, which must map it to the enum. When the two
+// disagreed, `border: 2px dashed red` reserved 2px of layout and painted
+// nothing: the shorthand did not recognise `dashed`, so it dropped the word and
+// `border-style` kept its initial `none`, which is what painting is gated on
+// (T-CSS-BORDER-STYLE-VALUES-1).
+//
+// X(EnumName, ValueNamesConstant). Add a keyword here and both sites get it.
+#define HB_CSS_BORDER_STYLES(X)                     \
+    X(None, Hummingbird::Css::ValueNames::None)     \
+    X(Hidden, Hummingbird::Css::ValueNames::Hidden) \
+    X(Solid, Hummingbird::Css::ValueNames::Solid)   \
+    X(Dashed, Hummingbird::Css::ValueNames::Dashed) \
+    X(Dotted, Hummingbird::Css::ValueNames::Dotted) \
+    X(Double, Hummingbird::Css::ValueNames::Double) \
+    X(Outset, Hummingbird::Css::ValueNames::Outset) \
+    X(Inset, Hummingbird::Css::ValueNames::Inset)   \
+    X(Ridge, Hummingbird::Css::ValueNames::Ridge)   \
+    X(Groove, Hummingbird::Css::ValueNames::Groove)
+
+namespace Hummingbird::Css::ValueNames {
+inline bool is_border_style(std::string_view ident) {
+#define HB_CSS_BORDER_STYLE_MATCH(enum_name, value_name) \
+    if (ident == (value_name)) return true;
+    HB_CSS_BORDER_STYLES(HB_CSS_BORDER_STYLE_MATCH)
+#undef HB_CSS_BORDER_STYLE_MATCH
+    return false;
+}
 }  // namespace Hummingbird::Css::ValueNames

@@ -227,6 +227,23 @@ void apply_properties_to_style(const PropertyMap& properties, ComputedStyle& sty
             if (substituted.type == Value::Type::Identifier && substituted.ident == "inherit") {
                 continue;
             }
+            // A SHORTHAND has to be expanded again. Expansion happens at parse
+            // time, and a var() is not resolved until here — so the substituted
+            // value would otherwise go to the shorthand's own apply hook, which
+            // knows one longhand at most. `flex-flow: var(--flow)` reached
+            // `apply_flex_direction` holding "column wrap" and silently lost the
+            // wrap; `flex-flow: var(--w)` where `--w: wrap` lost everything.
+            //
+            // Re-parsing the substituted TEXT as a declaration is the model the
+            // spec describes (substitute into the token stream, then parse), and
+            // it reuses the one expander rather than growing a second one.
+            if (property_expands_to_longhands(entry.property)) {
+                Parser reparse(std::string(PropertyRegistry::canonical_property_name(entry.property)) + ":" + *text);
+                for (const auto& expanded : reparse.parse_declaration_block()) {
+                    Apply::apply_property(expanded.property, expanded.value, style, overrides, context);
+                }
+                continue;
+            }
             Apply::apply_property(entry.property, substituted, style, overrides, context);
             continue;
         }
@@ -365,6 +382,17 @@ void compute_node(const RuleIndex& index, DOM::Node* node, const ComputedStyle* 
         style.font_src = fonts->resolve(style.font_face);
     }
     style.compatibility_warnings = compatibility_warnings;
+
+    // CSS 2.1 border-width: the computed value is 0 when border-style is `none`
+    // or `hidden`. This is a COMPUTED-value rule, not a paint-time one, so it
+    // belongs here rather than in the painter: a `border: 2px hidden` box must
+    // be 2px NARROWER than it would otherwise be, and layout reads the widths
+    // long before anything paints. Doing it at the end of the cascade is what
+    // makes it order-independent — `border-width: 2px; border-style: hidden`
+    // and the reverse order must agree.
+    if (!ComputedStyle::border_style_paints(style.border_style)) {
+        style.border_width = {};
+    }
 
     node->set_computed_style(std::make_shared<ComputedStyle>(std::move(style)));
 

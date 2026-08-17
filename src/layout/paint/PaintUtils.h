@@ -443,7 +443,7 @@ inline void draw_box_decoration(IGraphicsContext& context, const Rect& rect, con
             draw_background_image(context, rect, background_image, *resolved, *style);
         }
     }
-    if (style->border_style != Css::ComputedStyle::BorderStyle::None) {
+    if (Css::ComputedStyle::border_style_paints(style->border_style)) {
         const auto& bw = style->border_width;
         const auto& edge = style->border_edge_color;
         // A uniform-width border follows the corner radii (each corner rounds

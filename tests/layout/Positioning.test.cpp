@@ -569,3 +569,52 @@ TEST(PositioningLayoutTest, ShippedDemoStretchBannerRewrapsAndHalvesCorrectly) {
     EXPECT_LE(furthest_right, banner->get_rect().x + banner_width + 0.5f)
         << "content ran past the stretched box to " << furthest_right << "px";
 }
+
+// Card: "Every border style draws a border". Its visible claim is that eight of
+// the ten swatches show a box and two do not.
+TEST(PositioningLayoutTest, ShippedDemoBorderSwatchesPaintExceptNoneAndHidden) {
+    ShippedDemoPage page;
+    ASSERT_TRUE(page.load("m10.html")) << "could not load the shipped m10 demo page";
+
+    struct Expect {
+        const char* cls;
+        bool paints;
+    };
+    const Expect swatches[] = {
+        {"bs-solid", true}, {"bs-dashed", true}, {"bs-dotted", true}, {"bs-double", true},  {"bs-groove", true},
+        {"bs-ridge", true}, {"bs-inset", true},  {"bs-outset", true}, {"bs-hidden", false}, {"bs-none", false},
+    };
+    for (const auto& swatch : swatches) {
+        auto* box = page.by_class(swatch.cls);
+        ASSERT_NE(box, nullptr) << swatch.cls << " is gone from the demo page";
+        const auto* style = box->get_computed_style();
+        ASSERT_NE(style, nullptr) << swatch.cls;
+        EXPECT_EQ(Hummingbird::Css::ComputedStyle::border_style_paints(style->border_style), swatch.paints)
+            << swatch.cls << " paints the wrong way";
+        // A painting style keeps its declared width, or the swatch shifts by
+        // 3px on every edge and still draws nothing — the original bug. `none`
+        // and `hidden` compute their width to ZERO (CSS 2.1 border-width), so
+        // they take no layout space either.
+        EXPECT_FLOAT_EQ(style->border_width.top, swatch.paints ? 3.0f : 0.0f)
+            << swatch.cls << " has the wrong border width";
+    }
+}
+
+// Card: "A shorthand can reach a layout mode the longhands already had".
+TEST(PositioningLayoutTest, ShippedDemoFlexFlowStacksAndWraps) {
+    ShippedDemoPage page;
+    ASSERT_TRUE(page.load("m10.html")) << "could not load the shipped m10 demo page";
+
+    auto* column = page.by_class("ff-col");
+    ASSERT_NE(column, nullptr) << "the flex-flow card is gone from the demo page";
+    ASSERT_GE(column->get_children().size(), 2u);
+    const auto& first = column->get_children()[0]->get_rect();
+    const auto& second = column->get_children()[1]->get_rect();
+    EXPECT_GT(second.y, first.y) << "flex-flow: column did not stack its items";
+
+    auto* wrapper = page.by_class("ff-wrap");
+    ASSERT_NE(wrapper, nullptr);
+    float lowest = 0.0f;
+    for (const auto& kid : wrapper->get_children()) lowest = std::max(lowest, kid->get_rect().y);
+    EXPECT_GT(lowest, 0.0f) << "flex-flow: row wrap kept every item on one line";
+}

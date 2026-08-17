@@ -14,6 +14,14 @@
 
 namespace Hummingbird::Css {
 
+// True when `property` is a shorthand whose declared value is expanded into
+// longhands at parse time. Callers that produce a value AFTER parsing — the
+// var() substitution in StyleEngine is the only one today — must re-expand it,
+// or the shorthand's own apply hook receives the whole value and drops every
+// component but one (`flex-flow: var(--flow)` reached apply_flex_direction with
+// "column wrap" and silently lost the wrap).
+bool property_expands_to_longhands(Property property);
+
 class Parser {
 public:
     explicit Parser(std::string_view input);

@@ -73,6 +73,13 @@ and on pushes to master (`.github/workflows/sanitizers.yml`), not per-PR.
   suggest the architecturally cleanest resolution before coding.
 - If a new task appears during work that does not fit the current scope, add it to
   `doc/TODOs.md` as a future story (match the existing `T-*` story format).
+- **A demo must deliver what it advertises.** If a demo shows N labelled cases,
+  N of them must be visually distinguishable. Showing ten border-style swatches
+  when the renderer draws two is advertising, not documenting — the demo rule
+  exists to make gaps VISIBLE, so a card that hides one has inverted its own
+  purpose. When a fix is partial, the card says which half landed.
+  *(Added 2026-08-17, after a card titled "Every border style draws a border"
+  shipped eight identical boxes.)*
 - **Demo every user-visible feature.** When a change adds or extends something
   observable on a page (a CSS property/value, a layout mode, form/JS behavior),
   also represent it on the demo site under `assets/stub/pages/` (served as

@@ -608,3 +608,53 @@ TEST(FlexLayoutTest, APercentWidthFlexItemDoesNotResolveAgainstTheMeasurementPro
     EXPECT_LE(laid_out->get_rect().width, 800.0f)
         << "the item resolved 50% against the measurement probe: " << laid_out->get_rect().width << "px";
 }
+
+// T-CSS-FLEX-FLOW-SHORTHAND-1.
+//
+// The engine could already stack a column and wrap a line — `flex-direction`
+// and `flex-wrap` are both implemented and tested above. What it could not do
+// was be ASKED through the shorthand: `flex-flow` was absent from the property
+// registry, so the whole declaration was dropped and the container silently
+// stayed a non-wrapping row.
+//
+// That is worse than an unimplemented feature: the capability exists and is
+// unreachable through the spelling most authors use. Reported from seznam.cz,
+// where a service grid meant to wrap to five-per-row rendered as one long row.
+TEST(FlexLayoutTest, FlexFlowShorthandReachesTheLayout) {
+    FlexFixture fixture;
+    fixture.build(R"(
+        #c { display: flex; flex-flow: column; width: 300px; }
+        #a { height: 20px; }
+        #b { height: 30px; }
+    )");
+
+    auto* a = find_by_id(fixture.render_root.get(), "a");
+    auto* b = find_by_id(fixture.render_root.get(), "b");
+    ASSERT_NE(a, nullptr);
+    ASSERT_NE(b, nullptr);
+
+    // Stacked, not side by side. Asserting on y rather than on the computed
+    // style is the point: the longhand path already had coverage, and what was
+    // broken was everything between the declaration and the box.
+    EXPECT_FLOAT_EQ(a->get_rect().y, 0.0f);
+    EXPECT_FLOAT_EQ(b->get_rect().y, 20.0f) << "flex-flow: column laid the items out in a row";
+}
+
+// The seznam shape: more items than fit, expected to wrap onto a second line.
+TEST(FlexLayoutTest, FlexFlowRowWrapMovesOverflowingItemsToTheNextLine) {
+    FlexFixture fixture;
+    fixture.build(R"(
+        #c { display: flex; flex-flow: row wrap; width: 100px; }
+        #a { width: 60px; height: 10px; }
+        #b { width: 60px; height: 10px; }
+    )");
+
+    auto* a = find_by_id(fixture.render_root.get(), "a");
+    auto* b = find_by_id(fixture.render_root.get(), "b");
+    ASSERT_NE(a, nullptr);
+    ASSERT_NE(b, nullptr);
+
+    EXPECT_FLOAT_EQ(a->get_rect().y, 0.0f);
+    EXPECT_GT(b->get_rect().y, 0.0f) << "flex-flow: row wrap did not wrap; both items sat on one line";
+    EXPECT_FLOAT_EQ(b->get_rect().x, a->get_rect().x) << "the wrapped item did not start a new line";
+}

@@ -2923,3 +2923,264 @@ TEST(StyleEngineTest, BothAxesVisibleStayVisible) {
     EXPECT_EQ(style->overflow_x, ComputedStyle::Overflow::Visible);
     EXPECT_EQ(style->overflow_y, ComputedStyle::Overflow::Visible);
 }
+
+// --- T-CSS-BORDER-STYLE-VALUES-1 / T-CSS-FLEX-FLOW-SHORTHAND-1 ---------------
+//
+// One defect in two shorthands: the expander did not recognise a component, so
+// it dropped it and the longhand kept its INITIAL value. Silent, and total.
+//
+// `border` knew five of the ten border-style keywords, so `border: 2px dashed`
+// applied the width and left border-style at `none` — and painting is gated on
+// the style, so the box reserved 2px on every edge and drew nothing.
+// `flex-flow` was not registered at all while both its longhands worked, so
+// `flex-flow: column wrap` left the container a non-wrapping row.
+namespace {
+Hummingbird::Core::ArenaPtr<Element> style_one_div(Hummingbird::Core::ArenaAllocator& arena, const std::string& css) {
+    auto body = DomFactory::create_element(arena, "body");
+    auto div = DomFactory::create_element(arena, "div");
+    div->set_attribute("id", "subject");
+    body->append_child(std::move(div));
+    Parser parser(css);
+    auto sheet = parser.parse();
+    StyleEngine engine;
+    engine.apply(sheet, body.get());
+    return body;
+}
+}  // namespace
+
+TEST(StyleEngineTest, EveryBorderStyleKeywordSurvivesTheShorthand) {
+    struct Case {
+        const char* keyword;
+        ComputedStyle::BorderStyle expected;
+        bool paints;
+    };
+    // All ten, so a future addition to the list cannot quietly skip the parser.
+    const Case cases[] = {
+        {"none", ComputedStyle::BorderStyle::None, false},    {"hidden", ComputedStyle::BorderStyle::Hidden, false},
+        {"solid", ComputedStyle::BorderStyle::Solid, true},   {"dashed", ComputedStyle::BorderStyle::Dashed, true},
+        {"dotted", ComputedStyle::BorderStyle::Dotted, true}, {"double", ComputedStyle::BorderStyle::Double, true},
+        {"outset", ComputedStyle::BorderStyle::Outset, true}, {"inset", ComputedStyle::BorderStyle::Inset, true},
+        {"ridge", ComputedStyle::BorderStyle::Ridge, true},   {"groove", ComputedStyle::BorderStyle::Groove, true},
+    };
+
+    for (const auto& test : cases) {
+        Hummingbird::Core::ArenaAllocator arena(8192);
+        auto body = style_one_div(arena, std::string("#subject { border: 2px ") + test.keyword + " #6366f1; }");
+        const auto style = body->get_children()[0]->get_computed_style();
+        ASSERT_NE(style, nullptr) << test.keyword;
+        EXPECT_EQ(style->border_style, test.expected) << "border: 2px " << test.keyword << " was not understood";
+        EXPECT_EQ(ComputedStyle::border_style_paints(style->border_style), test.paints)
+            << "border: 2px " << test.keyword << " paints the wrong way";
+        // CSS 2.1 border-width: the computed value is 0 when the style is
+        // `none` OR `hidden`. Every other keyword keeps its width, or the
+        // declaration silently moves the box without drawing anything.
+        // This test asserted 2px for `hidden` until a review caught it.
+        if (test.paints) {
+            EXPECT_FLOAT_EQ(style->border_width.top, 2.0f) << "border: 2px " << test.keyword << " lost its width";
+        } else {
+            EXPECT_FLOAT_EQ(style->border_width.top, 0.0f)
+                << "border: 2px " << test.keyword << " must compute its width to zero";
+        }
+        // The colour must survive alongside an unfamiliar style keyword.
+        if (test.paints) {
+            EXPECT_EQ(style->border_color.r, 0x63) << "border: 2px " << test.keyword << " lost its colour";
+        }
+    }
+}
+
+// `hidden` paints nothing, like `none` — but it is a DIFFERENT value, because
+// table border-conflict resolution treats it as the weakest rather than the
+// absent. Keeping them distinct now is what makes that implementable later.
+TEST(StyleEngineTest, BorderHiddenIsNotTheSameValueAsBorderNone) {
+    Hummingbird::Core::ArenaAllocator arena(8192);
+    auto body = style_one_div(arena, "#subject { border: 2px hidden red; }");
+    const auto style = body->get_children()[0]->get_computed_style();
+    ASSERT_NE(style, nullptr);
+    EXPECT_EQ(style->border_style, ComputedStyle::BorderStyle::Hidden);
+    EXPECT_NE(style->border_style, ComputedStyle::BorderStyle::None);
+    EXPECT_FALSE(ComputedStyle::border_style_paints(style->border_style));
+    // It computes to zero width like `none` does, so it takes no layout space.
+    EXPECT_FLOAT_EQ(style->border_width.top, 0.0f);
+}
+
+// The zeroing is a COMPUTED-value rule, so it cannot depend on declaration
+// order: `border-width` before or after `border-style` must agree.
+TEST(StyleEngineTest, HiddenZeroesTheBorderWidthInEitherDeclarationOrder) {
+    {
+        Hummingbird::Core::ArenaAllocator arena(8192);
+        auto body = style_one_div(arena, "#subject { border-width: 4px; border-style: hidden; }");
+        EXPECT_FLOAT_EQ(body->get_children()[0]->get_computed_style()->border_width.top, 0.0f);
+    }
+    {
+        Hummingbird::Core::ArenaAllocator arena(8192);
+        auto body = style_one_div(arena, "#subject { border-style: hidden; border-width: 4px; }");
+        EXPECT_FLOAT_EQ(body->get_children()[0]->get_computed_style()->border_width.top, 0.0f);
+    }
+}
+
+// An invalid component invalidates the WHOLE declaration; it is not partially
+// applied. This is the defect the branch exists to remove, and the first cut of
+// these expanders recreated it one level down.
+TEST(StyleEngineTest, AnInvalidShorthandComponentDropsTheWholeDeclaration) {
+    {
+        Hummingbird::Core::ArenaAllocator arena(8192);
+        auto body = style_one_div(arena, "#subject { flex-direction: column; flex-flow: row potato; }");
+        const auto style = body->get_children()[0]->get_computed_style();
+        EXPECT_EQ(style->flex_direction, ComputedStyle::FlexDirection::Column)
+            << "an invalid flex-flow overrode the valid flex-direction before it";
+    }
+    {
+        Hummingbird::Core::ArenaAllocator arena(8192);
+        auto body = style_one_div(arena, "#subject { flex-flow: row column; }");
+        const auto style = body->get_children()[0]->get_computed_style();
+        EXPECT_EQ(style->flex_direction, ComputedStyle::FlexDirection::Row)
+            << "two directions in one flex-flow must invalidate it, not pick one";
+    }
+    {
+        Hummingbird::Core::ArenaAllocator arena(8192);
+        auto body = style_one_div(arena, "#subject { border: 3px solid red; border: 2px solid blue potato; }");
+        const auto style = body->get_children()[0]->get_computed_style();
+        EXPECT_FLOAT_EQ(style->border_width.top, 3.0f)
+            << "an invalid border shorthand partially overrode the valid one before it";
+    }
+}
+
+// var() resolves AFTER parse-time expansion, so a substituted shorthand has to
+// be expanded again. Without that the whole value reaches the shorthand's own
+// apply hook, which knows one longhand at most.
+TEST(StyleEngineTest, AShorthandBehindAVarIsStillExpanded) {
+    {
+        Hummingbird::Core::ArenaAllocator arena(8192);
+        auto body = style_one_div(arena, "#subject { --flow: column wrap; flex-flow: var(--flow); }");
+        const auto style = body->get_children()[0]->get_computed_style();
+        EXPECT_EQ(style->flex_direction, ComputedStyle::FlexDirection::Column);
+        EXPECT_EQ(style->flex_wrap, ComputedStyle::FlexWrap::Wrap) << "the wrap half of the var() was dropped";
+    }
+    {
+        // The single-component case is the one that used to lose EVERYTHING:
+        // `wrap` handed to apply_flex_direction means nothing at all.
+        Hummingbird::Core::ArenaAllocator arena(8192);
+        auto body = style_one_div(arena, "#subject { --w: wrap; flex-flow: var(--w); }");
+        const auto style = body->get_children()[0]->get_computed_style();
+        EXPECT_EQ(style->flex_wrap, ComputedStyle::FlexWrap::Wrap);
+        EXPECT_EQ(style->flex_direction, ComputedStyle::FlexDirection::Row);
+    }
+    {
+        // Not flex-specific: every shorthand had this hole.
+        Hummingbird::Core::ArenaAllocator arena(8192);
+        auto body = style_one_div(arena, "#subject { --b: 4px dashed red; border: var(--b); }");
+        const auto style = body->get_children()[0]->get_computed_style();
+        EXPECT_EQ(style->border_style, ComputedStyle::BorderStyle::Dashed);
+        EXPECT_FLOAT_EQ(style->border_width.top, 4.0f);
+    }
+}
+
+TEST(StyleEngineTest, FlexFlowSetsBothLonghandsInEitherOrder) {
+    struct Case {
+        const char* value;
+        ComputedStyle::FlexDirection direction;
+        ComputedStyle::FlexWrap wrap;
+    };
+    const Case cases[] = {
+        {"column", ComputedStyle::FlexDirection::Column, ComputedStyle::FlexWrap::NoWrap},
+        {"wrap", ComputedStyle::FlexDirection::Row, ComputedStyle::FlexWrap::Wrap},
+        {"column wrap", ComputedStyle::FlexDirection::Column, ComputedStyle::FlexWrap::Wrap},
+        {"wrap column", ComputedStyle::FlexDirection::Column, ComputedStyle::FlexWrap::Wrap},
+        {"row-reverse wrap-reverse", ComputedStyle::FlexDirection::RowReverse, ComputedStyle::FlexWrap::WrapReverse},
+    };
+
+    for (const auto& test : cases) {
+        Hummingbird::Core::ArenaAllocator arena(8192);
+        auto body = style_one_div(arena, std::string("#subject { display: flex; flex-flow: ") + test.value + "; }");
+        const auto style = body->get_children()[0]->get_computed_style();
+        ASSERT_NE(style, nullptr) << test.value;
+        EXPECT_EQ(style->flex_direction, test.direction) << "flex-flow: " << test.value << " got the direction wrong";
+        EXPECT_EQ(style->flex_wrap, test.wrap) << "flex-flow: " << test.value << " got the wrap wrong";
+    }
+}
+
+// A shorthand RESETS what it does not mention. `flex-flow: wrap` after an
+// earlier `flex-direction: column` must give a wrapping ROW, not a wrapping
+// column — the easy implementation (emit only what was written) gets this wrong
+// and the bug is invisible until two rules interact.
+TEST(StyleEngineTest, FlexFlowResetsTheComponentItDoesNotMention) {
+    Hummingbird::Core::ArenaAllocator arena(8192);
+    auto body = style_one_div(arena, "#subject { flex-direction: column; flex-flow: wrap; }");
+    const auto style = body->get_children()[0]->get_computed_style();
+    ASSERT_NE(style, nullptr);
+    EXPECT_EQ(style->flex_direction, ComputedStyle::FlexDirection::Row)
+        << "flex-flow did not reset the flex-direction it omitted";
+    EXPECT_EQ(style->flex_wrap, ComputedStyle::FlexWrap::Wrap);
+}
+
+// `border: 0` is the ordinary way to remove a border, and it did not work: a
+// bare `0` tokenizes as a Number, and the expander only accepted a Length for
+// the width component, so the whole declaration emitted NOTHING and the border
+// it was meant to remove survived.
+//
+// Found 2026-08-17 by the strict-validation rewrite, which had to decide what
+// to do with a Number and so had to notice one was arriving. The DuckDuckGo
+// fixture in RenderSelect.test.cpp had been asserting the broken behaviour.
+TEST(StyleEngineTest, BorderZeroRemovesAnExistingBorder) {
+    Hummingbird::Core::ArenaAllocator arena(8192);
+    auto body = style_one_div(arena, "#subject { border: 3px solid red; border: 0; }");
+    const auto style = body->get_children()[0]->get_computed_style();
+    ASSERT_NE(style, nullptr);
+    EXPECT_FLOAT_EQ(style->border_width.top, 0.0f) << "border: 0 did not remove the border declared before it";
+    // NOT asserting that border-style resets to `none` here: the `border`
+    // shorthand does not yet reset the components it omits, so the style stays
+    // `solid` behind a zero width. Invisible today (a zero-width border paints
+    // nothing either way) and filed as T-CSS-SHORTHAND-RESET-OMITTED-1 rather
+    // than fixed alongside, because resetting `border`'s omitted WIDTH to its
+    // initial `medium` changes what `border: solid` renders — a real blast
+    // radius that belongs in its own change.
+}
+
+// Strict validation must not reject CSS that real pages write. The first cut
+// of it dropped `border: thin solid red` and `border: medium solid red`
+// outright, because `thin`/`medium`/`thick` are border-WIDTH keywords the
+// expander did not know — a declaration that used to apply its style and colour
+// suddenly applied nothing.
+//
+// This is the risk that comes with "drop the whole declaration on anything
+// unrecognised": the stricter the rule, the more it costs to not recognise
+// something. Found by probing these forms before merging, not by a test that
+// existed. Each entry is a shape taken from real stylesheets.
+TEST(StyleEngineTest, RealWorldBorderShorthandsAllSurvive) {
+    struct Case {
+        const char* css;
+        float width;
+        ComputedStyle::BorderStyle style;
+    };
+    const Case cases[] = {
+        {"border: 1px solid red", 1.0f, ComputedStyle::BorderStyle::Solid},
+        {"border: thin solid red", 1.0f, ComputedStyle::BorderStyle::Solid},
+        {"border: medium solid red", 3.0f, ComputedStyle::BorderStyle::Solid},
+        {"border: thick solid red", 5.0f, ComputedStyle::BorderStyle::Solid},
+        {"border: 1px solid rgba(0,0,0,.1)", 1.0f, ComputedStyle::BorderStyle::Solid},
+        {"border: 1px solid currentColor", 1.0f, ComputedStyle::BorderStyle::Solid},
+        {"border: solid 1px red", 1.0f, ComputedStyle::BorderStyle::Solid},
+        {"border: 1px dashed #e5e7eb", 1.0f, ComputedStyle::BorderStyle::Dashed},
+        {"border: 2px dotted blue", 2.0f, ComputedStyle::BorderStyle::Dotted},
+    };
+    for (const auto& test : cases) {
+        Hummingbird::Core::ArenaAllocator arena(8192);
+        auto body = style_one_div(arena, std::string("#subject { ") + test.css + "; }");
+        const auto style = body->get_children()[0]->get_computed_style();
+        ASSERT_NE(style, nullptr) << test.css;
+        EXPECT_EQ(style->border_style, test.style) << test.css << " lost its style";
+        EXPECT_FLOAT_EQ(style->border_width.top, test.width) << test.css << " lost its width";
+    }
+}
+
+// The colour must survive too, including through the shorthand, or a border
+// silently paints the wrong colour rather than not painting at all.
+TEST(StyleEngineTest, ABorderShorthandKeepsItsColour) {
+    Hummingbird::Core::ArenaAllocator arena(8192);
+    auto body = style_one_div(arena, "#subject { border: 1px solid #e5e7eb; }");
+    const auto style = body->get_children()[0]->get_computed_style();
+    ASSERT_NE(style, nullptr);
+    EXPECT_EQ(style->border_color.r, 0xe5);
+    EXPECT_EQ(style->border_color.g, 0xe7);
+    EXPECT_EQ(style->border_color.b, 0xeb);
+}
