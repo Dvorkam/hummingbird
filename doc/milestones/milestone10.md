@@ -1675,8 +1675,18 @@ is a scripting story sitting in a layout milestone, and M10 has been open since
       Eight tests, each verified against the behaviour it replaced (100000px for
       the probe leak; 300 vs 200 and text running to 440px in a 240px box for the
       stretch). Demo cards added to `m10.html` for both, and pinned.
-- [ ] 10.11.6: Verify or fix the Wikipedia 33000px container *(P2, reproduction
-      attempt first — it may already be fixed by the width work)*
+- [x] 10.11.6: Verify or fix the Wikipedia 33000px container — **DONE
+      2026-08-17.** It had NOT been fixed by the width work; the reproduction
+      attempt the story asked for found a live defect with a different cause.
+      A percentage `top`/`bottom` on a `position: relative` box resolved
+      against the containing block's laid-out height instead of resolving to
+      zero when that height comes from content (CSS 2.1 §9.4.3), so the shift
+      scaled with the document. **Found by treating the report as one data
+      point rather than as the bug**: grepping every log for a large negative
+      y turned up four such boxes across three sites, and all four were
+      `position: relative`. The 33520px height in the report was not a defect
+      — that page really is that tall — so the story's suspicion that the two
+      symptoms shared a cause was wrong, and saying so is part of the result.
 - [ ] 10.11.3: Real-page layout fixtures + tree-wide invariants *(P2, release
       blocker; absorbs the close-out snapshot-harness item)*
 - [x] 10.11.4: `flex-flow` shorthand — **DONE 2026-08-17** on
