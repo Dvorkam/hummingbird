@@ -86,10 +86,10 @@
                     border: 1px solid #cbd5e1; padding: 6px 10px; }
       .fit-column ul { margin: 0; padding-left: 18px; }
       .fit-column li { background: #eef2ff; padding: 2px 4px; margin-bottom: 2px; }
-      .stretch-host { position: relative; height: 150px; margin-top: 12px;
+      .stretch-host { position: relative; height: 210px; margin-top: 12px;
                       border: 1px solid #cbd5e1; background: #f8fafc; }
       .stretch-banner { position: absolute; left: 100px; right: 100px; top: 12px;
-                        border: 2px dashed #6366f1; padding: 8px; background: #fff; }
+                        border: 2px solid #6366f1; padding: 8px; background: #fff; }
       .stretch-banner p { margin: 0 0 8px 0; }
       .stretch-half { width: 50%; background: #bfdbfe; padding: 4px; }
 </style>
@@ -500,13 +500,13 @@
           they were given when the box was wider.</p>
         <div class="stretch-host">
           <div class="stretch-banner">
-            <p>This paragraph should wrap inside the dashed box, not run past its right edge. The
-              dashed box is inset 100px from each side of its container, so it is considerably
+            <p>This paragraph should wrap inside the outlined box, not run past its right edge. The
+              outlined box is inset 100px from each side of its container, so it is considerably
               narrower than the width its contents were first measured at.</p>
-            <div class="stretch-half">I am <code>width: 50%</code> &mdash; half of the dashed box</div>
+            <div class="stretch-half">I am <code>width: 50%</code> &mdash; half of the outlined box</div>
           </div>
         </div>
-        <p class="note">The blue bar should be exactly half the dashed box&rsquo;s width. If it is
+        <p class="note">The blue bar should be exactly half the outlined box&rsquo;s width. If it is
           wider, it resolved its percentage against the pre-stretch width.</p>
       </div>
 
