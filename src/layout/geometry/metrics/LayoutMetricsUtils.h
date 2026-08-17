@@ -177,7 +177,13 @@ inline BoxMetrics compute_box_metrics(const Css::ComputedStyle* style, const Rec
                                       BoxWidthPolicy width_policy = BoxWidthPolicy::WidthOnly, float extra_width = 0.0f,
                                       SizeConstraint constraint = SizeConstraint::Definite) {
     Insets insets = compute_insets(style);
-    float target_width = bounds.width;
+    // `bounds.width` is the available border box. Width constraints apply to
+    // the sizing box selected by box-sizing, so normalize the auto tentative
+    // width before comparing it with min/max. Otherwise a content-box child
+    // with any min/max declaration adds its padding and borders to the already
+    // border-box-sized available width a second time.
+    const bool border_box = style && style->box_sizing == Css::ComputedStyle::BoxSizing::BorderBox;
+    float target_width = border_box ? bounds.width : content_width(bounds.width, insets);
     bool constrained = false;
 
     // CSS 2.1 §10.3.3: an explicit `width` IS the used width. It is NOT capped

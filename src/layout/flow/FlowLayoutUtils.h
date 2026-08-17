@@ -49,6 +49,15 @@ inline float resolve_wrap_width(const Css::ComputedStyle* style, float band_widt
     return band_width;
 }
 
+// Alignment distributes spare space; it never contributes to the amount of
+// space content intrinsically needs. Keeping this decision here matters because
+// BlockBox and RenderListItem own separate inline-flow loops and must agree
+// during table, flex, and shrink-to-fit measurement probes.
+inline Css::ComputedStyle::TextAlign resolve_text_align(const Css::ComputedStyle* style, SizeConstraint constraint) {
+    const auto align = style ? style->text_align : Css::ComputedStyle::TextAlign::Left;
+    return is_intrinsic_measurement(constraint) ? Css::ComputedStyle::TextAlign::Left : align;
+}
+
 struct LineCursor {
     float x = 0.0f;
     float y = 0.0f;

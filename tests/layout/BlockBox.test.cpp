@@ -17,10 +17,10 @@
 #include "layout/replaced/ObjectFitUtils.h"
 #include "layout/replaced/RenderImage.h"
 #include "layout/replaced/ReplacedSizingUtils.h"
+#include "renderer/Painter.h"
 #include "style/compute/StyleEngine.h"
 #include "style/parser/CssParser.h"
 #include "style/types/ComputedStyle.h"
-#include "renderer/Painter.h"
 #include "test_utils/TestGraphicsContext.h"
 
 using namespace Hummingbird::Layout;
@@ -464,7 +464,7 @@ TEST(ReplacedSizingTest, AspectRatioDerivesAutoWidthFromHeight) {
     Hummingbird::Core::ArenaAllocator arena(1024);
     auto img = DomFactory::create_element(arena, "img");
     ComputedStyle style = default_computed_style();
-    style.height = ComputedStyle::LengthValue::from_px(50.0f);  // width auto
+    style.height = ComputedStyle::LengthValue::from_px(50.0f);            // width auto
     ReplacedSizing::IntrinsicSize intrinsic{200.0f, 100.0f, true, true};  // ratio 2:1
 
     auto size = ReplacedSizing::compute_layout_size(*img, &style, 300.0f, 150.0f, intrinsic,
@@ -591,20 +591,20 @@ TEST(ObjectFitTest, ContainPreservesRatioAndCenters) {
     Rect content{0, 0, 200, 100};  // wide box, square image
     auto r = ObjectFitUtils::compute_fit(ComputedStyle::ObjectFit::Contain, content, 100.0f, 100.0f);
     EXPECT_FALSE(r.needs_clip);
-    EXPECT_FLOAT_EQ(r.dest.width, 100.0f);   // scaled to fit the 100px height
+    EXPECT_FLOAT_EQ(r.dest.width, 100.0f);  // scaled to fit the 100px height
     EXPECT_FLOAT_EQ(r.dest.height, 100.0f);
-    EXPECT_FLOAT_EQ(r.dest.x, 50.0f);        // centered horizontally: (200-100)/2
+    EXPECT_FLOAT_EQ(r.dest.x, 50.0f);  // centered horizontally: (200-100)/2
     EXPECT_FLOAT_EQ(r.dest.y, 0.0f);
 }
 
 TEST(ObjectFitTest, CoverFillsBoxAndFlagsClip) {
     Rect content{0, 0, 200, 100};
     auto r = ObjectFitUtils::compute_fit(ComputedStyle::ObjectFit::Cover, content, 100.0f, 100.0f);
-    EXPECT_TRUE(r.needs_clip);               // 200x200 exceeds the 100px-tall box
+    EXPECT_TRUE(r.needs_clip);  // 200x200 exceeds the 100px-tall box
     EXPECT_FLOAT_EQ(r.dest.width, 200.0f);
     EXPECT_FLOAT_EQ(r.dest.height, 200.0f);
     EXPECT_FLOAT_EQ(r.dest.x, 0.0f);
-    EXPECT_FLOAT_EQ(r.dest.y, -50.0f);       // centered vertically: (100-200)/2
+    EXPECT_FLOAT_EQ(r.dest.y, -50.0f);  // centered vertically: (100-200)/2
 }
 
 TEST(ObjectFitTest, NoneUsesIntrinsicSize) {
@@ -887,8 +887,7 @@ TEST(BlockBoxTest, MinWidthBeatsMaxWidthWhenTheyConflict) {
         "#parent { width: 800px; }"
         "#child { min-width: 200px; max-width: 100px; height: 10px; }");
 
-    EXPECT_FLOAT_EQ(fixture.width_of("child"), 200.0f)
-        << "max-width overrode min-width; the spec says min-width wins";
+    EXPECT_FLOAT_EQ(fixture.width_of("child"), 200.0f) << "max-width overrode min-width; the spec says min-width wins";
 }
 
 // The ordinary clamping still works in both directions.
@@ -929,4 +928,33 @@ TEST(BlockBoxTest, AnExplicitWidthIsExactUnderBorderBoxSizing) {
         "#child { width: 300px; padding: 0 20px; box-sizing: border-box; height: 10px; }");
 
     EXPECT_FLOAT_EQ(fixture.width_of("child"), 300.0f);
+}
+
+// An auto-width block starts from the available BORDER-box width, but min/max
+// declarations constrain the sizing box selected by box-sizing. Under the
+// default content-box model the resolver must remove padding before applying a
+// non-binding constraint, then add it back exactly once.
+TEST(BlockBoxTest, AutoWidthConstraintsDoNotAddPaddingToTheAvailableWidth) {
+    {
+        WidthFixture fixture;
+        fixture.build(
+            "#parent { width: 300px; }"
+            "#child { min-width: 100px; padding: 0 20px; height: 10px; }");
+        EXPECT_FLOAT_EQ(fixture.width_of("child"), 300.0f) << "a non-binding min-width added the child's padding twice";
+    }
+    {
+        WidthFixture fixture;
+        fixture.build(
+            "#parent { width: 300px; }"
+            "#child { max-width: 400px; padding: 0 20px; height: 10px; }");
+        EXPECT_FLOAT_EQ(fixture.width_of("child"), 300.0f) << "a non-binding max-width added the child's padding twice";
+    }
+    {
+        WidthFixture fixture;
+        fixture.build(
+            "#parent { width: 300px; }"
+            "#child { min-width: 280px; padding: 0 20px; height: 10px; }");
+        EXPECT_FLOAT_EQ(fixture.width_of("child"), 320.0f)
+            << "the binding content-box minimum was not converted to a border box once";
+    }
 }

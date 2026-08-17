@@ -179,7 +179,7 @@ void RenderListItem::layout_impl(IGraphicsContext& context, const LayoutInput& i
             continue;
         }
 
-        auto align = style ? style->text_align : Css::ComputedStyle::TextAlign::Left;
+        const auto align = FlowLayout::resolve_text_align(style, constraint);
         float line_height_hint =
             std::max(cursor.line_height, style ? style->font_size : FloatLayout::kFloatLineHeightFallback);
         if (line_height_hint <= 0.0f) {

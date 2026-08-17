@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 
 #include <functional>
+#include <string_view>
 
 #include "core/ArenaAllocator.h"
 #include "core/dom/DomFactory.h"
@@ -19,6 +20,19 @@ using namespace Hummingbird::DOM;
 using namespace Hummingbird::Css;
 namespace TagNames = Hummingbird::Html::TagNames;
 namespace Attr = Hummingbird::Html::AttributeNames;
+
+namespace {
+RenderObject* find_render_by_id(RenderObject* node, std::string_view id) {
+    if (!node) return nullptr;
+    if (const auto* element = dynamic_cast<const Element*>(node->get_dom_node())) {
+        if (const auto* attribute = element->find_attribute("id"); attribute && *attribute == id) return node;
+    }
+    for (const auto& child : node->get_children()) {
+        if (auto* found = find_render_by_id(child.get(), id)) return found;
+    }
+    return nullptr;
+}
+}  // namespace
 
 TEST(TableLayoutTest, AlignsCellsIntoColumns) {
     Hummingbird::Core::ArenaAllocator arena(4096);
@@ -238,8 +252,7 @@ TEST(TableLayoutTest, NestedPercentWidthTableDoesNotBalloonOuterTable) {
 
     auto* outer_render = dynamic_cast<RenderTable*>(render_root->get_children()[0].get());
     ASSERT_NE(outer_render, nullptr);
-    EXPECT_LT(outer_render->get_rect().width, 1024.0f)
-        << "outer table ballooned to " << outer_render->get_rect().width;
+    EXPECT_LT(outer_render->get_rect().width, 1024.0f) << "outer table ballooned to " << outer_render->get_rect().width;
 }
 
 TEST(TableLayoutTest, ColspanExpandsColumnWidths) {
@@ -722,7 +735,6 @@ TEST(TableLayoutTest, ACentredChildDoesNotBalloonItsCell) {
         << "the cell ballooned to " << laid_out->get_rect().width << "px from a 164px child";
 }
 
-
 // --- T-LAYOUT-TABLE-NO-SHRINK-1 ----------------------------------------------
 //
 // Automatic table layout could only ever GROW columns: apply_target_width
@@ -890,26 +902,14 @@ TEST(TableLayoutTest, APercentWidthCellIsNotResolvedTwice) {
     ASSERT_NE(root, nullptr);
     Hummingbird::Test::TestGraphicsContext ctx;
 
-    std::function<RenderObject*(RenderObject*, const std::string&)> find =
-        [&](RenderObject* n, const std::string& id) -> RenderObject* {
-        if (!n) return nullptr;
-        if (const auto* e = dynamic_cast<const Element*>(n->get_dom_node())) {
-            if (const auto* a = e->find_attribute("id"); a && *a == id) return n;
-        }
-        for (const auto& c : n->get_children()) {
-            if (auto* f = find(c.get(), id)) return f;
-        }
-        return nullptr;
-    };
-
-    auto* cell = dynamic_cast<RenderTableCell*>(find(root.get(), "group"));
+    auto* cell = dynamic_cast<RenderTableCell*>(find_render_by_id(root.get(), "group"));
     ASSERT_NE(cell, nullptr);
     const float min_width = cell->measure_min_intrinsic_width(ctx);
     ASSERT_GT(min_width, 32.0f) << "the label must measure wider than its own padding, or the case is vacuous";
 
     root->layout(ctx, Rect{0, 0, 400, 600});
 
-    auto* laid_out = find(root.get(), "group");
+    auto* laid_out = find_render_by_id(root.get(), "group");
     ASSERT_NE(laid_out, nullptr);
     // The label must fit inside its cell rather than spilling out of it.
     EXPECT_GE(laid_out->get_rect().width, min_width)
@@ -1019,7 +1019,6 @@ TEST(TableLayoutTest, APercentColumnHintDoesNotForceTheTablePastItsContainer) {
         << "the navbox collapsed to " << table_render->get_rect().width << "px";
 }
 
-
 // T-LAYOUT-ALIGN-INFLATES-INTRINSIC-1.
 //
 // Alignment never affects an intrinsic size: it distributes free space, and an
@@ -1074,19 +1073,8 @@ TEST(TableLayoutTest, RightAlignedCellWithAWidthDoesNotReportTheProbeAsItsMaxCon
     Hummingbird::Test::TestGraphicsContext ctx;
     root->layout(ctx, Rect{0, 0, 960, 600});
 
-    std::function<RenderObject*(RenderObject*, const std::string&)> find =
-        [&](RenderObject* n, const std::string& id) -> RenderObject* {
-        if (!n) return nullptr;
-        if (const auto* e = dynamic_cast<const Element*>(n->get_dom_node())) {
-            if (const auto* a = e->find_attribute("id"); a && *a == id) return n;
-        }
-        for (const auto& c : n->get_children()) {
-            if (auto* f = find(c.get(), id)) return f;
-        }
-        return nullptr;
-    };
-    auto* group_cell = find(root.get(), "group");
-    auto* list_cell = find(root.get(), "list");
+    auto* group_cell = find_render_by_id(root.get(), "group");
+    auto* list_cell = find_render_by_id(root.get(), "list");
     ASSERT_NE(group_cell, nullptr);
     ASSERT_NE(list_cell, nullptr);
 
@@ -1098,6 +1086,56 @@ TEST(TableLayoutTest, RightAlignedCellWithAWidthDoesNotReportTheProbeAsItsMaxCon
     EXPECT_GT(list_cell->get_rect().width, group_cell->get_rect().width)
         << "the content column (" << list_cell->get_rect().width << "px) lost to the label column ("
         << group_cell->get_rect().width << "px)";
+}
+
+// RenderListItem has its own copy of block inline-flow layout. If it applies
+// inherited right alignment during a max-content probe, its short label lands
+// near x=100000 and the recursive intrinsic-width walk treats that placement as
+// content. This is the list-shaped sibling of the cell regression above.
+TEST(TableLayoutTest, RightAlignedListItemDoesNotInflateIntrinsicWidths) {
+    Hummingbird::Core::ArenaAllocator arena(1 << 20, 32);
+    auto body = DomFactory::create_element(arena, TagNames::Body);
+    auto table = DomFactory::create_element(arena, TagNames::Table);
+    table->set_attribute("id", "navbox");
+    auto row = DomFactory::create_element(arena, TagNames::Tr);
+    auto group = DomFactory::create_element(arena, TagNames::Th);
+    group->set_attribute("id", "group");
+    auto items = DomFactory::create_element(arena, TagNames::Ul);
+    auto item = DomFactory::create_element(arena, TagNames::Li);
+    item->append_child(DomFactory::create_text(arena, "Former"));
+    items->append_child(std::move(item));
+    group->append_child(std::move(items));
+    auto content = DomFactory::create_element(arena, TagNames::Td);
+    content->set_attribute("id", "content");
+    content->append_child(DomFactory::create_text(arena, "A much wider content column that should receive the room"));
+    row->append_child(std::move(group));
+    row->append_child(std::move(content));
+    table->append_child(std::move(row));
+    body->append_child(std::move(table));
+
+    Parser parser(
+        "body, table, tr, th, td, ul, li { margin: 0; padding: 0; }"
+        "#navbox { width: 100%; }"
+        "#group { width: 1%; text-align: right; }"
+        "li { list-style: none; }"
+        "#content { width: 100%; }");
+    auto sheet = parser.parse();
+    StyleEngine engine;
+    engine.apply(sheet, body.get());
+
+    TreeBuilder builder;
+    auto root = builder.build(body.get());
+    ASSERT_NE(root, nullptr);
+    Hummingbird::Test::TestGraphicsContext context;
+    root->layout(context, Rect{0, 0, 960, 600});
+
+    auto* group_cell = find_render_by_id(root.get(), "group");
+    auto* content_cell = find_render_by_id(root.get(), "content");
+    ASSERT_NE(group_cell, nullptr);
+    ASSERT_NE(content_cell, nullptr);
+    EXPECT_LT(group_cell->get_rect().width, 200.0f)
+        << "one list label inflated its column to " << group_cell->get_rect().width << "px";
+    EXPECT_GT(content_cell->get_rect().width, group_cell->get_rect().width);
 }
 
 // A PADDED cell's min-content must still be its longest word.
@@ -1143,25 +1181,13 @@ TEST(TableLayoutTest, APaddedCellsMinContentIsItsLongestWordNotItsWholeLine) {
     ASSERT_NE(root, nullptr);
     Hummingbird::Test::TestGraphicsContext ctx;
 
-    std::function<RenderObject*(RenderObject*, const std::string&)> find =
-        [&](RenderObject* n, const std::string& id) -> RenderObject* {
-        if (!n) return nullptr;
-        if (const auto* e = dynamic_cast<const Element*>(n->get_dom_node())) {
-            if (const auto* a = e->find_attribute("id"); a && *a == id) return n;
-        }
-        for (const auto& c : n->get_children()) {
-            if (auto* f = find(c.get(), id)) return f;
-        }
-        return nullptr;
-    };
-    auto* cell = dynamic_cast<RenderTableCell*>(find(root.get(), "text"));
+    auto* cell = dynamic_cast<RenderTableCell*>(find_render_by_id(root.get(), "text"));
     ASSERT_NE(cell, nullptr);
     const float min_width = cell->measure_min_intrinsic_width(ctx);
     const float max_width = cell->measure_intrinsic_width(ctx);
     ASSERT_GT(max_width, 500.0f) << "the sentence must be long, or the case is vacuous";
-    EXPECT_LT(min_width, max_width * 0.5f)
-        << "min-content came back as " << min_width << " against a max-content of " << max_width
-        << " — the text did not wrap";
+    EXPECT_LT(min_width, max_width * 0.5f) << "min-content came back as " << min_width << " against a max-content of "
+                                           << max_width << " — the text did not wrap";
 
     // And end to end: the table fits a viewport far narrower than its max-content.
     root->layout(ctx, Rect{0, 0, 1024, 600});
