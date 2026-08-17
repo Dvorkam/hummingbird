@@ -56,6 +56,19 @@ and on pushes to master (`.github/workflows/sanitizers.yml`), not per-PR.
 
 ## Workflow rules
 
+- **Work on a `phase/*` branch, not on the milestone branch.** Cut `phase/<name>`
+  from the milestone branch, land one coherent, reviewable unit of work there, and
+  merge it back when it is green and reviewed. A "unit" is a change someone can
+  hold in their head at once — one story, or two that are genuinely the same fix
+  (`10.11.1`+`10.11.2` are one unit; `10.11.1`+`10.11.4` are two). The milestone
+  branch stays reviewable-by-construction, and a review can name a range that
+  means something.
+  *Adopted 2026-08-17. The prompt was a review of `489ee7b..630c196`: 42 files
+  spanning ten width fixes, the scroll script surface, a backlog triage and a
+  release decision. Everything in it was correct and it still cost a full review
+  pass to establish that, because nothing separated "the width family" from "the
+  release scope decision". Batch size is the variable that was wrong, not the
+  quality of the work.*
 - If the current story conflicts with `doc/milestones/roadmap.md`, point it out and
   suggest the architecturally cleanest resolution before coding.
 - If a new task appears during work that does not fit the current scope, add it to
