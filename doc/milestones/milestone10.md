@@ -1668,11 +1668,11 @@ is a scripting story sitting in a layout milestone, and M10 has been open since
       release prep, not before)*
 
 **Phase 3 — layout model + CSS correctness**
-> **Triage 2026-08-17: none of Phase 3 or Phase 4 is a "Milestone 10 Done When"
-> item.** The release cut for `v0.10.0` is Phase 2 + Phase 2.5 + close-out. Phase 3
-> is real Layouter work and stays scoped as written, but it is a *milestone*
-> question, not a *release* one — see the decision recorded at the end of this
-> checklist.
+> **Triage 2026-08-17: none of Phase 3 is a "Milestone 10 Done When" item, and it
+> ships in `v0.10.0` anyway — decided, see the end of this checklist.** Run Phase
+> 2.5 first, and specifically land **10.11.3's invariant helper before starting
+> here**: eight layout stories against a suite that can detect a balloon is a
+> different risk profile from eight without one.
 - [ ] 10.4.5: Percentage padding (the aspect-ratio box)
 - [ ] 10.4.2: Propagate Definite Containing-Block Heights
 - [ ] 10.4.3: Percentage Sizing For Inline Replaced Elements *(may fold into 10.4.1)*
@@ -1714,7 +1714,40 @@ is a scripting story sitting in a layout milestone, and M10 has been open since
 
 ---
 
-### The one open release decision: Phase 3
+### The release decision: Phase 3 — DECIDED 2026-08-17, Phase 3 is IN
+
+**`v0.10.0` ships the milestone as scoped, not the Done-When contract alone.**
+Phase 3 stays in the release; Phase 4 remains "if schedule allows" as originally
+written. The reasoning that won: a milestone called "The Layouter II" that skips
+the layout-model work is a release in name, and grid/flex-alignment are the gaps
+most likely to surface on the next real site browsed — deferring them would mean
+shipping a layout release that fails on the next page.
+
+**What that changes about the order.** The release is now long enough that the
+sequencing matters more than the cut did:
+
+1. **Phase 2.5 first** (10.11.1/.2 together, then .6, .3, .4) — 10.11.1 is the only
+   open defect reaching a painted rect, and **10.11.3's invariant helper is worth
+   the most if it exists before Phase 3 starts**, not after. Eight layout stories
+   landing against a suite that can detect a balloon is a materially different risk
+   profile from eight landing without one. This is the one ordering claim in the
+   plan that would be expensive to get wrong.
+2. **10.11.6 before 10.4.2** — the Wikipedia container's reproduction attempt tells
+   us whether percentage-height-against-indefinite-basis is implicated. If it is,
+   10.4.2 gains a real acceptance case instead of a synthetic one.
+3. **Then Phase 3**, in its existing order.
+4. **10.9.1 and 10.1.2** are still Done-When items and still required.
+5. **10.11.5** (log levels) during release prep, last — it is the only item here
+   whose value is entirely about what a user sees on day one.
+
+*The counter-argument, recorded so it is not re-litigated from scratch: this is
+roughly a month against roughly a week, and the ten width fixes plus the scroll
+surface sit unreleased on a branch open since 2026-07-26 in the meantime. The
+mitigation is that Phase 3 is eight independent stories — if the schedule turns,
+the cut back to the contract is still available at any point, and 10.11.3 makes
+that cut safe to take mid-flight.*
+
+### The original framing, kept for the record
 
 `v0.10.0` ships when the "Milestone 10 Done When" list is met. Checked against the
 tree on 2026-08-17, that list needs: **10.9.1** (the only Done-When item with a
@@ -1728,7 +1761,7 @@ genuine layout-model work — percentage heights, flex alignment, full grid, inl
 margins, legacy tags. Nothing in the Done-When contract asks for them, and nothing
 on a gate page has been reported as needing them.
 
-So the decision is what `v0.10.0` means, and it is not a decision the checklist can
+So the decision was what `v0.10.0` means, and it was not one the checklist could
 make:
 
 * **Ship on the contract** — release after Phase 2.5 and close-out, and open M11
@@ -1736,10 +1769,12 @@ make:
   milestone's own Done-When list is honoured exactly as written.
 * **Ship the milestone as scoped** — Phase 3 too, on the argument that a milestone
   called "The Layouter II" that skips the layout-model work is a release in name.
+  **← chosen 2026-08-17.**
 
-*Recorded 2026-08-17 as an open question rather than resolved, because both
-readings are defensible and the difference is roughly a week against roughly a
-month. Whoever decides: write the answer here.*
+*Both readings were defensible and the difference was roughly a week against
+roughly a month, which is why it was escalated rather than assumed. Note for the
+next milestone close: the Done-When list turned out NOT to describe the release
+anyone actually wanted, which is worth knowing when writing M11's.*
 
 ---
 
