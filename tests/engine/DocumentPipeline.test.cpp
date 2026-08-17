@@ -2017,20 +2017,7 @@ TEST(DocumentPipelineTest, APanesScrollPositionSurvivesADomMutation) {
     pipeline.apply_styles_and_layout(graphics, viewport, "https://example.dev");
 
     const auto find_pane = [&]() -> Hummingbird::Layout::RenderObject* {
-        std::function<Hummingbird::Layout::RenderObject*(const Hummingbird::Layout::RenderObject*)> visit =
-            [&](const Hummingbird::Layout::RenderObject* node) -> Hummingbird::Layout::RenderObject* {
-            if (!node) return nullptr;
-            if (const auto* element = dynamic_cast<const Hummingbird::DOM::Element*>(node->get_dom_node())) {
-                if (const auto* id = element->find_attribute("id"); id && *id == "pane") {
-                    return const_cast<Hummingbird::Layout::RenderObject*>(node);
-                }
-            }
-            for (const auto& child : node->get_children()) {
-                if (auto* found = visit(child.get())) return found;
-            }
-            return nullptr;
-        };
-        return visit(pipeline.render_root());
+        return const_cast<Hummingbird::Layout::RenderObject*>(find_render_by_id(pipeline.render_root(), "pane"));
     };
 
     auto* pane = find_pane();
@@ -2049,11 +2036,20 @@ TEST(DocumentPipelineTest, APanesScrollPositionSurvivesADomMutation) {
     EXPECT_FLOAT_EQ(after->scroll_offset().y, 300.0f) << "a rebuild must not scroll the pane back to the top";
 
     // And a rebuild whose content SHRANK past the stored offset re-clamps rather
-    // than restoring an impossible position.
+    // than restoring an impossible position. Mutate the reported input itself:
+    // the old 900px child leaves 800px of travel; 150px leaves only 50px.
+    const auto* tall_render = find_render_by_id(pipeline.render_root(), "tall");
+    ASSERT_NE(tall_render, nullptr);
+    auto* tall_element = const_cast<Hummingbird::DOM::Element*>(
+        dynamic_cast<const Hummingbird::DOM::Element*>(tall_render->get_dom_node()));
+    ASSERT_NE(tall_element, nullptr);
+    tall_element->set_attribute("style", "height: 150px");
     pipeline.apply_styles_and_layout(graphics, viewport, "https://example.dev");
     auto* again = find_pane();
     ASSERT_NE(again, nullptr);
-    EXPECT_LE(again->scroll_offset().y, again->scroll_range().y);
+    ASSERT_LT(again->scroll_range().y, 300.0f) << "the fixture did not shrink past the stored offset";
+    EXPECT_FLOAT_EQ(again->scroll_offset().y, again->scroll_range().y)
+        << "the restored offset was not clamped to the new range";
 }
 
 // The counterpart: a NEW document starts at the top. Scroll positions belong to
