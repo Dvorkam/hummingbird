@@ -9,6 +9,7 @@
 #include "engine/document/DocumentInteraction.h"
 #include "engine/document/DocumentModel.h"
 #include "layout/RenderObject.h"
+#include "layout/debug/LayoutInvariants.h"
 #include "layout/geometry/PositioningUtils.h"
 
 namespace Hummingbird::Engine {
@@ -61,6 +62,12 @@ void DocumentRenderer::relayout(IGraphicsContext& graphics, const Layout::Rect& 
     content_height_ = compute_content_height(*render_tree);
     HB_LOG_INFO("[perf] layout ms=" << Core::duration_ms(layout_start, layout_end) << " viewport=" << viewport.width
                                     << "x" << viewport.height);
+    // Tree-wide invariants over the page that was actually laid out, not over
+    // a fixture someone authored (HB_DEBUG_LAYOUT_INVARIANTS). Off by default
+    // and a single cached env read when off. This is the half the test suite
+    // cannot do: every layout defect this milestone found was on a page nobody
+    // had written a fixture for.
+    Layout::Invariants::log_violations_if_enabled(*render_tree, viewport);
     if (relayout_debug_enabled()) {
         const auto& root = render_tree->get_rect();
         HB_LOG_INFO("[layout-debug] relayout root_rect=(" << root.x << "," << root.y << "," << root.width << ","

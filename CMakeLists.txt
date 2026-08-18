@@ -194,6 +194,7 @@ target_link_libraries(Html PUBLIC Core)
 # --- Layout Library ---
 add_library(Layout STATIC
     src/layout/RenderObject.cpp
+    src/layout/debug/LayoutInvariants.cpp
     src/layout/geometry/PositioningUtils.cpp
     src/layout/paint/StackingContext.cpp
     src/layout/RenderFactory.cpp

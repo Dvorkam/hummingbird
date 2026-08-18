@@ -1,22 +1,21 @@
-#include "test_utils/LayoutInvariants.h"
+#include "layout/debug/LayoutInvariants.h"
 
+#include <cstdlib>
 #include <sstream>
 
 #include "core/dom/Element.h"
+#include "core/utils/Log.h"
 #include "layout/table/RenderTable.h"
 #include "style/types/ComputedStyle.h"
 
-namespace Hummingbird::Test {
+namespace Hummingbird::Layout::Invariants {
 
 namespace {
-
-using Layout::Rect;
-using Layout::RenderObject;
 
 // Enough to find the box in the markup without dumping the tree.
 std::string describe_box(const RenderObject& box) {
     std::ostringstream out;
-    const auto* element = dynamic_cast<const DOM::Element*>(box.get_dom_node());
+    const auto* element = dynamic_cast<const Hummingbird::DOM::Element*>(box.get_dom_node());
     out << "<" << (element ? std::string(element->get_tag_name()) : std::string("anonymous")) << ">";
     if (element) {
         if (const auto* id = element->find_attribute("id")) {
@@ -112,13 +111,25 @@ std::string describe(const std::vector<InvariantViolation>& violations) {
     return out.str();
 }
 
-::testing::AssertionResult layout_invariants_hold(const RenderObject& root, const Rect& viewport,
-                                                  const InvariantOptions& options) {
-    auto violations = check_layout_invariants(root, viewport, options);
-    if (violations.empty()) {
-        return ::testing::AssertionSuccess();
-    }
-    return ::testing::AssertionFailure() << describe(violations);
+bool invariant_logging_enabled() {
+    static const bool enabled = std::getenv("HB_DEBUG_LAYOUT_INVARIANTS") != nullptr;
+    return enabled;
 }
 
-}  // namespace Hummingbird::Test
+void log_violations_if_enabled(const RenderObject& root, const Rect& viewport) {
+    if (!invariant_logging_enabled()) {
+        return;
+    }
+    const auto violations = check_layout_invariants(root, viewport);
+    if (violations.empty()) {
+        return;
+    }
+    // INFO, not WARN: this is a diagnostic someone opted into, and the default
+    // log is already 87% gap notices (T-LOG-COMPAT-GAP-LEVEL-1). One line per
+    // violation so the box is greppable.
+    for (const auto& violation : violations) {
+        HB_LOG_INFO("[layout-invariant] " << violation.invariant << ": " << violation.box << " " << violation.detail);
+    }
+}
+
+}  // namespace Hummingbird::Layout::Invariants
