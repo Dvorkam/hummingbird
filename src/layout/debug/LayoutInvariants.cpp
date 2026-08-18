@@ -5,6 +5,7 @@
 
 #include "core/dom/Element.h"
 #include "core/utils/Log.h"
+#include "layout/geometry/PositioningUtils.h"
 #include "layout/table/RenderTable.h"
 #include "style/types/ComputedStyle.h"
 
@@ -13,6 +14,17 @@ namespace Hummingbird::Layout::Invariants {
 namespace {
 
 // Enough to find the box in the markup without dumping the tree.
+const char* position_name(const Css::ComputedStyle* style) {
+    if (!style) return "static";
+    switch (style->position) {
+        case Css::ComputedStyle::Position::Relative: return "relative";
+        case Css::ComputedStyle::Position::Absolute: return "absolute";
+        case Css::ComputedStyle::Position::Fixed: return "fixed";
+        case Css::ComputedStyle::Position::Sticky: return "sticky";
+        default: return "static";
+    }
+}
+
 std::string describe_box(const RenderObject& box) {
     std::ostringstream out;
     const auto* element = dynamic_cast<const Hummingbird::DOM::Element*>(box.get_dom_node());
@@ -25,6 +37,7 @@ std::string describe_box(const RenderObject& box) {
             out << " class='" << *classes << "'";
         }
     }
+    out << " position=" << position_name(box.get_computed_style());
     return out.str();
 }
 
@@ -46,7 +59,7 @@ bool inside_scroll_container(const std::vector<const RenderObject*>& ancestors) 
 
 void visit(const RenderObject& box, const Rect& viewport, const Rect& document, const InvariantOptions& options,
            std::vector<const RenderObject*>& ancestors, float absolute_y, bool ancestor_displaced,
-           std::vector<InvariantViolation>& violations) {
+           bool inside_out_of_flow, std::vector<InvariantViolation>& violations) {
     const Rect& rect = box.get_rect();
 
     // A displaced box carries its whole subtree with it, and the displacement
@@ -58,8 +71,25 @@ void visit(const RenderObject& box, const Rect& viewport, const Rect& document, 
     // correctly-sized `.col` at 52px containing a `<ul>` and `<li>` at 100000,
     // so there the violator was the DESCENDANT. Suppressing by depth would have
     // hidden exactly the bug this net exists to catch.
+    // OUT-OF-FLOW boxes are exempt, and the distinction is the whole invariant:
+    // an absolutely positioned box is placed exactly where the author asked, and
+    // `position: absolute; top: -9999px` is the standard way to hide content
+    // from sight while keeping it for screen readers. An IN-FLOW box is placed
+    // by the flow, so one that lands thousands of pixels above the origin is a
+    // layout failure — and all four boxes that motivated this check were
+    // `position: relative`, which keeps its flow space.
+    //
+    // Without this the check fired 167 times on one novinky.cz load, every one
+    // of them a correctly-placed `#accessibility-*` heading. A net that flags
+    // correct layout does not get trusted, and an untrusted net gets deleted.
+    // The exemption propagates into the subtree: everything inside an
+    // off-screen box was carried there by the author's choice, not by the flow.
+    // Only the box itself was exempt at first, and the check still fired on the
+    // anonymous TEXT box inside a hidden `<h6>` — one line of noise per hidden
+    // heading, which is most of them.
+    const bool out_of_flow = inside_out_of_flow || Positioning::is_out_of_flow(box.get_computed_style());
     bool displaced = ancestor_displaced;
-    if (options.check_above_document_origin && !ancestors.empty() && !ancestor_displaced) {
+    if (options.check_above_document_origin && !ancestors.empty() && !ancestor_displaced && !out_of_flow) {
         // See the header: the tolerance is a viewport height, and it encodes
         // "a negative offset larger than the screen is never a technique".
         if (absolute_y < -viewport.height) {
@@ -83,7 +113,8 @@ void visit(const RenderObject& box, const Rect& viewport, const Rect& document, 
     ancestors.push_back(&box);
     for (const auto& child : box.get_children()) {
         if (!child) continue;
-        visit(*child, viewport, document, options, ancestors, absolute_y + child->get_rect().y, displaced, violations);
+        visit(*child, viewport, document, options, ancestors, absolute_y + child->get_rect().y, displaced,
+              out_of_flow, violations);
     }
     ancestors.pop_back();
 }
@@ -95,7 +126,7 @@ std::vector<InvariantViolation> check_layout_invariants(const RenderObject& root
     std::vector<InvariantViolation> violations;
     std::vector<const RenderObject*> ancestors;
     const Rect document{0.0f, 0.0f, viewport.width, root.get_rect().height};
-    visit(root, viewport, document, options, ancestors, root.get_rect().y, false, violations);
+    visit(root, viewport, document, options, ancestors, root.get_rect().y, false, false, violations);
     return violations;
 }
 

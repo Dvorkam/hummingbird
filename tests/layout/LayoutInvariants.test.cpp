@@ -203,9 +203,45 @@ TEST(LayoutInvariantsTest, TheOriginInvariantCatchesAnUnreachableBox) {
     EXPECT_EQ(violations[0].invariant, "box above document origin");
 }
 
-// And it must NOT fire on the legitimate cases, or every fixture that opts in
-// starts lying. A small negative offset is a real technique; an explicit width
-// wider than its parent is CSS 2.1 §10.3.3 working as specified.
+// The visually-hidden idiom: `position: absolute` with a large negative offset
+// keeps content for screen readers while removing it from sight. It is correct,
+// it is everywhere, and the origin check fired on it 167 times in a single
+// novinky.cz load before out-of-flow boxes were exempted.
+//
+// The distinction that makes the invariant work: an out-of-flow box is placed
+// exactly where the author asked, while an IN-FLOW box is placed by the flow —
+// so only the second landing far above the origin means something went wrong.
+TEST(LayoutInvariantsTest, TheOriginInvariantIgnoresDeliberatelyOffscreenBoxes) {
+    PageFixture fixture;
+    fixture.build("<div id='host'><h6 id='sr-only'>Navigation</h6></div>",
+                  "div, h6 { margin: 0; padding: 0; } #host { position: relative; }"
+                  " #sr-only { position: absolute; top: -9999px; }");
+    EXPECT_LAYOUT_INVARIANTS(*fixture.root, fixture.viewport)
+        << "a screen-reader-only box hidden off-screen is correct layout, not a defect";
+}
+
+// ...but an IN-FLOW box that ends up there is still caught, which is the case
+// the invariant exists for (all four real ones were `position: relative`).
+TEST(LayoutInvariantsTest, TheOriginInvariantStillCatchesADisplacedInFlowBox) {
+    PageFixture fixture;
+    fixture.build("<div id='shifted'>x</div>", "div { margin: 0; padding: 0; }");
+    auto* shifted = find_first_div(fixture.root.get());
+    ASSERT_NE(shifted, nullptr);
+    Rect raised = shifted->get_rect();
+    raised.y = -4662.0f;  // an `#accessibility-*` offset, but on a static box
+    shifted->set_rect(raised);
+
+    auto violations = Hummingbird::Test::check_layout_invariants(*fixture.root, fixture.viewport);
+    ASSERT_EQ(violations.size(), 1u) << Hummingbird::Test::describe(violations);
+    EXPECT_EQ(violations[0].invariant, "box above document origin");
+    // The message must name the position, or classifying a real log means
+    // guessing — which is exactly what it cost the first time.
+    EXPECT_NE(violations[0].box.find("position=static"), std::string::npos) << violations[0].box;
+}
+
+// And it must NOT fire on the other legitimate cases, or every fixture that
+// opts in starts lying. A small negative offset is a real technique; an
+// explicit width wider than its parent is CSS 2.1 §10.3.3 working as specified.
 TEST(LayoutInvariantsTest, TheInvariantsAllowLegitimateOverflowAndSmallNegativeOffsets) {
     {
         PageFixture fixture;
