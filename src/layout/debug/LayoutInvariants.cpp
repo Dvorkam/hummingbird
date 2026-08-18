@@ -58,8 +58,8 @@ bool inside_scroll_container(const std::vector<const RenderObject*>& ancestors) 
 }
 
 void visit(const RenderObject& box, const Rect& viewport, const Rect& document, const InvariantOptions& options,
-           std::vector<const RenderObject*>& ancestors, float absolute_y, bool ancestor_displaced,
-           bool inside_out_of_flow, std::vector<InvariantViolation>& violations) {
+           std::vector<const RenderObject*>& ancestors, float absolute_y, bool ancestor_displaced, float origin_y,
+           std::vector<InvariantViolation>& violations) {
     const Rect& rect = box.get_rect();
 
     // A displaced box carries its whole subtree with it, and the displacement
@@ -71,30 +71,32 @@ void visit(const RenderObject& box, const Rect& viewport, const Rect& document, 
     // correctly-sized `.col` at 52px containing a `<ul>` and `<li>` at 100000,
     // so there the violator was the DESCENDANT. Suppressing by depth would have
     // hidden exactly the bug this net exists to catch.
-    // OUT-OF-FLOW boxes are exempt, and the distinction is the whole invariant:
-    // an absolutely positioned box is placed exactly where the author asked, and
-    // `position: absolute; top: -9999px` is the standard way to hide content
-    // from sight while keeping it for screen readers. An IN-FLOW box is placed
-    // by the flow, so one that lands thousands of pixels above the origin is a
-    // layout failure — and all four boxes that motivated this check were
-    // `position: relative`, which keeps its flow space.
+    // The displacement is measured against the nearest POSITIONING ORIGIN — the
+    // document, or the nearest out-of-flow ancestor — rather than against the
+    // document origin. Three things fall out of that, and all three are needed:
     //
-    // Without this the check fired 167 times on one novinky.cz load, every one
-    // of them a correctly-placed `#accessibility-*` heading. A net that flags
-    // correct layout does not get trusted, and an untrusted net gets deleted.
-    // The exemption propagates into the subtree: everything inside an
-    // off-screen box was carried there by the author's choice, not by the flow.
-    // Only the box itself was exempt at first, and the check still fired on the
-    // anonymous TEXT box inside a hidden `<h6>` — one line of noise per hidden
-    // heading, which is most of them.
-    const bool out_of_flow = inside_out_of_flow || Positioning::is_out_of_flow(box.get_computed_style());
+    //  * An out-of-flow box is placed exactly where the author asked, so it is
+    //    exempt: `position: absolute; top: -9999px` is the standard way to hide
+    //    content from sight while keeping it for screen readers. Checking it
+    //    fired 167 times on one novinky.cz load, every one correct layout.
+    //  * Its DESCENDANTS are measured from it, so the text inside a hidden
+    //    `<h6>` sits at offset 0 and stays quiet — but a descendant genuinely
+    //    displaced within that subtree is still caught.
+    //  * A blanket subtree exemption would have been the easy version and is
+    //    wrong: one absolutely positioned wrapper high in a portal page would
+    //    switch the check off for almost the whole document. It did exactly
+    //    that, and was caught by an inspector line showing a `position: relative`
+    //    box at y = -5433 that this checker had reported nothing about.
+    const bool out_of_flow = Positioning::is_out_of_flow(box.get_computed_style());
+    const float next_origin = out_of_flow ? absolute_y : origin_y;
     bool displaced = ancestor_displaced;
     if (options.check_above_document_origin && !ancestors.empty() && !ancestor_displaced && !out_of_flow) {
         // See the header: the tolerance is a viewport height, and it encodes
         // "a negative offset larger than the screen is never a technique".
-        if (absolute_y < -viewport.height) {
+        const float above = absolute_y - origin_y;
+        if (above < -viewport.height) {
             std::ostringstream detail;
-            detail << "starts " << -absolute_y << "px above the document origin, which is more than one "
+            detail << "starts " << -above << "px above its positioning origin, which is more than one "
                    << viewport.height << "px viewport — that content cannot be scrolled to";
             violations.push_back({"box above document origin", describe_box(box), detail.str()});
             displaced = true;
@@ -113,8 +115,8 @@ void visit(const RenderObject& box, const Rect& viewport, const Rect& document, 
     ancestors.push_back(&box);
     for (const auto& child : box.get_children()) {
         if (!child) continue;
-        visit(*child, viewport, document, options, ancestors, absolute_y + child->get_rect().y, displaced,
-              out_of_flow, violations);
+        visit(*child, viewport, document, options, ancestors, absolute_y + child->get_rect().y, displaced, next_origin,
+              violations);
     }
     ancestors.pop_back();
 }
@@ -126,7 +128,7 @@ std::vector<InvariantViolation> check_layout_invariants(const RenderObject& root
     std::vector<InvariantViolation> violations;
     std::vector<const RenderObject*> ancestors;
     const Rect document{0.0f, 0.0f, viewport.width, root.get_rect().height};
-    visit(root, viewport, document, options, ancestors, root.get_rect().y, false, false, violations);
+    visit(root, viewport, document, options, ancestors, root.get_rect().y, false, 0.0f, violations);
     return violations;
 }
 

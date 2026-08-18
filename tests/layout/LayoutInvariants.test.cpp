@@ -265,3 +265,40 @@ TEST(LayoutInvariantsTest, TheInvariantsAllowLegitimateOverflowAndSmallNegativeO
         EXPECT_LAYOUT_INVARIANTS(*fixture.root, fixture.viewport);
     }
 }
+
+// The blanket-exemption trap. Exempting an out-of-flow box's whole SUBTREE is
+// the easy version of the accessibility fix and it is wrong: one absolutely
+// positioned wrapper high in a page switches the check off for everything below
+// it, which on a portal is most of the document.
+//
+// It shipped that way for one commit, and the tell was an inspector line
+// showing a `position: relative` box at y = -5433 on seznam.cz that the checker
+// had reported nothing about. Measuring from the nearest positioning origin
+// keeps the accessibility case quiet without creating the hole.
+TEST(LayoutInvariantsTest, ADisplacedInFlowBoxIsCaughtInsideAnAbsoluteAncestor) {
+    PageFixture fixture;
+    fixture.build("<div id='abs'><div id='inner'>x</div></div>",
+                  "div { margin: 0; padding: 0; } #abs { position: absolute; top: 100px; }");
+
+    RenderObject* inner = nullptr;
+    std::function<void(RenderObject*)> visit = [&](RenderObject* node) {
+        if (!node || inner) return;
+        if (const auto* element = dynamic_cast<const Hummingbird::DOM::Element*>(node->get_dom_node())) {
+            if (const auto* id = element->find_attribute("id"); id && *id == "inner") {
+                inner = node;
+                return;
+            }
+        }
+        for (const auto& child : node->get_children()) visit(child.get());
+    };
+    visit(fixture.root.get());
+    ASSERT_NE(inner, nullptr);
+
+    Rect displaced = inner->get_rect();
+    displaced.y = -5433.0f;
+    inner->set_rect(displaced);
+
+    auto violations = Hummingbird::Test::check_layout_invariants(*fixture.root, fixture.viewport);
+    ASSERT_EQ(violations.size(), 1u) << Hummingbird::Test::describe(violations);
+    EXPECT_EQ(violations[0].invariant, "box above document origin");
+}
