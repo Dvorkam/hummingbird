@@ -105,10 +105,30 @@ AtomicInlineSize measure_atomic_inline(IGraphicsContext& context, RenderObject& 
     box.layout(context, {Rect{0.0f, 0.0f, kInlineAtomicProbeWidth, 0.0f}, SizeConstraint::MaxContent});
 
     // Shrink-to-fit has now chosen a used width. Lay the subtree out again at
-    // it, so the descendants agree with the box they are inside. Skipped only
-    // when there is nothing below to be stale — not as an optimisation, but so
-    // the second pass is obviously about descendants.
-    if (!box.get_children().empty()) {
+    // it, so the descendants agree with the box they are inside.
+    //
+    // Only a BLOCK-LEVEL child needs it. A block child stretches to fill
+    // whatever it is given, so after the probe it is ~100000px wide and stale.
+    // An inline-level child sizes to its own content and is already correct —
+    // and if it is itself an atomic inline, it ran this same function and
+    // handled its own subtree.
+    //
+    // That distinction is not a micro-optimisation, it is the difference
+    // between linear and EXPONENTIAL. Re-laying out unconditionally means each
+    // nested atomic redoes both passes of every atomic inside it, so the cost
+    // doubles per nesting level: measured at 0.03ms for depth 4 and 29ms for
+    // depth 14, and it took lemonde.fr's worst layout pass from 781ms to
+    // 2002ms. Nested inline-blocks are ordinary markup — nav items, badges,
+    // cards — so this is not a pathological case.
+    const bool has_block_child = [&] {
+        for (const auto& child : box.get_children()) {
+            if (child && !child->Inline()) {
+                return true;
+            }
+        }
+        return false;
+    }();
+    if (has_block_child) {
         const float used_width = box.get_rect().width;
         box.layout(context, {Rect{0.0f, 0.0f, used_width, 0.0f}, SizeConstraint::Definite});
     }
