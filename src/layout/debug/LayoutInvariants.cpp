@@ -41,6 +41,28 @@ std::string describe_box(const RenderObject& box) {
     return out.str();
 }
 
+// The path from the document down to the box, with each ancestor's width. A
+// balloon is a RELATIONSHIP — the first ancestor that is already too wide is
+// the one that broke, and the class name alone does not say which that is.
+// Two attempts to rebuild the Wikipedia infobox from its class names failed to
+// reproduce anything, which is what this exists to stop.
+std::string describe_chain(const std::vector<const RenderObject*>& ancestors) {
+    std::ostringstream out;
+    for (const auto* ancestor : ancestors) {
+        const auto* element = dynamic_cast<const Hummingbird::DOM::Element*>(ancestor->get_dom_node());
+        if (!element) continue;
+        out << " > " << element->get_tag_name();
+        if (const auto* classes = element->find_attribute("class")) {
+            std::string first(*classes);
+            const size_t space = first.find(' ');
+            if (space != std::string::npos) first = first.substr(0, space);
+            out << "." << first;
+        }
+        out << "[" << ancestor->get_rect().width << "]";
+    }
+    return out.str();
+}
+
 bool has_explicit_width(const RenderObject& box) {
     const auto* style = box.get_computed_style();
     return style && style->width.has_value();
@@ -107,7 +129,8 @@ void visit(const RenderObject& box, const Rect& viewport, const Rect& document, 
         if (rect.width > document.width && !has_explicit_width(box) && !inside_scroll_container(ancestors)) {
             std::ostringstream detail;
             detail << "is " << rect.width << "px wide in a " << document.width
-                   << "px document, with no explicit width and no scrolling ancestor";
+                   << "px document, with no explicit width and no scrolling ancestor; chain:"
+                   << describe_chain(ancestors);
             violations.push_back({"box wider than the document", describe_box(box), detail.str()});
         }
     }

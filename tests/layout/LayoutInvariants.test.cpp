@@ -135,6 +135,24 @@ RenderObject* find_first_div(RenderObject* node) {
     return nullptr;
 }
 
+RenderObject* page_by_class(const PageFixture& fixture, std::string_view wanted) {
+    RenderObject* found = nullptr;
+    std::function<void(RenderObject*)> visit = [&](RenderObject* node) {
+        if (!node || found) return;
+        if (const auto* element = dynamic_cast<const Hummingbird::DOM::Element*>(node->get_dom_node())) {
+            if (const auto* value = element->find_attribute("class")) {
+                if (std::string(*value).find(std::string(wanted)) != std::string::npos) {
+                    found = node;
+                    return;
+                }
+            }
+        }
+        for (const auto& child : node->get_children()) visit(child.get());
+    };
+    visit(fixture.root.get());
+    return found;
+}
+
 }  // namespace
 
 TEST(LayoutInvariantsTest, AWikipediaNavboxSatisfiesEveryInvariant) {
