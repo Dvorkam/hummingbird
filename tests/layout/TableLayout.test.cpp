@@ -13,6 +13,7 @@
 #include "layout/table/RenderTable.h"
 #include "style/compute/StyleEngine.h"
 #include "style/parser/CssParser.h"
+#include "test_utils/LayoutInvariants.h"
 #include "test_utils/TestGraphicsContext.h"
 
 using namespace Hummingbird::Layout;
@@ -908,6 +909,7 @@ TEST(TableLayoutTest, APercentWidthCellIsNotResolvedTwice) {
     ASSERT_GT(min_width, 32.0f) << "the label must measure wider than its own padding, or the case is vacuous";
 
     root->layout(ctx, Rect{0, 0, 400, 600});
+    EXPECT_LAYOUT_INVARIANTS(*root, (Rect{0, 0, 400, 600}));
 
     auto* laid_out = find_render_by_id(root.get(), "group");
     ASSERT_NE(laid_out, nullptr);
@@ -1128,6 +1130,7 @@ TEST(TableLayoutTest, RightAlignedListItemDoesNotInflateIntrinsicWidths) {
     ASSERT_NE(root, nullptr);
     Hummingbird::Test::TestGraphicsContext context;
     root->layout(context, Rect{0, 0, 960, 600});
+    EXPECT_LAYOUT_INVARIANTS(*root, (Rect{0, 0, 960, 600}));
 
     auto* group_cell = find_render_by_id(root.get(), "group");
     auto* content_cell = find_render_by_id(root.get(), "content");
@@ -1191,6 +1194,7 @@ TEST(TableLayoutTest, APaddedCellsMinContentIsItsLongestWordNotItsWholeLine) {
 
     // And end to end: the table fits a viewport far narrower than its max-content.
     root->layout(ctx, Rect{0, 0, 1024, 600});
+    EXPECT_LAYOUT_INVARIANTS(*root, (Rect{0, 0, 1024, 600}));
     auto* table_render = dynamic_cast<RenderTable*>(root->get_children()[0].get());
     ASSERT_NE(table_render, nullptr);
     EXPECT_LE(table_render->get_rect().width, 1024.0f)

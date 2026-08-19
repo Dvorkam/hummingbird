@@ -9,6 +9,7 @@
 #include "layout/TreeBuilder.h"
 #include "style/compute/StyleEngine.h"
 #include "style/parser/CssParser.h"
+#include "test_utils/LayoutInvariants.h"
 #include "test_utils/TestGraphicsContext.h"
 
 using namespace Hummingbird::Css;
@@ -70,6 +71,11 @@ struct FlexFixture {
         ASSERT_NE(render_root, nullptr);
         Rect viewport{0, 0, 800, 600};
         render_root->layout(context, viewport);
+        // Every flex fixture is now also a balloon detector, for one line in
+        // the shared harness rather than one per test (story 10.11.3). This is
+        // where most of the invariant helper's value is: the checks run over
+        // trees nobody wrote them for.
+        EXPECT_LAYOUT_INVARIANTS(*render_root, viewport);
     }
 };
 

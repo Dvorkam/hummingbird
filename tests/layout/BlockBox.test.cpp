@@ -2,6 +2,7 @@
 
 #include <gtest/gtest.h>
 
+#include <chrono>
 #include <type_traits>
 
 #include "core/ArenaAllocator.h"
@@ -1083,4 +1084,57 @@ TEST(BlockBoxTest, AnInlineWithInsetsDoesNotCarryTheProbe) {
     const float chip = fixture.width_of("chip");
     EXPECT_GT(chip, 0.0f);
     EXPECT_LT(chip, 800.0f) << "an inline with insets measured at the probe: " << chip;
+}
+
+// Nested inline-blocks must not cost exponentially.
+//
+// `measure_atomic_inline` lays a box out twice: once at the probe to measure,
+// once at the used width so its descendants are not left holding probe
+// geometry (T-LAYOUT-INLINE-BLOCK-STALE-DESCENDANTS-1). Doing the second pass
+// unconditionally means every nested atomic redoes both passes of every atomic
+// inside it, and the cost doubles per level — measured at 0.03ms for depth 4
+// and 29ms for depth 14, a clean power of two, and it took lemonde.fr's worst
+// layout pass from 781ms to 2002ms.
+//
+// The second pass only matters for a BLOCK-level child, which stretches to
+// fill the probe and is therefore stale. An inline-level child sizes to its own
+// content, and a nested atomic handles its own subtree.
+//
+// The bound is deliberately loose: this asserts a SHAPE, not a duration.
+// Exponential growth over ten levels is ~1000x, so anything under 50x is
+// comfortably linear and immune to a loaded machine.
+TEST(BlockBoxTest, NestedInlineBlocksDoNotCostExponentially) {
+    const auto time_at_depth = [](int depth) {
+        Hummingbird::Core::ArenaAllocator arena{1 << 22, 32};
+        Hummingbird::Test::TestGraphicsContext context;
+        auto body = DomFactory::create_element(arena, Tag::Body);
+        std::vector<Hummingbird::Core::ArenaPtr<Element>> chain;
+        for (int i = 0; i < depth; ++i) {
+            auto box = DomFactory::create_element(arena, Tag::Div);
+            box->set_attribute("class", "ib");
+            chain.push_back(std::move(box));
+        }
+        chain.back()->append_child(DomFactory::create_text(arena, "hello world"));
+        for (int i = depth - 1; i > 0; --i) {
+            chain[i - 1]->append_child(std::move(chain[i]));
+        }
+        body->append_child(std::move(chain[0]));
+
+        Parser parser("body, div { margin: 0; padding: 0; } .ib { display: inline-block; }");
+        auto sheet = parser.parse();
+        StyleEngine engine;
+        engine.apply(sheet, body.get());
+        TreeBuilder builder;
+        auto root = builder.build(body.get());
+        const auto start = std::chrono::steady_clock::now();
+        root->layout(context, Rect{0, 0, 800, 600});
+        return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+    };
+
+    const double shallow = time_at_depth(4);
+    const double deep = time_at_depth(14);
+    // Ten extra levels of nesting, so exponential means ~1024x.
+    EXPECT_LT(deep, std::max(shallow, 0.05) * 50.0)
+        << "depth 14 took " << deep << "ms against " << shallow
+        << "ms at depth 4 — the per-level doubling is back";
 }

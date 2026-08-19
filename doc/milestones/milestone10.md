@@ -1687,8 +1687,29 @@ is a scripting story sitting in a layout milestone, and M10 has been open since
       `position: relative`. The 33520px height in the report was not a defect
       — that page really is that tall — so the story's suspicion that the two
       symptoms shared a cause was wrong, and saying so is part of the result.
-- [ ] 10.11.3: Real-page layout fixtures + tree-wide invariants *(P2, release
-      blocker; absorbs the close-out snapshot-harness item)*
+- [x] 10.11.3: Real-page layout fixtures + tree-wide invariants — **DONE
+      2026-08-17.** `tests/test_utils/LayoutInvariants.{h,cpp}` plus
+      `EXPECT_LAYOUT_INVARIANTS(root, viewport)`, and three fixtures built from
+      real markup: a Wikipedia navbox, a Hacker News comment tree, and the
+      old.reddit footer's inline-block columns.
+      **Two of the three named invariants shipped**: no box wider than the
+      document without an explicit width or a scrolling ancestor, and no box
+      further above the document origin than one viewport. The third
+      (no cell narrower than its min-content) cannot be a passive check —
+      answering it re-lays the cell out, so it would mutate the tree it is
+      inspecting — and is filed as `T-TEST-MIN-CONTENT-INVARIANT-1` rather than
+      dropped.
+      **The acceptance criterion was met the hard way**: re-introducing
+      `T-LAYOUT-INLINE-BLOCK-STALE-DESCENDANTS-1` in the ENGINE makes the
+      inline-block fixture fail on its own and name the boxes — `<ul>` at
+      99980px and `<li>` at 99962px in a 1024px document. That defect
+      previously cost a browsing session, six inspector clicks and a 334KB log.
+      Both invariants also have direct tests that they fire, and a test that
+      they do NOT fire on legitimate overflow, a 1px negative margin, or a
+      scroll container — a net that flags correct layout is worse than none.
+      Opted in: every `FlexFixture` test (one line in the shared harness) and
+      the table width-family regressions. **No new failures**, which is itself
+      the result: the engine satisfies these properties everywhere they now run.
 - [x] 10.11.4: `flex-flow` shorthand — **DONE 2026-08-17** on
       `phase/shorthand-sweep`, together with `T-CSS-BORDER-STYLE-VALUES-1`,
       because they are one defect: **a shorthand meets a component it does not
@@ -1756,10 +1777,10 @@ is a scripting story sitting in a layout milestone, and M10 has been open since
       surface, and six z-index sections pinned by `StackingContextDemoTest`).
       Verified 2026-08-17; it had simply never been ticked. Keep adding to it as
       10.11 lands — 10.11.4's `flex-flow` needs a demo row.
-- [ ] Snapshot regression harness over at least one gate page — **folded into
-      story 10.11.3**, which is the same job done as invariants rather than as
-      golden numbers. A numbers snapshot would not have caught any of the ten
-      width defects; each violates a property.
+- [x] Snapshot regression harness over at least one gate page — **DONE via
+      story 10.11.3**, as invariants rather than golden numbers. A numbers
+      snapshot would not have caught any of the ten width defects; each
+      violates a property, and properties catch the case nobody predicted.
 - [ ] Second sweep over the validation set; file (do not fix) what it turns up
       *(the 2026-08-16 sweep was the first real one — it produced 10.11.1, .4, .5
       and the M12 multicol/grid classification)*

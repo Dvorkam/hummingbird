@@ -35,6 +35,26 @@ from WHATWG's `entities.json`. Same rule — **never edit it by hand**; CI runs
 table to new additions, so the script *fails* when upstream's hash changes rather
 than adopting it silently; pass `-Latest` after reading what moved.
 
+## Layout invariants (`HB_DEBUG_LAYOUT_INVARIANTS`)
+
+`HB_DEBUG_LAYOUT_INVARIANTS=1` makes the engine check tree-wide layout
+properties after every layout and log each violation at INFO:
+
+```
+[layout-invariant] box wider than the document: <li> class='flat-vert' is 99969px wide in a 1024px document, ...
+[layout-invariant] box above document origin: <div> class='mw-page-container' starts 11994px above ...
+```
+
+**Set it while browsing.** The same checks run in the suite
+(`EXPECT_LAYOUT_INVARIANTS` in `tests/test_utils/LayoutInvariants.h`), but a
+fixture only covers markup someone thought to write down, and every layout
+defect in M10 came from a page nobody had. With the flag on, a browsing session
+reports its own balloons instead of waiting for somebody to click one.
+
+Off by default and one cached `getenv` when off. The checks live in
+`src/layout/debug/LayoutInvariants.{h,cpp}` so the engine and the suite share
+one implementation.
+
 ## Sanitizers
 
 `-DHB_ENABLE_ASAN=ON` builds the suite under AddressSanitizer. It works locally

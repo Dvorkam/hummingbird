@@ -1,0 +1,304 @@
+#include "test_utils/LayoutInvariants.h"
+
+#include <gtest/gtest.h>
+
+#include <string>
+
+#include "core/ArenaAllocator.h"
+#include "core/dom/Element.h"
+#include "core/dom/Node.h"
+#include "html/HtmlParser.h"
+#include "layout/TreeBuilder.h"
+#include "layout/geometry/PositioningUtils.h"
+#include "style/compute/StyleEngine.h"
+#include "style/parser/CssParser.h"
+#include "test_utils/TestGraphicsContext.h"
+
+using namespace Hummingbird::Css;
+using namespace Hummingbird::Layout;
+
+// Story 10.11.3: fixtures built from REAL page markup, checked against
+// tree-wide invariants rather than against specific numbers.
+//
+// The fixtures matter because real markup combines declarations hand-written
+// ones do not — a `width: 100%` table holding a `width: 1%` cell beside a
+// `width: 100%` cell, with an unwrappable inline list inside. Every one of the
+// width-family defects needed exactly that combination, which is why they were
+// all found by browsing and none by the suite.
+//
+// The invariants matter more. A wrong number needs someone to have predicted
+// it; a balloon violates a property, and a property catches the case nobody
+// thought to write down.
+namespace {
+
+struct PageFixture {
+    Hummingbird::Core::ArenaAllocator arena{1 << 22, 32};
+    Hummingbird::Test::TestGraphicsContext context;
+    std::string source;  // outlives the parser: Tokenizer borrows a view over it
+    Hummingbird::Core::ArenaPtr<Hummingbird::DOM::Node> dom;
+    std::unique_ptr<RenderObject> root;
+    Rect viewport{0, 0, 1024, 712};
+
+    void build(const std::string& body_html, const std::string& css) {
+        source = "<html><body>" + body_html + "</body></html>";
+        Hummingbird::Html::Parser parser(arena, source);
+        auto parsed = parser.parse();
+        dom = std::move(parsed.dom);
+
+        Parser css_parser("html, body { margin: 0; padding: 0; } " + css);
+        auto sheet = css_parser.parse();
+        StyleEngine engine;
+        engine.apply(sheet, dom.get());
+
+        TreeBuilder builder;
+        root = builder.build(dom.get());
+        ASSERT_NE(root, nullptr);
+        root->layout(context, viewport);
+        Positioning::apply_positioning(*root, context, viewport);
+    }
+};
+
+// Wikipedia's navbox: the shape behind T-LAYOUT-TABLE-CELL-DOUBLE-WIDTH-1,
+// T-LAYOUT-ALIGN-INFLATES-INTRINSIC-1 and the percent-hint-as-floor defect. A
+// `width: 1%` right-aligned group label beside a `width: 100%` list cell, with
+// an unwrappable run of links inside it.
+const char* kNavboxHtml = R"HTML(
+<table class="navbox"><tbody>
+  <tr><th class="navbox-title" colspan="2">Adele</th></tr>
+  <tr>
+    <th class="navbox-group">Studio albums</th>
+    <td class="navbox-list"><div class="hlist"><ul>
+      <li><a href="/19">19</a></li><li><a href="/21">21</a></li>
+      <li><a href="/25">25</a></li><li><a href="/30">30</a></li>
+    </ul></div></td>
+  </tr>
+  <tr>
+    <th class="navbox-group">Singles</th>
+    <td class="navbox-list"><div class="hlist"><ul>
+      <li><a href="/a">Chasing Pavements</a></li><li><a href="/b">Rolling in the Deep</a></li>
+      <li><a href="/c">Someone Like You</a></li><li><a href="/d">Set Fire to the Rain</a></li>
+      <li><a href="/e">Hello</a></li><li><a href="/f">Easy on Me</a></li>
+    </ul></div></td>
+  </tr>
+</tbody></table>
+)HTML";
+
+const char* kNavboxCss = R"CSS(
+  table, tbody, tr, th, td, div, ul, li, a { margin: 0; padding: 0; }
+  .navbox { width: 100%; border-spacing: 0; }
+  .navbox-title { text-align: center; }
+  .navbox-group { width: 1%; text-align: right; padding: 0 10px; white-space: nowrap; }
+  .navbox-list { width: 100%; padding: 0 6px; text-align: left; }
+  .hlist ul { list-style: none; }
+  .hlist li { display: inline-block; padding: 0 8px; }
+)CSS";
+
+// Hacker News' comment tree: a deeply nested, border-less table whose cells
+// carry indentation images. The shape behind T-LAYOUT-TABLE-INTRINSIC-BLOCK-1
+// and the original ~22000px `<td>`.
+const char* kCommentTableHtml = R"HTML(
+<table class="comment-tree"><tbody>
+  <tr class="comtr"><td>
+    <table><tbody><tr>
+      <td class="ind"><img src="s.gif" width="0"></td>
+      <td class="votelinks"><a href="#">vote</a></td>
+      <td class="default"><div class="comment">A first comment with a fair amount of text in it.</div></td>
+    </tr></tbody></table>
+  </td></tr>
+  <tr class="comtr"><td>
+    <table><tbody><tr>
+      <td class="ind"><img src="s.gif" width="40"></td>
+      <td class="votelinks"><a href="#">vote</a></td>
+      <td class="default"><div class="comment">A reply, indented, also with text that has to wrap somewhere sensible.</div></td>
+    </tr></tbody></table>
+  </td></tr>
+</tbody></table>
+)HTML";
+
+const char* kCommentTableCss = R"CSS(
+  table, tbody, tr, td, div, a, img { margin: 0; padding: 0; }
+  .comment-tree { width: 100%; }
+  .ind { width: 1%; }
+  .votelinks { width: 1%; vertical-align: top; }
+  .default { width: 100%; }
+  .comment { font-size: 13px; }
+)CSS";
+
+RenderObject* find_first_div(RenderObject* node) {
+    if (!node) return nullptr;
+    if (const auto* element = dynamic_cast<const Hummingbird::DOM::Element*>(node->get_dom_node())) {
+        if (element->get_tag_name() == "div") return node;
+    }
+    for (const auto& child : node->get_children()) {
+        if (auto* found = find_first_div(child.get())) return found;
+    }
+    return nullptr;
+}
+
+}  // namespace
+
+TEST(LayoutInvariantsTest, AWikipediaNavboxSatisfiesEveryInvariant) {
+    PageFixture fixture;
+    fixture.build(kNavboxHtml, kNavboxCss);
+    EXPECT_LAYOUT_INVARIANTS(*fixture.root, fixture.viewport);
+}
+
+TEST(LayoutInvariantsTest, AHackerNewsCommentTreeSatisfiesEveryInvariant) {
+    PageFixture fixture;
+    fixture.build(kCommentTableHtml, kCommentTableCss);
+    EXPECT_LAYOUT_INVARIANTS(*fixture.root, fixture.viewport);
+}
+
+// A shrink-to-fit column of lists — the old.reddit footer shape that produced
+// six `<li>` rects at 99969px (T-LAYOUT-INLINE-BLOCK-STALE-DESCENDANTS-1).
+TEST(LayoutInvariantsTest, AnInlineBlockColumnSatisfiesEveryInvariant) {
+    PageFixture fixture;
+    fixture.build(
+        "<div class='footer'>"
+        "<div class='col'><ul><li>Alpha</li><li>A rather longer entry</li></ul></div>"
+        "<div class='col'><ul><li>Short</li></ul></div>"
+        "</div>",
+        "div, ul, li { margin: 0; padding: 0; } .col { display: inline-block; vertical-align: top; padding: 0 10px; }"
+        " ul { padding-left: 18px; }");
+    EXPECT_LAYOUT_INVARIANTS(*fixture.root, fixture.viewport);
+}
+
+// --- the invariants must FAIL on the defects they were written for ------------
+//
+// A check that has never failed is a check nobody has tested. These reproduce
+// the two shapes that reached users, using markup rather than by reverting the
+// engine, so they keep working as the engine changes.
+
+// The balloon: a box far wider than the document with no explicit width. Built
+// by hand here because the engine no longer produces one — which is the point.
+TEST(LayoutInvariantsTest, TheWidthInvariantCatchesABalloon) {
+    PageFixture fixture;
+    fixture.build("<div id='wide'>x</div>", "div { margin: 0; padding: 0; }");
+    auto* wide = find_first_div(fixture.root.get());
+    ASSERT_NE(wide, nullptr);
+    // 99969px is the exact width six old.reddit <li> elements had: the 100000px
+    // measurement probe minus 31px of ancestor insets.
+    Rect ballooned = wide->get_rect();
+    ballooned.width = 99969.0f;
+    wide->set_rect(ballooned);
+
+    auto violations = Hummingbird::Test::check_layout_invariants(*fixture.root, fixture.viewport);
+    ASSERT_EQ(violations.size(), 1u) << Hummingbird::Test::describe(violations);
+    EXPECT_EQ(violations[0].invariant, "box wider than the document");
+}
+
+// The unreachable box: y far above the document origin, the shape of
+// `.mw-page-container` at -11994 (T-LAYOUT-WIKIPEDIA-CONTAINER-1).
+TEST(LayoutInvariantsTest, TheOriginInvariantCatchesAnUnreachableBox) {
+    PageFixture fixture;
+    fixture.build("<div id='lifted'>x</div>", "div { margin: 0; padding: 0; }");
+    auto* lifted = find_first_div(fixture.root.get());
+    ASSERT_NE(lifted, nullptr);
+    Rect raised = lifted->get_rect();
+    raised.y = -11994.0f;
+    lifted->set_rect(raised);
+
+    auto violations = Hummingbird::Test::check_layout_invariants(*fixture.root, fixture.viewport);
+    ASSERT_EQ(violations.size(), 1u) << Hummingbird::Test::describe(violations);
+    EXPECT_EQ(violations[0].invariant, "box above document origin");
+}
+
+// The visually-hidden idiom: `position: absolute` with a large negative offset
+// keeps content for screen readers while removing it from sight. It is correct,
+// it is everywhere, and the origin check fired on it 167 times in a single
+// novinky.cz load before out-of-flow boxes were exempted.
+//
+// The distinction that makes the invariant work: an out-of-flow box is placed
+// exactly where the author asked, while an IN-FLOW box is placed by the flow —
+// so only the second landing far above the origin means something went wrong.
+TEST(LayoutInvariantsTest, TheOriginInvariantIgnoresDeliberatelyOffscreenBoxes) {
+    PageFixture fixture;
+    fixture.build("<div id='host'><h6 id='sr-only'>Navigation</h6></div>",
+                  "div, h6 { margin: 0; padding: 0; } #host { position: relative; }"
+                  " #sr-only { position: absolute; top: -9999px; }");
+    EXPECT_LAYOUT_INVARIANTS(*fixture.root, fixture.viewport)
+        << "a screen-reader-only box hidden off-screen is correct layout, not a defect";
+}
+
+// ...but an IN-FLOW box that ends up there is still caught, which is the case
+// the invariant exists for (all four real ones were `position: relative`).
+TEST(LayoutInvariantsTest, TheOriginInvariantStillCatchesADisplacedInFlowBox) {
+    PageFixture fixture;
+    fixture.build("<div id='shifted'>x</div>", "div { margin: 0; padding: 0; }");
+    auto* shifted = find_first_div(fixture.root.get());
+    ASSERT_NE(shifted, nullptr);
+    Rect raised = shifted->get_rect();
+    raised.y = -4662.0f;  // an `#accessibility-*` offset, but on a static box
+    shifted->set_rect(raised);
+
+    auto violations = Hummingbird::Test::check_layout_invariants(*fixture.root, fixture.viewport);
+    ASSERT_EQ(violations.size(), 1u) << Hummingbird::Test::describe(violations);
+    EXPECT_EQ(violations[0].invariant, "box above document origin");
+    // The message must name the position, or classifying a real log means
+    // guessing — which is exactly what it cost the first time.
+    EXPECT_NE(violations[0].box.find("position=static"), std::string::npos) << violations[0].box;
+}
+
+// And it must NOT fire on the other legitimate cases, or every fixture that
+// opts in starts lying. A small negative offset is a real technique; an
+// explicit width wider than its parent is CSS 2.1 §10.3.3 working as specified.
+TEST(LayoutInvariantsTest, TheInvariantsAllowLegitimateOverflowAndSmallNegativeOffsets) {
+    {
+        PageFixture fixture;
+        fixture.build("<div id='parent'><div id='child'>x</div></div>",
+                      "div { margin: 0; padding: 0; } #parent { width: 100px; } #child { width: 4000px; }");
+        EXPECT_LAYOUT_INVARIANTS(*fixture.root, fixture.viewport)
+            << "an explicit width wider than its parent is legal and must not trip the net";
+    }
+    {
+        PageFixture fixture;
+        fixture.build("<div id='nudged'>x</div>", "div { margin: 0; padding: 0; } #nudged { margin-top: -1px; }");
+        EXPECT_LAYOUT_INVARIANTS(*fixture.root, fixture.viewport)
+            << "a 1px negative margin is border-collapsing, not a layout bug";
+    }
+    {
+        // Overflow inside a scroll container is reachable, so it is not a balloon.
+        PageFixture fixture;
+        fixture.build("<div id='pane'><div id='wide'>x</div></div>",
+                      "div { margin: 0; padding: 0; } #pane { width: 200px; overflow: auto; }"
+                      " #wide { width: 4000px; }");
+        EXPECT_LAYOUT_INVARIANTS(*fixture.root, fixture.viewport);
+    }
+}
+
+// The blanket-exemption trap. Exempting an out-of-flow box's whole SUBTREE is
+// the easy version of the accessibility fix and it is wrong: one absolutely
+// positioned wrapper high in a page switches the check off for everything below
+// it, which on a portal is most of the document.
+//
+// It shipped that way for one commit, and the tell was an inspector line
+// showing a `position: relative` box at y = -5433 on seznam.cz that the checker
+// had reported nothing about. Measuring from the nearest positioning origin
+// keeps the accessibility case quiet without creating the hole.
+TEST(LayoutInvariantsTest, ADisplacedInFlowBoxIsCaughtInsideAnAbsoluteAncestor) {
+    PageFixture fixture;
+    fixture.build("<div id='abs'><div id='inner'>x</div></div>",
+                  "div { margin: 0; padding: 0; } #abs { position: absolute; top: 100px; }");
+
+    RenderObject* inner = nullptr;
+    std::function<void(RenderObject*)> visit = [&](RenderObject* node) {
+        if (!node || inner) return;
+        if (const auto* element = dynamic_cast<const Hummingbird::DOM::Element*>(node->get_dom_node())) {
+            if (const auto* id = element->find_attribute("id"); id && *id == "inner") {
+                inner = node;
+                return;
+            }
+        }
+        for (const auto& child : node->get_children()) visit(child.get());
+    };
+    visit(fixture.root.get());
+    ASSERT_NE(inner, nullptr);
+
+    Rect displaced = inner->get_rect();
+    displaced.y = -5433.0f;
+    inner->set_rect(displaced);
+
+    auto violations = Hummingbird::Test::check_layout_invariants(*fixture.root, fixture.viewport);
+    ASSERT_EQ(violations.size(), 1u) << Hummingbird::Test::describe(violations);
+    EXPECT_EQ(violations[0].invariant, "box above document origin");
+}
