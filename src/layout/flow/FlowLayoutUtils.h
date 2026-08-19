@@ -3,6 +3,7 @@
 #include <stddef.h>
 
 #include <memory>
+#include <optional>
 #include <vector>
 
 #include "core/platform_api/IGraphicsContext.h"
@@ -72,6 +73,37 @@ inline float resolve_wrap_width(const Css::ComputedStyle* style, float band_widt
 inline Css::ComputedStyle::TextAlign resolve_text_align(const Css::ComputedStyle* style, SizeConstraint constraint) {
     const auto align = style ? style->text_align : Css::ComputedStyle::TextAlign::Left;
     return is_intrinsic_measurement(constraint) ? Css::ComputedStyle::TextAlign::Left : align;
+}
+
+// What a participant may resolve a percentage against while it is being
+// MEASURED — the containing block's content width, or nothing.
+//
+// Two ways to have nothing, and they must both answer `nullopt`:
+//
+//   - an intrinsic pass, where the available width is the 100000px probe. A
+//     probe is not a containing block; that confusion is what `SizeConstraint`
+//     was introduced to end.
+//   - a containing block that collapsed to zero or less. A non-positive extent
+//     is INDEFINITE, not a basis of zero — the same rule
+//     `RenderImage::layout_impl` and `BlockBox::resolve_height_constraint` have
+//     applied since story 8.5.1.
+//
+// The second is the one that bites. `max-width: 100%` against a zero basis
+// clamps an image to ZERO and it disappears; the bug this replaced at least
+// left it visible at 100px. Collapsed containers are what a badly broken page
+// is made of, so getting this wrong turns one layout bug into a page with no
+// images on it — which reads as a separate image bug and sends you looking in
+// the wrong place. It did: the inline path shipped without this guard, and the
+// symptom reported was "no pictures at all".
+//
+// Shared rather than copied for the same reason `resolve_wrap_width` above is:
+// BlockBox and RenderListItem own separate inline-flow loops, and every rule
+// that has been written twice here has eventually been fixed in only one.
+inline std::optional<float> resolve_inline_percent_basis(float content_width, SizeConstraint constraint) {
+    if (is_intrinsic_measurement(constraint) || content_width <= 0.0f) {
+        return std::nullopt;
+    }
+    return content_width;
 }
 
 struct LineCursor {

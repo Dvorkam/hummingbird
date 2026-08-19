@@ -436,6 +436,27 @@ TEST(InlineLayoutTest, InlineImageIsSizedLikeTheSameImageAsABlock) {
     EXPECT_FLOAT_EQ(block_rect.height, 200.0f);
 }
 
+// A containing block that collapsed to zero width is NOT a basis — it is an
+// indefinite one, the same rule `RenderImage::layout_impl` has applied since
+// story 8.5.1 (`bounds.width > 0.0f`). Getting this wrong is worse than the bug
+// it replaced: `max-width: 100%` against a zero basis clamps the image to
+// ZERO, so it disappears entirely, where the old bare-magnitude fallback at
+// least left it 100px and visible.
+//
+// This is not hypothetical tidiness. A collapsed container is what a badly
+// broken page is MADE of, and those are the pages where an engine's mistakes
+// compound: the layout bug that empties the container would turn into a page
+// with no images on it at all, which looks like a separate image bug.
+TEST(InlineLayoutTest, InlineImageIgnoresAZeroWidthContainingBlock) {
+    const Rect inline_rect = layout_single_image("p { width: 0; } img { max-width: 100%; }");
+    const Rect block_rect = layout_single_image("p { width: 0; } img { display: block; max-width: 100%; }");
+
+    EXPECT_GT(inline_rect.width, 0.0f) << "the image vanished into a collapsed container";
+    EXPECT_FLOAT_EQ(inline_rect.width, block_rect.width)
+        << "display changed the image's width in a zero-width container: " << inline_rect.width << " inline against "
+        << block_rect.width << " as a block";
+}
+
 // The percentage basis must be the containing block, not the image's own box:
 // half of the 400px paragraph is 200px, and the intrinsic ratio pulls the
 // height along with it.

@@ -167,11 +167,9 @@ void BlockBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) 
             cursor.x = std::clamp(cursor.x + style->text_indent, band.left, band.right);
         }
         cursor.x = std::max(cursor.x, band.left);
-        // The percentage basis is THIS block's content width, not the float band
-        // and not the probe: `img { max-width: 100% }` means the block, and
-        // during an intrinsic pass there is no containing block at all.
-        const InlineMeasureContext measure{
-            is_intrinsic_measurement(constraint) ? std::nullopt : std::optional<float>(metrics.content_width)};
+        // The percentage basis is THIS block, not the float band and not the
+        // probe: `img { max-width: 100% }` means the block.
+        const InlineMeasureContext measure{FlowLayout::resolve_inline_percent_basis(metrics.content_width, constraint)};
         FlowLayout::layout_inline_group(context, m_children, i, cursor, band.left, band.right - band.left, align,
                                         wrap_width, no_wrap, text_overflow_ellipsis, false, measure);
     }
