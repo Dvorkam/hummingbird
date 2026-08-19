@@ -141,13 +141,13 @@ AtomicInlineSize measure_atomic_inline(IGraphicsContext& context, RenderObject& 
 }
 
 void measure_inline_participants(IGraphicsContext& context, std::vector<std::unique_ptr<RenderObject>>& children,
-                                 size_t& i) {
+                                 size_t& i, const InlineMeasureContext& measure) {
     while (i < children.size()) {
         auto inl = children[i]->Inline();
         if (!inl) break;
 
         inl.get().reset_inline_layout();
-        inl.get().measure_inline(context);
+        inl.get().measure_inline(context, measure);
         ++i;
     }
 }
@@ -171,7 +171,7 @@ InlineLayoutResult layout_inline_group(IGraphicsContext& context, std::vector<st
     size_t group_start = i;
     size_t group_end = i;
 
-    measure_inline_participants(context, children, group_end);
+    measure_inline_participants(context, children, group_end, layout.measure);
     i = group_start;
     collect_inline_runs(context, children, i, runs);
 

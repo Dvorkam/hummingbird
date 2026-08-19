@@ -134,7 +134,7 @@ void RenderImage::reset_inline_layout() {
     m_inline_measured_height = 0.0f;
 }
 
-void RenderImage::measure_inline(IGraphicsContext& context) {
+void RenderImage::measure_inline(IGraphicsContext& context, const InlineMeasureContext& measure) {
     auto* element = static_cast<const DOM::Element*>(get_dom_node());
     const auto* style = get_computed_style();
     ReplacedSizing::IntrinsicSize intrinsic;
@@ -147,8 +147,15 @@ void RenderImage::measure_inline(IGraphicsContext& context) {
         intrinsic.height = static_cast<float>(resolved->height);
         intrinsic.has_height = true;
     }
+    // The inline path used to pass no containing block at all while `layout_impl`
+    // above passed one, so the same image measured differently depending on its
+    // `display` — `max-width: 100%` clamped an inline image to a literal 100px.
+    // A percentage HEIGHT still has no basis here: the line box's height is being
+    // computed from this measurement, so there is nothing definite to resolve
+    // against, and `compute_layout_size` treats that as auto.
     ReplacedElementUtils::LayoutSize size =
-        ReplacedSizing::compute_layout_size(*element, style, kDefaultImageWidth, kDefaultImageHeight, intrinsic);
+        ReplacedSizing::compute_layout_size(*element, style, kDefaultImageWidth, kDefaultImageHeight, intrinsic,
+                                            measure.percent_basis, /*cb_height=*/std::nullopt);
     m_inline_measured_width = size.width;
     m_inline_measured_height = size.height;
 }

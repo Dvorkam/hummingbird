@@ -106,7 +106,7 @@ void RenderSvg::reset_inline_layout() {
     m_inline_measured_height = 0.0f;
 }
 
-void RenderSvg::measure_inline(IGraphicsContext& /*context*/) {
+void RenderSvg::measure_inline(IGraphicsContext& /*context*/, const InlineMeasureContext& measure) {
     auto* element = static_cast<const DOM::Element*>(get_dom_node());
     const auto* style = get_computed_style();
     ReplacedSizing::IntrinsicSize intrinsic;
@@ -118,8 +118,11 @@ void RenderSvg::measure_inline(IGraphicsContext& /*context*/) {
         intrinsic.height = static_cast<float>(m_image->height);
         intrinsic.has_height = true;
     }
+    // Same containing block the block path gets — see RenderImage::measure_inline
+    // for why measuring without one made `display` change an image's size.
     ReplacedElementUtils::LayoutSize size =
-        ReplacedSizing::compute_layout_size(*element, style, kDefaultSvgWidth, kDefaultSvgHeight, intrinsic);
+        ReplacedSizing::compute_layout_size(*element, style, kDefaultSvgWidth, kDefaultSvgHeight, intrinsic,
+                                            measure.percent_basis, /*cb_height=*/std::nullopt);
     m_inline_measured_width = size.width;
     m_inline_measured_height = size.height;
 }

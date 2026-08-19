@@ -306,7 +306,7 @@ void TextBox::reset_inline_layout() {
     m_inline_runs.clear();
 }
 
-void TextBox::measure_inline(IGraphicsContext& context) {
+void TextBox::measure_inline(IGraphicsContext& context, const InlineMeasureContext& /*measure*/) {
     m_inline_runs.clear();
     const auto* style = get_computed_style();
     float letter_spacing = style ? style->letter_spacing : 0.0f;

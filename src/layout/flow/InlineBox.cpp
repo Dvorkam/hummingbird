@@ -40,7 +40,7 @@ void InlineBox::reset_inline_layout() {
     m_inline_measured_height = 0.0f;
 }
 
-void InlineBox::measure_inline(IGraphicsContext& context) {
+void InlineBox::measure_inline(IGraphicsContext& context, const InlineMeasureContext& measure) {
     const auto* style = get_computed_style();
 
     if (has_insets(style)) {
@@ -61,6 +61,9 @@ void InlineBox::measure_inline(IGraphicsContext& context) {
         return;
     }
 
+    // A non-atomic inline establishes no containing block of its own — its
+    // children resolve percentages against the same block this box does — so the
+    // measurement context passes straight through.
     m_inline_atomic = false;
     for (auto& child : m_children) {
         if (Positioning::is_absolute(child->get_computed_style())) {
@@ -68,7 +71,7 @@ void InlineBox::measure_inline(IGraphicsContext& context) {
         }
         if (auto p = child->Inline()) {
             p.get().reset_inline_layout();
-            p.get().measure_inline(context);
+            p.get().measure_inline(context, measure);
         }
     }
 }

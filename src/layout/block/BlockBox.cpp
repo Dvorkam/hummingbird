@@ -167,8 +167,13 @@ void BlockBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) 
             cursor.x = std::clamp(cursor.x + style->text_indent, band.left, band.right);
         }
         cursor.x = std::max(cursor.x, band.left);
+        // The percentage basis is THIS block's content width, not the float band
+        // and not the probe: `img { max-width: 100% }` means the block, and
+        // during an intrinsic pass there is no containing block at all.
+        const InlineMeasureContext measure{
+            is_intrinsic_measurement(constraint) ? std::nullopt : std::optional<float>(metrics.content_width)};
         FlowLayout::layout_inline_group(context, m_children, i, cursor, band.left, band.right - band.left, align,
-                                        wrap_width, no_wrap, text_overflow_ellipsis, false);
+                                        wrap_width, no_wrap, text_overflow_ellipsis, false, measure);
     }
 
     FlowLayout::flush_line(cursor, metrics.insets.left);
@@ -209,7 +214,7 @@ void InlineBlockBox::reset_inline_layout() {
     m_inline_measured_height = 0.0f;
 }
 
-void InlineBlockBox::measure_inline(IGraphicsContext& context) {
+void InlineBlockBox::measure_inline(IGraphicsContext& context, const InlineMeasureContext& /*measure*/) {
     m_inline_atomic = true;
     const auto measured = InlineLayout::measure_atomic_inline(context, *this);
     m_inline_measured_width = measured.width;

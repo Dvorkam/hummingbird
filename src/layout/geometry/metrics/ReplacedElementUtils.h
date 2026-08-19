@@ -24,9 +24,10 @@ struct SizeOptions {
     std::optional<float> intrinsic_width;
     std::optional<float> intrinsic_height;
     // Containing-block content width/height, used as the reference length when a
-    // dimension is a percentage (story 8.5.1). Absent means no reference is
-    // available. Width retains the bounded inline-measure fallback documented in
-    // resolve_length; height computes to auto in compute_layout_size.
+    // dimension is a percentage (story 8.5.1). Absent means INDEFINITE — there
+    // is no reference, which is what an intrinsic-measurement pass reports.
+    // A percentage then behaves as: auto for height, its bare magnitude for
+    // width (see resolve_length), and NOT AT ALL for min/max (resolve_constraint).
     std::optional<float> containing_block_width;
     std::optional<float> containing_block_height;
 };
@@ -65,9 +66,28 @@ inline float resolve_length(const Css::ComputedStyle::LengthValue& value, std::o
     return value.has_percent ? value.percent : value.px;
 }
 
-// Convenience for the no-basis call sites (min/max on the inline path etc.).
-inline float raw_px(const Css::ComputedStyle::LengthValue& value) {
-    return resolve_length(value, std::nullopt);
+// Resolve a min/max CONSTRAINT, which is a different question from resolving a
+// length: a constraint can decline to apply. A percentage with no basis is
+// indefinite, and an indefinite maximum is `none` while an indefinite minimum is
+// zero — either way it does not constrain, so the answer is "no constraint"
+// rather than a number.
+//
+// `resolve_length`'s bare-magnitude fallback is wrong for this question, and it
+// was silently used for it: `max-width: 100%` became `max-width: 100px` and
+// clamped a 1024px image to a hundredth of the screen
+// (T-LAYOUT-REPLACED-MINMAX-1b). Same shape as
+// T-LAYOUT-INTRINSIC-SIZE-CONSTRAINT-1 and the percentage table width — a
+// percentage token used as a pixel count, three times now, which is why the
+// distinction is a named function and not an `if` at each call site.
+inline std::optional<float> resolve_constraint(const std::optional<Css::ComputedStyle::LengthValue>& value,
+                                               std::optional<float> percent_basis) {
+    if (!value.has_value()) {
+        return std::nullopt;
+    }
+    if (value->has_percent && !has_definite_percentage_basis(percent_basis)) {
+        return std::nullopt;
+    }
+    return resolve_length(*value, percent_basis);
 }
 
 inline float resolve_dimension(const DOM::Element& element, const Css::ComputedStyle* style, std::string_view name,
@@ -156,25 +176,32 @@ inline LayoutSize compute_layout_size(const DOM::Element& element, const Css::Co
         }
     }
 
+    // CSS 2.1 §10.4, and the ORDER is the rule rather than an implementation
+    // detail: the maximum clamps the tentative size, then the minimum clamps
+    // THAT result, so the minimum wins a conflict. This ran min-then-max and
+    // handed the conflict to max: `min-width: 200px; max-width: 100px` returned
+    // 100 where the spec says 200 (T-LAYOUT-REPLACED-MINMAX-1a). Identical to
+    // the half of T-LAYOUT-EXPLICIT-WIDTH-CLAMP-1 fixed in `compute_box_metrics`,
+    // in the one path that fix did not reach — see the same comment there.
     const auto clamp_total_width = [&](float value) {
-        if (style && style->min_width.has_value()) {
-            value = std::max(
-                value, Metrics::resolve_border_box_width(style, resolve_length(*style->min_width, w_basis), insets));
+        const auto max = resolve_constraint(style ? style->max_width : std::optional<LV>{}, w_basis);
+        if (max.has_value()) {
+            value = std::min(value, Metrics::resolve_border_box_width(style, *max, insets));
         }
-        if (style && style->max_width.has_value()) {
-            value = std::min(
-                value, Metrics::resolve_border_box_width(style, resolve_length(*style->max_width, w_basis), insets));
+        const auto min = resolve_constraint(style ? style->min_width : std::optional<LV>{}, w_basis);
+        if (min.has_value()) {
+            value = std::max(value, Metrics::resolve_border_box_width(style, *min, insets));
         }
         return value;
     };
     const auto clamp_total_height = [&](float value) {
-        if (style && style->min_height.has_value()) {
-            value = std::max(
-                value, Metrics::resolve_border_box_height(style, resolve_length(*style->min_height, h_basis), insets));
+        const auto max = resolve_constraint(style ? style->max_height : std::optional<LV>{}, h_basis);
+        if (max.has_value()) {
+            value = std::min(value, Metrics::resolve_border_box_height(style, *max, insets));
         }
-        if (style && style->max_height.has_value()) {
-            value = std::min(
-                value, Metrics::resolve_border_box_height(style, resolve_length(*style->max_height, h_basis), insets));
+        const auto min = resolve_constraint(style ? style->min_height : std::optional<LV>{}, h_basis);
+        if (min.has_value()) {
+            value = std::max(value, Metrics::resolve_border_box_height(style, *min, insets));
         }
         return value;
     };

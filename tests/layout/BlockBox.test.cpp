@@ -406,9 +406,103 @@ TEST(ReplacedSizingTest, PixelWidthIsUnaffectedByContainingBlock) {
     EXPECT_FLOAT_EQ(size.width, 120.0f);  // absolute length, no percentage
 }
 
+// --- T-LAYOUT-REPLACED-MINMAX-1: §10.4 ordering, and percentages with no basis
+
+TEST(ReplacedSizingTest, MinWidthWinsOverMaxWidthWhenTheyConflict) {
+    // CSS 2.1 §10.4 fixes the ORDER: max-width clamps the tentative width, then
+    // min-width clamps that result — so min wins a conflict. The replaced path
+    // applied them the other way round and returned 100, the same defect
+    // T-LAYOUT-EXPLICIT-WIDTH-CLAMP-1 fixed in compute_box_metrics and did not
+    // reach here.
+    Hummingbird::Core::ArenaAllocator arena(1024);
+    auto img = DomFactory::create_element(arena, Tag::Img);
+    ComputedStyle style = default_computed_style();
+    style.width = ComputedStyle::LengthValue::from_px(150.0f);
+    style.min_width = ComputedStyle::LengthValue::from_px(200.0f);
+    style.max_width = ComputedStyle::LengthValue::from_px(100.0f);
+    ReplacedSizing::IntrinsicSize intrinsic;
+
+    auto size = ReplacedSizing::compute_layout_size(*img, &style, 300.0f, 150.0f, intrinsic,
+                                                    /*cb_width=*/400.0f, /*cb_height=*/400.0f);
+    EXPECT_FLOAT_EQ(size.width, 200.0f);
+}
+
+TEST(ReplacedSizingTest, MinHeightWinsOverMaxHeightWhenTheyConflict) {
+    Hummingbird::Core::ArenaAllocator arena(1024);
+    auto img = DomFactory::create_element(arena, Tag::Img);
+    ComputedStyle style = default_computed_style();
+    style.height = ComputedStyle::LengthValue::from_px(150.0f);
+    style.min_height = ComputedStyle::LengthValue::from_px(200.0f);
+    style.max_height = ComputedStyle::LengthValue::from_px(100.0f);
+    ReplacedSizing::IntrinsicSize intrinsic;
+
+    auto size = ReplacedSizing::compute_layout_size(*img, &style, 300.0f, 150.0f, intrinsic,
+                                                    /*cb_width=*/400.0f, /*cb_height=*/400.0f);
+    EXPECT_FLOAT_EQ(size.height, 200.0f);
+}
+
+TEST(ReplacedSizingTest, PercentMaxWidthWithNoBasisIsIgnoredRatherThanTakenAsPixels) {
+    // `img { max-width: 100% }` is the single most common declaration on the web.
+    // With no containing block to resolve against, the bare magnitude made it
+    // `max-width: 100px` and clamped a 1024px image to a hundredth of a screen.
+    // A percentage against an indefinite basis is indefinite: it behaves as
+    // `none`. Same shape as T-LAYOUT-INTRINSIC-SIZE-CONSTRAINT-1, third sighting.
+    Hummingbird::Core::ArenaAllocator arena(1024);
+    auto img = DomFactory::create_element(arena, Tag::Img);
+    ComputedStyle style = default_computed_style();
+    style.max_width = ComputedStyle::LengthValue::from_percent(100.0f);
+    ReplacedSizing::IntrinsicSize intrinsic{1024.0f, 512.0f, true, true};
+
+    auto size = ReplacedSizing::compute_layout_size(*img, &style, 300.0f, 150.0f, intrinsic,
+                                                    /*cb_width=*/std::nullopt, /*cb_height=*/std::nullopt);
+    EXPECT_FLOAT_EQ(size.width, 1024.0f);
+    EXPECT_FLOAT_EQ(size.height, 512.0f);
+
+    // The definite half is asserted too, so a change that simply stopped
+    // honouring percentage max-width cannot pass.
+    auto definite = ReplacedSizing::compute_layout_size(*img, &style, 300.0f, 150.0f, intrinsic,
+                                                        /*cb_width=*/300.0f, /*cb_height=*/300.0f);
+    EXPECT_FLOAT_EQ(definite.width, 300.0f);
+    EXPECT_FLOAT_EQ(definite.height, 150.0f);
+}
+
+TEST(ReplacedSizingTest, PercentMinWidthWithNoBasisIsIgnoredRatherThanTakenAsPixels) {
+    Hummingbird::Core::ArenaAllocator arena(1024);
+    auto img = DomFactory::create_element(arena, Tag::Img);
+    ComputedStyle style = default_computed_style();
+    style.min_width = ComputedStyle::LengthValue::from_percent(100.0f);
+    ReplacedSizing::IntrinsicSize intrinsic{40.0f, 20.0f, true, true};
+
+    auto size = ReplacedSizing::compute_layout_size(*img, &style, 300.0f, 150.0f, intrinsic,
+                                                    /*cb_width=*/std::nullopt, /*cb_height=*/std::nullopt);
+    EXPECT_FLOAT_EQ(size.width, 40.0f);  // not stretched to a bare 100px
+}
+
+TEST(ReplacedSizingTest, PercentMaxHeightWithNoBasisIsIgnoredRatherThanTakenAsPixels) {
+    Hummingbird::Core::ArenaAllocator arena(1024);
+    auto img = DomFactory::create_element(arena, Tag::Img);
+    ComputedStyle style = default_computed_style();
+    style.max_height = ComputedStyle::LengthValue::from_percent(100.0f);
+    ReplacedSizing::IntrinsicSize intrinsic{1024.0f, 512.0f, true, true};
+
+    auto size = ReplacedSizing::compute_layout_size(*img, &style, 300.0f, 150.0f, intrinsic,
+                                                    /*cb_width=*/std::nullopt, /*cb_height=*/std::nullopt);
+    EXPECT_FLOAT_EQ(size.height, 512.0f);
+}
+
 TEST(ReplacedSizingTest, PercentWidthFallsBackToMagnitudeWithoutBasis) {
-    // The inline-measure path plumbs no containing block; a percentage keeps the
-    // pre-8.5.1 bare-magnitude behavior rather than resolving to 0 or crashing.
+    // A percentage WIDTH with no basis keeps the pre-8.5.1 bare-magnitude
+    // behavior rather than resolving to 0 or crashing. This used to be the
+    // inline path's normal case; it is now only reachable from an intrinsic
+    // measurement, because `measure_inline` carries a containing block.
+    //
+    // Deliberately NOT changed to "behaves as auto" alongside the min/max fix:
+    // the right answer for a percentage width during a min-content pass is 0 and
+    // during a max-content pass is the intrinsic width, and picking one of those
+    // is a sizing change on live pages rather than a defect fix
+    // (T-LAYOUT-REPLACED-PERCENT-WIDTH-INDEFINITE-1). Min and max are different
+    // — an inapplicable constraint has one unambiguous answer, which is to not
+    // apply.
     Hummingbird::Core::ArenaAllocator arena(1024);
     auto img = DomFactory::create_element(arena, "img");
     ComputedStyle style = default_computed_style();

@@ -104,10 +104,14 @@ void layout_float_child(IGraphicsContext& context, RenderObject& child, const Ch
                         Css::ComputedStyle::Float float_type, std::vector<FloatLayout::FloatBox>& floats,
                         float& max_float_bottom, float content_left, float content_right, SizeConstraint constraint);
 
+// `measure` carries the containing block down to participants that size
+// themselves during measurement (replaced elements). It is deliberately separate
+// from `content_width`, which is the float band for this line.
 InlineLayout::InlineLayoutResult layout_inline_group(IGraphicsContext& context,
                                                      std::vector<std::unique_ptr<RenderObject>>& children, size_t& i,
                                                      LineCursor& cursor, float base_x, float content_width,
                                                      Css::ComputedStyle::TextAlign text_align, float wrap_width,
-                                                     bool no_wrap, bool text_overflow_ellipsis, bool capture_fragments);
+                                                     bool no_wrap, bool text_overflow_ellipsis, bool capture_fragments,
+                                                     const InlineMeasureContext& measure);
 
 }  // namespace Hummingbird::Layout::FlowLayout

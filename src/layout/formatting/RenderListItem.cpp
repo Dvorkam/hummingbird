@@ -198,9 +198,12 @@ void RenderListItem::layout_impl(IGraphicsContext& context, const LayoutInput& i
         bool no_wrap = style && style->whitespace == Css::ComputedStyle::WhiteSpace::NoWrap;
         bool text_overflow_ellipsis = style && style->text_overflow == Css::ComputedStyle::TextOverflow::Ellipsis;
         cursor.x = std::max(cursor.x, band.left);
+        // Same basis rule as BlockBox — this loop is the list item's copy of it.
+        const InlineMeasureContext measure{
+            is_intrinsic_measurement(constraint) ? std::nullopt : std::optional<float>(metrics.content_width)};
         InlineLayout::InlineLayoutResult inline_layout =
             FlowLayout::layout_inline_group(context, m_children, i, cursor, band.left, band.right - band.left, align,
-                                            wrap_width, no_wrap, text_overflow_ellipsis, true);
+                                            wrap_width, no_wrap, text_overflow_ellipsis, true, measure);
         update_marker_for_inline(inline_layout, marker_y_set, marker_y, metrics.insets.top, marker.height);
     }
 

@@ -117,7 +117,7 @@ TEST(TextBoxLayoutTest, PreservedTextPaintsPerLineWithoutControlCharacters) {
     // block container (this is where the raw run text used to reach painting).
     auto* participant = static_cast<Hummingbird::Layout::IInlineParticipant*>(text_box.get());
     participant->reset_inline_layout();
-    participant->measure_inline(context);
+    participant->measure_inline(context, Hummingbird::Layout::InlineMeasureContext{});
     std::vector<Hummingbird::Layout::InlineRun> runs;
     participant->collect_inline_runs(context, runs);
     ASSERT_EQ(runs.size(), 1u);

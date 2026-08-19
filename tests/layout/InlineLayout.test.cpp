@@ -378,6 +378,73 @@ TEST(InlineLayoutTest, InlineImageUsesIntrinsicSizeWhenAvailable) {
     EXPECT_FLOAT_EQ(image_rect.height, 20.0f);
 }
 
+namespace {
+// Lay out `<body><p><img></p></body>` with the given `img` rule and a 1000x500
+// image in a 400px-wide viewport, and return the image's rect. The only
+// difference between the two calls in the test below is `display`, so any
+// difference in the answer is the inline path disagreeing with the block path.
+Rect layout_single_image(std::string_view img_css) {
+    Hummingbird::Core::ArenaAllocator arena(8192);
+    auto body = DomFactory::create_element(arena, "body");
+    auto p = DomFactory::create_element(arena, "p");
+    p->append_child(DomFactory::create_element(arena, "img"));
+    body->append_child(std::move(p));
+
+    Parser parser(img_css);
+    Stylesheet sheet = parser.parse();
+    StyleEngine engine;
+    engine.apply(sheet, body.get());
+
+    TreeBuilder builder;
+    auto render_root = builder.build(body.get());
+    auto* image = dynamic_cast<RenderImage*>(render_root->get_children()[0]->get_children()[0].get());
+    EXPECT_NE(image, nullptr);
+    if (!image) {
+        return {};
+    }
+
+    ImageBitmap bitmap;
+    bitmap.width = 1000;
+    bitmap.height = 500;
+    bitmap.stride = 4000;
+    bitmap.format = PixelFormat::PRGB32;
+    bitmap.pixels.resize(static_cast<size_t>(bitmap.stride) * bitmap.height);
+
+    const Hummingbird::ResourceRef ref{1, 1};
+    image->set_image(ref);
+
+    Hummingbird::Test::TestGraphicsContext context;
+    Hummingbird::Test::StubImageResolver resolver(ref, &bitmap);
+    context.set_resource_resolver(&resolver);
+    render_root->layout(context, Rect{0, 0, 400, 600});
+    return image->get_rect();
+}
+}  // namespace
+
+// T-LAYOUT-REPLACED-MINMAX-1: `RenderImage::measure_inline` called the sizing
+// helper with no containing block at all, while `layout_impl` passed one. So
+// `max-width: 100%` — the most common declaration on the web — clamped an
+// INLINE image to a literal 100px and the same image as a block to the real
+// 400px. The two paths must agree; the block answer is the correct one.
+TEST(InlineLayoutTest, InlineImageIsSizedLikeTheSameImageAsABlock) {
+    const Rect inline_rect = layout_single_image("img { max-width: 100%; height: auto; }");
+    const Rect block_rect = layout_single_image("img { display: block; max-width: 100%; height: auto; }");
+
+    EXPECT_FLOAT_EQ(inline_rect.width, block_rect.width);
+    EXPECT_FLOAT_EQ(inline_rect.height, block_rect.height);
+    EXPECT_FLOAT_EQ(block_rect.width, 400.0f);
+    EXPECT_FLOAT_EQ(block_rect.height, 200.0f);
+}
+
+// The percentage basis must be the containing block, not the image's own box:
+// half of the 400px paragraph is 200px, and the intrinsic ratio pulls the
+// height along with it.
+TEST(InlineLayoutTest, InlineImagePercentWidthResolvesAgainstItsContainingBlock) {
+    const Rect rect = layout_single_image("img { width: 50%; }");
+    EXPECT_FLOAT_EQ(rect.width, 200.0f);
+    EXPECT_FLOAT_EQ(rect.height, 100.0f);
+}
+
 TEST(InlineLayoutTest, AlignAttributeCentersInlineText) {
     Hummingbird::Core::ArenaAllocator arena(4096);
     auto body = DomFactory::create_element(arena, "body");
