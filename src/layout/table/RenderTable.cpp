@@ -1,7 +1,11 @@
 #include "layout/table/RenderTable.h"
 
 #include <algorithm>
+#include <cstdlib>
+#include <string>
 
+#include "core/dom/Element.h"
+#include "core/utils/Log.h"
 #include "layout/geometry/metrics/LayoutMetricsUtils.h"
 #include "layout/table/TableBorderPainter.h"
 #include "layout/table/TableColumnLayout.h"
@@ -148,7 +152,41 @@ float RenderTableCell::measure_min_intrinsic_width(IGraphicsContext& context) {
     const Metrics::Insets measure_insets{inset_left, inset_right, 0.0f, 0.0f};
     const float content_right =
         Metrics::intrinsic_content_right(*this, measure_insets, Metrics::IntrinsicSize::MinContent);
-    return std::max(content_right + inset_right, inset_left + inset_right);
+    const float result = std::max(content_right + inset_right, inset_left + inset_right);
+
+    // Per-CELL tracing under the same flag as the column plan
+    // (HB_DEBUG_TABLE_COLUMNS). The column plan names the column whose minimum
+    // is wrong but not which cell in it produced the number, which is where the
+    // Wikipedia infobox investigation stalled: column 1 reported min=100079
+    // and there was no way to ask which cell said so.
+    //
+    // Only the cells that matter: a min-content wider than any real column is
+    // the signal, and printing every cell of every table buries it.
+    static const bool trace = std::getenv("HB_DEBUG_TABLE_COLUMNS") != nullptr;
+    if (trace && result > 2000.0f) {
+        const auto* element = dynamic_cast<const DOM::Element*>(get_dom_node());
+        std::string identity = element ? std::string(element->get_tag_name()) : std::string("#anon");
+        if (element) {
+            if (const auto* classes = element->find_attribute("class")) {
+                identity += " class='" + std::string(*classes) + "'";
+            }
+        }
+        HB_LOG_INFO("[table-columns] CELL min-content=" << result << " content_right=" << content_right << " <"
+                                                        << identity << "> children=" << m_children.size());
+        // And the child that carries it: intrinsic_content_right is a max over
+        // the children, so exactly one of them is the reason.
+        for (const auto& child : m_children) {
+            if (!child) continue;
+            const float child_min = Metrics::intrinsic_width(*child, Metrics::IntrinsicSize::MinContent);
+            if (child_min <= 2000.0f) continue;
+            const auto* child_element = dynamic_cast<const DOM::Element*>(child->get_dom_node());
+            HB_LOG_INFO("[table-columns]   culprit child min="
+                        << child_min << " rect_w=" << child->get_rect().width << " <"
+                        << (child_element ? std::string(child_element->get_tag_name()) : std::string("#anon"))
+                        << "> inline=" << static_cast<bool>(child->Inline()));
+        }
+    }
+    return result;
 }
 
 float RenderTableCell::measure_intrinsic_width(IGraphicsContext& context) {
