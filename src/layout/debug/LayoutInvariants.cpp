@@ -147,8 +147,8 @@ bool inside_scroll_container(const std::vector<const RenderObject*>& ancestors) 
 }
 
 void visit(const RenderObject& box, const Rect& viewport, const Rect& document, const InvariantOptions& options,
-           std::vector<const RenderObject*>& ancestors, float absolute_y, bool ancestor_displaced, float origin_y,
-           std::vector<InvariantViolation>& violations) {
+           std::vector<const RenderObject*>& ancestors, float absolute_x, float absolute_y, bool ancestor_displaced,
+           float origin_x, float origin_y, std::vector<InvariantViolation>& violations) {
     const Rect& rect = box.get_rect();
 
     // A displaced box carries its whole subtree with it, and the displacement
@@ -178,6 +178,7 @@ void visit(const RenderObject& box, const Rect& viewport, const Rect& document, 
     //    box at y = -5433 that this checker had reported nothing about.
     const bool out_of_flow = Positioning::is_out_of_flow(box.get_computed_style());
     const float next_origin = out_of_flow ? absolute_y : origin_y;
+    const float next_origin_x = out_of_flow ? absolute_x : origin_x;
     bool displaced = ancestor_displaced;
     if (options.check_above_document_origin && !ancestors.empty() && !ancestor_displaced && !out_of_flow) {
         // See the header: the tolerance is a viewport height, and it encodes
@@ -192,8 +193,34 @@ void visit(const RenderObject& box, const Rect& viewport, const Rect& document, 
         }
     }
 
+    // Left of the document origin, for the same reason as above the origin:
+    // scrollable overflow does not extend in the negative direction, so that
+    // content is unreachable. Missing until 2026-08-19, when a user reported
+    // the Wikipedia LA page "exploding LEFTWARD" — a 100238px box floated right
+    // in a 960px container lands at x = -99246, and the checker had nothing to
+    // say about it because it only ever looked at y.
+    if (options.check_left_of_document_origin && !ancestors.empty() && !ancestor_displaced && !out_of_flow) {
+        const float leftward = absolute_x - origin_x;
+        if (leftward < -viewport.width) {
+            std::ostringstream detail;
+            detail << "starts " << -leftward << "px left of the document origin, which is more than one "
+                   << viewport.width << "px viewport — that content cannot be scrolled to; chain:"
+                   << describe_chain(ancestors);
+            violations.push_back({"box left of document origin", describe_box(box), detail.str()});
+            displaced = true;
+        }
+    }
+
     if (options.check_wider_than_document && !ancestors.empty() && document.width > 0.0f) {
-        if (rect.width > document.width && !has_explicit_width(box) && !inside_scroll_container(ancestors)) {
+        // A few pixels over is ordinary: a negative margin for a full-bleed
+        // gutter makes a viewport-width block a couple of pixels wider, and
+        // sub-pixel rounding adds fractions. A BALLOON is orders of magnitude —
+        // the real ones were 2000px, 22129px, 99969px, 100238px — so a small
+        // absolute slack loses nothing and stops the check crying over a 2px
+        // gutter, which it did the first time it was pointed at one.
+        constexpr float kWidthSlack = 8.0f;
+        if (rect.width > document.width + kWidthSlack && !has_explicit_width(box) &&
+            !inside_scroll_container(ancestors)) {
             std::ostringstream detail;
             detail << "is " << rect.width << "px wide in a " << document.width
                    << "px document, with no explicit width and no scrolling ancestor; chain:"
@@ -205,8 +232,8 @@ void visit(const RenderObject& box, const Rect& viewport, const Rect& document, 
     ancestors.push_back(&box);
     for (const auto& child : box.get_children()) {
         if (!child) continue;
-        visit(*child, viewport, document, options, ancestors, absolute_y + child->get_rect().y, displaced, next_origin,
-              violations);
+        visit(*child, viewport, document, options, ancestors, absolute_x + child->get_rect().x,
+              absolute_y + child->get_rect().y, displaced, next_origin_x, next_origin, violations);
     }
     ancestors.pop_back();
 }
@@ -218,7 +245,8 @@ std::vector<InvariantViolation> check_layout_invariants(const RenderObject& root
     std::vector<InvariantViolation> violations;
     std::vector<const RenderObject*> ancestors;
     const Rect document{0.0f, 0.0f, viewport.width, root.get_rect().height};
-    visit(root, viewport, document, options, ancestors, root.get_rect().y, false, 0.0f, violations);
+    visit(root, viewport, document, options, ancestors, root.get_rect().x, root.get_rect().y, false, 0.0f, 0.0f,
+          violations);
     return violations;
 }
 

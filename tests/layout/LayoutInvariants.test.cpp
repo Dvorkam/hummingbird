@@ -352,3 +352,39 @@ TEST(LayoutInvariantsTest, CaptureDumpsTheFailingSubtreeWithItsStyles) {
     EXPECT_NE(violations[0].detail.find("host"), std::string::npos)
         << "the chain must name the ancestors, or the capture has nothing to anchor to: " << violations[0].detail;
 }
+
+// The horizontal twin of the origin check. A user reported the Wikipedia Los
+// Angeles page "exploding leftward" while the checker said nothing, because
+// every invariant it had looked only at y. A 100238px box floated right in a
+// 960px container lands at x = -99246, and that content is as unreachable as
+// content above the origin: scrollable overflow does not extend negatively.
+TEST(LayoutInvariantsTest, TheOriginInvariantCatchesABoxLeftOfTheDocument) {
+    PageFixture fixture;
+    fixture.build("<div id='shoved'>x</div>", "div { margin: 0; padding: 0; }");
+    auto* shoved = find_first_div(fixture.root.get());
+    ASSERT_NE(shoved, nullptr);
+    Rect pushed = shoved->get_rect();
+    pushed.x = -99246.0f;
+    shoved->set_rect(pushed);
+
+    auto violations = Hummingbird::Test::check_layout_invariants(*fixture.root, fixture.viewport);
+    ASSERT_EQ(violations.size(), 1u) << Hummingbird::Test::describe(violations);
+    EXPECT_EQ(violations[0].invariant, "box left of document origin");
+}
+
+// And it must stay quiet for the horizontal equivalents of the legitimate
+// cases: a deliberately off-screen absolute box, and a small negative margin.
+TEST(LayoutInvariantsTest, TheLeftInvariantAllowsOffscreenAbsolutesAndSmallNudges) {
+    {
+        PageFixture fixture;
+        fixture.build("<div id='host'><span id='sr'>Skip</span></div>",
+                      "div, span { margin: 0; padding: 0; } #host { position: relative; }"
+                      " #sr { position: absolute; left: -9999px; }");
+        EXPECT_LAYOUT_INVARIANTS(*fixture.root, fixture.viewport);
+    }
+    {
+        PageFixture fixture;
+        fixture.build("<div id='nudged'>x</div>", "div { margin: 0; padding: 0; } #nudged { margin-left: -2px; }");
+        EXPECT_LAYOUT_INVARIANTS(*fixture.root, fixture.viewport);
+    }
+}

@@ -51,6 +51,11 @@ struct InvariantOptions {
     // produced exactly this. An explicit `width` legitimately overflows
     // (CSS 2.1 §10.3.3), so it is exempt — that is the rule the engine now
     // follows, and an invariant that contradicts it would be the wrong net.
+    // The horizontal twin. Added after a user reported a page "exploding
+    // leftward" that the checker was silent about, because every check it had
+    // looked only at y.
+    bool check_left_of_document_origin = true;
+
     bool check_wider_than_document = true;
 
     // NOT here: "no cell narrower than its own min-content", the third
