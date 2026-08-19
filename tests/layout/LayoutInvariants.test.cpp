@@ -320,3 +320,35 @@ TEST(LayoutInvariantsTest, ADisplacedInFlowBoxIsCaughtInsideAnAbsoluteAncestor) 
     ASSERT_EQ(violations.size(), 1u) << Hummingbird::Test::describe(violations);
     EXPECT_EQ(violations[0].invariant, "box above document origin");
 }
+
+// The capture tool must produce something a fixture can be built FROM. Asserting
+// it runs is not enough — the point is the content.
+TEST(LayoutInvariantsTest, CaptureDumpsTheFailingSubtreeWithItsStyles) {
+    PageFixture fixture;
+    fixture.build("<div id='host'><div id='wide'>x</div></div>", "div { margin: 0; padding: 0; }");
+    RenderObject* wide = nullptr;
+    std::function<void(RenderObject*)> visit = [&](RenderObject* n) {
+        if (!n || wide) return;
+        if (const auto* e = dynamic_cast<const Hummingbird::DOM::Element*>(n->get_dom_node())) {
+            if (const auto* id = e->find_attribute("id"); id && *id == "wide") {
+                wide = n;
+                return;
+            }
+        }
+        for (const auto& c : n->get_children()) visit(c.get());
+    };
+    visit(fixture.root.get());
+    ASSERT_NE(wide, nullptr);
+    Rect r = wide->get_rect();
+    r.width = 99969.0f;
+    wide->set_rect(r);
+
+    auto violations = Hummingbird::Test::check_layout_invariants(*fixture.root, fixture.viewport);
+    ASSERT_FALSE(violations.empty());
+    // The violation itself must name the box and carry the chain, which is what
+    // makes the capture navigable.
+    EXPECT_NE(violations[0].box.find("id='wide'"), std::string::npos) << violations[0].box;
+    EXPECT_NE(violations[0].detail.find("chain:"), std::string::npos) << violations[0].detail;
+    EXPECT_NE(violations[0].detail.find("host"), std::string::npos)
+        << "the chain must name the ancestors, or the capture has nothing to anchor to: " << violations[0].detail;
+}

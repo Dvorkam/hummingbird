@@ -1735,6 +1735,16 @@ is a scripting story sitting in a layout milestone, and M10 has been open since
 - [ ] 10.11.5: Unsupported-CSS notices to DEBUG *(P3, release hygiene — do during
       release prep, not before)*
 
+**Phase 2.6 — pulled into M10 2026-08-19**
+- [ ] `T-PERF-RELAYOUT-ON-LOAD-1`: a page load runs 10-30 whole-document
+      layouts *(P1; the load-path subset of the M13 incremental-layout story,
+      promoted because it is measured and bounded: 62 of 125 layout passes in
+      one session were image arrivals, and seznam.cz spends 2s in layout with
+      no single pass over 86ms)*
+- [ ] `T-LAYOUT-TABLE-PROBE-WIDTH-1`: the Wikipedia infobox table lays out at
+      the ~100000px probe *(P1; three reconstructions failed, capture tooling
+      landed 2026-08-19 to end the guessing)*
+
 **Phase 3 — layout model + CSS correctness**
 > **Triage 2026-08-17: none of Phase 3 is a "Milestone 10 Done When" item, and it
 > ships in `v0.10.0` anyway — decided, see the end of this checklist.** Run Phase

@@ -1,6 +1,7 @@
 #include "layout/debug/LayoutInvariants.h"
 
 #include <cstdlib>
+#include <functional>
 #include <sstream>
 
 #include "core/dom/Element.h"
@@ -8,6 +9,7 @@
 #include "layout/geometry/PositioningUtils.h"
 #include "layout/table/RenderTable.h"
 #include "style/types/ComputedStyle.h"
+#include "style/types/ComputedStyleNames.h"
 
 namespace Hummingbird::Layout::Invariants {
 
@@ -17,11 +19,16 @@ namespace {
 const char* position_name(const Css::ComputedStyle* style) {
     if (!style) return "static";
     switch (style->position) {
-        case Css::ComputedStyle::Position::Relative: return "relative";
-        case Css::ComputedStyle::Position::Absolute: return "absolute";
-        case Css::ComputedStyle::Position::Fixed: return "fixed";
-        case Css::ComputedStyle::Position::Sticky: return "sticky";
-        default: return "static";
+        case Css::ComputedStyle::Position::Relative:
+            return "relative";
+        case Css::ComputedStyle::Position::Absolute:
+            return "absolute";
+        case Css::ComputedStyle::Position::Fixed:
+            return "fixed";
+        case Css::ComputedStyle::Position::Sticky:
+            return "sticky";
+        default:
+            return "static";
     }
 }
 
@@ -52,6 +59,12 @@ std::string describe_chain(const std::vector<const RenderObject*>& ancestors) {
         const auto* element = dynamic_cast<const Hummingbird::DOM::Element*>(ancestor->get_dom_node());
         if (!element) continue;
         out << " > " << element->get_tag_name();
+        // The id matters as much as the class: an element identified only by id
+        // was anonymous in the chain, which is exactly the identity a fixture
+        // needs to anchor to.
+        if (const auto* id = element->find_attribute("id")) {
+            out << "#" << *id;
+        }
         if (const auto* classes = element->find_attribute("class")) {
             std::string first(*classes);
             const size_t space = first.find(' ');
@@ -61,6 +74,60 @@ std::string describe_chain(const std::vector<const RenderObject*>& ancestors) {
         out << "[" << ancestor->get_rect().width << "]";
     }
     return out.str();
+}
+
+// A CAPTURE of the failing subtree: the declarations that decide geometry, for
+// the violating box, its ancestors and its descendants. Enough to rebuild the
+// case as a fixture without owning the page.
+//
+// This exists because reconstructing from class names does not work. Three
+// hand-built fixtures for the Wikipedia infobox all laid out correctly, and
+// three did for the navbox before it. Guessing what a page has is the slow
+// path; reading it is the fast one.
+std::string style_digest(const RenderObject& box) {
+    const auto* style = box.get_computed_style();
+    if (!style) return " (no style)";
+    std::ostringstream out;
+    const auto length = [](const std::optional<Css::ComputedStyle::LengthValue>& value) {
+        if (!value) return std::string("auto");
+        std::ostringstream os;
+        if (value->has_percent)
+            os << value->percent << "%";
+        else
+            os << value->px << "px";
+        return os.str();
+    };
+    out << " display=" << Css::Names::display(style->display) << " position=" << Css::Names::position(style->position)
+        << " overflow=" << Css::Names::overflow(style->overflow_x) << "/" << Css::Names::overflow(style->overflow_y)
+        << " width=" << length(style->width) << " min-w=" << length(style->min_width)
+        << " max-w=" << length(style->max_width) << " height=" << length(style->height) << " box-sizing="
+        << (style->box_sizing == Css::ComputedStyle::BoxSizing::BorderBox ? "border-box" : "content-box")
+        << " float=" << static_cast<int>(style->float_type) << " pad=(" << style->padding.top << ","
+        << style->padding.right << "," << style->padding.bottom << "," << style->padding.left << ")"
+        << " bord=(" << style->border_width.top << "," << style->border_width.right << "," << style->border_width.bottom
+        << "," << style->border_width.left << ")"
+        << " marg=(" << style->margin.top << "," << style->margin.right << "," << style->margin.bottom << ","
+        << style->margin.left << ")";
+    return out.str();
+}
+
+void capture_subtree(const RenderObject& box, int depth, int max_depth, int& budget) {
+    if (budget <= 0 || depth > max_depth) return;
+    --budget;
+    std::ostringstream line;
+    line << "[layout-capture] " << std::string(static_cast<size_t>(depth) * 2, ' ');
+    const auto* element = dynamic_cast<const Hummingbird::DOM::Element*>(box.get_dom_node());
+    line << "<" << (element ? std::string(element->get_tag_name()) : std::string("#anon")) << ">";
+    if (element) {
+        if (const auto* id = element->find_attribute("id")) line << " id='" << *id << "'";
+        if (const auto* classes = element->find_attribute("class")) line << " class='" << *classes << "'";
+    }
+    const Rect& rect = box.get_rect();
+    line << " rect=(" << rect.x << "," << rect.y << " " << rect.width << "x" << rect.height << ")" << style_digest(box);
+    HB_LOG_INFO(line.str());
+    for (const auto& child : box.get_children()) {
+        if (child) capture_subtree(*child, depth + 1, max_depth, budget);
+    }
 }
 
 bool has_explicit_width(const RenderObject& box) {
@@ -172,12 +239,69 @@ bool invariant_logging_enabled() {
     return enabled;
 }
 
+// Capture is separate from reporting, and fires ONCE per process. A violating
+// page produces hundreds of violations per layout and dozens of layouts per
+// load; dumping every time is how a diagnostic becomes the reason the page is
+// slow. One capture is all a fixture needs.
+bool capture_enabled() {
+    static const bool enabled = std::getenv("HB_DEBUG_LAYOUT_CAPTURE") != nullptr;
+    return enabled;
+}
+
+void capture_first_violation(const RenderObject& root, const Rect& viewport,
+                             const std::vector<InvariantViolation>& violations) {
+    static bool captured = false;
+    if (captured || violations.empty()) return;
+    captured = true;
+
+    HB_LOG_INFO("[layout-capture] ==== first violation: " << violations.front().invariant << " on "
+                                                          << violations.front().box << " ====");
+    HB_LOG_INFO("[layout-capture] " << violations.front().detail);
+
+    // Walk to the violating box, printing the full style of every ancestor on
+    // the way: the fixture needs the chain that produced the geometry, not just
+    // the box that ended up wrong.
+    const RenderObject* target = nullptr;
+    std::vector<const RenderObject*> path;
+    std::function<bool(const RenderObject&)> find = [&](const RenderObject& box) {
+        path.push_back(&box);
+        if (describe_box(box) == violations.front().box && !target) {
+            target = &box;
+            return true;
+        }
+        for (const auto& child : box.get_children()) {
+            if (child && find(*child)) return true;
+        }
+        path.pop_back();
+        return false;
+    };
+    find(root);
+
+    HB_LOG_INFO("[layout-capture] --- ancestors ---");
+    for (const auto* ancestor : path) {
+        int one = 1;
+        capture_subtree(*ancestor, 0, 0, one);
+    }
+    if (target) {
+        HB_LOG_INFO("[layout-capture] --- failing subtree (depth<=4, 60 boxes) ---");
+        int budget = 60;
+        capture_subtree(*target, 0, 4, budget);
+    }
+    HB_LOG_INFO("[layout-capture] ==== end ====");
+}
+
 void log_violations_if_enabled(const RenderObject& root, const Rect& viewport) {
-    if (!invariant_logging_enabled()) {
+    if (!invariant_logging_enabled() && !capture_enabled()) {
         return;
     }
     const auto violations = check_layout_invariants(root, viewport);
     if (violations.empty()) {
+        return;
+    }
+    if (capture_enabled()) {
+        capture_first_violation(root, viewport, violations);
+    }
+    if (!invariant_logging_enabled()) {
         return;
     }
     // INFO, not WARN: this is a diagnostic someone opted into, and the default
