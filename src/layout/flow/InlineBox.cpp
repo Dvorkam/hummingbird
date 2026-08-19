@@ -191,7 +191,29 @@ void InlineBox::layout_impl(IGraphicsContext& context, const LayoutInput& input)
 
         float child_height = child->get_rect().height + margins.top + margins.bottom;
         line_height = std::max(line_height, child_height);
-        cursor_x = child_x + child->get_rect().width + margins.right;
+
+        // A BLOCK-level child stretched to fill whatever it was given, and what
+        // it was given is `metrics.content_width` — which during a measurement
+        // pass is the ~100000px probe. Adding its rect width to the cursor makes
+        // this inline box report the probe as its OWN width, and
+        // `Metrics::intrinsic_width` then trusts that number because the box is
+        // inline ("inline content does not stretch at the measurement width").
+        // The assumption is true of text and of atomic inlines; it is false the
+        // moment an inline has a block-level child.
+        //
+        // That is how a Wikipedia `<td class='infobox-data'>` came to report a
+        // min-content of 100079: its single `<span>` measured 100060
+        // (T-LAYOUT-TABLE-PROBE-WIDTH-1). The table then grew past its declared
+        // `width: 368px` to 100238 and, being floated right, landed at
+        // x = -99278 — the "exploding leftward" the user saw.
+        //
+        // `BlockBox` already solved exactly this in `intrinsic_content_right`:
+        // derive a block child's width from its content rather than from the
+        // box it was stretched into.
+        const float child_width = static_cast<bool>(child->Inline())
+                                      ? child->get_rect().width
+                                      : Metrics::intrinsic_width(*child, Metrics::IntrinsicSize::MaxContent);
+        cursor_x = child_x + child_width + margins.right;
     }
 
     m_rect.width = cursor_x + metrics.insets.right;

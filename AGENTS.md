@@ -51,9 +51,23 @@ fixture only covers markup someone thought to write down, and every layout
 defect in M10 came from a page nobody had. With the flag on, a browsing session
 reports its own balloons instead of waiting for somebody to click one.
 
+`HB_DEBUG_LAYOUT_CAPTURE=1` goes further: on the **first** violation only, it
+dumps the ancestor chain and the failing subtree with every declaration that
+decides geometry (display, position, width/min/max, box-sizing, float, overflow,
+padding, border, margin) — enough to rebuild the case as a fixture without
+owning the page.
+
+**Use it instead of reconstructing from class names.** Three hand-built fixtures
+failed to reproduce the Wikipedia infobox balloon, and three failed on the
+navbox before it; both were found in one run by reading the real page. Capture
+fires once per process on purpose: a violating page produces hundreds of
+violations per layout and dozens of layouts per load, and dumping every one is
+how a diagnostic becomes the reason the page is slow.
+
 Off by default and one cached `getenv` when off. The checks live in
 `src/layout/debug/LayoutInvariants.{h,cpp}` so the engine and the suite share
-one implementation.
+one implementation. **Unset both for normal browsing** — the violation lines
+carry a full ancestor chain and 700 of them on a large page is real I/O.
 
 ## Sanitizers
 

@@ -1,6 +1,7 @@
 #include "layout/debug/LayoutInvariants.h"
 
 #include <cstdlib>
+#include <functional>
 #include <sstream>
 
 #include "core/dom/Element.h"
@@ -8,6 +9,7 @@
 #include "layout/geometry/PositioningUtils.h"
 #include "layout/table/RenderTable.h"
 #include "style/types/ComputedStyle.h"
+#include "style/types/ComputedStyleNames.h"
 
 namespace Hummingbird::Layout::Invariants {
 
@@ -17,11 +19,16 @@ namespace {
 const char* position_name(const Css::ComputedStyle* style) {
     if (!style) return "static";
     switch (style->position) {
-        case Css::ComputedStyle::Position::Relative: return "relative";
-        case Css::ComputedStyle::Position::Absolute: return "absolute";
-        case Css::ComputedStyle::Position::Fixed: return "fixed";
-        case Css::ComputedStyle::Position::Sticky: return "sticky";
-        default: return "static";
+        case Css::ComputedStyle::Position::Relative:
+            return "relative";
+        case Css::ComputedStyle::Position::Absolute:
+            return "absolute";
+        case Css::ComputedStyle::Position::Fixed:
+            return "fixed";
+        case Css::ComputedStyle::Position::Sticky:
+            return "sticky";
+        default:
+            return "static";
     }
 }
 
@@ -41,6 +48,88 @@ std::string describe_box(const RenderObject& box) {
     return out.str();
 }
 
+// The path from the document down to the box, with each ancestor's width. A
+// balloon is a RELATIONSHIP — the first ancestor that is already too wide is
+// the one that broke, and the class name alone does not say which that is.
+// Two attempts to rebuild the Wikipedia infobox from its class names failed to
+// reproduce anything, which is what this exists to stop.
+std::string describe_chain(const std::vector<const RenderObject*>& ancestors) {
+    std::ostringstream out;
+    for (const auto* ancestor : ancestors) {
+        const auto* element = dynamic_cast<const Hummingbird::DOM::Element*>(ancestor->get_dom_node());
+        if (!element) continue;
+        out << " > " << element->get_tag_name();
+        // The id matters as much as the class: an element identified only by id
+        // was anonymous in the chain, which is exactly the identity a fixture
+        // needs to anchor to.
+        if (const auto* id = element->find_attribute("id")) {
+            out << "#" << *id;
+        }
+        if (const auto* classes = element->find_attribute("class")) {
+            std::string first(*classes);
+            const size_t space = first.find(' ');
+            if (space != std::string::npos) first = first.substr(0, space);
+            out << "." << first;
+        }
+        out << "[" << ancestor->get_rect().width << "]";
+    }
+    return out.str();
+}
+
+// A CAPTURE of the failing subtree: the declarations that decide geometry, for
+// the violating box, its ancestors and its descendants. Enough to rebuild the
+// case as a fixture without owning the page.
+//
+// This exists because reconstructing from class names does not work. Three
+// hand-built fixtures for the Wikipedia infobox all laid out correctly, and
+// three did for the navbox before it. Guessing what a page has is the slow
+// path; reading it is the fast one.
+std::string style_digest(const RenderObject& box) {
+    const auto* style = box.get_computed_style();
+    if (!style) return " (no style)";
+    std::ostringstream out;
+    const auto length = [](const std::optional<Css::ComputedStyle::LengthValue>& value) {
+        if (!value) return std::string("auto");
+        std::ostringstream os;
+        if (value->has_percent)
+            os << value->percent << "%";
+        else
+            os << value->px << "px";
+        return os.str();
+    };
+    out << " display=" << Css::Names::display(style->display) << " position=" << Css::Names::position(style->position)
+        << " overflow=" << Css::Names::overflow(style->overflow_x) << "/" << Css::Names::overflow(style->overflow_y)
+        << " width=" << length(style->width) << " min-w=" << length(style->min_width)
+        << " max-w=" << length(style->max_width) << " height=" << length(style->height) << " box-sizing="
+        << (style->box_sizing == Css::ComputedStyle::BoxSizing::BorderBox ? "border-box" : "content-box")
+        << " float=" << static_cast<int>(style->float_type) << " pad=(" << style->padding.top << ","
+        << style->padding.right << "," << style->padding.bottom << "," << style->padding.left << ")"
+        << " bord=(" << style->border_width.top << "," << style->border_width.right << "," << style->border_width.bottom
+        << "," << style->border_width.left << ")"
+        << " marg=(" << style->margin.top << "," << style->margin.right << "," << style->margin.bottom << ","
+        << style->margin.left << ")";
+    return out.str();
+}
+
+void capture_subtree(const RenderObject& box, int depth, int max_depth, int& budget) {
+    if (budget <= 0 || depth > max_depth) return;
+    --budget;
+    std::ostringstream line;
+    line << "[layout-capture] " << std::string(static_cast<size_t>(depth) * 2, ' ');
+    const auto* element = dynamic_cast<const Hummingbird::DOM::Element*>(box.get_dom_node());
+    line << "<" << (element ? std::string(element->get_tag_name()) : std::string("#anon")) << ">";
+    if (element) {
+        if (const auto* id = element->find_attribute("id")) line << " id='" << *id << "'";
+        if (const auto* classes = element->find_attribute("class")) line << " class='" << *classes << "'";
+    }
+    const Rect& rect = box.get_rect();
+    line << " rect=(" << rect.x << "," << rect.y << " " << rect.width << "x" << rect.height << ")" << style_digest(box);
+    HB_LOG_INFO(line.str());
+    for (const auto& child : box.get_children()) {
+        if (child) capture_subtree(*child, depth + 1, max_depth, budget);
+    }
+}
+
 bool has_explicit_width(const RenderObject& box) {
     const auto* style = box.get_computed_style();
     return style && style->width.has_value();
@@ -58,8 +147,8 @@ bool inside_scroll_container(const std::vector<const RenderObject*>& ancestors) 
 }
 
 void visit(const RenderObject& box, const Rect& viewport, const Rect& document, const InvariantOptions& options,
-           std::vector<const RenderObject*>& ancestors, float absolute_y, bool ancestor_displaced, float origin_y,
-           std::vector<InvariantViolation>& violations) {
+           std::vector<const RenderObject*>& ancestors, float absolute_x, float absolute_y, bool ancestor_displaced,
+           float origin_x, float origin_y, std::vector<InvariantViolation>& violations) {
     const Rect& rect = box.get_rect();
 
     // A displaced box carries its whole subtree with it, and the displacement
@@ -89,6 +178,7 @@ void visit(const RenderObject& box, const Rect& viewport, const Rect& document, 
     //    box at y = -5433 that this checker had reported nothing about.
     const bool out_of_flow = Positioning::is_out_of_flow(box.get_computed_style());
     const float next_origin = out_of_flow ? absolute_y : origin_y;
+    const float next_origin_x = out_of_flow ? absolute_x : origin_x;
     bool displaced = ancestor_displaced;
     if (options.check_above_document_origin && !ancestors.empty() && !ancestor_displaced && !out_of_flow) {
         // See the header: the tolerance is a viewport height, and it encodes
@@ -103,11 +193,38 @@ void visit(const RenderObject& box, const Rect& viewport, const Rect& document, 
         }
     }
 
+    // Left of the document origin, for the same reason as above the origin:
+    // scrollable overflow does not extend in the negative direction, so that
+    // content is unreachable. Missing until 2026-08-19, when a user reported
+    // the Wikipedia LA page "exploding LEFTWARD" — a 100238px box floated right
+    // in a 960px container lands at x = -99246, and the checker had nothing to
+    // say about it because it only ever looked at y.
+    if (options.check_left_of_document_origin && !ancestors.empty() && !ancestor_displaced && !out_of_flow) {
+        const float leftward = absolute_x - origin_x;
+        if (leftward < -viewport.width) {
+            std::ostringstream detail;
+            detail << "starts " << -leftward << "px left of the document origin, which is more than one "
+                   << viewport.width << "px viewport — that content cannot be scrolled to; chain:"
+                   << describe_chain(ancestors);
+            violations.push_back({"box left of document origin", describe_box(box), detail.str()});
+            displaced = true;
+        }
+    }
+
     if (options.check_wider_than_document && !ancestors.empty() && document.width > 0.0f) {
-        if (rect.width > document.width && !has_explicit_width(box) && !inside_scroll_container(ancestors)) {
+        // A few pixels over is ordinary: a negative margin for a full-bleed
+        // gutter makes a viewport-width block a couple of pixels wider, and
+        // sub-pixel rounding adds fractions. A BALLOON is orders of magnitude —
+        // the real ones were 2000px, 22129px, 99969px, 100238px — so a small
+        // absolute slack loses nothing and stops the check crying over a 2px
+        // gutter, which it did the first time it was pointed at one.
+        constexpr float kWidthSlack = 8.0f;
+        if (rect.width > document.width + kWidthSlack && !has_explicit_width(box) &&
+            !inside_scroll_container(ancestors)) {
             std::ostringstream detail;
             detail << "is " << rect.width << "px wide in a " << document.width
-                   << "px document, with no explicit width and no scrolling ancestor";
+                   << "px document, with no explicit width and no scrolling ancestor; chain:"
+                   << describe_chain(ancestors);
             violations.push_back({"box wider than the document", describe_box(box), detail.str()});
         }
     }
@@ -115,8 +232,8 @@ void visit(const RenderObject& box, const Rect& viewport, const Rect& document, 
     ancestors.push_back(&box);
     for (const auto& child : box.get_children()) {
         if (!child) continue;
-        visit(*child, viewport, document, options, ancestors, absolute_y + child->get_rect().y, displaced, next_origin,
-              violations);
+        visit(*child, viewport, document, options, ancestors, absolute_x + child->get_rect().x,
+              absolute_y + child->get_rect().y, displaced, next_origin_x, next_origin, violations);
     }
     ancestors.pop_back();
 }
@@ -128,7 +245,8 @@ std::vector<InvariantViolation> check_layout_invariants(const RenderObject& root
     std::vector<InvariantViolation> violations;
     std::vector<const RenderObject*> ancestors;
     const Rect document{0.0f, 0.0f, viewport.width, root.get_rect().height};
-    visit(root, viewport, document, options, ancestors, root.get_rect().y, false, 0.0f, violations);
+    visit(root, viewport, document, options, ancestors, root.get_rect().x, root.get_rect().y, false, 0.0f, 0.0f,
+          violations);
     return violations;
 }
 
@@ -149,12 +267,69 @@ bool invariant_logging_enabled() {
     return enabled;
 }
 
+// Capture is separate from reporting, and fires ONCE per process. A violating
+// page produces hundreds of violations per layout and dozens of layouts per
+// load; dumping every time is how a diagnostic becomes the reason the page is
+// slow. One capture is all a fixture needs.
+bool capture_enabled() {
+    static const bool enabled = std::getenv("HB_DEBUG_LAYOUT_CAPTURE") != nullptr;
+    return enabled;
+}
+
+void capture_first_violation(const RenderObject& root, const Rect& viewport,
+                             const std::vector<InvariantViolation>& violations) {
+    static bool captured = false;
+    if (captured || violations.empty()) return;
+    captured = true;
+
+    HB_LOG_INFO("[layout-capture] ==== first violation: " << violations.front().invariant << " on "
+                                                          << violations.front().box << " ====");
+    HB_LOG_INFO("[layout-capture] " << violations.front().detail);
+
+    // Walk to the violating box, printing the full style of every ancestor on
+    // the way: the fixture needs the chain that produced the geometry, not just
+    // the box that ended up wrong.
+    const RenderObject* target = nullptr;
+    std::vector<const RenderObject*> path;
+    std::function<bool(const RenderObject&)> find = [&](const RenderObject& box) {
+        path.push_back(&box);
+        if (describe_box(box) == violations.front().box && !target) {
+            target = &box;
+            return true;
+        }
+        for (const auto& child : box.get_children()) {
+            if (child && find(*child)) return true;
+        }
+        path.pop_back();
+        return false;
+    };
+    find(root);
+
+    HB_LOG_INFO("[layout-capture] --- ancestors ---");
+    for (const auto* ancestor : path) {
+        int one = 1;
+        capture_subtree(*ancestor, 0, 0, one);
+    }
+    if (target) {
+        HB_LOG_INFO("[layout-capture] --- failing subtree (depth<=4, 60 boxes) ---");
+        int budget = 60;
+        capture_subtree(*target, 0, 4, budget);
+    }
+    HB_LOG_INFO("[layout-capture] ==== end ====");
+}
+
 void log_violations_if_enabled(const RenderObject& root, const Rect& viewport) {
-    if (!invariant_logging_enabled()) {
+    if (!invariant_logging_enabled() && !capture_enabled()) {
         return;
     }
     const auto violations = check_layout_invariants(root, viewport);
     if (violations.empty()) {
+        return;
+    }
+    if (capture_enabled()) {
+        capture_first_violation(root, viewport, violations);
+    }
+    if (!invariant_logging_enabled()) {
         return;
     }
     // INFO, not WARN: this is a diagnostic someone opted into, and the default

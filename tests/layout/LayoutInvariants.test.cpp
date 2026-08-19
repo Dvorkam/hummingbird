@@ -135,6 +135,24 @@ RenderObject* find_first_div(RenderObject* node) {
     return nullptr;
 }
 
+RenderObject* page_by_class(const PageFixture& fixture, std::string_view wanted) {
+    RenderObject* found = nullptr;
+    std::function<void(RenderObject*)> visit = [&](RenderObject* node) {
+        if (!node || found) return;
+        if (const auto* element = dynamic_cast<const Hummingbird::DOM::Element*>(node->get_dom_node())) {
+            if (const auto* value = element->find_attribute("class")) {
+                if (std::string(*value).find(std::string(wanted)) != std::string::npos) {
+                    found = node;
+                    return;
+                }
+            }
+        }
+        for (const auto& child : node->get_children()) visit(child.get());
+    };
+    visit(fixture.root.get());
+    return found;
+}
+
 }  // namespace
 
 TEST(LayoutInvariantsTest, AWikipediaNavboxSatisfiesEveryInvariant) {
@@ -301,4 +319,105 @@ TEST(LayoutInvariantsTest, ADisplacedInFlowBoxIsCaughtInsideAnAbsoluteAncestor) 
     auto violations = Hummingbird::Test::check_layout_invariants(*fixture.root, fixture.viewport);
     ASSERT_EQ(violations.size(), 1u) << Hummingbird::Test::describe(violations);
     EXPECT_EQ(violations[0].invariant, "box above document origin");
+}
+
+// The capture tool must produce something a fixture can be built FROM. Asserting
+// it runs is not enough — the point is the content.
+TEST(LayoutInvariantsTest, CaptureDumpsTheFailingSubtreeWithItsStyles) {
+    PageFixture fixture;
+    fixture.build("<div id='host'><div id='wide'>x</div></div>", "div { margin: 0; padding: 0; }");
+    RenderObject* wide = nullptr;
+    std::function<void(RenderObject*)> visit = [&](RenderObject* n) {
+        if (!n || wide) return;
+        if (const auto* e = dynamic_cast<const Hummingbird::DOM::Element*>(n->get_dom_node())) {
+            if (const auto* id = e->find_attribute("id"); id && *id == "wide") {
+                wide = n;
+                return;
+            }
+        }
+        for (const auto& c : n->get_children()) visit(c.get());
+    };
+    visit(fixture.root.get());
+    ASSERT_NE(wide, nullptr);
+    Rect r = wide->get_rect();
+    r.width = 99969.0f;
+    wide->set_rect(r);
+
+    auto violations = Hummingbird::Test::check_layout_invariants(*fixture.root, fixture.viewport);
+    ASSERT_FALSE(violations.empty());
+    // The violation itself must name the box and carry the chain, which is what
+    // makes the capture navigable.
+    EXPECT_NE(violations[0].box.find("id='wide'"), std::string::npos) << violations[0].box;
+    EXPECT_NE(violations[0].detail.find("chain:"), std::string::npos) << violations[0].detail;
+    EXPECT_NE(violations[0].detail.find("host"), std::string::npos)
+        << "the chain must name the ancestors, or the capture has nothing to anchor to: " << violations[0].detail;
+}
+
+// The horizontal twin of the origin check. A user reported the Wikipedia Los
+// Angeles page "exploding leftward" while the checker said nothing, because
+// every invariant it had looked only at y. A 100238px box floated right in a
+// 960px container lands at x = -99246, and that content is as unreachable as
+// content above the origin: scrollable overflow does not extend negatively.
+TEST(LayoutInvariantsTest, TheOriginInvariantCatchesABoxLeftOfTheDocument) {
+    PageFixture fixture;
+    fixture.build("<div id='shoved'>x</div>", "div { margin: 0; padding: 0; }");
+    auto* shoved = find_first_div(fixture.root.get());
+    ASSERT_NE(shoved, nullptr);
+    Rect pushed = shoved->get_rect();
+    pushed.x = -99246.0f;
+    shoved->set_rect(pushed);
+
+    auto violations = Hummingbird::Test::check_layout_invariants(*fixture.root, fixture.viewport);
+    ASSERT_EQ(violations.size(), 1u) << Hummingbird::Test::describe(violations);
+    EXPECT_EQ(violations[0].invariant, "box left of document origin");
+}
+
+// And it must stay quiet for the horizontal equivalents of the legitimate
+// cases: a deliberately off-screen absolute box, and a small negative margin.
+TEST(LayoutInvariantsTest, TheLeftInvariantAllowsOffscreenAbsolutesAndSmallNudges) {
+    {
+        PageFixture fixture;
+        fixture.build("<div id='host'><span id='sr'>Skip</span></div>",
+                      "div, span { margin: 0; padding: 0; } #host { position: relative; }"
+                      " #sr { position: absolute; left: -9999px; }");
+        EXPECT_LAYOUT_INVARIANTS(*fixture.root, fixture.viewport);
+    }
+    {
+        PageFixture fixture;
+        fixture.build("<div id='nudged'>x</div>", "div { margin: 0; padding: 0; } #nudged { margin-left: -2px; }");
+        EXPECT_LAYOUT_INVARIANTS(*fixture.root, fixture.viewport);
+    }
+}
+
+// T-LAYOUT-TABLE-PROBE-WIDTH-1, located by per-cell tracing after six failed
+// reconstructions:
+//
+//   CELL min-content=100079 <td class='infobox-data'> children=1
+//     culprit child min=100060 rect_w=100060 <span> inline=1
+//
+// An inline <span> whose own rect is the probe. InlineBox::layout_impl builds
+// its width from a content cursor, and a BLOCK-level child stretched to fill
+// the probe puts the probe into that cursor. Metrics::intrinsic_width then
+// trusts the number because the box is inline.
+//
+// The table grew past its declared 368px to 100238 and, floated right, landed
+// at x = -99278: the leftward explosion.
+TEST(LayoutInvariantsTest, AnInlineWithABlockChildDoesNotReportTheProbe) {
+    PageFixture fixture;
+    fixture.build(
+        "<table class='infobox'><tbody><tr>"
+        "<td class='infobox-data'><span class='wrap'><div class='b'>City of Angels</div></span></td>"
+        "</tr></tbody></table>",
+        "table, tbody, tr, td, div, span { margin: 0; padding: 0; }"
+        ".infobox { width: 368px; float: right; }"
+        ".infobox-data { padding: 6.4px 9.6px; }"
+        ".wrap { padding: 2px; }"
+        ".b { display: block; }");
+
+    auto* table = page_by_class(fixture, "infobox");
+    ASSERT_NE(table, nullptr);
+    EXPECT_LT(table->get_rect().width, 1024.0f)
+        << "the table grew to " << table->get_rect().width << "px past its declared 368px";
+    EXPECT_GE(table->get_rect().x, 0.0f) << "a table that wide, floated right, lands off the left of the document";
+    EXPECT_LAYOUT_INVARIANTS(*fixture.root, fixture.viewport);
 }
