@@ -388,3 +388,36 @@ TEST(LayoutInvariantsTest, TheLeftInvariantAllowsOffscreenAbsolutesAndSmallNudge
         EXPECT_LAYOUT_INVARIANTS(*fixture.root, fixture.viewport);
     }
 }
+
+// T-LAYOUT-TABLE-PROBE-WIDTH-1, located by per-cell tracing after six failed
+// reconstructions:
+//
+//   CELL min-content=100079 <td class='infobox-data'> children=1
+//     culprit child min=100060 rect_w=100060 <span> inline=1
+//
+// An inline <span> whose own rect is the probe. InlineBox::layout_impl builds
+// its width from a content cursor, and a BLOCK-level child stretched to fill
+// the probe puts the probe into that cursor. Metrics::intrinsic_width then
+// trusts the number because the box is inline.
+//
+// The table grew past its declared 368px to 100238 and, floated right, landed
+// at x = -99278: the leftward explosion.
+TEST(LayoutInvariantsTest, AnInlineWithABlockChildDoesNotReportTheProbe) {
+    PageFixture fixture;
+    fixture.build(
+        "<table class='infobox'><tbody><tr>"
+        "<td class='infobox-data'><span class='wrap'><div class='b'>City of Angels</div></span></td>"
+        "</tr></tbody></table>",
+        "table, tbody, tr, td, div, span { margin: 0; padding: 0; }"
+        ".infobox { width: 368px; float: right; }"
+        ".infobox-data { padding: 6.4px 9.6px; }"
+        ".wrap { padding: 2px; }"
+        ".b { display: block; }");
+
+    auto* table = page_by_class(fixture, "infobox");
+    ASSERT_NE(table, nullptr);
+    EXPECT_LT(table->get_rect().width, 1024.0f)
+        << "the table grew to " << table->get_rect().width << "px past its declared 368px";
+    EXPECT_GE(table->get_rect().x, 0.0f) << "a table that wide, floated right, lands off the left of the document";
+    EXPECT_LAYOUT_INVARIANTS(*fixture.root, fixture.viewport);
+}
