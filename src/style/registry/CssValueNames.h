@@ -89,12 +89,13 @@ static constexpr std::string_view SpaceBetween = "space-between";
 static constexpr std::string_view SpaceAround = "space-around";
 static constexpr std::string_view SpaceEvenly = "space-evenly";
 static constexpr std::string_view Stretch = "stretch";
-static constexpr std::string_view Transparent = "transparent";
 
-static constexpr std::string_view Red = "red";
-static constexpr std::string_view Blue = "blue";
-static constexpr std::string_view Black = "black";
-static constexpr std::string_view White = "white";
+// Colour NAMES do not live here. They lived here, and having the spelling in one
+// place did nothing to stop three separate tables mapping those spellings to
+// three different sets of colours — one of which did not include `green` and
+// none of which included `transparent` (T-CSS-TRANSPARENT-KEYWORD-1). The name
+// was never the part worth sharing; the mapping was. It is
+// `Core::Utils::parse_named_color`.
 
 static constexpr std::string_view Fill = "fill";
 static constexpr std::string_view ScaleDown = "scale-down";

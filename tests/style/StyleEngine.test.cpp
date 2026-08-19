@@ -3184,3 +3184,124 @@ TEST(StyleEngineTest, ABorderShorthandKeepsItsColour) {
     EXPECT_EQ(style->border_color.g, 0xe7);
     EXPECT_EQ(style->border_color.b, 0xeb);
 }
+
+// --- T-CSS-TRANSPARENT-KEYWORD-1 -------------------------------------------
+//
+// `transparent` was in ValueNames but nothing mapped it to a colour, so it fell
+// through to the identifier path and left `border_color` at its default opaque
+// black. `border: 1px solid transparent` is how a page reserves space for a
+// border it only shows on hover, so the resting state of every such element
+// gained a black outline — a WRONG colour rather than a missing one, which is
+// the worse failure because the page looks deliberately styled.
+//
+// Each case runs through the shorthand and the longhand, because the defect was
+// present in both and a fix in the shorthand expander alone would look complete.
+
+TEST(StyleEngineTest, TransparentBorderColourIsInvisibleThroughTheShorthand) {
+    Hummingbird::Core::ArenaAllocator arena(8192);
+    auto body = style_one_div(arena, "#subject { border: 1px solid transparent; }");
+    const auto style = body->get_children()[0]->get_computed_style();
+    ASSERT_NE(style, nullptr);
+    EXPECT_EQ(style->border_color.a, 0) << "a transparent border painted opaque";
+    EXPECT_EQ(style->border_edge_color.top.a, 0);
+    EXPECT_EQ(style->border_edge_color.right.a, 0);
+    EXPECT_EQ(style->border_edge_color.bottom.a, 0);
+    EXPECT_EQ(style->border_edge_color.left.a, 0);
+    // The whole point of the idiom: invisible, but it still occupies its width,
+    // so showing the border on hover does not shift the layout.
+    EXPECT_EQ(style->border_style, ComputedStyle::BorderStyle::Solid);
+    EXPECT_FLOAT_EQ(style->border_width.top, 1.0f);
+}
+
+TEST(StyleEngineTest, TransparentBorderColourIsInvisibleThroughTheLonghand) {
+    Hummingbird::Core::ArenaAllocator arena(8192);
+    auto body = style_one_div(
+        arena, "#subject { border-width: 1px; border-style: solid; border-color: transparent; }");
+    const auto style = body->get_children()[0]->get_computed_style();
+    ASSERT_NE(style, nullptr);
+    EXPECT_EQ(style->border_color.a, 0);
+    EXPECT_FLOAT_EQ(style->border_width.top, 1.0f);
+}
+
+TEST(StyleEngineTest, TransparentTextColourIsInvisible) {
+    Hummingbird::Core::ArenaAllocator arena(8192);
+    auto body = style_one_div(arena, "#subject { color: transparent; }");
+    const auto style = body->get_children()[0]->get_computed_style();
+    ASSERT_NE(style, nullptr);
+    EXPECT_EQ(style->color.a, 0) << "color: transparent painted opaque text";
+}
+
+TEST(StyleEngineTest, TransparentBackgroundPaintsNothingThroughEitherSpelling) {
+    // Unlike the other two, `background: transparent` already worked — the
+    // shorthand expander special-cased the keyword into "no background". It is
+    // asserted anyway: the fix turns `transparent` into a real colour value, and
+    // a real colour value takes a DIFFERENT branch in the background applier
+    // than an identifier does. Without this the fix would have quietly given
+    // every `background: transparent` box an alpha-0 fill, which is not the same
+    // thing as no background — `RenderImage` reads `background.has_value()` to
+    // decide whether to fill its placeholder.
+    for (const char* css : {"background: transparent", "background-color: transparent"}) {
+        Hummingbird::Core::ArenaAllocator arena(8192);
+        auto body = style_one_div(arena, std::string("#subject { ") + css + "; }");
+        const auto style = body->get_children()[0]->get_computed_style();
+        ASSERT_NE(style, nullptr) << css;
+        EXPECT_FALSE(style->background.has_value()) << css << " left a background to paint";
+    }
+}
+
+// `outline` had its OWN copy of the four-name colour table, found while fixing
+// the border. Same defect, same page-visible result: a focus ring that is meant
+// to be invisible until focus paints a black rectangle instead.
+TEST(StyleEngineTest, TransparentOutlineColourIsInvisible) {
+    Hummingbird::Core::ArenaAllocator arena(8192);
+    auto body = style_one_div(arena, "#subject { outline: 2px solid transparent; }");
+    const auto style = body->get_children()[0]->get_computed_style();
+    ASSERT_NE(style, nullptr);
+    EXPECT_EQ(style->outline_color.a, 0);
+    EXPECT_FLOAT_EQ(style->outline_width, 2.0f);
+}
+
+// The three tables were deduped into one, so a name any of them knew must still
+// work everywhere — this is the assertion that would fail if the dedupe had
+// silently dropped a colour on the way.
+TEST(StyleEngineTest, EveryNamedColourWorksInEveryPropertyThatTakesOne) {
+    struct Case {
+        const char* name;
+        unsigned char r, g, b, a;
+    };
+    const Case cases[] = {
+        {"black", 0, 0, 0, 255},   {"white", 255, 255, 255, 255}, {"red", 255, 0, 0, 255},
+        {"blue", 0, 0, 255, 255},  {"green", 0, 128, 0, 255},     {"transparent", 0, 0, 0, 0},
+    };
+    for (const auto& test : cases) {
+        Hummingbird::Core::ArenaAllocator arena(8192);
+        auto body = style_one_div(arena, std::string("#subject { color: ") + test.name +
+                                             "; border: 1px solid " + test.name + "; outline: 1px solid " + test.name +
+                                             "; }");
+        const auto style = body->get_children()[0]->get_computed_style();
+        ASSERT_NE(style, nullptr) << test.name;
+        EXPECT_EQ(style->color.r, test.r) << "color: " << test.name;
+        EXPECT_EQ(style->color.g, test.g) << "color: " << test.name;
+        EXPECT_EQ(style->color.b, test.b) << "color: " << test.name;
+        EXPECT_EQ(style->color.a, test.a) << "color: " << test.name;
+        EXPECT_EQ(style->border_color.r, test.r) << "border-color: " << test.name;
+        EXPECT_EQ(style->border_color.a, test.a) << "border-color: " << test.name;
+        EXPECT_EQ(style->outline_color.r, test.r) << "outline-color: " << test.name;
+        EXPECT_EQ(style->outline_color.a, test.a) << "outline-color: " << test.name;
+    }
+}
+
+// `transparent` is a colour, so it must not be mistaken for a keyword in a
+// position where a colour is one of several things a value could be.
+TEST(StyleEngineTest, TransparentIsAColourNotAnUnrecognisedIdentifier) {
+    Hummingbird::Core::ArenaAllocator arena(8192);
+    auto body = style_one_div(arena, "#subject { border: 1px solid transparent; color: green; }");
+    const auto style = body->get_children()[0]->get_computed_style();
+    ASSERT_NE(style, nullptr);
+    // `green` is CSS's dark green, not #00ff00 — the shared table already knew
+    // that and the parser's private copy did not know `green` at all.
+    EXPECT_EQ(style->color.r, 0);
+    EXPECT_EQ(style->color.g, 128);
+    EXPECT_EQ(style->color.b, 0);
+    EXPECT_EQ(style->color.a, 255);
+}

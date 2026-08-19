@@ -112,6 +112,19 @@
       .ff-col { flex-flow: column; width: 120px; }
       .ff-wrap { flex-flow: row wrap; width: 220px; }
       .ff-col span, .ff-wrap span { background: #bfdbfe; padding: 4px 8px; margin: 2px; font-size: 13px; }
+      .tr-row { margin-top: 12px; }
+      .tr-chip { display: inline-block; margin: 0 10px 10px 0; padding: 6px 12px; font-size: 13px;
+                 background: #eef2ff; border: 3px solid transparent; }
+      .tr-chip-shown { border-color: #6366f1; }
+      .tr-out { display: inline-block; margin: 0 10px 10px 0; padding: 6px 12px; font-size: 13px;
+                background: #eef2ff; outline: 3px solid transparent; }
+      .tr-text { color: transparent; background: #fde68a; }
+      .img-frame { width: 220px; border: 1px solid #cbd5e1; padding: 6px; margin: 12px 0;
+                   background: #f8fafc; }
+      .img-frame img { max-width: 100%; height: auto; }
+      .img-frame-block img { display: block; }
+      .img-clamp { min-width: 200px; max-width: 100px; height: 40px; }
+      .img-ruler { width: 200px; height: 6px; background: #94a3b8; }
 </style>
   </head>
   <body>
@@ -574,6 +587,61 @@
         <p class="note">The left box is <code>flex-flow: column</code> and should stack. The right is
           <code>flex-flow: row wrap</code> and should spill onto a second line rather than running
           off the edge &mdash; the shape a portal&rsquo;s service grid uses.</p>
+      </div>
+
+      <div class="card">
+        <h2><code>transparent</code> means invisible, not black</h2>
+        <p class="card-lead"><code>transparent</code> was a name the engine knew and a colour it did
+          not: nothing mapped it to a value, so the declaration was dropped and the property kept its
+          initial <strong>opaque black</strong>. <code>border: 1px solid transparent</code> is how a
+          page reserves the space for a border it only shows on hover, so the resting state of every
+          such element grew a black outline &mdash; a <em>wrong</em> colour, which reads as
+          deliberate styling rather than as a bug.</p>
+        <div class="tr-row">
+          <span class="tr-chip">transparent border</span
+          ><span class="tr-chip tr-chip-shown">same chip, border shown</span
+          ><span class="tr-out">transparent outline</span
+          ><span class="tr-text">transparent text on yellow</span>
+        </div>
+        <p class="note">The first chip should show <strong>no border at all</strong>, and it should
+          be exactly the same size as the second &mdash; that is the point of the idiom: the space is
+          reserved, so revealing the border does not shift the layout. The third should have no ring.
+          The fourth should be a bare yellow block with <strong>no readable text</strong>; if you can
+          read the words, <code>color: transparent</code> is still being ignored.</p>
+        <p class="note">Three separate copies of the colour-name table existed &mdash; one in the CSS
+          parser, one for <code>outline</code>, one shared &mdash; and they disagreed. Only the shared
+          one knew <code>green</code>, which is why <code>color: green</code> computed to black. They
+          are now one table.</p>
+      </div>
+
+      <div class="card">
+        <h2>An image is the same size whether or not it is inline</h2>
+        <p class="card-lead"><code>img { max-width: 100% }</code> is the most common declaration on
+          the web. Measuring an <em>inline</em> image never passed it a containing block, so the
+          percentage had nothing to resolve against and was read as a bare number: an inline image
+          was clamped to a literal <strong>100px</strong>, while the same image as a block filled its
+          220px frame.</p>
+        <div class="img-frame">
+          <img src="assets/icons/hummingbird-256.png" alt="inline image">
+        </div>
+        <div class="img-frame img-frame-block">
+          <img src="assets/icons/hummingbird-256.png" alt="block image">
+        </div>
+        <p class="note">The two images should be <strong>identical in size</strong> and should fill
+          their frames. If the first is a small square and the second is not, the inline path is
+          measuring without a containing block again.</p>
+        <p class="card-lead">The same helper also applied <code>min-width</code> and
+          <code>max-width</code> in the wrong order, handing a conflict to <code>max</code>. CSS 2.1
+          &sect;10.4 gives it to <code>min</code>.</p>
+        <img class="img-clamp" src="assets/icons/hummingbird-256.png"
+             alt="min-width 200px, max-width 100px">
+        <div class="img-ruler"></div>
+        <p class="note">The image above carries <code>min-width: 200px; max-width: 100px</code> and
+          should be as wide as the grey ruler beneath it &mdash; <strong>200px</strong>, because the
+          minimum wins. At half the ruler&rsquo;s width, the maximum is still being applied last.
+          This card uses an <code>&lt;img&gt;</code> deliberately: ordinary blocks resolve their
+          min/max in a different function, which was already correct, so a <code>&lt;div&gt;</code>
+          here would have looked right the whole time and proved nothing.</p>
       </div>
 
       <p class="note"><a href="https://example.dev/">&laquo; Back to the stub web</a></p>
