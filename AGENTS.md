@@ -43,7 +43,19 @@ properties after every layout and log each violation at INFO:
 ```
 [layout-invariant] box wider than the document: <li> class='flat-vert' is 99969px wide in a 1024px document, ...
 [layout-invariant] box above document origin: <div> class='mw-page-container' starts 11994px above ...
+[layout-invariant] replaced element with content laid out to zero area: <img> holds a decoded image but
+                   laid out to 0x150 ... chain: > body[1024] > div.host[0] > p[0]
 ```
+
+The first checks catch **ballooning**; the last catches **collapse**, and the
+distinction is worth knowing when you add one. For a long time every check was a
+balloon check, because the three defects that motivated them were balloons —
+and the opposite failure went unwatched until a percentage basis of zero clamped
+`max-width: 100%` images out of existence. The engine's own telemetry called
+that page healthy (`discovered image sources: 231`, `decoded_images=104`),
+because every image line it prints reports on **fetching and decoding**, the two
+stages that were never broken. **When you add a check, ask which direction it
+watches.**
 
 **Set it while browsing.** The same checks run in the suite
 (`EXPECT_LAYOUT_INVARIANTS` in `tests/test_utils/LayoutInvariants.h`), but a
