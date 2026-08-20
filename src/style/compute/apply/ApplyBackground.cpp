@@ -14,10 +14,20 @@ namespace {
 void apply_background_color_value(const Value& value, ComputedStyle& style, StyleDefaults::StyleOverrides& overrides,
                                   const ComputedStyle* parent_style) {
     if (value.type == Value::Type::Color) {
-        style.background = value.color;
+        // A fully transparent background IS no background, and the distinction
+        // matters beyond painting: `background.has_value()` is what
+        // `RenderImage` reads to decide whether to fill its placeholder. Keeping
+        // `transparent` as an alpha-0 fill would have quietly changed that.
+        // This also covers the `rgba(0,0,0,0)` spelling, which reached here as a
+        // colour long before `transparent` did.
+        if (value.color.a == 0) {
+            style.background.reset();
+        } else {
+            style.background = value.color;
+        }
         overrides.background = true;
     } else if (value.type == Value::Type::Identifier) {
-        if (value.ident == ValueNames::None || value.ident == ValueNames::Transparent) {
+        if (value.ident == ValueNames::None) {
             style.background.reset();
             overrides.background = true;
             return;

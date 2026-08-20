@@ -619,6 +619,74 @@ TEST(PositioningLayoutTest, ShippedDemoFlexFlowStacksAndWraps) {
     EXPECT_GT(lowest, 0.0f) << "flex-flow: row wrap kept every item on one line";
 }
 
+// Card: "`transparent` means invisible, not black". Its visible claims are that
+// the first chip shows no border, that it is nonetheless the same size as the
+// chip that does show one, and that the yellow block has no readable text.
+TEST(PositioningLayoutTest, ShippedDemoTransparentChipsAreInvisibleButStillOccupyTheirWidth) {
+    ShippedDemoPage page;
+    ASSERT_TRUE(page.load("m10.html")) << "could not load the shipped m10 demo page";
+
+    auto* hidden = page.by_class("tr-chip");
+    auto* shown = page.by_class("tr-chip-shown");
+    ASSERT_NE(hidden, nullptr) << "the transparent card is gone from the demo page";
+    ASSERT_NE(shown, nullptr);
+    ASSERT_NE(hidden, shown) << "by_class matched the same chip twice";
+
+    const auto* hidden_style = hidden->get_computed_style();
+    const auto* shown_style = shown->get_computed_style();
+    ASSERT_NE(hidden_style, nullptr);
+    ASSERT_NE(shown_style, nullptr);
+    EXPECT_EQ(hidden_style->border_color.a, 0) << "the transparent border is painting";
+    EXPECT_EQ(shown_style->border_color.a, 255) << "the visible chip lost its border colour";
+    // The idiom's whole purpose: the invisible border still takes its space, so
+    // revealing it on hover does not move anything.
+    EXPECT_FLOAT_EQ(hidden_style->border_width.top, shown_style->border_width.top)
+        << "the transparent border did not reserve its space";
+
+    auto* outlined = page.by_class("tr-out");
+    ASSERT_NE(outlined, nullptr);
+    EXPECT_EQ(outlined->get_computed_style()->outline_color.a, 0) << "the transparent outline is painting";
+
+    auto* text = page.by_class("tr-text");
+    ASSERT_NE(text, nullptr);
+    EXPECT_EQ(text->get_computed_style()->color.a, 0) << "color: transparent is still opaque";
+}
+
+// Card: "An image is the same size whether or not it is inline". Its visible
+// claims are that the two framed images match, and that the clamped image is as
+// wide as the ruler beneath it.
+TEST(PositioningLayoutTest, ShippedDemoInlineAndBlockImagesAgree) {
+    ShippedDemoPage page;
+    ASSERT_TRUE(page.load("m10.html")) << "could not load the shipped m10 demo page";
+
+    auto* inline_frame = page.by_class("img-frame");
+    auto* block_frame = page.by_class("img-frame-block");
+    ASSERT_NE(inline_frame, nullptr) << "the replaced-sizing card is gone from the demo page";
+    ASSERT_NE(block_frame, nullptr);
+    ASSERT_NE(inline_frame, block_frame) << "by_class matched the same frame twice";
+    ASSERT_FALSE(inline_frame->get_children().empty());
+    ASSERT_FALSE(block_frame->get_children().empty());
+
+    const auto& inline_rect = inline_frame->get_children()[0]->get_rect();
+    const auto& block_rect = block_frame->get_children()[0]->get_rect();
+    EXPECT_FLOAT_EQ(inline_rect.width, block_rect.width)
+        << "display changed the image's width: " << inline_rect.width << " inline against " << block_rect.width
+        << " as a block";
+    EXPECT_FLOAT_EQ(inline_rect.height, block_rect.height);
+    // Not just equal — equal at the RIGHT value. Two images both clamped to
+    // 100px would satisfy the equality above and be exactly the reported bug.
+    EXPECT_GT(block_rect.width, 150.0f) << "both images took the bare-magnitude 100px";
+
+    // The ruler is a plain block at the declared 200px, so it measures the
+    // image rather than restating the constant the image was styled with.
+    auto* clamped = page.by_class("img-clamp");
+    auto* ruler = page.by_class("img-ruler");
+    ASSERT_NE(clamped, nullptr);
+    ASSERT_NE(ruler, nullptr);
+    EXPECT_FLOAT_EQ(clamped->get_rect().width, ruler->get_rect().width)
+        << "min-width lost the conflict to max-width: " << clamped->get_rect().width;
+}
+
 // --- T-LAYOUT-WIKIPEDIA-CONTAINER-1 ------------------------------------------
 //
 // Reported 2026-08-06: `.mw-page-container` on en.wikipedia.org laid out at

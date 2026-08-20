@@ -354,14 +354,6 @@ void Parser::note_unsupported_selector(std::string_view text) {
     }
 }
 
-static std::optional<Color> parse_named_color(std::string_view value) {
-    if (value == ValueNames::Red) return Color{255, 0, 0, 255};
-    if (value == ValueNames::Blue) return Color{0, 0, 255, 255};
-    if (value == ValueNames::Black) return Color{0, 0, 0, 255};
-    if (value == ValueNames::White) return Color{255, 255, 255, 255};
-    return std::nullopt;
-}
-
 Property Parser::parse_property() {
     if (peek().type != TokenType::Identifier) return Property::Unknown;
     return parse_property_name(advance().lexeme);
@@ -481,7 +473,11 @@ Value Parser::parse_identifier_value() {
         // the declaration is dropped rather than misapplied.
         return Value::identifier("calc");
     }
-    if (auto color = parse_named_color(ident)) {
+    // The shared table (`Core::Utils`), not a private copy. The copy that used
+    // to live here knew four names and disagreed with it about `green`
+    // (T-CSS-TRANSPARENT-KEYWORD-1). NOT `parse_html_color`, which also accepts
+    // bare hex and would turn any all-hex-digit keyword into a colour.
+    if (auto color = Core::Utils::parse_named_color(ident)) {
         return Value::color_value(*color);
     }
     return Value::identifier(std::move(ident));
@@ -1404,6 +1400,11 @@ bool expand_background_shorthand(Property, std::vector<Value>& values, const Val
             after_slash = true;
             continue;
         }
+        // A colour is a COLOUR LAYER only and must never clear an image from the
+        // same shorthand: `url(x), linear-gradient(transparent, transparent)`
+        // keeps the url layer. `transparent` used to need its own branch here to
+        // get that treatment, because it did not parse as a colour; now it does,
+        // and this is the branch it lands in.
         if (value.type == Value::Type::Color) {
             out.emit(Property::BackgroundColor, value);
             continue;
@@ -1417,13 +1418,6 @@ bool expand_background_shorthand(Property, std::vector<Value>& values, const Val
                 // `background: none` clears both color and image.
                 out.emit(Property::BackgroundColor, value);
                 out.emit(Property::BackgroundImage, Value::identifier(std::string(ValueNames::None)));
-                continue;
-            }
-            if (value.ident == ValueNames::Transparent) {
-                // `transparent` is a color layer only; it must never clear an
-                // image from the same shorthand (e.g. "url(x), linear-gradient
-                // (transparent, transparent)" keeps the url layer).
-                out.emit(Property::BackgroundColor, value);
                 continue;
             }
             if (value.ident == ValueNames::Repeat || value.ident == ValueNames::NoRepeat ||

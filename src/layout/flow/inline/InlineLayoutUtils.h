@@ -63,10 +63,16 @@ struct GroupLayoutContext {
     bool no_wrap = false;
     bool text_overflow_ellipsis = false;
     bool capture_fragments = false;
+    // The containing block's content width, for participants that resolve a
+    // percentage against it. NOT `content_width` above, which is the current
+    // float band and narrows as floats intrude — a percentage resolves against
+    // the block, not against however much of the block this line happens to
+    // have left. Absent during an intrinsic pass.
+    InlineMeasureContext measure;
 };
 
 void measure_inline_participants(IGraphicsContext& context, std::vector<std::unique_ptr<RenderObject>>& children,
-                                 size_t& i);
+                                 size_t& i, const InlineMeasureContext& measure);
 void collect_inline_runs(IGraphicsContext& context, std::vector<std::unique_ptr<RenderObject>>& children, size_t& i,
                          std::vector<InlineRun>& runs);
 InlineLayoutResult layout_inline_group(IGraphicsContext& context, std::vector<std::unique_ptr<RenderObject>>& children,

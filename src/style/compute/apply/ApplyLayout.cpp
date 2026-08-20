@@ -235,11 +235,14 @@ std::optional<Color> parse_outline_color_token(std::string_view token) {
     if (token.starts_with("#")) {
         return Core::Utils::parse_hex_color(token.substr(1));
     }
-    if (token == ValueNames::Red) return Color{255, 0, 0, 255};
-    if (token == ValueNames::Blue) return Color{0, 0, 255, 255};
-    if (token == ValueNames::Black) return Color{0, 0, 0, 255};
-    if (token == ValueNames::White) return Color{255, 255, 255, 255};
-    return std::nullopt;
+    // The shared table. This was the THIRD private copy of the same four names
+    // (T-CSS-TRANSPARENT-KEYWORD-1) — `outline: 1px solid transparent` painted
+    // an opaque black outline for the same reason the border did.
+    //
+    // Deliberately not `parse_html_color`: the token comes from splitting an
+    // identifier value, so accepting bare hex would read `outline: 1px solid
+    // beaded` as a colour.
+    return Core::Utils::parse_named_color(token);
 }
 
 void apply_outline_shorthand(ComputedStyle& style, const Value& value,

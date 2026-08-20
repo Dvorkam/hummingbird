@@ -110,9 +110,10 @@ InlineLayout::InlineLayoutResult layout_inline_group(IGraphicsContext& context,
                                                      std::vector<std::unique_ptr<RenderObject>>& children, size_t& i,
                                                      LineCursor& cursor, float base_x, float content_width,
                                                      Css::ComputedStyle::TextAlign text_align, float wrap_width,
-                                                     bool no_wrap, bool text_overflow_ellipsis,
-                                                     bool capture_fragments) {
+                                                     bool no_wrap, bool text_overflow_ellipsis, bool capture_fragments,
+                                                     const InlineMeasureContext& measure) {
     InlineLayout::GroupLayoutContext layout_context;
+    layout_context.measure = measure;
     layout_context.start_x = cursor.x - base_x;
     layout_context.base_x = base_x;
     layout_context.base_y = cursor.y;
