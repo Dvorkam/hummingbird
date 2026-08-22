@@ -17,6 +17,7 @@
 #include "html/HtmlParser.h"
 #include "layout/TreeBuilder.h"
 #include "layout/geometry/PositioningUtils.h"
+#include "layout/paint/StackingContext.h"
 #include "layout/replaced/RenderImage.h"
 #include "style/compute/StyleEngine.h"
 #include "style/parser/CssParser.h"
@@ -988,4 +989,62 @@ TEST(PositioningLayoutTest, APercentageHeightResolvesAgainstAFixedBoxsViewport) 
     EXPECT_FLOAT_EQ(image->get_rect().height, 768.0f)
         << "height:100% on a fixed box resolved to " << image->get_rect().height
         << " rather than the viewport's 768 — an out-of-flow box always has a definite containing block";
+}
+
+// A fixed box does not move when the page scrolls, INCLUDING one nested inside
+// an inline several levels down. The existing coverage uses a fixed box that is
+// a direct child of the body; super.cz's full-screen backdrop is
+// `<div><a><img style="position:fixed"></a></div>`, and the report was that it
+// "scrolls as I scroll the page".
+//
+// Written to settle that outright rather than reason about it: if this passes,
+// the backdrop is a STACKING problem (we paint it over the article, the
+// reference paints it behind), and no amount of looking at scroll code will
+// help.
+TEST(PositioningLayoutTest, AFixedBoxNestedInAnInlineDoesNotScroll) {
+    Hummingbird::Core::ArenaAllocator arena(1 << 16);
+    const std::string html =
+        "<html><body><div class='wrap'><a class='link'><span id='backdrop'>x</span></a></div>"
+        "<div class='tall'>tall</div></body></html>";
+    Hummingbird::Html::Parser parser(arena, html);
+    auto parsed = parser.parse();
+
+    Parser css(
+        "html, body, div, a, span { margin: 0; padding: 0; } "
+        ".wrap { position: relative; } "
+        "#backdrop { position: fixed; top: 0; left: 0; width: 100px; height: 50px; } "
+        ".tall { height: 3000px; }");
+    auto sheet = css.parse();
+    StyleEngine engine;
+    engine.apply(sheet, parsed.dom.get());
+
+    TreeBuilder builder;
+    auto root = builder.build(parsed.dom.get());
+    ASSERT_NE(root, nullptr);
+    Hummingbird::Test::TestGraphicsContext context;
+    const Rect viewport{0, 0, 800, 600};
+    root->layout(context, viewport);
+    Positioning::apply_positioning(*root, context, viewport);
+
+    auto* backdrop = find_by_id(root.get(), "backdrop");
+    ASSERT_NE(backdrop, nullptr);
+
+    // The painted position is what "does it scroll" means, and it is decided by
+    // the stacking walk rather than by the rect — a fixed box starts from the
+    // offset with no scrolling folded into it.
+    const auto unscrolled = Stacking::build_paint_order(*root, &viewport);
+    Rect at_top{};
+    Rect at_bottom{};
+    for (const auto& entry : unscrolled) {
+        if (entry.node == backdrop) at_top = entry.absolute;
+    }
+    Rect scrolled_viewport = viewport;
+    scrolled_viewport.y = 900.0f;
+    const auto scrolled = Stacking::build_paint_order(*root, &scrolled_viewport);
+    for (const auto& entry : scrolled) {
+        if (entry.node == backdrop) at_bottom = entry.absolute;
+    }
+
+    EXPECT_FLOAT_EQ(at_top.y, at_bottom.y)
+        << "the fixed box moved from " << at_top.y << " to " << at_bottom.y << " when the page scrolled";
 }

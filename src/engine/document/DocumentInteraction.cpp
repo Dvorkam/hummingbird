@@ -123,6 +123,19 @@ std::string describe(const Layout::RenderObject& node, const Layout::Rect& absol
         os << " overflow=" << Css::Names::overflow(style->overflow_x) << "/" << Css::Names::overflow(style->overflow_y);
         os << " opacity=" << style->opacity
            << " visibility=" << (style->visibility == Css::ComputedStyle::Visibility::Visible ? "visible" : "hidden");
+        // WHAT IT PAINTS OVER, which is a different question from where it is
+        // and was not answerable from this line at all. A positioned box paints
+        // above in-flow content in the same stacking context unless its z-index
+        // says otherwise, so "why is this covering the article" needs the
+        // z-index — and `auto` is not `0`, which is exactly the distinction
+        // story 10.3.1 was about.
+        //
+        // Added while chasing a full-screen `position: fixed` image on super.cz
+        // that the reference paints BEHIND the text as a blurred backdrop and we
+        // paint over it. Whether that is a z-index we are dropping or a stacking
+        // context we are not forming, this line is where the answer has to show
+        // up.
+        os << " z-index=" << (style->z_index ? std::to_string(*style->z_index) : std::string("auto"));
     }
     os << describe_ancestors(node);
     return os.str();
