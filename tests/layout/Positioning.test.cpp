@@ -13,9 +13,11 @@
 #include "core/dom/Element.h"
 #include "core/dom/Node.h"
 #include "core/dom/Text.h"
+#include "core/platform_api/IImageDecoder.h"
 #include "html/HtmlParser.h"
 #include "layout/TreeBuilder.h"
 #include "layout/geometry/PositioningUtils.h"
+#include "layout/replaced/RenderImage.h"
 #include "style/compute/StyleEngine.h"
 #include "style/parser/CssParser.h"
 #include "test_utils/LayoutInvariants.h"
@@ -24,6 +26,8 @@
 using namespace Hummingbird::Css;
 using namespace Hummingbird::DOM;
 using namespace Hummingbird::Layout;
+using Hummingbird::ImageBitmap;
+using Hummingbird::PixelFormat;
 
 namespace {
 RenderObject* find_by_id(RenderObject* node, std::string_view id) {
@@ -916,4 +920,72 @@ TEST(PositioningLayoutTest, APercentHeightParentIsOnlyDefiniteIfItsOwnParentIs) 
 
     EXPECT_FLOAT_EQ(fixture.y_of("shifted"), 0.0f)
         << "a percentage height parent was treated as definite without a definite basis";
+}
+
+// A percentage height on an OUT-OF-FLOW box resolves against its containing
+// block, and an out-of-flow box always has a definite one: the viewport for
+// `fixed`, the nearest positioned ancestor's padding box for `absolute`
+// (CSS 2.1 §10.5, §10.1). Nothing about it is indefinite.
+//
+// `apply_positioning_recursive` laid every such box out with `{0, 0, base.width,
+// 0.0f}` — the width from the containing block and the height hard-coded to
+// ZERO — so `height: 100%` had nothing to resolve against and fell through to
+// auto. For a replaced element that then means the intrinsic RATIO decides the
+// height from the used width, which is not a small error when the used width is
+// the whole viewport.
+//
+// Reported from super.cz 2026-08-22: a full-screen overlay `<img
+// style="position:fixed; width:100%; height:100%">` laid out **1024x1536** in a
+// 768px-tall viewport — twice the screen, covering the article.
+TEST(PositioningLayoutTest, APercentageHeightResolvesAgainstAFixedBoxsViewport) {
+    Hummingbird::Core::ArenaAllocator arena(1 << 16);
+    const std::string html = "<html><body><img id='overlay' src='x.png'></body></html>";
+    Hummingbird::Html::Parser parser(arena, html);
+    auto parsed = parser.parse();
+
+    Parser css(
+        "html, body { margin: 0; padding: 0; } "
+        "#overlay { position: fixed; top: 0; left: 0; width: 100%; height: 100%; }");
+    auto sheet = css.parse();
+    StyleEngine engine;
+    engine.apply(sheet, parsed.dom.get());
+
+    TreeBuilder builder;
+    auto root = builder.build(parsed.dom.get());
+    ASSERT_NE(root, nullptr);
+
+    // A portrait image, so a ratio-derived height is unmistakably wrong: 2:3 at
+    // 1024 wide would be 1536, exactly what super.cz produced.
+    ImageBitmap bitmap;
+    bitmap.width = 1024;
+    bitmap.height = 1536;
+    bitmap.stride = 4096;
+    bitmap.format = PixelFormat::PRGB32;
+    bitmap.pixels.resize(static_cast<size_t>(bitmap.stride) * 4);
+    const Hummingbird::ResourceRef ref{1, 1};
+
+    RenderImage* image = nullptr;
+    std::function<void(RenderObject*)> visit = [&](RenderObject* node) {
+        if (!node || image) return;
+        if (auto* found = dynamic_cast<RenderImage*>(node)) {
+            image = found;
+            return;
+        }
+        for (const auto& child : node->get_children()) visit(child.get());
+    };
+    visit(root.get());
+    ASSERT_NE(image, nullptr);
+    image->set_image(ref);
+
+    Hummingbird::Test::TestGraphicsContext context;
+    Hummingbird::Test::StubImageResolver resolver(ref, &bitmap);
+    context.set_resource_resolver(&resolver);
+    const Rect viewport{0, 0, 1024, 768};
+    root->layout(context, viewport);
+    Positioning::apply_positioning(*root, context, viewport);
+
+    EXPECT_FLOAT_EQ(image->get_rect().width, 1024.0f);
+    EXPECT_FLOAT_EQ(image->get_rect().height, 768.0f)
+        << "height:100% on a fixed box resolved to " << image->get_rect().height
+        << " rather than the viewport's 768 — an out-of-flow box always has a definite containing block";
 }

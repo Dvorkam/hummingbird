@@ -91,7 +91,21 @@ bool apply_positioning_recursive(RenderObject& node, IGraphicsContext& context, 
         // positioned ancestor — that is the whole difference between the two,
         // and it is why a fixed header ignores whatever wraps it.
         Rect base = (is_fixed(style) || !containing.valid) ? viewport : containing.rect;
-        Rect layout_bounds{0.0f, 0.0f, base.width, 0.0f};
+        // The HEIGHT is passed too, and that is not incidental. An out-of-flow
+        // box always has a DEFINITE containing block — the viewport for `fixed`,
+        // the nearest positioned ancestor's padding box for `absolute` (CSS 2.1
+        // §10.1) — so a percentage height on it always resolves. Nothing about
+        // it is indefinite, which is exactly what a zero here used to claim.
+        //
+        // This was `{0, 0, base.width, 0.0f}`: the width taken from the
+        // containing block and the height hard-coded to zero. `height: 100%`
+        // then had nothing to resolve against and fell through to auto, and for
+        // a REPLACED element auto means the intrinsic ratio decides the height
+        // from the used width — which is not a small error when the used width
+        // is the whole viewport. super.cz's full-screen overlay `<img
+        // style="position:fixed; width:100%; height:100%">` laid out 1024x1536
+        // in a 768px viewport, twice the screen, covering the article.
+        Rect layout_bounds{0.0f, 0.0f, base.width, base.height};
         node.layout(context, layout_bounds);
         rect = node.get_rect();
 
