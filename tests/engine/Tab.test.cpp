@@ -444,6 +444,74 @@ TEST(EngineTabTest, InspectAtDescribesElementUnderPoint) {
     EXPECT_FALSE(harness.tab().inspect_at({190.0f, 190.0f}, harness.viewport()).has_value());
 }
 
+// The inspector reports the box the CLICK lands on, which is the deepest one —
+// and that is often not the box that put it there.
+//
+// This is seznam.cz's headline, in shape: a `<button>` inside a wrapper `<div>`
+// inside a `<span>`. Chasing why those headlines had grown by 18px, four rounds
+// of clicking produced the button and the chevron inside it and could never
+// produce the wrapper, because a wrapper is never the topmost thing at a point.
+// The question an inspector is really being asked is "why is this here", and
+// that is an ancestor question.
+TEST(EngineTabTest, InspectorReportsTheAncestorChain) {
+    const std::string html = R"HTML(
+<!doctype html>
+<html>
+  <head><style>
+    body, h3, a, span, div, button { margin: 0; padding: 0; }
+    .pos-rel { position: relative; }
+    .wrapper { display: block; }
+    .badge { display: block; width: 70px; }
+  </style></head>
+  <body>
+    <h3><a class="title">Headline</a><span class="pos-rel">&nbsp;<div class="wrapper"><button
+      class="badge">Summary</button></div></span></h3>
+  </body>
+</html>
+)HTML";
+
+    auto provider = Hummingbird::create_resource_provider();
+    ASSERT_NE(provider, nullptr);
+
+    HeadlessTabHarness harness(std::make_unique<InlineNetwork>(html), std::make_unique<InlineNetwork>(html),
+                               std::move(provider), nullptr);
+    harness.set_viewport({0, 0, 300, 300});
+    harness.navigate("https://example.dev");
+    EXPECT_TRUE(harness.tick());
+
+    // Find the button by sweeping, because its exact y depends on font metrics
+    // and the point of the test is the CHAIN, not the coordinate.
+    std::optional<std::string> info;
+    for (float y = 1.0f; y < 120.0f && !info.has_value(); y += 2.0f) {
+        auto hit = harness.tab().inspect_at({10.0f, y}, harness.viewport());
+        if (hit && hit->find("<button>") != std::string::npos) {
+            info = hit;
+        }
+    }
+    ASSERT_TRUE(info.has_value()) << "never hit the button";
+
+    // The wrapper is the box that explains the button's position, and it is the
+    // one a click can never select.
+    EXPECT_NE(info->find("wrapper"), std::string::npos) << "the chain does not name the wrapper: " << *info;
+    // Each ancestor carries the three declarations that decide where a box ends
+    // up — display, position, width. That triple is the whole point: reading
+    // `div.wrapper[block,static,…]` off one click is what turned a seznam.cz
+    // investigation from four rounds of guessing into an answer.
+    EXPECT_NE(info->find("div.wrapper[block,static,"), std::string::npos)
+        << "the chain omits the declarations that decide layout: " << *info;
+
+    // The `<span class="pos-rel">` is deliberately NOT in this chain, and its
+    // absence is itself correct: CSS 2.1 §9.2.1.1 splits the span around the
+    // block-level wrapper and hoists the wrapper to the nearest block container,
+    // so the wrapper's parent really is the `<h3>`. The chain reports the tree
+    // as it is, which is the only way it could have shown that the hoist
+    // happened.
+    const size_t wrapper_at = info->find("div.wrapper");
+    const size_t h3_at = info->find("< h3[");
+    ASSERT_NE(h3_at, std::string::npos) << "the chain does not reach the block container: " << *info;
+    EXPECT_LT(wrapper_at, h3_at) << "the wrapper is not the h3's child; the hoist did not happen: " << *info;
+}
+
 TEST(EngineTabTest, HitTestSkipsPointerEventsNone) {
     const std::string html = R"HTML(
 <!doctype html>

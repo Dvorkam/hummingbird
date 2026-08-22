@@ -183,6 +183,18 @@ and on pushes to master (`.github/workflows/sanitizers.yml`), not per-PR.
   lines long and the bug had its own comment saying so ("No percentage
   resolution here yet"). Two minutes of reading would have caught it; a live
   browsing report caught it instead.*
+- **The inspector reports the box the CLICK lands on, and that is usually not
+  the box that caused the problem.** A wrapper is never the topmost thing at a
+  point, so no amount of clicking will select it. Each inspect line therefore
+  ends with its ancestor chain — `< div.wrapper[block,static,300] < h3[...]` —
+  carrying the three declarations that decide where a box ends up: display,
+  position, width.
+
+  *Added 2026-08-22 after four rounds of clicking a seznam.cz headline produced
+  the `<button>` and the `<svg>` inside it and could never produce the `<div>`
+  wrapping them, which was the box the whole investigation was about. Read the
+  chain first: it is one line and it answers "why is this here", which is the
+  question an inspector is actually being asked.*
 - **A reported bug's fixture reproduces the REPORTED attributes.** When a report
   arrives with concrete values — an inspector line, a computed style, a rect —
   build the regression fixture from those, not from a simplified idea of the

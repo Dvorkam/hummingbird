@@ -36,6 +36,50 @@ std::string format_optional_length(const std::optional<Css::ComputedStyle::Lengt
     return os.str();
 }
 
+// The ancestors, innermost first, with the three declarations that decide where
+// a box ends up: display, position, and the width it was given.
+//
+// The inspector reports the box the CLICK lands on, which is the deepest one —
+// and that is often not the box that put it there. Chasing a seznam.cz headline
+// that had grown by 18px, four rounds of clicking produced the `<button>` and
+// the `<svg>` inside it and could never produce the `<div>` wrapping them,
+// because a wrapper is never the topmost thing at a point. The question an
+// inspector is really being asked is "why is this here", and that is an
+// ancestor question (T-STYLE-SEZNAM-POPOVER-WRAPPER-1).
+//
+// Deliberately terse: one line, no rects. The full detail of any single
+// ancestor is one more click away, and a chain that wraps the terminal is a
+// chain nobody reads.
+std::string describe_ancestors(const Layout::RenderObject& node) {
+    std::ostringstream os;
+    int depth = 0;
+    for (const auto* ancestor = node.get_parent(); ancestor != nullptr; ancestor = ancestor->get_parent()) {
+        // Deep trees are ordinary on real pages — seznam nests twenty-odd divs
+        // before reaching content — and the boxes that explain a layout are the
+        // near ones.
+        if (++depth > 6) {
+            os << " < …";
+            break;
+        }
+        const auto* element = dynamic_cast<const DOM::Element*>(ancestor->get_dom_node());
+        os << " < " << (element ? element->get_tag_name() : std::string("#anon"));
+        if (element) {
+            if (const auto* classes = element->find_attribute(Hummingbird::Html::AttributeNames::Class);
+                classes && !classes->empty()) {
+                std::string first(*classes);
+                const size_t space = first.find(' ');
+                if (space != std::string::npos) first = first.substr(0, space);
+                os << "." << first;
+            }
+        }
+        if (const auto* style = ancestor->get_computed_style()) {
+            os << "[" << Css::Names::display(style->display) << "," << Css::Names::position(style->position) << ","
+               << ancestor->get_rect().width << "]";
+        }
+    }
+    return os.str();
+}
+
 std::string describe(const Layout::RenderObject& node, const Layout::Rect& absolute) {
     std::ostringstream os;
     const auto* element = dynamic_cast<const DOM::Element*>(node.get_dom_node());
@@ -71,6 +115,7 @@ std::string describe(const Layout::RenderObject& node, const Layout::Rect& absol
         os << " opacity=" << style->opacity
            << " visibility=" << (style->visibility == Css::ComputedStyle::Visibility::Visible ? "visible" : "hidden");
     }
+    os << describe_ancestors(node);
     return os.str();
 }
 }  // namespace
