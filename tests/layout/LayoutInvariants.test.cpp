@@ -10,6 +10,7 @@
 #include "html/HtmlParser.h"
 #include "layout/TreeBuilder.h"
 #include "layout/geometry/PositioningUtils.h"
+#include "layout/replaced/RenderImage.h"
 #include "style/compute/StyleEngine.h"
 #include "style/parser/CssParser.h"
 #include "test_utils/TestGraphicsContext.h"
@@ -420,4 +421,116 @@ TEST(LayoutInvariantsTest, AnInlineWithABlockChildDoesNotReportTheProbe) {
         << "the table grew to " << table->get_rect().width << "px past its declared 368px";
     EXPECT_GE(table->get_rect().x, 0.0f) << "a table that wide, floated right, lands off the left of the document";
     EXPECT_LAYOUT_INVARIANTS(*fixture.root, fixture.viewport);
+}
+
+// --- The collapse invariants ------------------------------------------------
+//
+// The three checks above all catch BALLOONING, because the three defects that
+// motivated them were balloons. That left the opposite failure unwatched, and
+// it arrived within days: a percentage basis of zero clamped `max-width: 100%`
+// images to nothing, and the engine's own telemetry called the page healthy —
+// `discovered image sources: 231`, `decoded_images=104`. Every image line the
+// engine prints reports on fetching and decoding, the two stages that were
+// never broken.
+namespace {
+// A `<img>` that the resource store has handed a decoded image, in a paragraph.
+// The ref is what `holds_decoded_content` reads; the fixture does not need real
+// pixels, because the invariant is about the box, not the bitmap.
+RenderImage* first_image(RenderObject* node) {
+    if (!node) return nullptr;
+    if (auto* image = dynamic_cast<RenderImage*>(node)) return image;
+    for (const auto& child : node->get_children()) {
+        if (auto* found = first_image(child.get())) return found;
+    }
+    return nullptr;
+}
+}  // namespace
+
+TEST(LayoutInvariantsTest, TheCollapseInvariantCatchesAZeroSizedImageThatHasPixels) {
+    PageFixture fixture;
+    fixture.build("<p><img src='x.png'></p>", "p, img { margin: 0; padding: 0; }");
+    auto* image = first_image(fixture.root.get());
+    ASSERT_NE(image, nullptr);
+    image->set_image(Hummingbird::ResourceRef{1, 1});
+
+    // The exact shape of the regression: `max-width: 100%` resolved against a
+    // collapsed container, so the box is zero while the image behind it is fine.
+    Rect collapsed = image->get_rect();
+    collapsed.width = 0.0f;
+    image->set_rect(collapsed);
+
+    auto violations = Hummingbird::Test::check_layout_invariants(*fixture.root, fixture.viewport);
+    ASSERT_EQ(violations.size(), 1u) << Hummingbird::Test::describe(violations);
+    EXPECT_EQ(violations[0].invariant, "replaced element with content laid out to zero area");
+    // The chain is the point: a collapsed image is a symptom of an ancestor, and
+    // the class name alone does not say which one.
+    EXPECT_NE(violations[0].detail.find("chain:"), std::string::npos);
+}
+
+TEST(LayoutInvariantsTest, TheCollapseInvariantIgnoresAnImageThatNeverLoaded) {
+    // An image with no pixels and no box is the ORDINARY case — a src that 404ed,
+    // already reported by the resource layer. Firing here would bury the real
+    // signal under every broken link on the page, which is how a diagnostic
+    // becomes something people switch off.
+    PageFixture fixture;
+    fixture.build("<p><img src='missing.png'></p>", "p, img { margin: 0; padding: 0; }");
+    auto* image = first_image(fixture.root.get());
+    ASSERT_NE(image, nullptr);
+    Rect collapsed = image->get_rect();
+    collapsed.width = 0.0f;
+    collapsed.height = 0.0f;
+    image->set_rect(collapsed);
+
+    EXPECT_LAYOUT_INVARIANTS(*fixture.root, fixture.viewport);
+}
+
+TEST(LayoutInvariantsTest, TheCollapseInvariantAllowsAnAuthorToAskForZero) {
+    // `width: 0` on an image with a real src is how a tracking pixel is hidden.
+    // The invariant is about a box that was given content and got no room
+    // WITHOUT being asked to have none.
+    PageFixture fixture;
+    fixture.build("<p><img src='beacon.gif'></p>", "p { margin: 0; padding: 0; } img { width: 0; height: 0; }");
+    auto* image = first_image(fixture.root.get());
+    ASSERT_NE(image, nullptr);
+    image->set_image(Hummingbird::ResourceRef{1, 1});
+
+    EXPECT_LAYOUT_INVARIANTS(*fixture.root, fixture.viewport);
+}
+
+TEST(LayoutInvariantsTest, TheCollapseInvariantIsQuietOnAnOrdinaryImage) {
+    PageFixture fixture;
+    fixture.build("<p><img src='x.png'></p>", "p, img { margin: 0; padding: 0; }");
+    auto* image = first_image(fixture.root.get());
+    ASSERT_NE(image, nullptr);
+    image->set_image(Hummingbird::ResourceRef{1, 1});
+    ASSERT_GT(image->get_rect().width, 0.0f) << "the fixture itself collapsed; the no-fire case proves nothing";
+
+    EXPECT_LAYOUT_INVARIANTS(*fixture.root, fixture.viewport);
+}
+
+// Every collapsed image is reported, not just the first. A page where one image
+// broke and a page where all of them did are different diagnoses, and the COUNT
+// is what separates them — which is why this check is deliberately not
+// suppressed the way a displaced subtree is.
+TEST(LayoutInvariantsTest, TheCollapseInvariantCountsEveryCollapsedImage) {
+    PageFixture fixture;
+    fixture.build("<p><img src='a.png'><img src='b.png'><img src='c.png'></p>", "p, img { margin: 0; padding: 0; }");
+
+    int collapsed = 0;
+    std::function<void(RenderObject*)> visit = [&](RenderObject* node) {
+        if (!node) return;
+        if (auto* image = dynamic_cast<RenderImage*>(node)) {
+            image->set_image(Hummingbird::ResourceRef{1, 1});
+            Rect rect = image->get_rect();
+            rect.width = 0.0f;
+            image->set_rect(rect);
+            ++collapsed;
+        }
+        for (const auto& child : node->get_children()) visit(child.get());
+    };
+    visit(fixture.root.get());
+    ASSERT_EQ(collapsed, 3);
+
+    auto violations = Hummingbird::Test::check_layout_invariants(*fixture.root, fixture.viewport);
+    EXPECT_EQ(violations.size(), 3u) << Hummingbird::Test::describe(violations);
 }

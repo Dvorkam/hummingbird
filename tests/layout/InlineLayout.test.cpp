@@ -3,6 +3,7 @@
 #include "core/ArenaAllocator.h"
 #include "core/dom/DomFactory.h"
 #include "core/dom/Element.h"
+#include <functional>
 #include "core/dom/Text.h"
 #include "core/platform_api/IImageDecoder.h"
 #include "html/HtmlAttributeNames.h"
@@ -743,4 +744,66 @@ TEST(InlineLayoutTest, VerticalAlignTopLiftsInlineTextRun) {
     const auto& base_span = para->get_children()[1];
 
     EXPECT_LT(top_span->get_rect().y, base_span->get_rect().y);
+}
+
+// A block-level child of a NON-ATOMIC inline. Found 2026-08-22 by the collapse
+// invariant on seznam.cz: 193 distinct images at 0x0, and every chain ended the
+// same way — `> a.atm-link[0] > div.w-6[0] > picture.d-block[0]`, an <a> with a
+// block-level <div> inside it.
+//
+// `InlineBox::measure_inline` and `collect_inline_runs` both walk their children
+// with `if (auto p = child->Inline())`. A block-level child answers no, so it is
+// SKIPPED — not laid out at the wrong size, not laid out at all. Its rect keeps
+// the default 0x0, and `finalize_inline_layout` then unions the children's rects,
+// so the <a> reports 0 too and the whole subtree is invisible.
+//
+// DISABLED, and the first disabled test in this suite. It is a REPRODUCTION,
+// not a regression guard: the fix is CSS 2.1 section 9.2.1.1 (the inline is
+// split and anonymous block boxes are created around the block child), which is
+// a layout feature and not a small correction. Kept executable and named after
+// the property it wants, so enabling it is the acceptance test for
+// T-LAYOUT-BLOCK-IN-INLINE-1 rather than something that has to be rewritten.
+// Deleting it would have thrown away the only 30-line reproduction of a defect
+// that took a browsing session and a new diagnostic to find.
+TEST(InlineLayoutTest, DISABLED_ABlockChildOfAnInlineIsLaidOut) {
+    Hummingbird::Core::ArenaAllocator arena(8192);
+    auto body = DomFactory::create_element(arena, "body");
+    auto p = DomFactory::create_element(arena, "p");
+    auto link = DomFactory::create_element(arena, "a");
+    auto box = DomFactory::create_element(arena, "div");
+    box->set_attribute("id", "inner");
+    box->append_child(DomFactory::create_text(arena, "content"));
+    link->append_child(std::move(box));
+    p->append_child(std::move(link));
+    body->append_child(std::move(p));
+
+    Parser parser("body, p, a { margin: 0; padding: 0; } #inner { display: block; height: 20px; }");
+    Stylesheet sheet = parser.parse();
+    StyleEngine engine;
+    engine.apply(sheet, body.get());
+
+    TreeBuilder builder;
+    auto render_root = builder.build(body.get());
+    ASSERT_NE(render_root, nullptr);
+    Hummingbird::Test::TestGraphicsContext context;
+    render_root->layout(context, Rect{0, 0, 400, 300});
+
+    const RenderObject* inner = nullptr;
+    std::function<void(const RenderObject*)> visit = [&](const RenderObject* node) {
+        if (!node || inner) return;
+        if (const auto* element = dynamic_cast<const Element*>(node->get_dom_node())) {
+            if (const auto* id = element->find_attribute("id")) {
+                if (*id == "inner") {
+                    inner = node;
+                    return;
+                }
+            }
+        }
+        for (const auto& child : node->get_children()) visit(child.get());
+    };
+    visit(render_root.get());
+    ASSERT_NE(inner, nullptr) << "the block child is not even in the render tree";
+
+    EXPECT_GT(inner->get_rect().width, 0.0f) << "the block child of an inline was never laid out";
+    EXPECT_GT(inner->get_rect().height, 0.0f) << "the block child of an inline was never laid out";
 }

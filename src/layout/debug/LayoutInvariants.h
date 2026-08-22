@@ -58,6 +58,25 @@ struct InvariantOptions {
 
     bool check_wider_than_document = true;
 
+    // A replaced element that was GIVEN an image and laid out to no area at
+    // all. The first three checks all catch ballooning, because the three
+    // defects that motivated them were balloons — and that left the opposite
+    // failure completely unwatched.
+    //
+    // It did not stay hypothetical. Threading a containing block into the
+    // inline measure path, a width that can be zero was passed as a percentage
+    // basis, so `max-width: 100%` in a collapsed container clamped every image
+    // to nothing. The engine's own telemetry said the page was healthy:
+    // `discovered image sources: 231`, `decoded_images=104`. Every image line
+    // it prints reports on FETCHING and DECODING, which are the two stages that
+    // were never broken.
+    //
+    // The conjunction is what makes this a signal rather than noise. An image
+    // that failed to load is already reported by the resource layer; an image
+    // with no rect is normally an image with no pixels. A DECODED bitmap in a
+    // ZERO box is neither, and has no innocent explanation.
+    bool check_zero_area_replaced = true;
+
     // NOT here: "no cell narrower than its own min-content", the third
     // invariant story 10.11.3 named. `RenderTableCell::measure_min_intrinsic_width`
     // re-lays the cell out at a probe to answer, so asking it would MUTATE the

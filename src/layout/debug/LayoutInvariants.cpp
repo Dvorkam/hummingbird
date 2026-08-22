@@ -2,11 +2,14 @@
 
 #include <cstdlib>
 #include <functional>
+#include <optional>
 #include <sstream>
 
 #include "core/dom/Element.h"
 #include "core/utils/Log.h"
 #include "layout/geometry/PositioningUtils.h"
+#include "layout/replaced/RenderImage.h"
+#include "layout/replaced/RenderSvg.h"
 #include "layout/table/RenderTable.h"
 #include "style/types/ComputedStyle.h"
 #include "style/types/ComputedStyleNames.h"
@@ -135,6 +138,38 @@ bool has_explicit_width(const RenderObject& box) {
     return style && style->width.has_value();
 }
 
+// Does this box hold a resource that is meant to paint pixels?
+//
+// Asked of the two replaced kinds directly rather than through a virtual, so
+// the checker stays a pure observer of the layout tree: adding a
+// `has_visible_content()` to RenderObject would put a diagnostic's question
+// into the interface every render object implements.
+//
+// `RenderImage` names its image (T-RESOURCE-REF-1) and the ref being valid
+// means the resource store handed it one. `RenderSvg` owns its bitmap. Neither
+// answer needs a graphics context, which matters: this runs where there is no
+// resolver to ask.
+bool holds_decoded_content(const RenderObject& box) {
+    if (const auto* image = dynamic_cast<const RenderImage*>(&box)) {
+        return image->image().valid();
+    }
+    if (const auto* svg = dynamic_cast<const RenderSvg*>(&box)) {
+        return svg->image() != nullptr;
+    }
+    return false;
+}
+
+// An author may legitimately ask for nothing: `width: 0` is a real way to hide
+// a tracking pixel or collapse a slot. The invariant is about a box that was
+// given content and got no room WITHOUT being asked to have none.
+bool asked_for_zero(const Css::ComputedStyle* style) {
+    const auto is_zero = [](const std::optional<Css::ComputedStyle::LengthValue>& value) {
+        return value.has_value() && !value->has_percent && value->px <= 0.0f;
+    };
+    if (!style) return false;
+    return is_zero(style->width) || is_zero(style->height) || is_zero(style->max_width) || is_zero(style->max_height);
+}
+
 // A scrolling ancestor makes overflow reachable, so a wide box inside one is
 // doing what the author asked rather than ballooning.
 bool inside_scroll_container(const std::vector<const RenderObject*>& ancestors) {
@@ -204,8 +239,8 @@ void visit(const RenderObject& box, const Rect& viewport, const Rect& document, 
         if (leftward < -viewport.width) {
             std::ostringstream detail;
             detail << "starts " << -leftward << "px left of the document origin, which is more than one "
-                   << viewport.width << "px viewport — that content cannot be scrolled to; chain:"
-                   << describe_chain(ancestors);
+                   << viewport.width
+                   << "px viewport — that content cannot be scrolled to; chain:" << describe_chain(ancestors);
             violations.push_back({"box left of document origin", describe_box(box), detail.str()});
             displaced = true;
         }
@@ -227,6 +262,18 @@ void visit(const RenderObject& box, const Rect& viewport, const Rect& document, 
                    << describe_chain(ancestors);
             violations.push_back({"box wider than the document", describe_box(box), detail.str()});
         }
+    }
+
+    // Collapse, not balloon — see the header. Deliberately NOT suppressed by
+    // `displaced`: a page whose every image is zero-sized has one cause, but it
+    // is the COUNT that says so, and reporting only the first would hide the
+    // difference between "one broken image" and "the whole page".
+    if (options.check_zero_area_replaced && holds_decoded_content(box) && (rect.width <= 0.0f || rect.height <= 0.0f) &&
+        !asked_for_zero(box.get_computed_style())) {
+        std::ostringstream detail;
+        detail << "holds a decoded image but laid out to " << rect.width << "x" << rect.height
+               << ", with no zero width or height asked for; chain:" << describe_chain(ancestors);
+        violations.push_back({"replaced element with content laid out to zero area", describe_box(box), detail.str()});
     }
 
     ancestors.push_back(&box);
