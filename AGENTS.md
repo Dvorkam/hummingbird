@@ -183,6 +183,26 @@ and on pushes to master (`.github/workflows/sanitizers.yml`), not per-PR.
   lines long and the bug had its own comment saying so ("No percentage
   resolution here yet"). Two minutes of reading would have caught it; a live
   browsing report caught it instead.*
+- **When you catch yourself INFERRING a value the engine already knows, stop
+  and make the engine print it.** Deducing "it must be a float, because the
+  width is shrink-to-fit and absolute is ruled out" is a guess wearing the
+  clothes of a deduction — and that particular one was wrong, because the list
+  of things that shrink-to-fit was incomplete. Printing the value costs one
+  commit and ends the question; inferring it costs a browsing round per attempt
+  and can be confidently wrong.
+
+  *The seznam.cz headline gap took four rounds. Each round added a diagnostic —
+  the zero-area invariant, the inspector's ancestor chain, `float` in that
+  chain, the unsupported-display warning, then the ELEMENT in that warning —
+  and each was added only after the inference it would have replaced had
+  already failed. The cause was one line of log: `inline-flex on <div>
+  class='mol-rss-article-popover-opener-wrapper'`.*
+- **An unsupported VALUE is more dangerous than an unsupported PROPERTY.** An
+  unknown property warns and is dropped, which is visible and safe. An unknown
+  value of a KNOWN property silently leaves the element at its default, which
+  looks handled and can be the exact opposite of what was asked — `display:
+  inline-flex` falling back to a `<div>`'s `block` inverts the box's level.
+  When adding a value parser, make the unrecognised branch say so.
 - **The inspector reports the box the CLICK lands on, and that is usually not
   the box that caused the problem.** A wrapper is never the topmost thing at a
   point, so no amount of clicking will select it. Each inspect line therefore
