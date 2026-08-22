@@ -123,6 +123,11 @@
                    background: #f8fafc; }
       .img-frame img { max-width: 100%; height: auto; }
       .img-frame-block img { display: block; }
+      .bii-demo { margin-top: 12px; border: 1px solid #cbd5e1; padding: 8px; background: #f8fafc; }
+      .bii-link { color: #1b5fbf; background: #e0e7ff; }
+      .bii-block { display: block; background: #bfdbfe; padding: 4px 6px; margin: 4px 0; }
+      .bii-icon { display: block; width: 48px; }
+      .bii-icon img { max-width: 100%; height: auto; }
       .img-clamp { min-width: 200px; max-width: 100px; height: 40px; }
       .img-ruler { width: 200px; height: 6px; background: #94a3b8; }
 </style>
@@ -642,6 +647,36 @@
           This card uses an <code>&lt;img&gt;</code> deliberately: ordinary blocks resolve their
           min/max in a different function, which was already correct, so a <code>&lt;div&gt;</code>
           here would have looked right the whole time and proved nothing.</p>
+      </div>
+
+      <div class="card">
+        <h2>A block inside a link is still a link</h2>
+        <p class="card-lead">CSS lets a block-level box sit inside an inline one, and every card on
+          every portal is marked up that way &mdash; an <code>&lt;a&gt;</code> wrapping a
+          <code>&lt;div&gt;</code> that holds an icon. This engine skipped those entirely. The inline
+          layout path walks its children asking each one whether it is inline; a block-level child
+          answered no and was <strong>never laid out at all</strong>, keeping the default 0&times;0.
+          The link then took its size from its children, so it was zero too, and the whole subtree
+          was invisible. On seznam.cz that came to <strong>193 images</strong>.</p>
+        <p class="card-lead">CSS 2.1 &sect;9.2.1.1 says what to do: the inline is <em>split</em>, and
+          the block is lifted out from between the halves. One <code>&lt;a&gt;</code> becomes three
+          boxes.</p>
+        <div class="bii-demo">
+          <a class="bii-link" href="https://example.dev/">before<div class="bii-block">a block-level
+            div, inside the link</div>after</a>
+        </div>
+        <p class="note">&ldquo;before&rdquo; and &ldquo;after&rdquo; should be on their own lines
+          above and below the blue block, all three sharing the link&rsquo;s colouring &mdash; the two
+          fragments are still the same element, so both are still the link. If instead they run
+          together on one line, the block was not lifted out.</p>
+        <div class="bii-demo">
+          <a class="bii-card" href="https://example.dev/"><div class="bii-icon"><img
+            src="assets/icons/hummingbird-256.png" alt="icon"></div></a>
+        </div>
+        <p class="note">This is the seznam shape exactly: a link, a block-level wrapper, an image.
+          The icon should be visible at 48px. Before the fix this card was blank &mdash; and note
+          that nothing about it looked broken in the logs, because the image had been fetched and
+          decoded perfectly well. It simply had nowhere to go.</p>
       </div>
 
       <p class="note"><a href="https://example.dev/">&laquo; Back to the stub web</a></p>

@@ -1,5 +1,6 @@
 #include "layout/TreeBuilder.h"
 
+#include <algorithm>
 #include <string>
 #include <utility>
 #include <vector>
@@ -9,6 +10,8 @@
 #include "core/dom/Text.h"
 #include "layout/RenderFactory.h"
 #include "layout/TagRenderMap.h"
+#include "layout/flow/InlineBox.h"
+#include "layout/geometry/PositioningUtils.h"
 #include "style/types/ComputedStyle.h"
 
 namespace Hummingbird::Layout {
@@ -86,13 +89,43 @@ bool is_display_none(const DOM::Node* node) {
     return style && style->display == Css::ComputedStyle::Display::None;
 }
 
-std::unique_ptr<RenderObject> build_recursive(const DOM::Node* node) {
-    if (!node) {
-        return nullptr;
-    }
+// One DOM node can produce MORE than one render box.
+//
+// That is not an optimisation, it is CSS 2.1 §9.2.1.1: an inline box containing
+// a block-level box is SPLIT around it, and `<a>before<div/>after</a>` becomes
+// three boxes rather than one. Building a single box per node is why a block
+// child of an inline was never laid out at all (T-LAYOUT-BLOCK-IN-INLINE-1) —
+// the inline path walks its children asking each `Inline()`, and a block-level
+// child simply answered no and was skipped.
+//
+// So the recursion returns a SEQUENCE. A block-level parent absorbs it; an
+// inline parent splits again, which is how nesting resolves itself without a
+// special case.
+using RenderSequence = std::vector<std::unique_ptr<RenderObject>>;
 
-    if (is_display_none(node)) {
-        return nullptr;
+// Does this child force the inline around it to break?
+//
+// Only an IN-FLOW block-level box does. Two exclusions, and both matter:
+//
+//   * An inline-level child (text, another inline, an atomic inline-block)
+//     belongs on the line and never splits anything.
+//   * An out-of-flow child does not participate in the inline formatting
+//     context at all, so `position: absolute` inside an `<a>` must NOT break
+//     the link in two. `RenderObject::Inline()` deliberately answers "not
+//     inline" for those, which is the right answer for line building and the
+//     wrong one here — hence `is_inline_level()`, which describes the box, plus
+//     a separate out-of-flow test.
+bool splits_the_inline(const RenderObject& child) {
+    if (child.is_inline_level()) {
+        return false;
+    }
+    return !Positioning::is_out_of_flow(child.get_computed_style());
+}
+
+RenderSequence build_recursive(const DOM::Node* node) {
+    RenderSequence out;
+    if (!node || is_display_none(node)) {
+        return out;
     }
 
     auto render_object = create_render_object(node);
@@ -100,17 +133,78 @@ std::unique_ptr<RenderObject> build_recursive(const DOM::Node* node) {
     // If the current DOM node doesn't produce a render object (e.g., whitespace text node),
     // we skip this node entirely.
     if (!render_object) {
-        return nullptr;
+        return out;
     }
 
+    // Built into a local list rather than appended straight onto the parent,
+    // because whether this box keeps them depends on what they turn out to be.
+    RenderSequence children;
     for (const auto& child_dom : node->get_children()) {
-        auto child_render_object = build_recursive(child_dom.get());
-        if (child_render_object) {
-            render_object->append_child(std::move(child_render_object));
+        for (auto& child_render_object : build_recursive(child_dom.get())) {
+            children.push_back(std::move(child_render_object));
         }
     }
 
-    return render_object;
+    // Only a `display: inline` box splits. An INLINE-BLOCK does not: it
+    // establishes a block formatting context, so a block-level child is
+    // ordinary content that `BlockBox::layout_impl` already segments. Testing
+    // the produced box rather than the declaration keeps the two in step —
+    // `create_render_for_display` owns that mapping.
+    const bool is_splittable_inline = dynamic_cast<InlineBox*>(render_object.get()) != nullptr;
+    const bool has_block_child =
+        is_splittable_inline &&
+        std::any_of(children.begin(), children.end(), [](const auto& child) { return splits_the_inline(*child); });
+
+    if (!has_block_child) {
+        for (auto& child_render_object : children) {
+            render_object->append_child(std::move(child_render_object));
+        }
+        out.push_back(std::move(render_object));
+        return out;
+    }
+
+    // CSS 2.1 §9.2.1.1. `<a>before<div>x</div>after</a>` becomes three boxes:
+    // the block is hoisted out and the inline is broken into a fragment on
+    // either side of it, each keeping the original element's identity and
+    // therefore its style — `get_computed_style()` reads through to the DOM
+    // node, so a fragment needs nothing copied into it.
+    //
+    // The spec wraps the fragments in ANONYMOUS BLOCK BOXES. This engine does
+    // not need them: `BlockBox::layout_impl` already segments a mixed child
+    // list into inline groups and block children, so emitting the sequence flat
+    // produces the same boxes the anonymous wrappers would have. If a block
+    // container is ever added that cannot segment, this is the place that has
+    // to start materialising them.
+    //
+    // An inline PARENT of this one receives the sequence and splits in turn, so
+    // a block nested several inlines deep rises until it reaches a block
+    // container without any of them special-casing depth.
+    const auto* element = dynamic_cast<const DOM::Element*>(node);
+    std::unique_ptr<RenderObject> fragment = std::move(render_object);
+    const auto close_fragment = [&] {
+        // An empty fragment is not a box. `<a><div>x</div></a>` is a div and
+        // nothing else — emitting the zero-width inlines that flank it would
+        // put two boxes on the page that the spec never creates, and they would
+        // be reported by the collapse invariant, correctly.
+        if (fragment && !fragment->get_children().empty()) {
+            out.push_back(std::move(fragment));
+        }
+        fragment.reset();
+    };
+
+    for (auto& child_render_object : children) {
+        if (splits_the_inline(*child_render_object)) {
+            close_fragment();
+            out.push_back(std::move(child_render_object));
+            continue;
+        }
+        if (!fragment) {
+            fragment = RenderFactory::create_inline_box(element);
+        }
+        fragment->append_child(std::move(child_render_object));
+    }
+    close_fragment();
+    return out;
 }
 
 std::unique_ptr<RenderObject> TreeBuilder::build_impl(const DOM::Node* dom_root) {
@@ -126,8 +220,7 @@ std::unique_ptr<RenderObject> TreeBuilder::build_impl(const DOM::Node* dom_root)
         if (is_display_none(child_dom.get())) {
             continue;
         }
-        auto child_render_object = build_recursive(child_dom.get());
-        if (child_render_object) {
+        for (auto& child_render_object : build_recursive(child_dom.get())) {
             render_root->append_child(std::move(child_render_object));
         }
     }
