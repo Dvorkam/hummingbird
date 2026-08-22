@@ -13,9 +13,12 @@
 #include "core/dom/Element.h"
 #include "core/dom/Node.h"
 #include "core/dom/Text.h"
+#include "core/platform_api/IImageDecoder.h"
 #include "html/HtmlParser.h"
 #include "layout/TreeBuilder.h"
 #include "layout/geometry/PositioningUtils.h"
+#include "layout/paint/StackingContext.h"
+#include "layout/replaced/RenderImage.h"
 #include "style/compute/StyleEngine.h"
 #include "style/parser/CssParser.h"
 #include "test_utils/LayoutInvariants.h"
@@ -24,6 +27,8 @@
 using namespace Hummingbird::Css;
 using namespace Hummingbird::DOM;
 using namespace Hummingbird::Layout;
+using Hummingbird::ImageBitmap;
+using Hummingbird::PixelFormat;
 
 namespace {
 RenderObject* find_by_id(RenderObject* node, std::string_view id) {
@@ -771,6 +776,48 @@ TEST(PositioningLayoutTest, ShippedDemoImagesReserveSpaceFromTheirAttributes) {
     EXPECT_NEAR(tall->get_rect().height, slot * 600.0f / 400.0f, 0.5f) << "the 2:3 image did not reserve its shape";
     EXPECT_NEAR(bare->get_rect().height, 150.0f, 0.5f) << "a ratio was invented for an image whose page never gave one";
 }
+
+// Card: "A badge on the line, not below it". Its visible claims are that the
+// inline-flex badge stays in the sentence, that its two halves sit side by side,
+// and that a real block child still breaks the sentence.
+//
+// The last of those is the one that matters most. A "fix" that made every
+// unrecognised display inline would satisfy the first two and be exactly as
+// wrong as the bug — so the card carries both paragraphs and so does this test.
+TEST(PositioningLayoutTest, ShippedDemoInlineFlexBadgeStaysOnTheLine) {
+    ShippedDemoPage page;
+    ASSERT_TRUE(page.load("m10.html")) << "could not load the shipped m10 demo page";
+
+    auto* badge = page.by_class("ifx-badge");
+    ASSERT_NE(badge, nullptr) << "the inline-flex card is gone from the demo page";
+    ASSERT_EQ(badge->get_children().size(), 2u);
+
+    // A flex row: the two halves sit side by side rather than stacking.
+    const auto& first = badge->get_children()[0]->get_rect();
+    const auto& second = badge->get_children()[1]->get_rect();
+    EXPECT_GT(second.x, first.x) << "the badge's halves stacked; it is not laying out as flex";
+    EXPECT_FLOAT_EQ(second.y, first.y);
+
+    // The badge sits INSIDE its paragraph's first line rather than taking one of
+    // its own: a one-line paragraph is about a line-height tall, and the badge's
+    // own height is the giveaway if it has been blockified.
+    ASSERT_NE(badge->get_parent(), nullptr);
+    const float badge_bottom = badge->get_rect().y + badge->get_rect().height;
+    EXPECT_GT(badge->get_rect().width, 0.0f);
+    EXPECT_LT(badge->get_rect().height, 40.0f) << "the badge is a block spanning its own line";
+    EXPECT_GT(badge_bottom, 0.0f);
+
+    // And the control: a genuine block child still breaks its sentence, so the
+    // paragraph containing it is taller than the one containing the badge.
+    auto* block = page.by_class("ifx-block");
+    ASSERT_NE(block, nullptr);
+    const RenderObject* badge_para = badge->get_parent();
+    const RenderObject* block_para = block->get_parent();
+    ASSERT_NE(badge_para, nullptr);
+    ASSERT_NE(block_para, nullptr);
+    EXPECT_GT(block_para->get_rect().height, badge_para->get_rect().height)
+        << "the block child did not break its sentence; §9.2.1.1 has stopped working";
+}
 TEST(PositioningLayoutTest, TheShippedDemoPageSatisfiesEveryLayoutInvariant) {
     ShippedDemoPage page;
     ASSERT_TRUE(page.load("m10.html")) << "could not load the shipped m10 demo page";
@@ -874,4 +921,130 @@ TEST(PositioningLayoutTest, APercentHeightParentIsOnlyDefiniteIfItsOwnParentIs) 
 
     EXPECT_FLOAT_EQ(fixture.y_of("shifted"), 0.0f)
         << "a percentage height parent was treated as definite without a definite basis";
+}
+
+// A percentage height on an OUT-OF-FLOW box resolves against its containing
+// block, and an out-of-flow box always has a definite one: the viewport for
+// `fixed`, the nearest positioned ancestor's padding box for `absolute`
+// (CSS 2.1 §10.5, §10.1). Nothing about it is indefinite.
+//
+// `apply_positioning_recursive` laid every such box out with `{0, 0, base.width,
+// 0.0f}` — the width from the containing block and the height hard-coded to
+// ZERO — so `height: 100%` had nothing to resolve against and fell through to
+// auto. For a replaced element that then means the intrinsic RATIO decides the
+// height from the used width, which is not a small error when the used width is
+// the whole viewport.
+//
+// Reported from super.cz 2026-08-22: a full-screen overlay `<img
+// style="position:fixed; width:100%; height:100%">` laid out **1024x1536** in a
+// 768px-tall viewport — twice the screen, covering the article.
+TEST(PositioningLayoutTest, APercentageHeightResolvesAgainstAFixedBoxsViewport) {
+    Hummingbird::Core::ArenaAllocator arena(1 << 16);
+    const std::string html = "<html><body><img id='overlay' src='x.png'></body></html>";
+    Hummingbird::Html::Parser parser(arena, html);
+    auto parsed = parser.parse();
+
+    Parser css(
+        "html, body { margin: 0; padding: 0; } "
+        "#overlay { position: fixed; top: 0; left: 0; width: 100%; height: 100%; }");
+    auto sheet = css.parse();
+    StyleEngine engine;
+    engine.apply(sheet, parsed.dom.get());
+
+    TreeBuilder builder;
+    auto root = builder.build(parsed.dom.get());
+    ASSERT_NE(root, nullptr);
+
+    // A portrait image, so a ratio-derived height is unmistakably wrong: 2:3 at
+    // 1024 wide would be 1536, exactly what super.cz produced.
+    ImageBitmap bitmap;
+    bitmap.width = 1024;
+    bitmap.height = 1536;
+    bitmap.stride = 4096;
+    bitmap.format = PixelFormat::PRGB32;
+    bitmap.pixels.resize(static_cast<size_t>(bitmap.stride) * 4);
+    const Hummingbird::ResourceRef ref{1, 1};
+
+    RenderImage* image = nullptr;
+    std::function<void(RenderObject*)> visit = [&](RenderObject* node) {
+        if (!node || image) return;
+        if (auto* found = dynamic_cast<RenderImage*>(node)) {
+            image = found;
+            return;
+        }
+        for (const auto& child : node->get_children()) visit(child.get());
+    };
+    visit(root.get());
+    ASSERT_NE(image, nullptr);
+    image->set_image(ref);
+
+    Hummingbird::Test::TestGraphicsContext context;
+    Hummingbird::Test::StubImageResolver resolver(ref, &bitmap);
+    context.set_resource_resolver(&resolver);
+    const Rect viewport{0, 0, 1024, 768};
+    root->layout(context, viewport);
+    Positioning::apply_positioning(*root, context, viewport);
+
+    EXPECT_FLOAT_EQ(image->get_rect().width, 1024.0f);
+    EXPECT_FLOAT_EQ(image->get_rect().height, 768.0f)
+        << "height:100% on a fixed box resolved to " << image->get_rect().height
+        << " rather than the viewport's 768 — an out-of-flow box always has a definite containing block";
+}
+
+// A fixed box does not move when the page scrolls, INCLUDING one nested inside
+// an inline several levels down. The existing coverage uses a fixed box that is
+// a direct child of the body; super.cz's full-screen backdrop is
+// `<div><a><img style="position:fixed"></a></div>`, and the report was that it
+// "scrolls as I scroll the page".
+//
+// Written to settle that outright rather than reason about it: if this passes,
+// the backdrop is a STACKING problem (we paint it over the article, the
+// reference paints it behind), and no amount of looking at scroll code will
+// help.
+TEST(PositioningLayoutTest, AFixedBoxNestedInAnInlineDoesNotScroll) {
+    Hummingbird::Core::ArenaAllocator arena(1 << 16);
+    const std::string html =
+        "<html><body><div class='wrap'><a class='link'><span id='backdrop'>x</span></a></div>"
+        "<div class='tall'>tall</div></body></html>";
+    Hummingbird::Html::Parser parser(arena, html);
+    auto parsed = parser.parse();
+
+    Parser css(
+        "html, body, div, a, span { margin: 0; padding: 0; } "
+        ".wrap { position: relative; } "
+        "#backdrop { position: fixed; top: 0; left: 0; width: 100px; height: 50px; } "
+        ".tall { height: 3000px; }");
+    auto sheet = css.parse();
+    StyleEngine engine;
+    engine.apply(sheet, parsed.dom.get());
+
+    TreeBuilder builder;
+    auto root = builder.build(parsed.dom.get());
+    ASSERT_NE(root, nullptr);
+    Hummingbird::Test::TestGraphicsContext context;
+    const Rect viewport{0, 0, 800, 600};
+    root->layout(context, viewport);
+    Positioning::apply_positioning(*root, context, viewport);
+
+    auto* backdrop = find_by_id(root.get(), "backdrop");
+    ASSERT_NE(backdrop, nullptr);
+
+    // The painted position is what "does it scroll" means, and it is decided by
+    // the stacking walk rather than by the rect — a fixed box starts from the
+    // offset with no scrolling folded into it.
+    const auto unscrolled = Stacking::build_paint_order(*root, &viewport);
+    Rect at_top{};
+    Rect at_bottom{};
+    for (const auto& entry : unscrolled) {
+        if (entry.node == backdrop) at_top = entry.absolute;
+    }
+    Rect scrolled_viewport = viewport;
+    scrolled_viewport.y = 900.0f;
+    const auto scrolled = Stacking::build_paint_order(*root, &scrolled_viewport);
+    for (const auto& entry : scrolled) {
+        if (entry.node == backdrop) at_bottom = entry.absolute;
+    }
+
+    EXPECT_FLOAT_EQ(at_top.y, at_bottom.y)
+        << "the fixed box moved from " << at_top.y << " to " << at_bottom.y << " when the page scrolled";
 }

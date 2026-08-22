@@ -174,10 +174,18 @@ public:
     // of its own to look at. `display` is not inherited, so a text node's
     // computed style reports the initial `block` — which would file the page's
     // entire text into the block-background pass and defeat the ordering.
+    // Every inline-level display, and the list has to stay complete: TreeBuilder
+    // asks this to decide whether a child splits the inline around it
+    // (CSS 2.1 §9.2.1.1), so a missing entry does not merely misalign a box, it
+    // breaks the line containing it. `inline-flex` was missing because the value
+    // was not implemented at all, which cost one broken line per badge on every
+    // seznam.cz headline (T-CSS-INLINE-FLEX-1). `inline-grid` and `inline-table`
+    // belong here too, the day they exist.
     virtual bool is_inline_level() const {
         const auto* style = get_computed_style();
         return style && (style->display == Css::ComputedStyle::Display::Inline ||
-                         style->display == Css::ComputedStyle::Display::InlineBlock);
+                         style->display == Css::ComputedStyle::Display::InlineBlock ||
+                         style->display == Css::ComputedStyle::Display::InlineFlex);
     }
 
     virtual void paint(IGraphicsContext& context, const Point& offset) const final;

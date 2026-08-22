@@ -3,6 +3,7 @@
 #include <cstdlib>
 #include <optional>
 #include <ostream>
+#include <sstream>
 #include <utility>
 
 #include "core/GraphicsTypes.h"
@@ -293,13 +294,13 @@ SelectorPart Parser::parse_simple_selector(bool& valid, int depth) {
                 if (functional) {
                     skip_parenthesized_group();
                 }
-                note_unsupported_selector("::" + pseudo);
+                note_unsupported_selector(describe_selector_context(selector, ":" + pseudo));
                 valid = false;
                 continue;
             }
             if (functional) {
                 if (!parse_functional_pseudo(pseudo, selector, depth)) {
-                    note_unsupported_selector(pseudo + "()");
+                    note_unsupported_selector(describe_selector_context(selector, pseudo + "()"));
                     valid = false;
                 }
                 continue;
@@ -307,7 +308,7 @@ SelectorPart Parser::parse_simple_selector(bool& valid, int depth) {
             if (auto plain = lookup_plain_pseudo(pseudo)) {
                 selector.pseudo_classes.push_back(std::move(*plain));
             } else {
-                note_unsupported_selector(pseudo);
+                note_unsupported_selector(describe_selector_context(selector, pseudo));
                 valid = false;
             }
             continue;
@@ -352,6 +353,28 @@ void Parser::note_unsupported_selector(std::string_view text) {
     if (m_unsupported_selectors.should_log(text)) {
         HB_LOG_WARN("[parser] Unsupported CSS selector, rule dropped: " << text);
     }
+}
+
+// The compound selector this pseudo was attached to — `.c_kF:not(.open)` rather
+// than a bare `not()`.
+//
+// The bare form dedupes to one line per pseudo KIND, which says a page uses
+// `:not()` seventeen times and nothing about WHICH seventeen rules were lost.
+// That is the wrong half of the information when a specific element is styled
+// wrongly: a full-screen `position: fixed` overlay on super.cz stayed visible
+// because a rule that hid it was dropped, and there was no way to ask which
+// rule, or even whether one existed.
+//
+// Dropped rules are a compatibility gap the engine already reports honestly;
+// this only makes the report searchable by the class name of the element you are
+// looking at.
+std::string Parser::describe_selector_context(const SelectorPart& part, std::string_view pseudo) {
+    std::ostringstream os;
+    if (!part.tag.empty()) os << part.tag;
+    if (!part.id.empty()) os << "#" << part.id;
+    for (const auto& cls : part.classes) os << "." << cls;
+    os << ":" << pseudo;
+    return os.str();
 }
 
 Property Parser::parse_property() {

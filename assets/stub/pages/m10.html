@@ -123,6 +123,11 @@
                    background: #f8fafc; }
       .img-frame img { max-width: 100%; height: auto; }
       .img-frame-block img { display: block; }
+      .ifx-demo { margin-top: 12px; border: 1px solid #cbd5e1; padding: 8px; background: #f8fafc; }
+      .ifx-badge { display: inline-flex; background: #e0e7ff; border: 1px solid #6366f1;
+                   border-radius: 3px; padding: 1px 6px; font-size: 12px; }
+      .ifx-badge span { padding: 0 3px; }
+      .ifx-block { display: block; background: #bfdbfe; padding: 1px 6px; font-size: 12px; }
       .res-row { margin-top: 12px; }
       .res-slot { display: inline-block; vertical-align: top; width: 200px; margin-right: 16px; }
       .res-slot img { width: 100%; height: auto; }
@@ -718,6 +723,35 @@
         <p class="note">One attribute alone is not a ratio, and the engine will not invent one from a
           single number &mdash; that would be making up a shape the page never described. The third
           slot is what &ldquo;nothing to reserve&rdquo; honestly looks like.</p>
+      </div>
+
+      <div class="card">
+        <h2>A badge on the line, not below it</h2>
+        <p class="card-lead"><code>display: inline-flex</code> is a flex container <em>inside</em>
+          and an inline box <em>outside</em> &mdash; a badge that sits in a sentence while arranging
+          its own contents. The engine did not implement the value, and an unrecognised
+          <code>display</code> used to be discarded in silence, leaving the element at its tag
+          default. For a <code>&lt;div&gt;</code> that default is <code>block</code>, which is not a
+          near miss but the <em>opposite axis</em>: since the engine started splitting an inline
+          around a block child, every such badge broke the sentence containing it in two.</p>
+        <p class="card-lead">On seznam.cz that was one badge per news headline, each adding a line.
+          The first sentence below is the shape that failed; the second shows what a real block child
+          still correctly does.</p>
+        <div class="ifx-demo">
+          <p>A headline with <span class="ifx-badge"><span>Sum</span><span>mary</span></span> a badge
+            in the middle of it, and the sentence carries on afterwards.</p>
+          <p>A headline with <span class="ifx-block">a block</span> in the middle of it, and the
+            sentence carries on afterwards.</p>
+        </div>
+        <p class="note">The first paragraph should read straight through with the outlined badge
+          <strong>inline</strong>, and its two halves &mdash; &ldquo;Sum&rdquo; and
+          &ldquo;mary&rdquo; &mdash; side by side, which is what makes it a flex container rather
+          than an inline-block. The second paragraph should be <strong>three lines</strong>: the
+          block genuinely does break the sentence, and that is CSS 2.1 &sect;9.2.1.1 working, not
+          failing.</p>
+        <p class="note">The two are deliberately side by side. A fix that made everything inline
+          would look right here on the first paragraph and be just as wrong as the bug &mdash; the
+          second paragraph is what stops that passing.</p>
       </div>
 
       <p class="note"><a href="https://example.dev/">&laquo; Back to the stub web</a></p>

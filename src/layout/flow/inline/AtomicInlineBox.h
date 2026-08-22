@@ -1,0 +1,110 @@
+#pragma once
+
+#include <cstddef>
+#include <memory>
+#include <vector>
+
+#include "core/dom/Element.h"
+#include "layout/RenderObject.h"
+#include "layout/flow/inline/IInlineParticipant.h"
+#include "layout/flow/inline/InlineLayoutUtils.h"
+#include "layout/flow/inline/InlineTypes.h"
+#include "layout/flow/inline/InlineVerticalAlignUtils.h"
+#include "layout/geometry/metrics/InlineBaselineUtils.h"
+#include "layout/geometry/metrics/LayoutMetricsUtils.h"
+
+namespace Hummingbird::Layout {
+
+// An ATOMIC INLINE: a box that lays out internally like a block-level box of
+// some kind, but takes part in its parent's line as a single indivisible unit.
+// `inline-block` is one; `inline-flex` is another; `inline-grid` and
+// `inline-table` are the same idea again.
+//
+// The behaviour is identical for all of them and has nothing to do with what
+// happens INSIDE the box — measure at a probe, contribute one run, accept one
+// fragment. Only the formatting context differs, which is what `Base` supplies.
+// So this is a mixin over the block-level box type rather than a class per
+// display value:
+//
+//     class InlineBlockBox : public AtomicInlineBox<BlockBox> { … };
+//     class InlineFlexBox  : public AtomicInlineBox<FlexBox>  { … };
+//
+// Written as a template the first time a SECOND atomic inline was needed, and
+// deliberately not by copying the first. Two copies of an atomic-inline
+// measurement is the exact shape that produced
+// T-LAYOUT-INLINE-BLOCK-STALE-DESCENDANTS-1 — the second pass that fixes stale
+// descendants was added to one measurement path and not the other, and six
+// old.reddit `<li>` rows carried the 100000px probe for a month because of it.
+// A template cannot drift from itself.
+template <typename Base>
+class AtomicInlineBox : public Base, public IInlineParticipant {
+public:
+    IInlineParticipant* as_inline_participant() override { return this; }
+    const IInlineParticipant* as_inline_participant() const override { return this; }
+
+protected:
+    explicit AtomicInlineBox(const DOM::Node* dom_node) : Base(dom_node) {}
+
+    void reset_inline_layout() override {
+        m_inline_atomic = false;
+        m_inline_measured_width = 0.0f;
+        m_inline_measured_height = 0.0f;
+    }
+
+    // The measurement context is unused on purpose: an atomic inline is measured
+    // at the probe and shrink-to-fits, so it resolves percentages against the
+    // width it is finally given rather than against its parent's. That second,
+    // definite pass is inside `measure_atomic_inline`.
+    void measure_inline(IGraphicsContext& context, const InlineMeasureContext& /*measure*/) override {
+        m_inline_atomic = true;
+        const auto measured = InlineLayout::measure_atomic_inline(context, *this);
+        m_inline_measured_width = measured.width;
+        m_inline_measured_height = measured.height;
+    }
+
+    void collect_inline_runs(IGraphicsContext& context, std::vector<InlineRun>& runs) override {
+        const auto* style = this->get_computed_style();
+        Metrics::Insets insets = Metrics::compute_insets(style);
+        const auto* element = dynamic_cast<const DOM::Element*>(this->get_dom_node());
+        const bool use_text_baseline = InlineBaselineUtils::needs_text_baseline(element, !this->m_children.empty());
+        InlineRun run;
+        run.owner = this;
+        run.local_index = 0;
+        run.width = m_inline_measured_width;
+        run.height = m_inline_measured_height;
+        run.ascent =
+            InlineBaselineUtils::resolve_atomic_inline_ascent(context, style, insets, run.height, use_text_baseline);
+        run.vertical_align = resolve_inline_vertical_align(style);
+        runs.push_back(std::move(run));
+    }
+
+    void apply_inline_fragment(size_t index, const InlineFragment& fragment, const InlineRun& run) override {
+        if (!m_inline_atomic || index != 0) {
+            return;
+        }
+        this->m_rect.x = fragment.rect.x;
+        this->m_rect.y = fragment.rect.y;
+        this->m_rect.width = run.width;
+        this->m_rect.height = run.height;
+    }
+
+    // A box that was never measured as an atomic inline was laid out as a block
+    // instead, and the rect from that pass would otherwise be painted at a
+    // position the line never assigned it.
+    void finalize_inline_layout() override {
+        if (!m_inline_atomic) {
+            this->m_rect = {};
+        }
+    }
+
+    void offset_inline_layout(float dx, float dy) override {
+        this->m_rect.x += dx;
+        this->m_rect.y += dy;
+    }
+
+    bool m_inline_atomic = false;
+    float m_inline_measured_width = 0.0f;
+    float m_inline_measured_height = 0.0f;
+};
+
+}  // namespace Hummingbird::Layout

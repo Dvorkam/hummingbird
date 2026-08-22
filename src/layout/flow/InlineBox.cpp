@@ -92,12 +92,32 @@ void InlineBox::collect_inline_runs(IGraphicsContext& context, std::vector<Inlin
         return;
     }
 
+    // `white-space: nowrap` on THIS inline forbids a break inside it. The line
+    // builder sees a flat list of runs and cannot know which of them came from
+    // the same nowrap span, so mark them: every run this box contributes except
+    // the first has no wrap opportunity before it. The first one keeps its
+    // opportunity, because a break BEFORE the span is still allowed — nowrap
+    // stops the span being torn apart, not moved.
+    //
+    // The block's `white-space` was already honoured through the wrap-width
+    // sentinel; an inline's was honoured nowhere, so a nowrap span's children
+    // were broken apart like any others (T-LAYOUT-INLINE-NOWRAP-1).
+    const auto* style = get_computed_style();
+    const bool nowrap = style && style->whitespace == Css::ComputedStyle::WhiteSpace::NoWrap;
+    const size_t first_run = runs.size();
+
     for (auto& child : m_children) {
         if (Positioning::is_absolute(child->get_computed_style())) {
             continue;
         }
         if (auto p = child->Inline()) {
             p.get().collect_inline_runs(context, runs);
+        }
+    }
+
+    if (nowrap) {
+        for (size_t i = first_run + 1; i < runs.size(); ++i) {
+            runs[i].no_break_before = true;
         }
     }
 }

@@ -25,6 +25,20 @@ struct InlineRun {
     float height = 0.0f;
     float ascent = 0.0f;
     InlineVerticalAlign vertical_align = InlineVerticalAlign::Baseline;
+    // No soft wrap opportunity BEFORE this run.
+    //
+    // `white-space: nowrap` on an inline forbids breaking inside it, and the
+    // line builder is the only thing that can honour that — it sees a flat list
+    // of runs and, without this, will break between any two of them. The block's
+    // own `white-space` was already respected (via the wrap-width sentinel); an
+    // INLINE's was not, so a nowrap span's children were split like any others.
+    //
+    // seznam.cz's headline badge is `<span class="white-space-no-wrap">&nbsp;<div
+    // …><button>…</button></div></span>`: the nbsp stayed on the headline's last
+    // line and the badge dropped below it. The badge has `opacity: 0`, so what a
+    // reader sees is a blank line under some headlines and not others, depending
+    // on how the title happened to wrap (T-LAYOUT-INLINE-NOWRAP-1).
+    bool no_break_before = false;
 };
 
 struct InlineFragment {
