@@ -151,9 +151,42 @@ inline LayoutSize compute_layout_size(const DOM::Element& element, const Css::Co
     const bool height_specified =
         style ? (style->height.has_value() && !height_percentage_is_auto)
               : find_attribute_dimension(element, Hummingbird::Html::AttributeNames::Height).has_value();
-    const bool has_ratio = options.intrinsic_width.has_value() && options.intrinsic_height.has_value() &&
-                           *options.intrinsic_width > 0.0f && *options.intrinsic_height > 0.0f;
-    const float ratio = has_ratio ? *options.intrinsic_width / *options.intrinsic_height : 1.0f;
+    const bool has_intrinsic_ratio = options.intrinsic_width.has_value() && options.intrinsic_height.has_value() &&
+                                     *options.intrinsic_width > 0.0f && *options.intrinsic_height > 0.0f;
+
+    // Before the pixels arrive there is no intrinsic ratio, and the box used to
+    // fall back to the 150px placeholder height. So `<img width="4096"
+    // height="2304" style="width:100%">` — the pattern essentially every modern
+    // page uses, attributes for the RATIO and CSS for the FIT — laid out 800x150
+    // and then became 800x450 the moment it decoded, shoving everything below it
+    // down by 300px (T-LAYOUT-IMAGE-RESERVES-SPACE-1).
+    //
+    // The content attributes supply a DEFAULT aspect ratio for exactly this gap.
+    // Note what changes and what does not: the height attribute stops being a
+    // HEIGHT and becomes half of a ratio, so CSS `height: auto` still overrides
+    // it as a length — which is what `CssAutoHeightOverridesHtmlPresentationalHint`
+    // pins, and this is the change that could have quietly undone it.
+    //
+    // One attribute is not a ratio. Guessing from a single number would invent a
+    // shape the page never described, so the placeholder stands.
+    const auto attribute_ratio = [&]() -> std::optional<float> {
+        if (has_intrinsic_ratio) {
+            return std::nullopt;
+        }
+        const auto attr_width = find_attribute_dimension(element, Hummingbird::Html::AttributeNames::Width);
+        const auto attr_height = find_attribute_dimension(element, Hummingbird::Html::AttributeNames::Height);
+        if (!attr_width || !attr_height || *attr_width <= 0.0f || *attr_height <= 0.0f) {
+            return std::nullopt;
+        }
+        return *attr_width / *attr_height;
+    }();
+
+    // The decoded pixels always win: the attributes were only ever a stand-in
+    // for a measurement that had not happened yet, and a page whose attributes
+    // disagree with the image it served must end up matching the image.
+    const bool has_ratio = has_intrinsic_ratio || attribute_ratio.has_value();
+    const float ratio =
+        has_intrinsic_ratio ? *options.intrinsic_width / *options.intrinsic_height : attribute_ratio.value_or(1.0f);
     if (has_ratio) {
         if (width_specified && !height_specified) {
             content_height = content_width / ratio;
