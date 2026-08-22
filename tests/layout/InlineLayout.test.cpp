@@ -1012,3 +1012,112 @@ TEST(InlineLayoutTest, AFloatedChildDoesNotSplitAnInline) {
     EXPECT_EQ(count_tag(shape, "a"), 1)
         << "a floated child split the inline; a float is out of normal flow, so the inline is not broken around it";
 }
+
+// --- T-CSS-INLINE-FLEX-1 ----------------------------------------------------
+//
+// `display: inline-flex` is an INLINE-LEVEL flex container. Getting it wrong is
+// not a near miss, it is the opposite axis: an unimplemented value left the
+// element at its tag default, so a <div> became `block`, and since the §9.2.1.1
+// split a block inside an inline breaks the line around it.
+//
+// This is seznam.cz's headline, in shape. Every one of them carries an
+// inline-flex badge wrapper inside a <span>, and every one of them grew ~18px.
+TEST(InlineLayoutTest, AnInlineFlexChildDoesNotSplitAnInline) {
+    Hummingbird::Core::ArenaAllocator arena(8192);
+    auto body = DomFactory::create_element(arena, "body");
+    auto p = DomFactory::create_element(arena, "p");
+    auto link = DomFactory::create_element(arena, "a");
+    link->append_child(DomFactory::create_text(arena, "Headline text"));
+    auto wrapper = DomFactory::create_element(arena, "div");
+    wrapper->set_attribute("id", "badge");
+    wrapper->append_child(DomFactory::create_text(arena, "S"));
+    link->append_child(std::move(wrapper));
+    // Text AFTER the badge as well. Without it the badge is the last child, the
+    // trailing fragment is empty and never emitted, and the count is 1 whether
+    // the inline split or not — the first version of this test asserted exactly
+    // that and passed against the broken engine.
+    link->append_child(DomFactory::create_text(arena, "tail"));
+    p->append_child(std::move(link));
+    body->append_child(std::move(p));
+
+    Hummingbird::Test::TestGraphicsContext context;
+    auto root = build_page(body.get(), "body, p, a { margin: 0; padding: 0; } #badge { display: inline-flex; }",
+                           context);
+    ASSERT_NE(root, nullptr);
+
+    std::vector<std::string> shape;
+    collect_shape(root.get(), shape);
+    EXPECT_EQ(count_tag(shape, "a"), 1)
+        << "an inline-flex child split the inline; inline-flex is INLINE-level and belongs on the line";
+}
+
+// And it must sit ON the line, with text either side, rather than merely
+// failing to split it. A box can avoid splitting by being ignored entirely,
+// which would pass the test above and render nothing.
+TEST(InlineLayoutTest, AnInlineFlexBoxSitsOnTheLineBetweenText) {
+    Hummingbird::Core::ArenaAllocator arena(8192);
+    auto body = DomFactory::create_element(arena, "body");
+    auto p = DomFactory::create_element(arena, "p");
+    p->append_child(DomFactory::create_text(arena, "before"));
+    auto badge = DomFactory::create_element(arena, "div");
+    badge->set_attribute("id", "badge");
+    badge->append_child(DomFactory::create_text(arena, "B"));
+    p->append_child(std::move(badge));
+    p->append_child(DomFactory::create_text(arena, "after"));
+    body->append_child(std::move(p));
+
+    Hummingbird::Test::TestGraphicsContext context;
+    auto root = build_page(body.get(), "body, p { margin: 0; padding: 0; } #badge { display: inline-flex; }", context);
+    ASSERT_NE(root, nullptr);
+
+    const RenderObject* para = root->get_children()[0].get();
+    ASSERT_EQ(para->get_children().size(), 3u);
+    const auto& before = para->get_children()[0]->get_rect();
+    const auto& badge_rect = para->get_children()[1]->get_rect();
+    const auto& after = para->get_children()[2]->get_rect();
+
+    EXPECT_GT(badge_rect.width, 0.0f) << "the inline-flex box laid out to nothing";
+    EXPECT_GT(badge_rect.height, 0.0f);
+    // One line: all three share a y, and each starts after the previous ends.
+    EXPECT_FLOAT_EQ(badge_rect.y, before.y) << "the badge dropped to its own line";
+    EXPECT_FLOAT_EQ(after.y, before.y) << "the text after the badge dropped to its own line";
+    EXPECT_GE(badge_rect.x, before.x + before.width - 0.01f);
+    EXPECT_GE(after.x, badge_rect.x + badge_rect.width - 0.01f);
+}
+
+// It is a FLEX container, not just an inline-block: its children lay out as
+// flex items. A row of items sits side by side, which is the whole reason a
+// page reaches for `inline-flex` rather than `inline-block`.
+TEST(InlineLayoutTest, AnInlineFlexBoxLaysItsChildrenOutAsFlexItems) {
+    Hummingbird::Core::ArenaAllocator arena(8192);
+    auto body = DomFactory::create_element(arena, "body");
+    auto p = DomFactory::create_element(arena, "p");
+    auto badge = DomFactory::create_element(arena, "div");
+    badge->set_attribute("id", "badge");
+    for (const char* label : {"one", "two"}) {
+        auto item = DomFactory::create_element(arena, "span");
+        item->set_attribute("class", "item");
+        item->append_child(DomFactory::create_text(arena, label));
+        badge->append_child(std::move(item));
+    }
+    p->append_child(std::move(badge));
+    body->append_child(std::move(p));
+
+    Hummingbird::Test::TestGraphicsContext context;
+    auto root = build_page(body.get(),
+                           "body, p { margin: 0; padding: 0; } #badge { display: inline-flex; } .item { display: "
+                           "block; }",
+                           context);
+    ASSERT_NE(root, nullptr);
+
+    const RenderObject* para = root->get_children()[0].get();
+    ASSERT_EQ(para->get_children().size(), 1u);
+    const RenderObject* flex = para->get_children()[0].get();
+    ASSERT_EQ(flex->get_children().size(), 2u);
+    const auto& first = flex->get_children()[0]->get_rect();
+    const auto& second = flex->get_children()[1]->get_rect();
+    // Two BLOCK children would stack. As flex items in a row they sit side by
+    // side — that difference is what makes this a flex container.
+    EXPECT_GT(second.x, first.x) << "the children stacked; this is not a flex container";
+    EXPECT_FLOAT_EQ(second.y, first.y);
+}

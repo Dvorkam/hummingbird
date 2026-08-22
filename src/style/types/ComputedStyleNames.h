@@ -37,6 +37,8 @@ inline const char* display(ComputedStyle::Display value) {
             return "list-item";
         case ComputedStyle::Display::Flex:
             return "flex";
+        case ComputedStyle::Display::InlineFlex:
+            return "inline-flex";
         case ComputedStyle::Display::Grid:
             return "grid";
         case ComputedStyle::Display::None:

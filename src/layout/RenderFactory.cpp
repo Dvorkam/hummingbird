@@ -24,6 +24,10 @@ std::unique_ptr<RenderObject> RenderFactory::create_flex_box(const DOM::Node* do
     return FlexBox::create(dom_node);
 }
 
+std::unique_ptr<RenderObject> RenderFactory::create_inline_flex_box(const DOM::Node* dom_node) {
+    return InlineFlexBox::create(dom_node);
+}
+
 std::unique_ptr<RenderObject> RenderFactory::create_grid_box(const DOM::Node* dom_node) {
     return GridBox::create(dom_node);
 }

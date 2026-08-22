@@ -77,7 +77,7 @@ struct ComputedStyle {
         float resolve(float reference) const { return px + (has_percent ? percent * 0.01f * reference : 0.0f); }
     };
 
-    enum class Display { Block, Inline, InlineBlock, ListItem, Flex, Grid, None };
+    enum class Display { Block, Inline, InlineBlock, ListItem, Flex, InlineFlex, Grid, None };
     Display display = Display::Block;
     enum class FlexDirection { Row, RowReverse, Column, ColumnReverse };
     FlexDirection flex_direction = FlexDirection::Row;

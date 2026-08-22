@@ -771,6 +771,48 @@ TEST(PositioningLayoutTest, ShippedDemoImagesReserveSpaceFromTheirAttributes) {
     EXPECT_NEAR(tall->get_rect().height, slot * 600.0f / 400.0f, 0.5f) << "the 2:3 image did not reserve its shape";
     EXPECT_NEAR(bare->get_rect().height, 150.0f, 0.5f) << "a ratio was invented for an image whose page never gave one";
 }
+
+// Card: "A badge on the line, not below it". Its visible claims are that the
+// inline-flex badge stays in the sentence, that its two halves sit side by side,
+// and that a real block child still breaks the sentence.
+//
+// The last of those is the one that matters most. A "fix" that made every
+// unrecognised display inline would satisfy the first two and be exactly as
+// wrong as the bug — so the card carries both paragraphs and so does this test.
+TEST(PositioningLayoutTest, ShippedDemoInlineFlexBadgeStaysOnTheLine) {
+    ShippedDemoPage page;
+    ASSERT_TRUE(page.load("m10.html")) << "could not load the shipped m10 demo page";
+
+    auto* badge = page.by_class("ifx-badge");
+    ASSERT_NE(badge, nullptr) << "the inline-flex card is gone from the demo page";
+    ASSERT_EQ(badge->get_children().size(), 2u);
+
+    // A flex row: the two halves sit side by side rather than stacking.
+    const auto& first = badge->get_children()[0]->get_rect();
+    const auto& second = badge->get_children()[1]->get_rect();
+    EXPECT_GT(second.x, first.x) << "the badge's halves stacked; it is not laying out as flex";
+    EXPECT_FLOAT_EQ(second.y, first.y);
+
+    // The badge sits INSIDE its paragraph's first line rather than taking one of
+    // its own: a one-line paragraph is about a line-height tall, and the badge's
+    // own height is the giveaway if it has been blockified.
+    ASSERT_NE(badge->get_parent(), nullptr);
+    const float badge_bottom = badge->get_rect().y + badge->get_rect().height;
+    EXPECT_GT(badge->get_rect().width, 0.0f);
+    EXPECT_LT(badge->get_rect().height, 40.0f) << "the badge is a block spanning its own line";
+    EXPECT_GT(badge_bottom, 0.0f);
+
+    // And the control: a genuine block child still breaks its sentence, so the
+    // paragraph containing it is taller than the one containing the badge.
+    auto* block = page.by_class("ifx-block");
+    ASSERT_NE(block, nullptr);
+    const RenderObject* badge_para = badge->get_parent();
+    const RenderObject* block_para = block->get_parent();
+    ASSERT_NE(badge_para, nullptr);
+    ASSERT_NE(block_para, nullptr);
+    EXPECT_GT(block_para->get_rect().height, badge_para->get_rect().height)
+        << "the block child did not break its sentence; §9.2.1.1 has stopped working";
+}
 TEST(PositioningLayoutTest, TheShippedDemoPageSatisfiesEveryLayoutInvariant) {
     ShippedDemoPage page;
     ASSERT_TRUE(page.load("m10.html")) << "could not load the shipped m10 demo page";

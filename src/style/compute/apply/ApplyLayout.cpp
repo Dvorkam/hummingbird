@@ -369,6 +369,8 @@ bool apply_display_value(ComputedStyle& style, const Value& value, const DOM::El
         style.display = ComputedStyle::Display::Block;
     } else if (ident == ValueNames::Flex) {
         style.display = ComputedStyle::Display::Flex;
+    } else if (ident == ValueNames::InlineFlex) {
+        style.display = ComputedStyle::Display::InlineFlex;
     } else if (ident == ValueNames::Grid) {
         style.display = ComputedStyle::Display::Grid;
     } else {

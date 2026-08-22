@@ -11,6 +11,7 @@
 #include "html/HtmlTagMetadata.h"
 #include "html/HtmlTagNames.h"
 #include "layout/block/FloatLayoutUtils.h"
+#include "layout/flex/FlexBox.h"
 #include "layout/flow/FlowLayoutUtils.h"
 #include "layout/flow/inline/InlineLayoutUtils.h"
 #include "layout/flow/inline/InlineRef.h"
@@ -206,62 +207,24 @@ void BlockBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) 
     enforce_min_input_content_box(*this, metrics.insets);
 }
 
-void InlineBlockBox::reset_inline_layout() {
-    m_inline_atomic = false;
-    m_inline_measured_width = 0.0f;
-    m_inline_measured_height = 0.0f;
-}
-
-void InlineBlockBox::measure_inline(IGraphicsContext& context, const InlineMeasureContext& /*measure*/) {
-    m_inline_atomic = true;
-    const auto measured = InlineLayout::measure_atomic_inline(context, *this);
-    m_inline_measured_width = measured.width;
-    m_inline_measured_height = measured.height;
-}
-
-void InlineBlockBox::collect_inline_runs(IGraphicsContext& context, std::vector<InlineRun>& runs) {
-    const auto* style = get_computed_style();
-    Metrics::Insets insets = Metrics::compute_insets(style);
-    const auto* element = dynamic_cast<const DOM::Element*>(get_dom_node());
-    bool use_text_baseline = InlineBaselineUtils::needs_text_baseline(element, !m_children.empty());
-    InlineRun run;
-    run.owner = this;
-    run.local_index = 0;
-    run.width = m_inline_measured_width;
-    run.height = m_inline_measured_height;
-    run.ascent =
-        InlineBaselineUtils::resolve_atomic_inline_ascent(context, style, insets, run.height, use_text_baseline);
-    run.vertical_align = resolve_inline_vertical_align(style);
-    runs.push_back(std::move(run));
-}
-
-void InlineBlockBox::apply_inline_fragment(size_t index, const InlineFragment& fragment, const InlineRun& run) {
-    if (!m_inline_atomic || index != 0) {
-        return;
-    }
-    m_rect.x = fragment.rect.x;
-    m_rect.y = fragment.rect.y;
-    m_rect.width = run.width;
-    m_rect.height = run.height;
-}
-
-void InlineBlockBox::finalize_inline_layout() {
-    if (!m_inline_atomic) {
-        m_rect = {};
-    }
-}
-
-void InlineBlockBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
+// The sizing an ATOMIC INLINE applies on top of whatever formatting context it
+// ran inside: resolve its own height constraints, then shrink-to-fit its width.
+//
+// Free function rather than a method because it is identical for every atomic
+// inline and touches nothing but the box's own rect and style. `inline-block`
+// and `inline-flex` differ ENTIRELY in what happens inside them, and not at all
+// in this — so this had to exist once rather than be copied into the second one
+// (T-CSS-INLINE-FLEX-1).
+void apply_atomic_inline_sizing(RenderObject& box, const LayoutInput& input) {
     const Rect& bounds = input.bounds;
     const SizeConstraint constraint = input.constraint;
-    BlockBox::layout_impl(context, input);
-
-    const auto* style = get_computed_style();
+    Rect rect = box.get_rect();
+    const auto* style = box.get_computed_style();
     if (style && style->height.has_value()) {
         Metrics::Insets insets = Metrics::compute_insets(style);
         if (auto target_height = resolve_height_constraint(style, *style->height, bounds.height, insets)) {
-            if (m_rect.height < *target_height) {
-                m_rect.height = *target_height;
+            if (rect.height < *target_height) {
+                rect.height = *target_height;
             }
         }
     }
@@ -269,15 +232,15 @@ void InlineBlockBox::layout_impl(IGraphicsContext& context, const LayoutInput& i
         Metrics::Insets insets = Metrics::compute_insets(style);
         if (style->min_height.has_value()) {
             if (auto target_height = resolve_height_constraint(style, *style->min_height, bounds.height, insets)) {
-                if (m_rect.height < *target_height) {
-                    m_rect.height = *target_height;
+                if (rect.height < *target_height) {
+                    rect.height = *target_height;
                 }
             }
         }
         if (style->max_height.has_value()) {
             if (auto target_height = resolve_height_constraint(style, *style->max_height, bounds.height, insets)) {
-                if (m_rect.height > *target_height) {
-                    m_rect.height = *target_height;
+                if (rect.height > *target_height) {
+                    rect.height = *target_height;
                 }
             }
         }
@@ -295,7 +258,8 @@ void InlineBlockBox::layout_impl(IGraphicsContext& context, const LayoutInput& i
     const bool width_is_definite =
         style && style->width.has_value() && !(style->width->has_percent && is_intrinsic_measurement(constraint));
     if (width_is_definite) {
-        enforce_min_input_content_box(*this, insets);
+        box.set_rect(rect);
+        enforce_min_input_content_box(box, insets);
         return;
     }
 
@@ -314,16 +278,27 @@ void InlineBlockBox::layout_impl(IGraphicsContext& context, const LayoutInput& i
     // and both copies added the child's laid-out x — which is a placement made
     // against the probe width, so a `margin: 0 auto` child reported ~50000px of
     // content (T-LAYOUT-AUTO-WIDTH-BALLOON-1).
-    const float content_right = Metrics::intrinsic_content_right(*this, insets);
+    const float content_right = Metrics::intrinsic_content_right(box, insets);
 
     float required_width = content_right + inset_right;
     if (required_width < inset_left + inset_right) {
         required_width = inset_left + inset_right;
     }
 
-    m_rect.width = std::min(m_rect.width, required_width);
+    rect.width = std::min(rect.width, required_width);
 
-    enforce_min_input_content_box(*this, insets);
+    box.set_rect(rect);
+    enforce_min_input_content_box(box, insets);
+}
+
+void InlineBlockBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
+    BlockBox::layout_impl(context, input);
+    apply_atomic_inline_sizing(*this, input);
+}
+
+void InlineFlexBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
+    FlexBox::layout_impl(context, input);
+    apply_atomic_inline_sizing(*this, input);
 }
 
 }  // namespace Hummingbird::Layout
