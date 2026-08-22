@@ -21,6 +21,7 @@
 #include "engine/resources/ResourceRequestPlanner.h"
 #include "engine/tab/TabDocumentReadyPolicy.h"
 #include "html/HtmlAttributeNames.h"
+#include "layout/debug/GeometryDigest.h"
 #include "layout/geometry/ScrollRouting.h"
 #include "style/types/ComputedStyleNames.h"
 
@@ -1073,6 +1074,30 @@ void Tab::update_layout_state(const Layout::Rect& viewport, std::string_view rea
     layout_state_.update(viewport, document_pipeline_->content_height());
     document_pipeline_->sync_viewport_scroll(viewport, layout_state_.scroll_y);
     mark_dirty();
+
+    // Did this whole-document relayout CHANGE anything?
+    //
+    // T-PERF-RELAYOUT-ON-LOAD-1 measured ten to thirty layouts per page load
+    // and named two candidate levers, coalescing arrivals per tick or scoping
+    // to the changed subtree. They fix different things and the pass count
+    // cannot tell them apart: a pass that produces identical geometry is pure
+    // waste that coalescing removes, while a pass that changes one subtree is
+    // what scoping is for. So count them separately before choosing.
+    //
+    // Under the same flag as the rest of the layout-state tracing, and O(N)
+    // over the tree only when that flag is on.
+    if (layout_state_debug_enabled()) {
+        if (auto* tree = document_pipeline_->render_tree_for_scroll()) {
+            const uint64_t digest = Layout::Debug::geometry_digest(*tree);
+            const bool changed = digest != last_geometry_digest_;
+            ++relayout_count_;
+            if (!changed) ++relayout_no_op_count_;
+            last_geometry_digest_ = digest;
+            HB_LOG_INFO("[perf] relayout #" << relayout_count_ << " reason=" << reason
+                                            << (changed ? " CHANGED" : " no-op") << " no_ops=" << relayout_no_op_count_
+                                            << "/" << relayout_count_);
+        }
+    }
     if (layout_state_debug_enabled()) {
         const float max_scroll = std::max(0.0f, layout_state_.content_height - viewport.height);
         HB_LOG_INFO("[layout-debug] reason="
