@@ -115,11 +115,25 @@ using RenderSequence = std::vector<std::unique_ptr<RenderObject>>;
 //     inline" for those, which is the right answer for line building and the
 //     wrong one here — hence `is_inline_level()`, which describes the box, plus
 //     a separate out-of-flow test.
+//   * A FLOAT, for the same reason. §9.5 takes a float out of the normal flow,
+//     so it is exactly as ineligible as an absolute — and `is_out_of_flow` does
+//     not cover it, because that predicate answers a different question
+//     (whether positioning places the box) and is used by the positioning pass.
+//
+// This function shipped testing only `is_out_of_flow` while its own comment
+// said "in-flow", and seznam.cz caught the difference: every news headline has
+// a floated summary badge inside a `<span>`, so every headline was broken in
+// two and grew a line (T-STYLE-SEZNAM-POPOVER-WRAPPER-1). The prose was right
+// and the code did not implement it.
 bool splits_the_inline(const RenderObject& child) {
     if (child.is_inline_level()) {
         return false;
     }
-    return !Positioning::is_out_of_flow(child.get_computed_style());
+    const auto* style = child.get_computed_style();
+    if (style && style->float_type != Css::ComputedStyle::Float::None) {
+        return false;
+    }
+    return !Positioning::is_out_of_flow(style);
 }
 
 RenderSequence build_recursive(const DOM::Node* node) {

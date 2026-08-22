@@ -977,3 +977,38 @@ TEST(InlineLayoutTest, AnInlineBlockIsNotSplitByItsBlockChildren) {
     const RenderObject* para = root->get_children()[0].get();
     ASSERT_EQ(para->get_children().size(), 1u) << "the block child was hoisted out of an inline-block";
 }
+
+// A FLOATED child does not split its inline either. CSS 2.1 §9.2.1.1 breaks an
+// inline around an "in-flow block-level box", and §9.5 takes a float out of the
+// normal flow — so a float is exactly as ineligible as an absolute.
+//
+// The first version of the split checked `is_out_of_flow`, which is
+// absolute-or-fixed, and the comment above it claimed "in-flow" while the code
+// did not test for it. Found on seznam.cz through the inspector's new ancestor
+// chain: `div.mol-rss-article-popover-opener-wrapper[block,static,70]` — a
+// static block 70px wide inside a 252.985px <h3>. An in-flow static block fills
+// its container, so a shrink-to-fit width with absolute and fixed both ruled
+// out leaves only float.
+TEST(InlineLayoutTest, AFloatedChildDoesNotSplitAnInline) {
+    Hummingbird::Core::ArenaAllocator arena(8192);
+    auto body = DomFactory::create_element(arena, "body");
+    auto p = DomFactory::create_element(arena, "p");
+    auto link = DomFactory::create_element(arena, "a");
+    link->append_child(DomFactory::create_text(arena, "before"));
+    auto badge = DomFactory::create_element(arena, "div");
+    badge->set_attribute("id", "badge");
+    badge->append_child(DomFactory::create_text(arena, "x"));
+    link->append_child(std::move(badge));
+    link->append_child(DomFactory::create_text(arena, "after"));
+    p->append_child(std::move(link));
+    body->append_child(std::move(p));
+
+    Hummingbird::Test::TestGraphicsContext context;
+    auto root = build_page(body.get(), "body, p, a { margin: 0; padding: 0; } #badge { float: right; }", context);
+    ASSERT_NE(root, nullptr);
+
+    std::vector<std::string> shape;
+    collect_shape(root.get(), shape);
+    EXPECT_EQ(count_tag(shape, "a"), 1)
+        << "a floated child split the inline; a float is out of normal flow, so the inline is not broken around it";
+}

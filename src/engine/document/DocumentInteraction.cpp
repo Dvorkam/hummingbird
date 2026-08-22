@@ -73,8 +73,17 @@ std::string describe_ancestors(const Layout::RenderObject& node) {
             }
         }
         if (const auto* style = ancestor->get_computed_style()) {
-            os << "[" << Css::Names::display(style->display) << "," << Css::Names::position(style->position) << ","
-               << ancestor->get_rect().width << "]";
+            os << "[" << Css::Names::display(style->display) << "," << Css::Names::position(style->position);
+            // Float belongs in this triple as much as display and position do:
+            // it takes a box out of normal flow and makes it shrink-to-fit, and
+            // its absence here cost a round of inference. The seznam.cz wrapper
+            // read `[block,static,70]` — a 70px static block inside a 253px
+            // parent — and float had to be DEDUCED from the width rather than
+            // read. Printed only when set, so the common case stays terse.
+            if (style->float_type != Css::ComputedStyle::Float::None) {
+                os << "," << (style->float_type == Css::ComputedStyle::Float::Left ? "float-left" : "float-right");
+            }
+            os << "," << ancestor->get_rect().width << "]";
         }
     }
     return os.str();
