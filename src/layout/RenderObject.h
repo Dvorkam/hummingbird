@@ -179,6 +179,20 @@ public:
     // (CSS 2.1 §9.2.1.1), so a missing entry does not merely misalign a box, it
     // breaks the line containing it. `inline-flex` was missing because the value
     // was not implemented at all, which cost one broken line per badge on every
+    // Would this box lay out differently now than it did last time?
+    //
+    // Asked only of REPLACED elements, and only about the one thing that can
+    // change under them without any style or DOM change: a resource arriving
+    // and supplying an intrinsic size. Everything else answers no, which is the
+    // safe answer — a false "no" skips a relayout that was needed, so the
+    // override has to be certain.
+    //
+    // T-PERF-RELAYOUT-ON-LOAD-1 measured 21 whole-document relayouts triggered
+    // by image arrivals in one browsing session, 9 of which changed no geometry
+    // at all. Those exist because the arrival ITSELF was the trigger; nothing
+    // asked whether the box would end up any different. This is that question.
+    virtual bool intrinsic_size_changed(IGraphicsContext& /*context*/) const { return false; }
+
     // seznam.cz headline (T-CSS-INLINE-FLEX-1). `inline-grid` and `inline-table`
     // belong here too, the day they exist.
     virtual bool is_inline_level() const {

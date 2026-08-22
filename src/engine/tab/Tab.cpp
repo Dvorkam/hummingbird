@@ -955,11 +955,29 @@ void Tab::handle_image_ready(IGraphicsContext& graphics, const Layout::Rect& vie
     // having changed — the handle was bound when the tree was built and did not
     // move, which is the point of it.
     const bool updated = document_pipeline_->update_image_resources(navigation_lifecycle_.requested_url());
-    document_pipeline_->relayout(graphics, viewport);
-    update_layout_state(viewport, "handle_image_ready:relayout");
+
+    // The arrival is the TRIGGER, not the evidence. An image whose decoded size
+    // matches the size its box was already laid out at cannot move anything, so
+    // the only work it needs is a REPAINT — which `mark_dirty` below asks for
+    // either way.
+    //
+    // Measured before building this: 9 of 21 image-driven relayouts in one
+    // browsing session changed no geometry, costing 613ms
+    // (T-PERF-RELAYOUT-ON-LOAD-1). The share grows as more images reserve their
+    // space from `width`/`height` attributes, because a correctly reserved box
+    // does not move when the real pixels match what was reserved.
+    //
+    // This is the cheap first slice of SCOPING, not of coalescing. The same
+    // measurement showed coalescing is worth about 12% and the whole-document
+    // relayout of an unchanged tree is where the rest sits.
+    const bool needs_layout = document_pipeline_->replaced_content_resize_pending(graphics);
+    if (needs_layout) {
+        document_pipeline_->relayout(graphics, viewport);
+        update_layout_state(viewport, "handle_image_ready:relayout");
+    }
     const auto image_update_end = Core::Clock::now();
     HB_LOG_INFO("[perf] image update ms=" << Core::duration_ms(image_update_start, image_update_end)
-                                          << " updated=" << updated);
+                                          << " updated=" << updated << (needs_layout ? " relayout" : " SKIPPED"));
     mark_dirty("image_ready");
 }
 

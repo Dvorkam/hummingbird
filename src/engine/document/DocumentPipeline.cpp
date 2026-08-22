@@ -370,6 +370,26 @@ bool DocumentPipeline::update_image_resources(std::string_view base_url) {
     return style_coordinator_->update_image_resources(base_url);
 }
 
+bool DocumentPipeline::replaced_content_resize_pending(IGraphicsContext& graphics) const {
+    const auto* root = model_->render_tree();
+    if (!root) {
+        // No tree to compare against: assume yes rather than skip a build.
+        return true;
+    }
+    const auto visit = [&graphics](const Layout::RenderObject& box, auto&& self) -> bool {
+        if (box.intrinsic_size_changed(graphics)) {
+            return true;
+        }
+        for (const auto& child : box.get_children()) {
+            if (child && self(*child, self)) {
+                return true;
+            }
+        }
+        return false;
+    };
+    return visit(*root, visit);
+}
+
 bool DocumentPipeline::needs_restyle_for_viewport(const Layout::Rect& viewport) const {
     return model_->media_conditions_change({viewport.width, viewport.height});
 }

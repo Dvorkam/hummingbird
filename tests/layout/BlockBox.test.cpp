@@ -9,6 +9,7 @@
 #include "core/dom/DomFactory.h"
 #include "core/dom/Element.h"
 #include "core/dom/Text.h"
+#include "core/platform_api/IImageDecoder.h"
 #include "html/HtmlAttributeNames.h"
 #include "html/HtmlTagNames.h"
 #include "layout/TreeBuilder.h"
@@ -30,6 +31,8 @@ using namespace Hummingbird::Css;
 namespace Attr = Hummingbird::Html::AttributeNames;
 namespace Tag = Hummingbird::Html::TagNames;
 using Hummingbird::IGraphicsContext;
+using Hummingbird::ImageBitmap;
+using Hummingbird::PixelFormat;
 
 namespace {
 RenderObject* find_by_id(RenderObject* node, std::string_view id) {
@@ -1320,6 +1323,108 @@ TEST(BlockBoxTest, NestedInlineBlocksDoNotCostExponentially) {
     const double deep = time_at_depth(14);
     // Ten extra levels of nesting, so exponential means ~1024x.
     EXPECT_LT(deep, std::max(shallow, 0.05) * 50.0)
-        << "depth 14 took " << deep << "ms against " << shallow
-        << "ms at depth 4 — the per-level doubling is back";
+        << "depth 14 took " << deep << "ms against " << shallow << "ms at depth 4 — the per-level doubling is back";
+}
+
+// --- T-PERF-RELAYOUT-ON-LOAD-1: is a relayout actually needed? --------------
+//
+// An arriving image is the TRIGGER for a relayout, not evidence that one is
+// needed. Measured over a browsing session, 9 of 21 image-driven whole-document
+// relayouts changed no geometry and cost 613ms.
+//
+// Both directions are tested, and the negative one is the load-bearing half: a
+// predicate that always answered "no" would skip every relayout and look
+// wonderful on a stopwatch while breaking every page.
+
+TEST(ReplacedResizeTest, AnImageThatMatchesItsReservedSizeNeedsNoRelayout) {
+    Hummingbird::Core::ArenaAllocator arena(4096);
+    auto img = DomFactory::create_element(arena, Tag::Img);
+    img->set_attribute(Attr::Width, "200");
+    img->set_attribute(Attr::Height, "100");
+    img->set_computed_style(std::make_shared<ComputedStyle>(default_computed_style()));
+    auto render = RenderImage::create(img.get());
+
+    ImageBitmap bitmap;
+    bitmap.width = 200;
+    bitmap.height = 100;
+    bitmap.stride = 800;
+    bitmap.format = PixelFormat::PRGB32;
+    bitmap.pixels.resize(static_cast<size_t>(bitmap.stride) * bitmap.height);
+    const Hummingbird::ResourceRef ref{1, 1};
+    render->set_image(ref);
+
+    Hummingbird::Test::TestGraphicsContext context;
+    Hummingbird::Test::StubImageResolver resolver(ref, &bitmap);
+    context.set_resource_resolver(&resolver);
+
+    // Lay out WITH the pixels available, which is what the second and later
+    // passes of a page load do.
+    render->layout(context, Rect{0, 0, 400, 300});
+    EXPECT_FALSE(render->intrinsic_size_changed(context))
+        << "the image was laid out at exactly this intrinsic size; nothing can have moved";
+}
+
+TEST(ReplacedResizeTest, AnImageWhosePixelsJustArrivedNeedsARelayout) {
+    Hummingbird::Core::ArenaAllocator arena(4096);
+    auto img = DomFactory::create_element(arena, Tag::Img);
+    img->set_computed_style(std::make_shared<ComputedStyle>(default_computed_style()));
+    auto render = RenderImage::create(img.get());
+
+    Hummingbird::Test::TestGraphicsContext context;
+
+    // Laid out with NO pixels: the box is the placeholder default.
+    render->layout(context, Rect{0, 0, 400, 300});
+
+    ImageBitmap bitmap;
+    bitmap.width = 640;
+    bitmap.height = 480;
+    bitmap.stride = 2560;
+    bitmap.format = PixelFormat::PRGB32;
+    bitmap.pixels.resize(static_cast<size_t>(bitmap.stride) * 4);
+    const Hummingbird::ResourceRef ref{1, 1};
+    render->set_image(ref);
+    Hummingbird::Test::StubImageResolver resolver(ref, &bitmap);
+    context.set_resource_resolver(&resolver);
+
+    EXPECT_TRUE(render->intrinsic_size_changed(context))
+        << "pixels arrived where there were none — the box was sized from a default and must be resized";
+}
+
+TEST(ReplacedResizeTest, AnImageThatDecodesToADifferentSizeNeedsARelayout) {
+    // The attributes promised one shape and the served file is another. The
+    // reserved box is wrong and has to be redone — this is the case that makes
+    // the check conservative rather than an optimisation that trusts the page.
+    Hummingbird::Core::ArenaAllocator arena(4096);
+    auto img = DomFactory::create_element(arena, Tag::Img);
+    img->set_attribute(Attr::Width, "200");
+    img->set_attribute(Attr::Height, "100");
+    img->set_computed_style(std::make_shared<ComputedStyle>(default_computed_style()));
+    auto render = RenderImage::create(img.get());
+
+    ImageBitmap first;
+    first.width = 200;
+    first.height = 100;
+    first.stride = 800;
+    first.format = PixelFormat::PRGB32;
+    first.pixels.resize(static_cast<size_t>(first.stride) * first.height);
+    const Hummingbird::ResourceRef ref{1, 1};
+    render->set_image(ref);
+
+    Hummingbird::Test::TestGraphicsContext context;
+    Hummingbird::Test::StubImageResolver resolver(ref, &first);
+    context.set_resource_resolver(&resolver);
+    render->layout(context, Rect{0, 0, 400, 300});
+    ASSERT_FALSE(render->intrinsic_size_changed(context));
+
+    ImageBitmap replaced;
+    replaced.width = 900;
+    replaced.height = 300;
+    replaced.stride = 3600;
+    replaced.format = PixelFormat::PRGB32;
+    replaced.pixels.resize(static_cast<size_t>(replaced.stride) * 4);
+    Hummingbird::Test::StubImageResolver swapped(ref, &replaced);
+    context.set_resource_resolver(&swapped);
+
+    EXPECT_TRUE(render->intrinsic_size_changed(context))
+        << "the decoded image is a different shape than the box was sized for";
 }
