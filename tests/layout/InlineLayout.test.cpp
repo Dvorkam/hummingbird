@@ -13,6 +13,7 @@
 #include "core/platform_api/IImageDecoder.h"
 #include "html/HtmlAttributeNames.h"
 #include "layout/TreeBuilder.h"
+#include "layout/geometry/PositioningUtils.h"
 #include "layout/replaced/RenderImage.h"
 #include "layout/replaced/RenderSvg.h"
 #include "style/compute/StyleEngine.h"
@@ -1175,4 +1176,69 @@ TEST(InlineLayoutTest, NowrapOnAnInlineKeepsItsContentOnOneLine) {
     // it was broken between the "x" and the badge, which is what nowrap forbids.
     EXPECT_LT(keep_box->get_rect().height, 30.0f)
         << "the nowrap span spans " << keep_box->get_rect().height << "px — its content was split across lines";
+}
+
+// An OUT-OF-FLOW child does not contribute to its inline parent's box.
+//
+// A GUARD, not a fix, and the distinction is recorded because it was nearly
+// mistaken for one. super.cz's inspector chain shows
+// `a.c_V[inline,static,1024]` — a link 1024px wide inside a 187px div, exactly
+// the width of the full-screen fixed image inside it. `finalize_inline_layout`
+// unions its children's rects and skips `position: absolute` but not
+// `position: fixed`, which looks like an obvious cause.
+//
+// It is not reproduced here. This test was written twice — once with a single
+// layout pass, once with positioning and a second pass, which is what a real
+// page does — and PASSES both ways. So the code's asymmetry is real but is not
+// what inflated that link, and changing it would have been a fix with no
+// failing test behind it. Filed as an open observation instead
+// (T-LAYOUT-INLINE-FIXED-CHILD-WIDTH-1); this pins the property meanwhile.
+TEST(InlineLayoutTest, AFixedChildDoesNotInflateItsInlineParent) {
+    Hummingbird::Core::ArenaAllocator arena(1 << 15);
+    auto body = DomFactory::create_element(arena, "body");
+    auto p = DomFactory::create_element(arena, "p");
+    auto link = DomFactory::create_element(arena, "a");
+    link->set_attribute("id", "link");
+    link->append_child(DomFactory::create_text(arena, "hi"));
+    auto overlay = DomFactory::create_element(arena, "span");
+    overlay->set_attribute("id", "overlay");
+    link->append_child(std::move(overlay));
+    p->append_child(std::move(link));
+    body->append_child(std::move(p));
+
+    Hummingbird::Test::TestGraphicsContext context;
+    auto root = build_page(body.get(),
+                           "body, p, a, span { margin: 0; padding: 0; } "
+                           "#overlay { position: fixed; top: 0; left: 0; width: 500px; height: 300px; }",
+                           context);
+    ASSERT_NE(root, nullptr);
+
+    // TWO passes with positioning between them, which is what a real page does
+    // dozens of times per load. Positioning is what gives the fixed box its
+    // viewport-sized rect; the NEXT layout is where the union picks it up. One
+    // pass alone does not reproduce this, and the first version of this test
+    // did exactly one and passed against the bug.
+    const Rect viewport{0, 0, 200, 200};
+    Positioning::apply_positioning(*root, context, viewport);
+    root->layout(context, viewport);
+    Positioning::apply_positioning(*root, context, viewport);
+
+    const RenderObject* link_box = nullptr;
+    std::function<void(const RenderObject*)> visit = [&](const RenderObject* n) {
+        if (!n || link_box) return;
+        if (const auto* e = dynamic_cast<const Element*>(n->get_dom_node())) {
+            if (const auto* id = e->find_attribute("id")) {
+                if (*id == "link") {
+                    link_box = n;
+                    return;
+                }
+            }
+        }
+        for (const auto& c : n->get_children()) visit(c.get());
+    };
+    visit(root.get());
+    ASSERT_NE(link_box, nullptr);
+
+    EXPECT_LT(link_box->get_rect().width, 100.0f)
+        << "the link is " << link_box->get_rect().width << "px wide — it absorbed its fixed child's 500px box";
 }
