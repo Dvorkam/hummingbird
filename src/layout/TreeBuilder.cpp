@@ -86,13 +86,24 @@ bool is_display_none(const DOM::Node* node) {
     return style && style->display == Css::ComputedStyle::Display::None;
 }
 
-std::unique_ptr<RenderObject> build_recursive(const DOM::Node* node) {
-    if (!node) {
-        return nullptr;
-    }
+// One DOM node can produce MORE than one render box.
+//
+// That is not an optimisation, it is CSS 2.1 §9.2.1.1: an inline box containing
+// a block-level box is SPLIT around it, and `<a>before<div/>after</a>` becomes
+// three boxes rather than one. Building a single box per node is why a block
+// child of an inline was never laid out at all (T-LAYOUT-BLOCK-IN-INLINE-1) —
+// the inline path walks its children asking each `Inline()`, and a block-level
+// child simply answered no and was skipped.
+//
+// So the recursion returns a SEQUENCE. A block-level parent absorbs it; an
+// inline parent splits again, which is how nesting resolves itself without a
+// special case.
+using RenderSequence = std::vector<std::unique_ptr<RenderObject>>;
 
-    if (is_display_none(node)) {
-        return nullptr;
+RenderSequence build_recursive(const DOM::Node* node) {
+    RenderSequence out;
+    if (!node || is_display_none(node)) {
+        return out;
     }
 
     auto render_object = create_render_object(node);
@@ -100,17 +111,17 @@ std::unique_ptr<RenderObject> build_recursive(const DOM::Node* node) {
     // If the current DOM node doesn't produce a render object (e.g., whitespace text node),
     // we skip this node entirely.
     if (!render_object) {
-        return nullptr;
+        return out;
     }
 
     for (const auto& child_dom : node->get_children()) {
-        auto child_render_object = build_recursive(child_dom.get());
-        if (child_render_object) {
+        for (auto& child_render_object : build_recursive(child_dom.get())) {
             render_object->append_child(std::move(child_render_object));
         }
     }
 
-    return render_object;
+    out.push_back(std::move(render_object));
+    return out;
 }
 
 std::unique_ptr<RenderObject> TreeBuilder::build_impl(const DOM::Node* dom_root) {
@@ -126,8 +137,7 @@ std::unique_ptr<RenderObject> TreeBuilder::build_impl(const DOM::Node* dom_root)
         if (is_display_none(child_dom.get())) {
             continue;
         }
-        auto child_render_object = build_recursive(child_dom.get());
-        if (child_render_object) {
+        for (auto& child_render_object : build_recursive(child_dom.get())) {
             render_root->append_child(std::move(child_render_object));
         }
     }
