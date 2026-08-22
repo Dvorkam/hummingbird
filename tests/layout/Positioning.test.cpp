@@ -741,6 +741,36 @@ TEST(PositioningLayoutTest, ShippedDemoLinkIsSplitAroundItsBlockChild) {
 // project controls, so it is also the cheapest broad net available — and the
 // four invariants are exactly the properties that no per-card assertion thinks
 // to check.
+
+// Card: "An image takes up its space before it arrives". Its visible claim is
+// that three placeholders in equal-width slots have three different heights,
+// each following the attributes on its own <img>.
+//
+// TWO ratios, not one. A single ratio would pass with the number hard-coded
+// anywhere in the sizing path; two different ones prove it is being read from
+// the page. The third slot pins the other half of the rule — one attribute is
+// not a ratio, and nothing is invented from it.
+TEST(PositioningLayoutTest, ShippedDemoImagesReserveSpaceFromTheirAttributes) {
+    ShippedDemoPage page;
+    ASSERT_TRUE(page.load("m10.html")) << "could not load the shipped m10 demo page";
+
+    auto* wide = page.by_class("res-16x9");
+    auto* tall = page.by_class("res-2x3");
+    auto* bare = page.by_class("res-none");
+    ASSERT_NE(wide, nullptr) << "the space-reservation card is gone from the demo page";
+    ASSERT_NE(tall, nullptr);
+    ASSERT_NE(bare, nullptr);
+
+    // The src is deliberately unresolvable, so nothing has decoded and what is
+    // being measured is only the reserved box.
+    const float slot = wide->get_rect().width;
+    ASSERT_GT(slot, 0.0f);
+    EXPECT_FLOAT_EQ(tall->get_rect().width, slot) << "the slots are not the same width; the comparison is void";
+
+    EXPECT_NEAR(wide->get_rect().height, slot * 900.0f / 1600.0f, 0.5f) << "the 16:9 image did not reserve its shape";
+    EXPECT_NEAR(tall->get_rect().height, slot * 600.0f / 400.0f, 0.5f) << "the 2:3 image did not reserve its shape";
+    EXPECT_NEAR(bare->get_rect().height, 150.0f, 0.5f) << "a ratio was invented for an image whose page never gave one";
+}
 TEST(PositioningLayoutTest, TheShippedDemoPageSatisfiesEveryLayoutInvariant) {
     ShippedDemoPage page;
     ASSERT_TRUE(page.load("m10.html")) << "could not load the shipped m10 demo page";

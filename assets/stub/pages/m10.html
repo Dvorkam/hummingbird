@@ -123,6 +123,10 @@
                    background: #f8fafc; }
       .img-frame img { max-width: 100%; height: auto; }
       .img-frame-block img { display: block; }
+      .res-row { margin-top: 12px; }
+      .res-slot { display: inline-block; vertical-align: top; width: 200px; margin-right: 16px; }
+      .res-slot img { width: 100%; height: auto; }
+      .res-caption { color: #566174; font-size: 12px; }
       .bii-demo { margin-top: 12px; border: 1px solid #cbd5e1; padding: 8px; background: #f8fafc; }
       .bii-link { color: #1b5fbf; background: #e0e7ff; }
       .bii-block { display: block; background: #bfdbfe; padding: 4px 6px; margin: 4px 0; }
@@ -677,6 +681,43 @@
           The icon should be visible at 48px. Before the fix this card was blank &mdash; and note
           that nothing about it looked broken in the logs, because the image had been fetched and
           decoded perfectly well. It simply had nowhere to go.</p>
+      </div>
+
+      <div class="card">
+        <h2>An image takes up its space before it arrives</h2>
+        <p class="card-lead">This is the one everybody has felt: a page half-renders, you go to click
+          something, an image finishes loading at that exact moment, the layout grows and you click
+          the wrong thing. The cause is that an image with no pixels yet has no size, so the engine
+          guesses a 150px placeholder and then <em>changes its mind</em>. Measured here at
+          <strong>800&times;150 before decode and 800&times;450 after</strong> &mdash; a 300px shove,
+          per image, with everything below it moving.</p>
+        <p class="card-lead">The fix is the one browsers adopted in 2019: the <code>width</code> and
+          <code>height</code> <em>attributes</em> stop being a size and become a <strong>ratio</strong>.
+          The box is right from the first layout, and the arriving pixels change nothing. CSS
+          <code>height: auto</code> still overrides the attribute as a length &mdash; it is a ratio
+          now, not a height.</p>
+        <div class="res-row">
+          <div class="res-slot">
+            <img class="res-16x9" src="assets/icons/not-a-real-file.png" width="1600" height="900"
+                 alt="16:9">
+            <p class="res-caption"><code>width=1600 height=900</code> &rarr; 16:9</p>
+          </div><div class="res-slot">
+            <img class="res-2x3" src="assets/icons/not-a-real-file.png" width="400" height="600"
+                 alt="2:3">
+            <p class="res-caption"><code>width=400 height=600</code> &rarr; 2:3</p>
+          </div><div class="res-slot">
+            <img class="res-none" src="assets/icons/not-a-real-file.png" alt="no attributes">
+            <p class="res-caption">no attributes &rarr; nothing to reserve</p>
+          </div>
+        </div>
+        <p class="note">All three <code>src</code>s are deliberately broken, so none of them will
+          ever decode &mdash; what you are looking at is <em>only</em> the reserved space. Each slot
+          is 200px wide, so the first placeholder should be <strong>112px tall</strong>, the second
+          <strong>300px</strong>, and the third the <strong>150px</strong> default. Two different
+          shapes is the point: it proves the ratio is being read from the page rather than guessed.</p>
+        <p class="note">One attribute alone is not a ratio, and the engine will not invent one from a
+          single number &mdash; that would be making up a shape the page never described. The third
+          slot is what &ldquo;nothing to reserve&rdquo; honestly looks like.</p>
       </div>
 
       <p class="note"><a href="https://example.dev/">&laquo; Back to the stub web</a></p>

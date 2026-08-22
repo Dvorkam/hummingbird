@@ -7,9 +7,13 @@
 #include <utility>
 #include <vector>
 
+#include "core/dom/Element.h"
 #include "core/utils/ColorUtils.h"
+#include "core/utils/Log.h"
 #include "core/utils/ParseUtils.h"
 #include "core/utils/StringUtils.h"
+#include "core/utils/WarnOnce.h"
+#include "html/HtmlAttributeNames.h"
 #include "style/compute/StyleValueUtils.h"
 #include "style/registry/CssValueNames.h"
 
@@ -347,7 +351,7 @@ void apply_opacity_value(ComputedStyle& style, const Value& value) {
     style.opacity = std::clamp(opacity, 0.0f, 1.0f);
 }
 
-bool apply_display_value(ComputedStyle& style, const Value& value) {
+bool apply_display_value(ComputedStyle& style, const Value& value, const DOM::Element* element) {
     if (value.type != Value::Type::Identifier) {
         return false;
     }
@@ -367,6 +371,35 @@ bool apply_display_value(ComputedStyle& style, const Value& value) {
         style.display = ComputedStyle::Display::Flex;
     } else if (ident == ValueNames::Grid) {
         style.display = ComputedStyle::Display::Grid;
+    } else {
+        // An unrecognised `display` used to be dropped in SILENCE, leaving the
+        // element at whatever its tag defaults to — and a `<div>` defaults to
+        // `block`, which is the single most consequential wrong answer this
+        // engine can give. `display: contents` means the box does not exist at
+        // all and its children participate in the parent's formatting context;
+        // treating it as `block` is the opposite. `inline-flex`, `table` and
+        // `flow-root` are the same shape of mistake.
+        //
+        // Unsupported PROPERTIES have warned since T-CSS-COMPAT-ALIAS-1; an
+        // unsupported VALUE of a supported property was invisible, which is
+        // worse, because the property looks handled. Chasing an 18px gap on
+        // seznam.cz cost several rounds partly because nothing anywhere said
+        // "there is a display here I do not understand".
+        // Keyed on value AND element, because "which box has it" is the half of
+        // the question a deduplicated value alone cannot answer.
+        static Core::Utils::WarnOnce unknown_display;
+        std::string subject(ident);
+        if (element) {
+            subject += " on <" + std::string(element->get_tag_name()) + ">";
+            if (const auto* classes = element->find_attribute(Hummingbird::Html::AttributeNames::Class);
+                classes && !classes->empty()) {
+                subject += " class='" + std::string(*classes) + "'";
+            }
+        }
+        if (unknown_display.should_log(subject)) {
+            HB_LOG_WARN("[style] Unsupported CSS display value, element keeps its default: " << subject);
+        }
+        return false;
     }
     return true;
 }
@@ -558,7 +591,7 @@ bool apply_layout_property(Property property, const Value& value, ComputedStyle&
     const StyleValueUtils::LengthResolutionContext length_context{style.font_size, context.root_font_size};
     switch (property) {
         case Property::Display:
-            if (apply_display_value(style, value) && context.display_set) {
+            if (apply_display_value(style, value, context.element) && context.display_set) {
                 *context.display_set = true;
             }
             return true;

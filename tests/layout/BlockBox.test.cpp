@@ -614,6 +614,97 @@ TEST(ReplacedSizingTest, BothDimensionsSpecifiedIgnoresAspectRatio) {
     EXPECT_FLOAT_EQ(size.height, 31.0f);  // ratio not applied when both are set
 }
 
+// --- T-LAYOUT-IMAGE-RESERVES-SPACE-1 ---------------------------------------
+//
+// `<img width="4096" height="2304" style="width:100%">` is the responsive
+// pattern essentially every modern page uses: the attributes carry the RATIO,
+// the CSS carries the FIT. Before the pixels arrive this engine had no
+// intrinsic size, `height: auto` had nothing to derive from, and sizing fell
+// back to the 150px placeholder — so the box grew from 800x150 to 800x450 the
+// moment the image decoded, shoving everything below it down by 300px.
+//
+// The fix is the one every browser adopted in 2019: the width and height
+// CONTENT ATTRIBUTES supply a DEFAULT aspect ratio, used until the real one is
+// known.
+
+TEST(ReplacedSizingTest, AnImageReservesItsSpaceBeforeItDecodes) {
+    Hummingbird::Core::ArenaAllocator arena(1024);
+    auto img = DomFactory::create_element(arena, Tag::Img);
+    img->set_attribute(Attr::Width, "4096");
+    img->set_attribute(Attr::Height, "2304");
+    ComputedStyle style = default_computed_style();
+    style.width = ComputedStyle::LengthValue::from_percent(100.0f);
+
+    ReplacedSizing::IntrinsicSize undecoded;
+    auto before = ReplacedSizing::compute_layout_size(*img, &style, 300.0f, 150.0f, undecoded,
+                                                      /*cb_width=*/800.0f, /*cb_height=*/std::nullopt);
+
+    ReplacedSizing::IntrinsicSize decoded{4096.0f, 2304.0f, true, true};
+    auto after = ReplacedSizing::compute_layout_size(*img, &style, 300.0f, 150.0f, decoded,
+                                                     /*cb_width=*/800.0f, /*cb_height=*/std::nullopt);
+
+    // The assertion that matters is the EQUALITY: whatever the box is, arriving
+    // pixels must not change it. Asserting only the final size would pass with
+    // the shift still there.
+    EXPECT_FLOAT_EQ(before.width, after.width);
+    EXPECT_FLOAT_EQ(before.height, after.height)
+        << "the page moves when the image arrives: " << before.height << "px becomes " << after.height << "px";
+    EXPECT_FLOAT_EQ(before.height, 450.0f) << "800 / (4096/2304) is 450";
+}
+
+// The attribute stops being a HEIGHT and becomes half of a RATIO. CSS
+// `height: auto` still beats it as a length — which is what
+// CssAutoHeightOverridesHtmlPresentationalHint is about, and this is the case
+// that could quietly undo it: reserving space must not resurrect the 2304px
+// attribute as a height.
+TEST(ReplacedSizingTest, TheHeightAttributeBecomesARatioNotAHeight) {
+    Hummingbird::Core::ArenaAllocator arena(1024);
+    auto img = DomFactory::create_element(arena, Tag::Img);
+    img->set_attribute(Attr::Width, "4096");
+    img->set_attribute(Attr::Height, "2304");
+    ComputedStyle style = default_computed_style();
+    style.width = ComputedStyle::LengthValue::from_percent(100.0f);
+
+    ReplacedSizing::IntrinsicSize undecoded;
+    auto size = ReplacedSizing::compute_layout_size(*img, &style, 300.0f, 150.0f, undecoded,
+                                                    /*cb_width=*/800.0f, /*cb_height=*/std::nullopt);
+    EXPECT_FLOAT_EQ(size.height, 450.0f);
+    EXPECT_NE(size.height, 2304.0f) << "the height attribute was resurrected as a length";
+}
+
+// One attribute is not a ratio. Without both there is nothing to reserve, so
+// the placeholder stands — guessing from a single number would be inventing a
+// shape the page never described.
+TEST(ReplacedSizingTest, OneDimensionAttributeAloneReservesNothing) {
+    Hummingbird::Core::ArenaAllocator arena(1024);
+    auto img = DomFactory::create_element(arena, Tag::Img);
+    img->set_attribute(Attr::Width, "4096");
+    ComputedStyle style = default_computed_style();
+    style.width = ComputedStyle::LengthValue::from_percent(100.0f);
+
+    ReplacedSizing::IntrinsicSize undecoded;
+    auto size = ReplacedSizing::compute_layout_size(*img, &style, 300.0f, 150.0f, undecoded,
+                                                    /*cb_width=*/800.0f, /*cb_height=*/std::nullopt);
+    EXPECT_FLOAT_EQ(size.height, 150.0f) << "a ratio was invented from a single attribute";
+}
+
+// The real pixels win once they arrive. A page whose attributes disagree with
+// the image it actually served must end up matching the IMAGE — the attributes
+// were only ever a stand-in for a measurement that had not happened yet.
+TEST(ReplacedSizingTest, TheDecodedRatioBeatsTheAttributeRatio) {
+    Hummingbird::Core::ArenaAllocator arena(1024);
+    auto img = DomFactory::create_element(arena, Tag::Img);
+    img->set_attribute(Attr::Width, "100");
+    img->set_attribute(Attr::Height, "100");  // claims square
+    ComputedStyle style = default_computed_style();
+    style.width = ComputedStyle::LengthValue::from_percent(100.0f);
+
+    ReplacedSizing::IntrinsicSize decoded{200.0f, 100.0f, true, true};  // is actually 2:1
+    auto size = ReplacedSizing::compute_layout_size(*img, &style, 300.0f, 150.0f, decoded,
+                                                    /*cb_width=*/800.0f, /*cb_height=*/std::nullopt);
+    EXPECT_FLOAT_EQ(size.height, 400.0f) << "the stale attribute ratio outlived the decoded pixels";
+}
+
 TEST(BlockBoxLayoutTest, ReplacedPercentWidthResolvesAgainstContainingBlock) {
     Hummingbird::Core::ArenaAllocator arena(2048);
     auto root = DomFactory::create_element(arena, "div");
