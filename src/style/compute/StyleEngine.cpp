@@ -197,8 +197,8 @@ MatchedDeclarations collect_matched_properties(const RuleIndex& index, const DOM
 
 void apply_properties_to_style(const PropertyMap& properties, ComputedStyle& style,
                                StyleDefaults::StyleOverrides& overrides, bool& display_set, float parent_font_size,
-                               float root_font_size, const ComputedStyle* parent_style) {
-    Apply::Context context{parent_font_size, root_font_size, parent_style, &display_set};
+                               float root_font_size, const ComputedStyle* parent_style, const DOM::Element* element) {
+    Apply::Context context{parent_font_size, root_font_size, parent_style, &display_set, element};
     display_set = false;
     for (const auto& entry : PropertyRegistry::entries()) {
         auto it = properties.find(entry.property);
@@ -323,7 +323,7 @@ StyleResult build_style_for(const RuleIndex& index, const DOM::Node* node, const
 
     float parent_font_size = parent_style ? parent_style->font_size : style.font_size;
     apply_properties_to_style(matched.properties, style, result.overrides, display_set, parent_font_size,
-                              root_font_size, parent_style);
+                              root_font_size, parent_style, dynamic_cast<const DOM::Element*>(node));
 
     // `visible` cannot sit opposite a non-visible value: it computes to `auto`
     // (css-overflow-3 §3). A box cannot let content spill on one axis while

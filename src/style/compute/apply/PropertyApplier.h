@@ -4,6 +4,12 @@
 #include "style/compute/Stylesheet.h"
 #include "style/types/ComputedStyle.h"
 
+namespace Hummingbird {
+namespace DOM {
+class Element;
+}  // namespace DOM
+}  // namespace Hummingbird
+
 namespace Hummingbird::Css::Apply {
 
 struct Context {
@@ -11,6 +17,16 @@ struct Context {
     float root_font_size = 16.0f;
     const ComputedStyle* parent_style = nullptr;
     bool* display_set = nullptr;
+    // DIAGNOSTICS ONLY — never read to decide a computed value. A declaration's
+    // meaning cannot depend on which element it lands on, and an applier that
+    // reached for this would be reintroducing exactly the tag-specific special
+    // cases the cascade exists to replace.
+    //
+    // It is here because a warning that names a value but not the element is
+    // half a diagnostic: "unsupported display value: inline-flex" was true,
+    // deduplicated, and still left the question of WHICH box had it — which
+    // cost another browsing round on the seznam.cz investigation.
+    const DOM::Element* element = nullptr;
 };
 
 void apply_property(Property property, const Value& value, ComputedStyle& style,
