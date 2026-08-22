@@ -18,6 +18,7 @@
 #include "layout/geometry/PositioningUtils.h"
 #include "style/compute/StyleEngine.h"
 #include "style/parser/CssParser.h"
+#include "test_utils/LayoutInvariants.h"
 #include "test_utils/TestGraphicsContext.h"
 
 using namespace Hummingbird::Css;
@@ -669,9 +670,8 @@ TEST(PositioningLayoutTest, ShippedDemoInlineAndBlockImagesAgree) {
 
     const auto& inline_rect = inline_frame->get_children()[0]->get_rect();
     const auto& block_rect = block_frame->get_children()[0]->get_rect();
-    EXPECT_FLOAT_EQ(inline_rect.width, block_rect.width)
-        << "display changed the image's width: " << inline_rect.width << " inline against " << block_rect.width
-        << " as a block";
+    EXPECT_FLOAT_EQ(inline_rect.width, block_rect.width) << "display changed the image's width: " << inline_rect.width
+                                                         << " inline against " << block_rect.width << " as a block";
     EXPECT_FLOAT_EQ(inline_rect.height, block_rect.height);
     // Not just equal — equal at the RIGHT value. Two images both clamped to
     // 100px would satisfy the equality above and be exactly the reported bug.
@@ -685,6 +685,66 @@ TEST(PositioningLayoutTest, ShippedDemoInlineAndBlockImagesAgree) {
     ASSERT_NE(ruler, nullptr);
     EXPECT_FLOAT_EQ(clamped->get_rect().width, ruler->get_rect().width)
         << "min-width lost the conflict to max-width: " << clamped->get_rect().width;
+}
+
+// Card: "A block inside a link is still a link". Its visible claims are that
+// the link is split into a fragment above and below the block, and that the
+// icon in the second demo is actually there.
+TEST(PositioningLayoutTest, ShippedDemoLinkIsSplitAroundItsBlockChild) {
+    ShippedDemoPage page;
+    ASSERT_TRUE(page.load("m10.html")) << "could not load the shipped m10 demo page";
+
+    // ONE `<a class="bii-link">` in the markup, TWO boxes on the page. That is
+    // the split, and counting is the only way to see it — every other assertion
+    // here would pass with the block still nested inside a single link box.
+    int fragments = 0;
+    const RenderObject* block = nullptr;
+    std::function<void(const RenderObject*)> visit = [&](const RenderObject* node) {
+        if (!node) return;
+        if (const auto* element = dynamic_cast<const Element*>(node->get_dom_node())) {
+            if (const auto* value = element->find_attribute("class")) {
+                const std::string classes(*value);
+                if (classes.find("bii-link") != std::string::npos) ++fragments;
+                if (classes.find("bii-block") != std::string::npos) block = node;
+            }
+        }
+        for (const auto& kid : node->get_children()) visit(kid.get());
+    };
+    visit(page.root.get());
+
+    EXPECT_EQ(fragments, 2) << "the link was not split around its block child";
+    ASSERT_NE(block, nullptr) << "the block-in-inline card is gone from the demo page";
+    EXPECT_GT(block->get_rect().width, 0.0f) << "the block child was never laid out";
+
+    // The block is a SIBLING of the fragments, not inside one: hoisted to the
+    // nearest block container, which is what §9.2.1.1 asks for.
+    ASSERT_NE(block->get_parent(), nullptr);
+    const auto* parent_element = dynamic_cast<const Element*>(block->get_parent()->get_dom_node());
+    ASSERT_NE(parent_element, nullptr);
+    EXPECT_NE(parent_element->get_tag_name(), "a") << "the block is still nested inside the link";
+
+    // And the seznam shape: link > block wrapper > image. This is the one that
+    // was 193 blank boxes.
+    auto* icon = page.by_class("bii-icon");
+    ASSERT_NE(icon, nullptr);
+    ASSERT_FALSE(icon->get_children().empty()) << "the icon wrapper has no image in it";
+    const auto& image_rect = icon->get_children()[0]->get_rect();
+    EXPECT_GT(image_rect.width, 0.0f) << "the icon inside the link laid out to nothing";
+    EXPECT_GT(image_rect.height, 0.0f);
+}
+
+// The whole shipped demo page, against every layout invariant.
+//
+// Worth more than the sum of the per-card tests above: those assert what each
+// card claims, and this asserts that nothing ELSE broke while a card was being
+// added. The page is the largest piece of markup in the repository that the
+// project controls, so it is also the cheapest broad net available — and the
+// four invariants are exactly the properties that no per-card assertion thinks
+// to check.
+TEST(PositioningLayoutTest, TheShippedDemoPageSatisfiesEveryLayoutInvariant) {
+    ShippedDemoPage page;
+    ASSERT_TRUE(page.load("m10.html")) << "could not load the shipped m10 demo page";
+    EXPECT_LAYOUT_INVARIANTS(*page.root, page.viewport);
 }
 
 // --- T-LAYOUT-WIKIPEDIA-CONTAINER-1 ------------------------------------------
