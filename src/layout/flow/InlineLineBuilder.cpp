@@ -87,7 +87,10 @@ std::vector<InlineLine> InlineLineBuilder::layout(float max_width, float start_x
 
     for (size_t i = 0; i < m_runs.size(); ++i) {
         const auto& run = m_runs[i];
-        if (should_wrap(max_width, cursor, run.width)) {
+        // A run inside a `white-space: nowrap` inline has no wrap opportunity
+        // before it, so the line overflows rather than breaking — which is what
+        // `nowrap` asks for and the reason a page uses it.
+        if (!run.no_break_before && should_wrap(max_width, cursor, run.width)) {
             if (has_line) {
                 finalize_line(current_line);
                 lines.push_back(std::move(current_line));

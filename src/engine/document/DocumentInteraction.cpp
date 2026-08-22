@@ -83,6 +83,18 @@ std::string describe_ancestors(const Layout::RenderObject& node) {
             if (style->float_type != Css::ComputedStyle::Float::None) {
                 os << "," << (style->float_type == Css::ComputedStyle::Float::Left ? "float-left" : "float-right");
             }
+            // z-index on the ANCESTORS, because stacking is an ancestor question
+            // before it is an element one: a positioned box with a z-index forms
+            // a stacking context, and everything inside it is then confined
+            // beneath whatever that context sorts to. A backdrop with
+            // `z-index: 1` painting over an article says nothing on its own —
+            // the answer is which ancestor context each of them lands in.
+            //
+            // Printed only when set, so the common case stays terse; `auto` is
+            // the absence, and `auto` is not `0` (story 10.3.1).
+            if (style->z_index) {
+                os << ",z" << *style->z_index;
+            }
             os << "," << ancestor->get_rect().width << "]";
         }
     }

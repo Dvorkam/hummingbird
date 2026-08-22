@@ -1041,8 +1041,8 @@ TEST(InlineLayoutTest, AnInlineFlexChildDoesNotSplitAnInline) {
     body->append_child(std::move(p));
 
     Hummingbird::Test::TestGraphicsContext context;
-    auto root = build_page(body.get(), "body, p, a { margin: 0; padding: 0; } #badge { display: inline-flex; }",
-                           context);
+    auto root =
+        build_page(body.get(), "body, p, a { margin: 0; padding: 0; } #badge { display: inline-flex; }", context);
     ASSERT_NE(root, nullptr);
 
     std::vector<std::string> shape;
@@ -1120,4 +1120,59 @@ TEST(InlineLayoutTest, AnInlineFlexBoxLaysItsChildrenOutAsFlexItems) {
     // side — that difference is what makes this a flex container.
     EXPECT_GT(second.x, first.x) << "the children stacked; this is not a flex container";
     EXPECT_FLOAT_EQ(second.y, first.y);
+}
+
+// `white-space: nowrap` on an INLINE prevents its own content being split
+// across lines. The engine read `white-space` from the BLOCK only, so a nowrap
+// span's children were broken apart like any others.
+//
+// seznam.cz's headline badge is `<span class="white-space-no-wrap">&nbsp;<div
+// class="wrapper"><button>…</button></div></span>`. The nbsp stayed on the
+// headline's last line and the badge dropped to a line of its own — measured
+// 2026-08-22 as a span 37px tall (two lines) with its button 19px below its
+// own top. The badge has `opacity: 0`, so what the reader sees is a blank line
+// under some headlines and not others, depending on how the title happened to
+// wrap.
+TEST(InlineLayoutTest, NowrapOnAnInlineKeepsItsContentOnOneLine) {
+    Hummingbird::Core::ArenaAllocator arena(1 << 15);
+    auto body = DomFactory::create_element(arena, "body");
+    auto p = DomFactory::create_element(arena, "p");
+    p->append_child(DomFactory::create_text(arena, "Some headline text that fills the line"));
+    auto keep = DomFactory::create_element(arena, "span");
+    keep->set_attribute("id", "keep");
+    keep->append_child(DomFactory::create_text(arena, "x"));
+    auto badge = DomFactory::create_element(arena, "span");
+    badge->set_attribute("id", "badge");
+    badge->append_child(DomFactory::create_text(arena, "Summary"));
+    keep->append_child(std::move(badge));
+    p->append_child(std::move(keep));
+    body->append_child(std::move(p));
+
+    Hummingbird::Test::TestGraphicsContext context;
+    auto root = build_page(body.get(),
+                           "body, p, span { margin: 0; padding: 0; } "
+                           "p { width: 120px; } #keep { white-space: nowrap; } #badge { display: inline-flex; }",
+                           context);
+    ASSERT_NE(root, nullptr);
+
+    const RenderObject* keep_box = nullptr;
+    std::function<void(const RenderObject*)> visit = [&](const RenderObject* n) {
+        if (!n || keep_box) return;
+        if (const auto* e = dynamic_cast<const Element*>(n->get_dom_node())) {
+            if (const auto* id = e->find_attribute("id")) {
+                if (*id == "keep") {
+                    keep_box = n;
+                    return;
+                }
+            }
+        }
+        for (const auto& c : n->get_children()) visit(c.get());
+    };
+    visit(root.get());
+    ASSERT_NE(keep_box, nullptr);
+
+    // One line: the nowrap span's own box is a single line tall. Two lines means
+    // it was broken between the "x" and the badge, which is what nowrap forbids.
+    EXPECT_LT(keep_box->get_rect().height, 30.0f)
+        << "the nowrap span spans " << keep_box->get_rect().height << "px — its content was split across lines";
 }
