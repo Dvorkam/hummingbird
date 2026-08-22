@@ -1,9 +1,14 @@
 #include <gtest/gtest.h>
 
+#include <algorithm>
+#include <functional>
+#include <memory>
+#include <string>
+#include <vector>
+
 #include "core/ArenaAllocator.h"
 #include "core/dom/DomFactory.h"
 #include "core/dom/Element.h"
-#include <functional>
 #include "core/dom/Text.h"
 #include "core/platform_api/IImageDecoder.h"
 #include "html/HtmlAttributeNames.h"
@@ -757,15 +762,10 @@ TEST(InlineLayoutTest, VerticalAlignTopLiftsInlineTextRun) {
 // the default 0x0, and `finalize_inline_layout` then unions the children's rects,
 // so the <a> reports 0 too and the whole subtree is invisible.
 //
-// DISABLED, and the first disabled test in this suite. It is a REPRODUCTION,
-// not a regression guard: the fix is CSS 2.1 section 9.2.1.1 (the inline is
-// split and anonymous block boxes are created around the block child), which is
-// a layout feature and not a small correction. Kept executable and named after
-// the property it wants, so enabling it is the acceptance test for
-// T-LAYOUT-BLOCK-IN-INLINE-1 rather than something that has to be rewritten.
-// Deleting it would have thrown away the only 30-line reproduction of a defect
-// that took a browsing session and a new diagnostic to find.
-TEST(InlineLayoutTest, DISABLED_ABlockChildOfAnInlineIsLaidOut) {
+// Fixed by CSS 2.1 §9.2.1.1 in `TreeBuilder`: the inline is SPLIT and the block
+// is hoisted out of it. This test was written disabled, as the reproduction,
+// and enabling it is what closed the story.
+TEST(InlineLayoutTest, ABlockChildOfAnInlineIsLaidOut) {
     Hummingbird::Core::ArenaAllocator arena(8192);
     auto body = DomFactory::create_element(arena, "body");
     auto p = DomFactory::create_element(arena, "p");
@@ -806,4 +806,174 @@ TEST(InlineLayoutTest, DISABLED_ABlockChildOfAnInlineIsLaidOut) {
 
     EXPECT_GT(inner->get_rect().width, 0.0f) << "the block child of an inline was never laid out";
     EXPECT_GT(inner->get_rect().height, 0.0f) << "the block child of an inline was never laid out";
+}
+
+namespace {
+// The render tree as a flat list of tag names in document order, for asserting
+// the SHAPE a split produces rather than one box's numbers.
+void collect_shape(const RenderObject* node, std::vector<std::string>& out) {
+    if (!node) return;
+    if (const auto* element = dynamic_cast<const Element*>(node->get_dom_node())) {
+        out.push_back(std::string(element->get_tag_name()));
+    }
+    for (const auto& child : node->get_children()) collect_shape(child.get(), out);
+}
+
+long count_tag(const std::vector<std::string>& shape, const char* tag) {
+    return std::count(shape.begin(), shape.end(), std::string(tag));
+}
+
+std::unique_ptr<RenderObject> build_page(Hummingbird::DOM::Node* body, const std::string& css,
+                                         Hummingbird::Test::TestGraphicsContext& context) {
+    Parser parser(css);
+    Stylesheet sheet = parser.parse();
+    StyleEngine engine;
+    engine.apply(sheet, body);
+    TreeBuilder builder;
+    auto root = builder.build(body);
+    if (root) root->layout(context, Rect{0, 0, 400, 300});
+    return root;
+}
+}  // namespace
+
+// The full CSS 2.1 section 9.2.1.1 shape: `<a>before<div>x</div>after</a>` is
+// THREE boxes, not one. Both `<a>` fragments keep the element's identity, so
+// both carry its styling and both hit-test as the same link.
+TEST(InlineLayoutTest, AnInlineIsSplitAroundABlockChild) {
+    Hummingbird::Core::ArenaAllocator arena(8192);
+    auto body = DomFactory::create_element(arena, "body");
+    auto p = DomFactory::create_element(arena, "p");
+    auto link = DomFactory::create_element(arena, "a");
+    link->append_child(DomFactory::create_text(arena, "before"));
+    auto block = DomFactory::create_element(arena, "div");
+    block->append_child(DomFactory::create_text(arena, "middle"));
+    link->append_child(std::move(block));
+    link->append_child(DomFactory::create_text(arena, "after"));
+    p->append_child(std::move(link));
+    body->append_child(std::move(p));
+
+    Hummingbird::Test::TestGraphicsContext context;
+    auto root = build_page(body.get(), "body, p, a { margin: 0; padding: 0; } div { display: block; }", context);
+    ASSERT_NE(root, nullptr);
+
+    std::vector<std::string> shape;
+    collect_shape(root.get(), shape);
+    EXPECT_EQ(count_tag(shape, "a"), 2) << "the inline was not split into a fragment either side of the block";
+    EXPECT_EQ(count_tag(shape, "div"), 1) << "the block child was duplicated or lost";
+
+    // The block is a SIBLING of the fragments, not nested inside one: it was
+    // hoisted to the nearest block container.
+    const RenderObject* para = root->get_children()[0].get();
+    ASSERT_EQ(para->get_children().size(), 3u) << "the split sequence was not spliced into the block container";
+}
+
+// `<a><div>x</div></a>` with no text either side. The spec creates no boxes for
+// empty fragments, so the answer is one block and nothing else. Emitting the
+// flanking zero-width inlines would put boxes on the page that never existed —
+// and the collapse invariant would report them, correctly.
+TEST(InlineLayoutTest, AnInlineWithOnlyABlockChildLeavesNoEmptyFragments) {
+    Hummingbird::Core::ArenaAllocator arena(8192);
+    auto body = DomFactory::create_element(arena, "body");
+    auto p = DomFactory::create_element(arena, "p");
+    auto link = DomFactory::create_element(arena, "a");
+    auto block = DomFactory::create_element(arena, "div");
+    block->append_child(DomFactory::create_text(arena, "only"));
+    link->append_child(std::move(block));
+    p->append_child(std::move(link));
+    body->append_child(std::move(p));
+
+    Hummingbird::Test::TestGraphicsContext context;
+    auto root = build_page(body.get(), "body, p, a { margin: 0; padding: 0; } div { display: block; }", context);
+    ASSERT_NE(root, nullptr);
+
+    std::vector<std::string> shape;
+    collect_shape(root.get(), shape);
+    EXPECT_EQ(count_tag(shape, "a"), 0) << "an empty inline fragment was emitted around the block";
+    EXPECT_EQ(count_tag(shape, "div"), 1);
+}
+
+// A block nested several inlines deep rises until it reaches a block container.
+// Nothing special-cases depth: each inline parent receives the sequence its
+// child produced and splits in turn.
+TEST(InlineLayoutTest, ABlockRisesThroughNestedInlines) {
+    Hummingbird::Core::ArenaAllocator arena(8192);
+    auto body = DomFactory::create_element(arena, "body");
+    auto p = DomFactory::create_element(arena, "p");
+    auto outer = DomFactory::create_element(arena, "a");
+    auto inner = DomFactory::create_element(arena, "span");
+    inner->append_child(DomFactory::create_text(arena, "x"));
+    auto block = DomFactory::create_element(arena, "div");
+    block->append_child(DomFactory::create_text(arena, "deep"));
+    inner->append_child(std::move(block));
+    outer->append_child(std::move(inner));
+    p->append_child(std::move(outer));
+    body->append_child(std::move(p));
+
+    Hummingbird::Test::TestGraphicsContext context;
+    auto root = build_page(body.get(), "body, p, a, span { margin: 0; padding: 0; } div { display: block; }", context);
+    ASSERT_NE(root, nullptr);
+
+    const RenderObject* para = root->get_children()[0].get();
+    ASSERT_EQ(para->get_children().size(), 2u) << "the block did not rise to the block container";
+    bool div_is_direct_child = false;
+    for (const auto& child : para->get_children()) {
+        if (const auto* element = dynamic_cast<const Element*>(child->get_dom_node())) {
+            if (element->get_tag_name() == "div") div_is_direct_child = true;
+        }
+    }
+    EXPECT_TRUE(div_is_direct_child) << "the block is still nested inside an inline";
+}
+
+// An out-of-flow child does NOT split its inline: it takes no part in the inline
+// formatting context, so breaking a link in two around an absolutely positioned
+// overlay would be wrong — and an `<a>` wrapping a positioned badge is a common
+// card idiom, so this would have fired everywhere.
+TEST(InlineLayoutTest, AnAbsolutelyPositionedChildDoesNotSplitAnInline) {
+    Hummingbird::Core::ArenaAllocator arena(8192);
+    auto body = DomFactory::create_element(arena, "body");
+    auto p = DomFactory::create_element(arena, "p");
+    auto link = DomFactory::create_element(arena, "a");
+    link->append_child(DomFactory::create_text(arena, "before"));
+    auto badge = DomFactory::create_element(arena, "div");
+    badge->set_attribute("id", "badge");
+    link->append_child(std::move(badge));
+    link->append_child(DomFactory::create_text(arena, "after"));
+    p->append_child(std::move(link));
+    body->append_child(std::move(p));
+
+    Hummingbird::Test::TestGraphicsContext context;
+    auto root =
+        build_page(body.get(), "body, p, a { margin: 0; padding: 0; } #badge { position: absolute; top: 0; }", context);
+    ASSERT_NE(root, nullptr);
+
+    std::vector<std::string> shape;
+    collect_shape(root.get(), shape);
+    EXPECT_EQ(count_tag(shape, "a"), 1)
+        << "an out-of-flow child split the inline; it does not participate in the line at all";
+}
+
+// An INLINE-BLOCK is not split. It establishes a block formatting context, so a
+// block-level child is ordinary content that BlockBox already segments —
+// splitting it would destroy the atomic box the line is supposed to contain.
+TEST(InlineLayoutTest, AnInlineBlockIsNotSplitByItsBlockChildren) {
+    Hummingbird::Core::ArenaAllocator arena(8192);
+    auto body = DomFactory::create_element(arena, "body");
+    auto p = DomFactory::create_element(arena, "p");
+    auto card = DomFactory::create_element(arena, "span");
+    card->set_attribute("id", "card");
+    auto block = DomFactory::create_element(arena, "div");
+    block->append_child(DomFactory::create_text(arena, "inside"));
+    card->append_child(std::move(block));
+    p->append_child(std::move(card));
+    body->append_child(std::move(p));
+
+    Hummingbird::Test::TestGraphicsContext context;
+    auto root = build_page(body.get(), "body, p { margin: 0; padding: 0; } #card { display: inline-block; }", context);
+    ASSERT_NE(root, nullptr);
+
+    std::vector<std::string> shape;
+    collect_shape(root.get(), shape);
+    EXPECT_EQ(count_tag(shape, "span"), 1) << "the inline-block was split; it should keep its block child";
+    const RenderObject* para = root->get_children()[0].get();
+    ASSERT_EQ(para->get_children().size(), 1u) << "the block child was hoisted out of an inline-block";
 }
