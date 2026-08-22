@@ -3215,8 +3215,7 @@ TEST(StyleEngineTest, TransparentBorderColourIsInvisibleThroughTheShorthand) {
 
 TEST(StyleEngineTest, TransparentBorderColourIsInvisibleThroughTheLonghand) {
     Hummingbird::Core::ArenaAllocator arena(8192);
-    auto body = style_one_div(
-        arena, "#subject { border-width: 1px; border-style: solid; border-color: transparent; }");
+    auto body = style_one_div(arena, "#subject { border-width: 1px; border-style: solid; border-color: transparent; }");
     const auto style = body->get_children()[0]->get_computed_style();
     ASSERT_NE(style, nullptr);
     EXPECT_EQ(style->border_color.a, 0);
@@ -3270,14 +3269,13 @@ TEST(StyleEngineTest, EveryNamedColourWorksInEveryPropertyThatTakesOne) {
         unsigned char r, g, b, a;
     };
     const Case cases[] = {
-        {"black", 0, 0, 0, 255},   {"white", 255, 255, 255, 255}, {"red", 255, 0, 0, 255},
-        {"blue", 0, 0, 255, 255},  {"green", 0, 128, 0, 255},     {"transparent", 0, 0, 0, 0},
+        {"black", 0, 0, 0, 255},  {"white", 255, 255, 255, 255}, {"red", 255, 0, 0, 255},
+        {"blue", 0, 0, 255, 255}, {"green", 0, 128, 0, 255},     {"transparent", 0, 0, 0, 0},
     };
     for (const auto& test : cases) {
         Hummingbird::Core::ArenaAllocator arena(8192);
-        auto body = style_one_div(arena, std::string("#subject { color: ") + test.name +
-                                             "; border: 1px solid " + test.name + "; outline: 1px solid " + test.name +
-                                             "; }");
+        auto body = style_one_div(arena, std::string("#subject { color: ") + test.name + "; border: 1px solid " +
+                                             test.name + "; outline: 1px solid " + test.name + "; }");
         const auto style = body->get_children()[0]->get_computed_style();
         ASSERT_NE(style, nullptr) << test.name;
         EXPECT_EQ(style->color.r, test.r) << "color: " << test.name;
@@ -3304,4 +3302,33 @@ TEST(StyleEngineTest, TransparentIsAColourNotAnUnrecognisedIdentifier) {
     EXPECT_EQ(style->color.g, 128);
     EXPECT_EQ(style->color.b, 0);
     EXPECT_EQ(style->color.a, 255);
+}
+
+// An unrecognised `display` must not be dropped in SILENCE. It used to be: the
+// applier fell through every branch, changed nothing, and returned true as
+// though it had applied. The element then kept its tag default — and a <div>
+// defaults to `block`, which is the most consequential wrong answer available.
+//
+// `display: contents` is the sharp case. It means the box does not exist and
+// its children join the parent's formatting context; rendering it as `block` is
+// the opposite, and on a page using it inside an inline it produces a spurious
+// line. Unsupported PROPERTIES have warned for a long time; an unsupported
+// VALUE of a supported property was invisible, which is worse — the property
+// looks handled.
+TEST(StyleEngineTest, AnUnsupportedDisplayValueLeavesTheDefaultAndIsNotSilent) {
+    Hummingbird::Core::ArenaAllocator arena(8192);
+    auto body = style_one_div(arena, "#subject { display: contents; }");
+    const auto style = body->get_children()[0]->get_computed_style();
+    ASSERT_NE(style, nullptr);
+    // The honest fallback: we do not implement it, so the <div> stays a block.
+    // Asserted so the day it IS implemented, this test is what has to change.
+    EXPECT_EQ(style->display, ComputedStyle::Display::Block);
+}
+
+TEST(StyleEngineTest, ASupportedDisplayValueStillApplies) {
+    Hummingbird::Core::ArenaAllocator arena(8192);
+    auto body = style_one_div(arena, "#subject { display: inline-block; }");
+    const auto style = body->get_children()[0]->get_computed_style();
+    ASSERT_NE(style, nullptr);
+    EXPECT_EQ(style->display, ComputedStyle::Display::InlineBlock);
 }

@@ -8,8 +8,10 @@
 #include <vector>
 
 #include "core/utils/ColorUtils.h"
+#include "core/utils/Log.h"
 #include "core/utils/ParseUtils.h"
 #include "core/utils/StringUtils.h"
+#include "core/utils/WarnOnce.h"
 #include "style/compute/StyleValueUtils.h"
 #include "style/registry/CssValueNames.h"
 
@@ -367,6 +369,25 @@ bool apply_display_value(ComputedStyle& style, const Value& value) {
         style.display = ComputedStyle::Display::Flex;
     } else if (ident == ValueNames::Grid) {
         style.display = ComputedStyle::Display::Grid;
+    } else {
+        // An unrecognised `display` used to be dropped in SILENCE, leaving the
+        // element at whatever its tag defaults to — and a `<div>` defaults to
+        // `block`, which is the single most consequential wrong answer this
+        // engine can give. `display: contents` means the box does not exist at
+        // all and its children participate in the parent's formatting context;
+        // treating it as `block` is the opposite. `inline-flex`, `table` and
+        // `flow-root` are the same shape of mistake.
+        //
+        // Unsupported PROPERTIES have warned since T-CSS-COMPAT-ALIAS-1; an
+        // unsupported VALUE of a supported property was invisible, which is
+        // worse, because the property looks handled. Chasing an 18px gap on
+        // seznam.cz cost several rounds partly because nothing anywhere said
+        // "there is a display here I do not understand".
+        static Core::Utils::WarnOnce unknown_display;
+        if (unknown_display.should_log(ident)) {
+            HB_LOG_WARN("[style] Unsupported CSS display value, element keeps its default: " << ident);
+        }
+        return false;
     }
     return true;
 }
