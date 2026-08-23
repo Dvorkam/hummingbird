@@ -8,6 +8,7 @@
 #include "core/platform_api/IGraphicsContext.h"
 #include "layout/RenderObject.h"
 #include "layout/flow/inline/InlineTypes.h"
+#include "layout/geometry/metrics/IntrinsicProbe.h"
 #include "style/types/ComputedStyle.h"
 
 namespace Hummingbird {
@@ -24,7 +25,7 @@ namespace Hummingbird::Layout::InlineLayout {
 // shrink-to-fit result is the max-content width. Nothing may compare against
 // it or treat it as a real containing block — see `SizeConstraint`, which
 // exists because two bugs did exactly that.
-inline constexpr float kInlineAtomicProbeWidth = 100000.0f;
+inline constexpr float kInlineAtomicProbeWidth = Metrics::kIntrinsicProbeWidth;
 
 struct AtomicInlineSize {
     float width = 0.0f;

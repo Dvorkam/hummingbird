@@ -211,6 +211,7 @@ add_library(Layout STATIC
     src/layout/flow/InlineLineBuilder.cpp
     src/layout/flow/FlowLayoutUtils.cpp
     src/layout/flow/inline/InlineLayoutUtils.cpp
+    src/layout/geometry/metrics/IntrinsicProbe.cpp
     src/layout/formatting/RenderListItem.cpp
     src/layout/controls/RenderBreak.cpp
     src/layout/controls/RenderRule.cpp

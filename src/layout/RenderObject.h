@@ -12,6 +12,7 @@
 #include "layout/geometry/Geometry.h"
 #include "layout/geometry/ScrollContainer.h"
 #include "layout/geometry/SizeConstraint.h"
+#include "layout/geometry/metrics/IntrinsicProbe.h"
 #include "style/types/ComputedStyle.h"
 
 // Forward declare IGraphicsContext to break dependency cycle
@@ -106,6 +107,10 @@ public:
     void clear_layout_calls() { m_layout_calls = 0; }
 
     void layout(IGraphicsContext& context, const LayoutInput& input) {
+        // Opens the intrinsic-measurement cache on the OUTERMOST layout and
+        // empties it when that returns, so a probed size is shared for exactly
+        // as long as it is still true and no longer (Metrics::ProbePassScope).
+        Metrics::ProbePassScope probe_pass;
         ++s_layout_calls;
         ++m_layout_calls;
         m_size_constraint = input.constraint;
