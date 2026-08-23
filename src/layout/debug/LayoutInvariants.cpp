@@ -4,6 +4,9 @@
 #include <functional>
 #include <optional>
 #include <sstream>
+#include <string>
+#include <string_view>
+#include <vector>
 
 #include "core/dom/Element.h"
 #include "core/utils/Log.h"
@@ -152,13 +155,25 @@ const char* skip_name(RenderObject::SkippedPass which) {
 // The skip that abandoned this box, looking UP the chain as well as at the box
 // itself. A skipped pass leaves a whole subtree unvisited, so the box wearing
 // the symptom is usually not the one the decision was made about.
+//
+// The ancestor is NAMED, not just counted. "skipped pass on an ancestor" says a
+// skip is outstanding somewhere above and leaves the reader to guess which of a
+// ten-deep chain it was — and the guess is the expensive part: the tag is a
+// LEAD, because an ancestor that skipped legitimately can sit above a box that
+// ballooned for an unrelated reason. Naming the box, its width and its distance
+// up the chain is what lets a reader check that in one step instead of
+// reasoning about the whole chain (T-LAYOUT-FLEX-COLUMN-SKIP-BALLOON-1).
 std::string describe_outstanding_skip(const RenderObject& box, const std::vector<const RenderObject*>& ancestors) {
     if (const char* own = skip_name(box.skipped_pass())) {
         return std::string(", skipped pass on this box: ") + own;
     }
-    for (auto it = ancestors.rbegin(); it != ancestors.rend(); ++it) {
+    int up = 1;
+    for (auto it = ancestors.rbegin(); it != ancestors.rend(); ++it, ++up) {
         if (const char* inherited = skip_name((*it)->skipped_pass())) {
-            return std::string(", skipped pass on an ancestor: ") + inherited;
+            std::ostringstream out;
+            out << ", skipped pass " << up << " level(s) up on " << describe_box(**it) << " [width "
+                << (*it)->get_rect().width << "]: " << inherited;
+            return out.str();
         }
     }
     return {};
@@ -360,6 +375,22 @@ std::string describe(const std::vector<InvariantViolation>& violations) {
     return out.str();
 }
 
+const InvariantViolation* select_violation_to_capture(const std::vector<InvariantViolation>& violations,
+                                                      std::string_view filter) {
+    if (violations.empty()) {
+        return nullptr;
+    }
+    if (filter.empty()) {
+        return &violations.front();
+    }
+    for (const auto& violation : violations) {
+        if (violation.invariant.find(filter) != std::string::npos) {
+            return &violation;
+        }
+    }
+    return nullptr;
+}
+
 bool invariant_logging_enabled() {
     static const bool enabled = std::getenv("HB_DEBUG_LAYOUT_INVARIANTS") != nullptr;
     return enabled;
@@ -374,29 +405,57 @@ bool capture_enabled() {
     return enabled;
 }
 
+// WHICH violation to capture, as a substring of the invariant name. Empty (or
+// `1`) keeps the original behaviour of taking whichever violation came first.
+//
+// Firing on the first one is only useful when a page has one kind of defect. A
+// seznam.cz load reports four zero-area `<svg>`s before it reports the 24982px
+// tag, so a capture aimed at the balloon spent its single shot on an unrelated
+// image and the browse it cost bought nothing
+// (T-LAYOUT-FLEX-COLUMN-SKIP-BALLOON-1). The names are stable strings the
+// checks already carry, so `HB_DEBUG_LAYOUT_CAPTURE=wider` is enough to aim it.
+const std::string& capture_filter() {
+    static const std::string filter = [] {
+        const char* value = std::getenv("HB_DEBUG_LAYOUT_CAPTURE");
+        if (!value) return std::string{};
+        std::string text(value);
+        return text == "1" ? std::string{} : text;
+    }();
+    return filter;
+}
+
 void capture_first_violation(const RenderObject& root, const Rect& viewport,
                              const std::vector<InvariantViolation>& violations) {
     static bool captured = false;
     if (captured || violations.empty()) return;
+
+    // No match is not a miss to report — this layout simply holds none of the
+    // kind being hunted, and a later one may. Returning without setting
+    // `captured` is what saves the single shot for it.
+    const InvariantViolation* chosen = select_violation_to_capture(violations, capture_filter());
+    if (!chosen) return;
     captured = true;
 
-    HB_LOG_INFO("[layout-capture] ==== first violation: " << violations.front().invariant << " on "
-                                                          << violations.front().box << " ====");
-    HB_LOG_INFO("[layout-capture] " << violations.front().detail);
+    HB_LOG_INFO("[layout-capture] ==== violation: " << chosen->invariant << " on " << chosen->box << " ====");
+    HB_LOG_INFO("[layout-capture] " << chosen->detail);
 
     // Walk to the violating box, printing the full style of every ancestor on
     // the way: the fixture needs the chain that produced the geometry, not just
     // the box that ended up wrong.
     const RenderObject* target = nullptr;
+    const RenderObject* parent = nullptr;
     std::vector<const RenderObject*> path;
     std::function<bool(const RenderObject&)> find = [&](const RenderObject& box) {
         path.push_back(&box);
-        if (describe_box(box) == violations.front().box && !target) {
+        if (describe_box(box) == chosen->box && !target) {
             target = &box;
             return true;
         }
         for (const auto& child : box.get_children()) {
-            if (child && find(*child)) return true;
+            if (child && find(*child)) {
+                if (!parent) parent = &box;
+                return true;
+            }
         }
         path.pop_back();
         return false;
@@ -407,6 +466,18 @@ void capture_first_violation(const RenderObject& root, const Rect& viewport,
     for (const auto* ancestor : path) {
         int one = 1;
         capture_subtree(*ancestor, 0, 0, one);
+    }
+    // The SIBLINGS, one line each. A box's width is decided by the formatting
+    // context it shares with them — a flex line distributes free space across
+    // the whole line, and an anonymous box wrapping the inline run next door
+    // never appears in the ancestor chain because it has no element to name
+    // (`describe_chain` skips those). The failing box alone cannot show either.
+    if (parent) {
+        HB_LOG_INFO("[layout-capture] --- siblings (parent's children) ---");
+        int budget = 20;
+        for (const auto& child : parent->get_children()) {
+            if (child) capture_subtree(*child, 0, 0, budget);
+        }
     }
     if (target) {
         HB_LOG_INFO("[layout-capture] --- failing subtree (depth<=4, 60 boxes) ---");

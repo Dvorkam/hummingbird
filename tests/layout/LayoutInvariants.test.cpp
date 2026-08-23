@@ -356,6 +356,40 @@ TEST(LayoutInvariantsTest, CaptureDumpsTheFailingSubtreeWithItsStyles) {
         << "the chain must name the ancestors, or the capture has nothing to anchor to: " << violations[0].detail;
 }
 
+// The capture fires ONCE per process, so which violation it spends itself on is
+// the whole of its usefulness. Aimed at the 24982px seznam.cz tag, it captured
+// an unrelated zero-area `<svg>` that happened to be reported four boxes
+// earlier, and the browsing session it cost bought nothing
+// (T-LAYOUT-FLEX-COLUMN-SKIP-BALLOON-1).
+//
+// Ordered so the wanted violation is NOT first, because a fixture where the
+// filter and "take the front one" agree cannot tell the two apart — which is
+// exactly how the defect survived.
+TEST(LayoutInvariantsTest, CaptureSelectionPicksTheInvariantBeingHunted) {
+    const std::vector<Hummingbird::Test::InvariantViolation> violations = {
+        {"replaced element with content laid out to zero area", "<svg>", "0x12"},
+        {"replaced element with content laid out to zero area", "<svg>", "0x89"},
+        {"box wider than the document", "<div id='live'>", "24982.4px"},
+        {"box above document origin", "<div>", "-11994px"},
+    };
+
+    const auto* wanted = Invariants::select_violation_to_capture(violations, "wider");
+    ASSERT_NE(wanted, nullptr);
+    EXPECT_EQ(wanted->box, "<div id='live'>")
+        << "the filter picked " << wanted->invariant << ", not the balloon it was aimed at";
+
+    // No filter keeps the original behaviour, so an unaimed capture is unchanged.
+    const auto* unfiltered = Invariants::select_violation_to_capture(violations, "");
+    ASSERT_NE(unfiltered, nullptr);
+    EXPECT_EQ(unfiltered->invariant, "replaced element with content laid out to zero area");
+
+    // Nothing matching means "not in THIS layout" — the single shot has to
+    // survive for a later one, so the answer is null rather than a fallback to
+    // the front. A fallback would reintroduce the bug under a longer name.
+    EXPECT_EQ(Invariants::select_violation_to_capture(violations, "narrower"), nullptr);
+    EXPECT_EQ(Invariants::select_violation_to_capture({}, "wider"), nullptr);
+}
+
 // The horizontal twin of the origin check. A user reported the Wikipedia Los
 // Angeles page "exploding leftward" while the checker said nothing, because
 // every invariant it had looked only at y. A 100238px box floated right in a
