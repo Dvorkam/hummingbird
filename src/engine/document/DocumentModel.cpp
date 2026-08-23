@@ -220,9 +220,9 @@ void DocumentModel::apply_styles(const std::string& css, const Css::MediaContext
     const auto& style_stats = Css::StyleEngine::last_apply_stats();
     HB_LOG_INFO("[perf] style apply ms="
                 << Core::duration_ms(style_start, style_end) << " nodes=" << style_stats.nodes
-                << " elements=" << style_stats.elements << " match_ms=" << style_stats.match_ms
-                << " gather_ms=" << style_stats.gather_ms << " sort_ms=" << style_stats.sort_ms
-                << " test_ms=" << style_stats.test_ms << " candidates=" << style_stats.candidates << " cand_per_el="
+                << " elements=" << style_stats.elements << " match_ms=" << style_stats.match_ms << " gather_ms="
+                << style_stats.gather_ms << " sort_ms=" << style_stats.sort_ms << " test_ms=" << style_stats.test_ms
+                << " merge_ms=" << style_stats.merge_ms << " candidates=" << style_stats.candidates << " cand_per_el="
                 << (style_stats.elements ? static_cast<double>(style_stats.candidates) / style_stats.elements : 0.0)
                 << " universal=" << style_stats.universal_candidates << " matched=" << style_stats.selector_matches
                 << " custom_prop_copies=" << style_stats.custom_property_copies);

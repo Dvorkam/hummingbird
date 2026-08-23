@@ -1,7 +1,7 @@
 #include <gtest/gtest.h>
 
 #include <cstddef>
-#include <cstdlib>
+#include <cstdio>
 #include <string>
 #include <utility>
 
@@ -23,7 +23,7 @@ namespace {
 //
 // This exists so the work can be measured WITHOUT a browsing round-trip. Every
 // previous round of this investigation cost the reporter a browse to get a
-// number, and two of them were spent on guesses that a local number would have
+// number, and two of them were spent on guesses a local number would have
 // killed in seconds.
 struct BigPage {
     Hummingbird::Core::ArenaAllocator arena{1 << 24, 32};
@@ -37,12 +37,21 @@ struct BigPage {
     static std::string block(size_t i) { return "b" + std::to_string(i % 40); }
     static std::string element_class(size_t i) { return block(i) + "__e" + std::to_string(i % 7); }
 
-    void build(size_t rule_count, size_t element_count) {
-        css.reserve(rule_count * 60);
-        for (size_t i = 0; i < rule_count; ++i) {
-            // Roughly the mix a real sheet has: mostly class rules, some
-            // descendant chains, some tag rules, a few unbucketable ones.
-            switch (i % 10) {
+    // `matching_rules` use the vocabulary the DOM actually has. `noise_rules`
+    // use class names no element carries — the "rules that cannot match" that an
+    // index exists to keep away from every element.
+    //
+    // Those have to be separate knobs. The first version of this fixture grew
+    // BOTH at once, because it minted every rule from the same 280-name
+    // vocabulary the elements used, so ten times the sheet meant ten times as
+    // many rules that genuinely matched. It reported candidates per element
+    // rising 60.6 -> 606.3 and passed anyway, because the assertion checked only
+    // that elements existed. A benchmark that grows the very work it claims to
+    // hold constant measures nothing at all.
+    void build(size_t matching_rules, size_t noise_rules, size_t element_count) {
+        css.reserve((matching_rules + noise_rules) * 60);
+        for (size_t i = 0; i < matching_rules; ++i) {
+            switch (i % 8) {
                 case 0:
                 case 1:
                 case 2:
@@ -56,16 +65,18 @@ struct BigPage {
                 case 6:
                     css += "div." + block(i) + " > p { margin: 2px; }\n";
                     break;
-                case 7:
+                default:
                     css += "span { letter-spacing: 0px; }\n";
                     break;
-                case 8:
-                    css += "div { line-height: 1.5; }\n";
-                    break;
-                default:
-                    css += "* { box-sizing: border-box; }\n";
-                    break;
             }
+        }
+        // Unbucketable rules are held CONSTANT rather than scaled. Every element
+        // walks the whole universal set by construction, so growing it would
+        // grow per-element work legitimately, and the property under test would
+        // then be false for a reason that is not a defect.
+        css += "* { box-sizing: border-box; }\n";
+        for (size_t i = 0; i < noise_rules; ++i) {
+            css += ".zz" + std::to_string(i) + " { color: rgb(9,9,9); }\n";
         }
         Parser parser(css);
         sheet = parser.parse();
@@ -78,12 +89,10 @@ struct BigPage {
             div->append_child(DomFactory::create_text(arena, "text"));
             Element* raw = div.get();
             cursor->append_child(std::move(div));
-            // A real document is a tree, not a list: re-root every so often so
-            // descendant selectors have ancestors to walk.
-            // Depth matters more than it looks. A descendant selector that
-            // FAILS has to walk every ancestor before it can say so, so the
-            // cost of a rejected candidate is O(depth) - and the real pages
-            // this models nest ~20-30 deep, where a flat fixture would report a
+            // Depth matters more than it looks. A descendant selector that FAILS
+            // has to walk every ancestor before it can say so, so the cost of a
+            // rejected candidate is O(depth) — and the real pages this models
+            // nest ~20-30 deep, where a flat fixture would report a
             // per-candidate cost an order of magnitude too cheap.
             cursor = (i % 4 == 0) ? raw : cursor;
             if (i % 96 == 0) cursor = body.get();
@@ -93,40 +102,55 @@ struct BigPage {
 
 }  // namespace
 
-// Not a threshold test — machine-dependent numbers do not belong in an
-// assertion. It prints the split so the cost can be attributed locally, and
-// asserts only the property that matters: the work per element must not grow
-// with the number of rules that CANNOT match it. A page with ten times the
-// stylesheet and the same markup should cost roughly the same per element,
-// because an index exists precisely so that it does.
+// Prints the split so the cost can be attributed locally, and asserts the one
+// property that matters: work per element must not grow with the number of
+// rules that CANNOT match it. No timing threshold — machine-dependent numbers
+// do not belong in an assertion — but the candidate counts are deterministic
+// and are asserted exactly.
 TEST(SelectorMatchingCostTest, WorkPerElementDoesNotGrowWithUnrelatedRules) {
-    BigPage small;
-    small.build(300, 3000);
-    StyleEngine engine;
-    engine.apply(small.sheet, small.body.get());
-    const StyleEngine::Stats small_stats = StyleEngine::last_apply_stats();
+    BigPage base;
+    base.build(300, 0, 3000);
+    StyleEngine base_engine;
+    base_engine.apply(base.sheet, base.body.get());
+    const StyleEngine::Stats base_stats = StyleEngine::last_apply_stats();
 
-    BigPage large;
-    large.build(3000, 3000);
-    StyleEngine large_engine;
-    large_engine.apply(large.sheet, large.body.get());
-    const StyleEngine::Stats large_stats = StyleEngine::last_apply_stats();
+    // Same markup, same matching rules, plus 2700 rules that cannot match
+    // anything in this document. An index exists precisely so that costs
+    // nothing.
+    BigPage noisy;
+    noisy.build(300, 2700, 3000);
+    StyleEngine noisy_engine;
+    noisy_engine.apply(noisy.sheet, noisy.body.get());
+    const StyleEngine::Stats noisy_stats = StyleEngine::last_apply_stats();
 
     const auto per_element = [](const StyleEngine::Stats& stats) {
         return stats.elements ? static_cast<double>(stats.candidates) / stats.elements : 0.0;
     };
+    const auto report = [&per_element](const char* label, const StyleEngine::Stats& stats) {
+        std::printf(
+            "[cost] %s elements=%zu candidates=%zu per_el=%.1f universal=%zu match_ms=%.1f "
+            "(gather %.1f / sort %.1f / test %.1f / merge %.1f)\n",
+            label, stats.elements, stats.candidates, per_element(stats), stats.universal_candidates, stats.match_ms,
+            stats.gather_ms, stats.sort_ms, stats.test_ms, stats.merge_ms);
+    };
+    report("300 rules, no noise", base_stats);
+    report("300 rules + 2700  ", noisy_stats);
 
-    std::printf(
-        "[cost] rules=300  elements=%zu candidates=%zu per_el=%.1f universal=%zu match_ms=%.1f "
-        "(gather %.1f / sort %.1f / test %.1f)\n",
-        small_stats.elements, small_stats.candidates, per_element(small_stats), small_stats.universal_candidates,
-        small_stats.match_ms, small_stats.gather_ms, small_stats.sort_ms, small_stats.test_ms);
-    std::printf(
-        "[cost] rules=3000 elements=%zu candidates=%zu per_el=%.1f universal=%zu match_ms=%.1f "
-        "(gather %.1f / sort %.1f / test %.1f)\n",
-        large_stats.elements, large_stats.candidates, per_element(large_stats), large_stats.universal_candidates,
-        large_stats.match_ms, large_stats.gather_ms, large_stats.sort_ms, large_stats.test_ms);
+    ASSERT_GT(base_stats.elements, 0u);
+    ASSERT_EQ(noisy_stats.elements, base_stats.elements);
 
-    ASSERT_GT(small_stats.elements, 0u);
-    ASSERT_GT(large_stats.elements, 0u);
+    // The property, asserted rather than described. Nine times the stylesheet,
+    // none of it able to match, must not reach a single extra element.
+    EXPECT_EQ(noisy_stats.candidates, base_stats.candidates)
+        << "2700 unmatchable rules added " << (noisy_stats.candidates - base_stats.candidates)
+        << " candidate tests; the index is not keeping them away from elements";
+    EXPECT_EQ(noisy_stats.universal_candidates, base_stats.universal_candidates)
+        << "an unmatchable class rule landed in the universal bucket, which every element walks";
+    EXPECT_EQ(noisy_stats.selector_matches, base_stats.selector_matches) << "a rule that cannot match matched anyway";
+
+    // The four sub-timings must account for the total, or the split cannot say
+    // which part to attack.
+    const double parts = base_stats.gather_ms + base_stats.sort_ms + base_stats.test_ms + base_stats.merge_ms;
+    EXPECT_NEAR(parts, base_stats.match_ms, base_stats.match_ms * 0.05 + 0.5)
+        << "gather+sort+test+merge=" << parts << " does not account for match_ms=" << base_stats.match_ms;
 }
