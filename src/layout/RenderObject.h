@@ -104,6 +104,20 @@ public:
     // say WHICH construct, and every previous investigation this milestone that
     // stopped at the aggregate cost another browsing round.
     uint32_t layout_calls_this_pass() const { return m_layout_calls; }
+
+    // Which "this pass can be skipped" decision was applied to this box, if
+    // any. Set by the skip sites, cleared whenever the box is genuinely laid
+    // out, so it names the LAST thing that chose not to lay this box out.
+    //
+    // T-PERF-LAYOUT-CALL-MULTIPLIER-1 added three such decisions, one of them
+    // is leaving a box at the measurement probe on seznam.cz, and neither a
+    // fixture built from the reported markup nor a sweep of twenty nested flex
+    // permutations reproduced it. Rather than guess which — a guess that has
+    // been wrong three times already this milestone — the ballooned box says so
+    // itself (T-LAYOUT-FLEX-ITEM-PROBE-LEAK-1).
+    enum class SkippedPass : uint8_t { None, AtomicInlineTidyUp, FlexRowFinal, FlexColumnFinal };
+    SkippedPass skipped_pass() const { return m_skipped_pass; }
+    void note_skipped_pass(SkippedPass which) { m_skipped_pass = which; }
     void clear_layout_calls() { m_layout_calls = 0; }
 
     void layout(IGraphicsContext& context, const LayoutInput& input) {
@@ -114,6 +128,8 @@ public:
         ++s_layout_calls;
         ++m_layout_calls;
         m_size_constraint = input.constraint;
+        // Actually laid out, so no skip is outstanding on this box any more.
+        m_skipped_pass = SkippedPass::None;
         layout_impl(context, input);
         // Children are final by now, so this box can union their extents in O(1)
         // — bottom-up over the whole tree is O(N), where each box asking its own
@@ -240,6 +256,7 @@ public:
 protected:
     inline static uint64_t s_layout_calls = 0;
     uint32_t m_layout_calls = 0;
+    SkippedPass m_skipped_pass = SkippedPass::None;
 
     explicit RenderObject(const DOM::Node* dom_node) : m_dom_node(dom_node) {}
 

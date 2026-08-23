@@ -34,8 +34,10 @@ struct FlexItem {
     float shrink = 1.0f;
     int order = 0;
     bool has_explicit_cross = false;
-    // The width this item was already laid out at while measuring, or negative
-    // if it was not laid out then. A COLUMN container measures an item by
+    // The width this item CURRENTLY holds geometry from, or negative if the
+    // geometry is not a layout at any known width. Not merely "the width the
+    // basis pass used": anything that lays the item out again invalidates it,
+    // and the probe below does exactly that. A COLUMN container measures an item by
     // laying it out at the available cross width and then, under the default
     // `align-items: stretch`, lays it out again at that same width - the
     // expressions are identical and nothing between them can change either. So
@@ -319,6 +321,8 @@ void FlexBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
                 // 21 boxes (T-PERF-LAYOUT-CALL-MULTIPLIER-1).
                 if (!items_are_provisional || !Metrics::has_probe_geometry(*item.box)) {
                     item.box->layout(context, {{0.0f, 0.0f, item.target_main, 0.0f}, constraint});
+                } else {
+                    item.box->note_skipped_pass(RenderObject::SkippedPass::FlexRowFinal);
                 }
                 force_rect_main(*item.box, row, item.target_main);
                 apply_explicit_height(*item.box, child_style, definite_content_height);
@@ -339,12 +343,22 @@ void FlexBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
                         Metrics::probe_max_content(context, *item.box);
                     }
                     layout_width = std::min(cross_avail, Metrics::max_content_width(*item.box));
+                    // The probe just laid this item out at ~100000px, so
+                    // whatever the basis pass measured it at no longer
+                    // describes it. Forgetting that is what left a seznam.cz
+                    // login button 100000px wide: the widths still matched, the
+                    // final pass was skipped as redundant, and the item kept
+                    // the probe geometry the probe had just written over it
+                    // (T-LAYOUT-FLEX-ITEM-PROBE-LEAK-1).
+                    item.measured_at_width = -1.0f;
                 }
                 // Only if this is not the width it was already measured at.
                 // `force_rect_main` and `apply_explicit_height` below still run
                 // either way - they act on the rect, not on the subtree.
                 if (layout_width != item.measured_at_width) {
                     item.box->layout(context, {{0.0f, 0.0f, layout_width, 0.0f}, constraint});
+                } else {
+                    item.box->note_skipped_pass(RenderObject::SkippedPass::FlexColumnFinal);
                 }
                 apply_explicit_height(*item.box, child_style, std::nullopt);
                 force_rect_main(*item.box, row, item.target_main);

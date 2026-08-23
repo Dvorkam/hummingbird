@@ -159,6 +159,12 @@ AtomicInlineSize measure_atomic_inline(IGraphicsContext& context, RenderObject& 
         return {box.get_rect().width, box.get_rect().height};
     }
 
+    if (has_block_child) {
+        // A tidy-up was owed and skipped, on the strength of an ancestor's
+        // promise to lay this subtree out again.
+        box.note_skipped_pass(RenderObject::SkippedPass::AtomicInlineTidyUp);
+    }
+
     // No second pass ran, so the rect may still hold what an earlier measurement
     // of this same box left behind. State the probe's answer rather than
     // trusting it to be there.
