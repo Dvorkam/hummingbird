@@ -3,6 +3,7 @@
 #include <gtest/gtest.h>
 
 #include <string>
+#include <vector>
 
 #include "core/ArenaAllocator.h"
 #include "core/dom/Element.h"
@@ -10,6 +11,7 @@
 #include "html/HtmlParser.h"
 #include "layout/TreeBuilder.h"
 #include "layout/geometry/PositioningUtils.h"
+#include "layout/geometry/metrics/IntrinsicProbe.h"
 #include "layout/replaced/RenderImage.h"
 #include "style/compute/StyleEngine.h"
 #include "style/parser/CssParser.h"
@@ -533,4 +535,147 @@ TEST(LayoutInvariantsTest, TheCollapseInvariantCountsEveryCollapsedImage) {
 
     auto violations = Hummingbird::Test::check_layout_invariants(*fixture.root, fixture.viewport);
     EXPECT_EQ(violations.size(), 3u) << Hummingbird::Test::describe(violations);
+}
+
+// Does the measurement probe ever reach final geometry? Enumerated rather than
+// guessed: the seznam.cz report (T-LAYOUT-FLEX-ITEM-PROBE-LEAK-1) is a flex
+// item that is itself a flex container, and a fixture written from its class
+// list PASSED - so the shape that leaks is some combination of wrapper, axis
+// and child type, and picking one by hand had already failed once.
+//
+// `force_rect_main` overwrites a ROW item's width from the flex algorithm, so a
+// row item cannot keep the probe. Only a COLUMN item wears whatever layout left
+// it, which is why the axis is one of the permuted dimensions.
+TEST(LayoutInvariantsTest, NoNestingOfFlexLeavesTheMeasurementProbeInFinalGeometry) {
+    std::vector<std::string> leaks;
+    const auto check = [&leaks](const char* name, const char* html, const char* css) {
+        PageFixture fixture;
+        fixture.build(html, css);
+        if (!fixture.root) return;
+        const auto widest = [](const RenderObject& box, auto&& self) -> float {
+            float worst = box.get_rect().width;
+            for (const auto& child : box.get_children()) {
+                if (child) worst = std::max(worst, self(*child, self));
+            }
+            return worst;
+        };
+        const float worst = widest(*fixture.root, widest);
+        if (worst >= Hummingbird::Layout::Metrics::kIntrinsicProbeWidth) {
+            leaks.push_back(std::string(name) + " (" + std::to_string(worst) + "px)");
+        }
+    };
+
+    check("block_col_block", "<div class='w'><div class='i'><a class='i2'><div class='l'>text</div></a></div></div>",
+          ".w { display: block; } .i { display: flex; flex-direction: column; } .i2 { display: flex; flex-direction: "
+          "column; } div, span, a { margin: 0; padding: 0; }");
+    check("block_col_inline", "<div class='w'><div class='i'><a class='i2'><span class='l'>text</span></a></div></div>",
+          ".w { display: block; } .i { display: flex; flex-direction: column; } .i2 { display: flex; flex-direction: "
+          "column; } div, span, a { margin: 0; padding: 0; }");
+    check("block_row_block", "<div class='w'><div class='i'><a class='i2'><div class='l'>text</div></a></div></div>",
+          ".w { display: block; } .i { display: flex; } .i2 { display: flex; flex-direction: column; } div, span, a { "
+          "margin: 0; padding: 0; }");
+    check("block_row_inline", "<div class='w'><div class='i'><a class='i2'><span class='l'>text</span></a></div></div>",
+          ".w { display: block; } .i { display: flex; } .i2 { display: flex; flex-direction: column; } div, span, a { "
+          "margin: 0; padding: 0; }");
+    check("inlineflex_col_block",
+          "<span class='w'><div class='i'><a class='i2'><div class='l'>text</div></a></div></span>",
+          ".w { display: inline-flex; } .i { display: flex; flex-direction: column; } .i2 { display: flex; "
+          "flex-direction: column; } div, span, a { margin: 0; padding: 0; }");
+    check("inlineflex_col_inline",
+          "<span class='w'><div class='i'><a class='i2'><span class='l'>text</span></a></div></span>",
+          ".w { display: inline-flex; } .i { display: flex; flex-direction: column; } .i2 { display: flex; "
+          "flex-direction: column; } div, span, a { margin: 0; padding: 0; }");
+    check("inlineflex_row_block",
+          "<span class='w'><div class='i'><a class='i2'><div class='l'>text</div></a></div></span>",
+          ".w { display: inline-flex; } .i { display: flex; } .i2 { display: flex; flex-direction: column; } div, "
+          "span, a { margin: 0; padding: 0; }");
+    check("inlineflex_row_inline",
+          "<span class='w'><div class='i'><a class='i2'><span class='l'>text</span></a></div></span>",
+          ".w { display: inline-flex; } .i { display: flex; } .i2 { display: flex; flex-direction: column; } div, "
+          "span, a { margin: 0; padding: 0; }");
+    check("inlineblk_col_block",
+          "<span class='w'><div class='i'><a class='i2'><div class='l'>text</div></a></div></span>",
+          ".w { display: inline-block; } .i { display: flex; flex-direction: column; } .i2 { display: flex; "
+          "flex-direction: column; } div, span, a { margin: 0; padding: 0; }");
+    check("inlineblk_col_inline",
+          "<span class='w'><div class='i'><a class='i2'><span class='l'>text</span></a></div></span>",
+          ".w { display: inline-block; } .i { display: flex; flex-direction: column; } .i2 { display: flex; "
+          "flex-direction: column; } div, span, a { margin: 0; padding: 0; }");
+    check("inlineblk_row_block",
+          "<span class='w'><div class='i'><a class='i2'><div class='l'>text</div></a></div></span>",
+          ".w { display: inline-block; } .i { display: flex; } .i2 { display: flex; flex-direction: column; } div, "
+          "span, a { margin: 0; padding: 0; }");
+    check("inlineblk_row_inline",
+          "<span class='w'><div class='i'><a class='i2'><span class='l'>text</span></a></div></span>",
+          ".w { display: inline-block; } .i { display: flex; } .i2 { display: flex; flex-direction: column; } div, "
+          "span, a { margin: 0; padding: 0; }");
+    check("flexrow_col_block", "<div class='w'><div class='i'><a class='i2'><div class='l'>text</div></a></div></div>",
+          ".w { display: flex; } .i { display: flex; flex-direction: column; } .i2 { display: flex; flex-direction: "
+          "column; } div, span, a { margin: 0; padding: 0; }");
+    check("flexrow_col_inline",
+          "<div class='w'><div class='i'><a class='i2'><span class='l'>text</span></a></div></div>",
+          ".w { display: flex; } .i { display: flex; flex-direction: column; } .i2 { display: flex; flex-direction: "
+          "column; } div, span, a { margin: 0; padding: 0; }");
+    check("flexrow_row_block", "<div class='w'><div class='i'><a class='i2'><div class='l'>text</div></a></div></div>",
+          ".w { display: flex; } .i { display: flex; } .i2 { display: flex; flex-direction: column; } div, span, a { "
+          "margin: 0; padding: 0; }");
+    check("flexrow_row_inline",
+          "<div class='w'><div class='i'><a class='i2'><span class='l'>text</span></a></div></div>",
+          ".w { display: flex; } .i { display: flex; } .i2 { display: flex; flex-direction: column; } div, span, a { "
+          "margin: 0; padding: 0; }");
+    check("flexcol_col_block", "<div class='w'><div class='i'><a class='i2'><div class='l'>text</div></a></div></div>",
+          ".w { display: flex; flex-direction: column; } .i { display: flex; flex-direction: column; } .i2 { display: "
+          "flex; flex-direction: column; } div, span, a { margin: 0; padding: 0; }");
+    check("flexcol_col_inline",
+          "<div class='w'><div class='i'><a class='i2'><span class='l'>text</span></a></div></div>",
+          ".w { display: flex; flex-direction: column; } .i { display: flex; flex-direction: column; } .i2 { display: "
+          "flex; flex-direction: column; } div, span, a { margin: 0; padding: 0; }");
+    check("flexcol_row_block", "<div class='w'><div class='i'><a class='i2'><div class='l'>text</div></a></div></div>",
+          ".w { display: flex; flex-direction: column; } .i { display: flex; } .i2 { display: flex; flex-direction: "
+          "column; } div, span, a { margin: 0; padding: 0; }");
+    check("flexcol_row_inline",
+          "<div class='w'><div class='i'><a class='i2'><span class='l'>text</span></a></div></div>",
+          ".w { display: flex; flex-direction: column; } .i { display: flex; } .i2 { display: flex; flex-direction: "
+          "column; } div, span, a { margin: 0; padding: 0; }");
+
+    std::string report;
+    for (const auto& leak : leaks) {
+        report += "; " + leak;
+    }
+    EXPECT_TRUE(leaks.empty()) << "the probe width reached final geometry in " << leaks.size()
+                               << " nesting(s):" << report;
+}
+
+// The seznam.cz login button (T-LAYOUT-FLEX-ITEM-PROBE-LEAK-1), reproduced from
+// the mechanism rather than the markup - four attempts at the markup all came
+// back clean.
+//
+// Every ingredient is load-bearing. A COLUMN container, because
+// `force_rect_main` overwrites a row item's width and a row item therefore
+// cannot keep the probe. `align-items` NOT stretch, because that is what makes
+// the cross pass probe the item at ~100000px. An item with no explicit width
+// and content WIDER than the container, so the width the cross pass computes
+// still equals the one the basis pass measured at - which is what made the
+// final layout look redundant and skippable.
+//
+// `align-items` is precisely the dimension the twenty-permutation sweep above
+// does not vary, which is why that sweep passed while the real page ballooned.
+TEST(LayoutInvariantsTest, ANonStretchColumnFlexItemDoesNotKeepTheProbeWidth) {
+    PageFixture fixture;
+    fixture.build(
+        "<div class='col'><a class='item'><span class='wide'>"
+        "a line of text that is considerably wider than the narrow column holding it</span></a></div>",
+        "div, a, span { margin: 0; padding: 0; }"
+        " .col { display: flex; flex-direction: column; align-items: center; width: 120px; }"
+        " .item { display: flex; flex-direction: column; }");
+
+    const auto widest = [](const RenderObject& box, auto&& self) -> float {
+        float worst = box.get_rect().width;
+        for (const auto& child : box.get_children()) {
+            if (child) worst = std::max(worst, self(*child, self));
+        }
+        return worst;
+    };
+    EXPECT_LT(widest(*fixture.root, widest), Hummingbird::Layout::Metrics::kIntrinsicProbeWidth)
+        << "a flex item kept the measurement probe: " << widest(*fixture.root, widest) << "px";
 }

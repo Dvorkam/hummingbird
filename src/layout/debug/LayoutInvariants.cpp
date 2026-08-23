@@ -8,6 +8,7 @@
 #include "core/dom/Element.h"
 #include "core/utils/Log.h"
 #include "layout/geometry/PositioningUtils.h"
+#include "layout/geometry/metrics/IntrinsicProbe.h"
 #include "layout/replaced/RenderImage.h"
 #include "layout/replaced/RenderSvg.h"
 #include "layout/table/RenderTable.h"
@@ -131,6 +132,36 @@ void capture_subtree(const RenderObject& box, int depth, int max_depth, int& bud
     for (const auto& child : box.get_children()) {
         if (child) capture_subtree(*child, depth + 1, max_depth, budget);
     }
+}
+
+// Names the skip outstanding on a box, for the violation detail.
+const char* skip_name(RenderObject::SkippedPass which) {
+    switch (which) {
+        case RenderObject::SkippedPass::AtomicInlineTidyUp:
+            return "atomic-inline tidy-up";
+        case RenderObject::SkippedPass::FlexRowFinal:
+            return "flex row final pass";
+        case RenderObject::SkippedPass::FlexColumnFinal:
+            return "flex column final pass";
+        case RenderObject::SkippedPass::None:
+            break;
+    }
+    return nullptr;
+}
+
+// The skip that abandoned this box, looking UP the chain as well as at the box
+// itself. A skipped pass leaves a whole subtree unvisited, so the box wearing
+// the symptom is usually not the one the decision was made about.
+std::string describe_outstanding_skip(const RenderObject& box, const std::vector<const RenderObject*>& ancestors) {
+    if (const char* own = skip_name(box.skipped_pass())) {
+        return std::string(", skipped pass on this box: ") + own;
+    }
+    for (auto it = ancestors.rbegin(); it != ancestors.rend(); ++it) {
+        if (const char* inherited = skip_name((*it)->skipped_pass())) {
+            return std::string(", skipped pass on an ancestor: ") + inherited;
+        }
+    }
+    return {};
 }
 
 bool has_explicit_width(const RenderObject& box) {
@@ -258,8 +289,28 @@ void visit(const RenderObject& box, const Rect& viewport, const Rect& document, 
             !inside_scroll_container(ancestors)) {
             std::ostringstream detail;
             detail << "is " << rect.width << "px wide in a " << document.width
-                   << "px document, with no explicit width and no scrolling ancestor; chain:"
-                   << describe_chain(ancestors);
+                   << "px document, with no explicit width and no scrolling ancestor";
+            // Name the cause when the number gives it away. A rect at exactly
+            // the intrinsic probe was not merely mis-sized, it was MEASURED and
+            // never laid out again, which is a different bug with a different
+            // fix — and 619 identical lines saying only "wider than the
+            // document" do not distinguish the two.
+            // A BAND around the probe, not everything above it. The probe
+            // arrives either whole or reduced by a box's own insets, so a
+            // little below it still means the probe — but a box far ABOVE it is
+            // just enormous, and claiming it was measured and forgotten would
+            // send a reader after the wrong bug. Nothing legitimate lands on
+            // the probe from above, so the upper slack is tiny; the lower slack
+            // covers plausible insets (the old.reddit case was 99969px, the
+            // probe less 31px of ancestor padding).
+            constexpr float kProbeSlackAbove = 1.0f;
+            constexpr float kProbeSlackBelow = 2000.0f;
+            if (rect.width <= Metrics::kIntrinsicProbeWidth + kProbeSlackAbove &&
+                rect.width >= Metrics::kIntrinsicProbeWidth - kProbeSlackBelow) {
+                detail << ", and that width is the intrinsic measurement probe (or the probe less this box's insets): "
+                          "this box was measured and never laid out again";
+            }
+            detail << describe_outstanding_skip(box, ancestors) << "; chain:" << describe_chain(ancestors);
             violations.push_back({"box wider than the document", describe_box(box), detail.str()});
         }
     }
