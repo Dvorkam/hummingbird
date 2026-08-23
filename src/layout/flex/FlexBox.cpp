@@ -34,6 +34,15 @@ struct FlexItem {
     float shrink = 1.0f;
     int order = 0;
     bool has_explicit_cross = false;
+    // The width this item was already laid out at while measuring, or negative
+    // if it was not laid out then. A COLUMN container measures an item by
+    // laying it out at the available cross width and then, under the default
+    // `align-items: stretch`, lays it out again at that same width - the
+    // expressions are identical and nothing between them can change either. So
+    // the second pass reproduced the rect the item already had at the cost of
+    // its whole subtree, doubling per nesting level, which is what lemonde.fr's
+    // card chain was made of (T-PERF-LAYOUT-CALL-MULTIPLIER-1).
+    float measured_at_width = -1.0f;
 };
 
 float main_margins(const FlexItem& item, bool row) {
@@ -200,6 +209,7 @@ void FlexBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
             } else {
                 float available = std::max(0.0f, metrics.content_width - item.margins.left - item.margins.right);
                 item.box->layout(context, {{0.0f, 0.0f, available, 0.0f}, constraint});
+                item.measured_at_width = available;
                 basis = item.box->get_rect().height;
             }
         }
@@ -330,7 +340,12 @@ void FlexBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
                     }
                     layout_width = std::min(cross_avail, Metrics::max_content_width(*item.box));
                 }
-                item.box->layout(context, {{0.0f, 0.0f, layout_width, 0.0f}, constraint});
+                // Only if this is not the width it was already measured at.
+                // `force_rect_main` and `apply_explicit_height` below still run
+                // either way - they act on the rect, not on the subtree.
+                if (layout_width != item.measured_at_width) {
+                    item.box->layout(context, {{0.0f, 0.0f, layout_width, 0.0f}, constraint});
+                }
                 apply_explicit_height(*item.box, child_style, std::nullopt);
                 force_rect_main(*item.box, row, item.target_main);
                 item.cross = item.box->get_rect().width;

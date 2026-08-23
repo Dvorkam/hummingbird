@@ -96,6 +96,15 @@ Cost measure_flex_nesting(int depth) {
         body.get(), "body, div { margin: 0; padding: 0; } .fx { display: flex; } .blk { display: block; }");
 }
 
+Cost measure_flex_column_nesting(int depth) {
+    Hummingbird::Core::ArenaAllocator arena(65536);
+    auto body = DomFactory::create_element(arena, "body");
+    body->append_child(nested_flex(arena, depth));
+    return measure_page(body.get(),
+                        "body, div { margin: 0; padding: 0; } .fx { display: flex; flex-direction: column; } .blk { "
+                        "display: block; }");
+}
+
 Hummingbird::Core::ArenaPtr<Element> nested_grids(Hummingbird::Core::ArenaAllocator& arena, int depth) {
     auto innermost = DomFactory::create_element(arena, "div");
     innermost->set_attribute("class", "blk");
@@ -218,6 +227,29 @@ TEST(LayoutCostTest, TheIntrinsicCacheDoesNotSurviveIntoTheNextPass) {
 TEST(LayoutCostTest, NestedGridsDoNotMultiplyWithDepth) {
     const Cost shallow = measure_grid_nesting(3);
     const Cost deep = measure_grid_nesting(9);
+
+    ASSERT_GT(shallow.boxes, 0u);
+    ASSERT_GT(deep.boxes, 0u);
+
+    EXPECT_LT(deep.per_box(), shallow.per_box() * 1.5)
+        << "cost per box grows with nesting depth: " << shallow.boxes << " boxes / " << shallow.calls << " calls ("
+        << shallow.per_box() << " per box) at depth 3, versus " << deep.boxes << " boxes / " << deep.calls << " calls ("
+        << deep.per_box() << " per box) at depth 9";
+}
+
+// A COLUMN flex container, which is a different code path from a row one and
+// was the one lemonde.fr is built out of. Its card chain read
+// `FlexBox{16} -> BlockBox{32} -> ... -> FlexBox{64} -> BlockBox{129}`: every
+// doubling step a flex container laying its item out twice.
+//
+// This test exists because the row fixture above passed while the real page
+// still doubled. `display: flex` defaults to `row`, so the fixture exercised
+// the branch that was already bounded and never the branch that was not - a
+// test double narrower than the thing it stood for, which is the failure mode
+// that certifies bugs rather than catching them.
+TEST(LayoutCostTest, NestedColumnFlexContainersDoNotMultiplyWithDepth) {
+    const Cost shallow = measure_flex_column_nesting(3);
+    const Cost deep = measure_flex_column_nesting(9);
 
     ASSERT_GT(shallow.boxes, 0u);
     ASSERT_GT(deep.boxes, 0u);
