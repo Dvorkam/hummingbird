@@ -14,6 +14,7 @@
 #include "core/dom/Element.h"
 #include "core/dom/Node.h"
 #include "core/utils/StringUtils.h"
+#include "core/utils/Timing.h"
 #include "html/HtmlAttributeNames.h"
 #include "html/HtmlTagNames.h"
 #include "style/compute/StyleDefaults.h"
@@ -78,6 +79,23 @@ struct RuleIndex {
     std::unordered_map<std::string, std::vector<RuleCandidate>> by_class;
     std::unordered_map<std::string, std::vector<RuleCandidate>> by_tag;
     std::vector<RuleCandidate> universal;
+};
+
+// Reset at the top of every `apply`. A file-local object rather than a
+// parameter threaded through four functions: they are all in this anonymous
+// namespace, `apply` is not reentrant, and an instrument should not reshape the
+// code it measures (AGENTS.md's interface-tax check).
+StyleEngine::Stats& stats() {
+    static StyleEngine::Stats instance;
+    return instance;
+}
+
+// Charges its lifetime to `match_ms`. RAII because the function it times has
+// several exits, and a timer that misses one under-reports exactly the case
+// worth seeing.
+struct MatchTimer {
+    Core::Clock::time_point start = Core::Clock::now();
+    ~MatchTimer() { stats().match_ms += Core::duration_ms(start, Core::Clock::now()); }
 };
 
 RuleIndex build_rule_index(const Stylesheet& sheet, const MediaContext& media) {
@@ -145,6 +163,9 @@ MatchedDeclarations collect_matched_properties(const RuleIndex& index, const DOM
     const auto* element = dynamic_cast<const DOM::Element*>(node);
     if (!element) return matched;
 
+    ++stats().elements;
+    const MatchTimer timer;
+
     // Gather the candidate selectors whose key part could match this element:
     // its id bucket, one bucket per class, its tag bucket, and the universal set.
     std::vector<const RuleCandidate*> candidates;
@@ -170,6 +191,8 @@ MatchedDeclarations collect_matched_properties(const RuleIndex& index, const DOM
     for (const auto& candidate : index.universal) {
         candidates.push_back(&candidate);
     }
+    stats().candidates += candidates.size();
+    stats().universal_candidates += index.universal.size();
 
     // Restore cascade (document) order across the mixed buckets before applying.
     std::sort(candidates.begin(), candidates.end(),
@@ -178,6 +201,7 @@ MatchedDeclarations collect_matched_properties(const RuleIndex& index, const DOM
     size_t order = 0;
     for (const auto* candidate : candidates) {
         if (!matches_selector(node, *candidate->selector)) continue;
+        ++stats().selector_matches;
         merge_declarations(candidate->rule->declarations, candidate->selector->specificity(), matched, order);
     }
 
@@ -258,7 +282,7 @@ void apply_custom_properties(const CustomPropertyMap& properties, ComputedStyle&
         if (property.value.ident == "inherit") {
             continue;
         }
-        style.custom_properties[name] = property.value.ident;
+        style.custom_properties.set(name, property.value.ident);
     }
 }
 
@@ -360,6 +384,7 @@ bool establishes_root_font_size(const DOM::Node* node) {
 void compute_node(const RuleIndex& index, DOM::Node* node, const ComputedStyle* parent_style,
                   const FontFaceRegistry* fonts, Core::Utils::CompatibilityWarnings* compatibility_warnings,
                   std::optional<float> root_font_size) {
+    ++stats().nodes;
     const float effective_root_font_size = root_font_size.value_or(default_computed_style().font_size);
     StyleResult own = build_style_for(index, node, parent_style, effective_root_font_size);
     // Start from the element's own computed style: every non-inherited (box)
@@ -371,9 +396,9 @@ void compute_node(const RuleIndex& index, DOM::Node* node, const ComputedStyle* 
     if (parent_style) {
         inherit_from_parent(style, *parent_style, own.overrides);
         // Custom properties inherit; the element's own values take precedence.
-        for (const auto& [name, value] : parent_style->custom_properties) {
-            style.custom_properties.emplace(name, value);
-        }
+        // An element that declares none — nearly all of them — takes a pointer
+        // to its parent's table instead of copying it entry by entry.
+        stats().custom_property_copies += style.custom_properties.inherit_from(parent_style->custom_properties);
     }
 
     // font-family is final here (cascade + inheritance done); resolve any
@@ -413,8 +438,13 @@ void StyleEngine::apply(const Stylesheet& sheet, DOM::Node* root, const MediaCon
     if (!root) return;
     // Index the sheet once per apply (bucketed by key selector), then walk the
     // tree testing only candidate rules per element instead of the whole sheet.
+    stats() = Stats{};
     const RuleIndex index = build_rule_index(sheet, media);
     compute_node(index, root, nullptr, fonts, compatibility_warnings_, std::nullopt);
+}
+
+const StyleEngine::Stats& StyleEngine::last_apply_stats() {
+    return stats();
 }
 
 }  // namespace Hummingbird::Css

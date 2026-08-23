@@ -211,7 +211,22 @@ void DocumentModel::apply_styles(const std::string& css, const Css::MediaContext
     style_engine_.apply(stylesheet, dom_tree_.get(), media, &font_registry);
     const auto style_end = Core::Clock::now();
     HB_LOG_INFO("[pipeline] applied stylesheet rules: " << stylesheet.rules.size());
-    HB_LOG_INFO("[perf] style apply ms=" << Core::duration_ms(style_start, style_end));
+    // The split, not just the total. `ms=` says a restyle is slow; it does not
+    // say whether the time is in selector matching or in building the computed
+    // styles, and those have different fixes. `cand_per_el` against `universal`
+    // says whether the rule index is earning its keep: every element walks the
+    // whole universal bucket, so a large one turns a bucketed index back into
+    // the nested loop it replaced (T-PERF-STYLE-APPLY-COST-1).
+    const auto& style_stats = Css::StyleEngine::last_apply_stats();
+    HB_LOG_INFO("[perf] style apply ms=" << Core::duration_ms(style_start, style_end) << " nodes=" << style_stats.nodes
+                                         << " elements=" << style_stats.elements << " match_ms=" << style_stats.match_ms
+                                         << " candidates=" << style_stats.candidates << " cand_per_el="
+                                         << (style_stats.elements
+                                                 ? static_cast<double>(style_stats.candidates) / style_stats.elements
+                                                 : 0.0)
+                                         << " universal=" << style_stats.universal_candidates
+                                         << " matched=" << style_stats.selector_matches
+                                         << " custom_prop_copies=" << style_stats.custom_property_copies);
 
     background_image_links_ = collect_background_image_links_from_dom(dom_tree_.get());
 }

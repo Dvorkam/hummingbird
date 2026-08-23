@@ -54,15 +54,14 @@ std::optional<std::string_view> resolve_custom_property(const ComputedStyle& sty
     if (name.empty()) {
         return std::nullopt;
     }
-    std::string key(name);
-    auto it = style.custom_properties.find(key);
-    if (it != style.custom_properties.end()) {
-        return it->second;
+    // No `std::string` built to look one up: the table hashes transparently,
+    // and this runs once per `var()` in the sheet.
+    if (const auto* own = style.custom_properties.find(name)) {
+        return *own;
     }
     if (parent_style) {
-        auto parent_it = parent_style->custom_properties.find(key);
-        if (parent_it != parent_style->custom_properties.end()) {
-            return parent_it->second;
+        if (const auto* inherited = parent_style->custom_properties.find(name)) {
+            return *inherited;
         }
     }
     return std::nullopt;

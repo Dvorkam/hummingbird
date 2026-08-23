@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "core/GraphicsTypes.h"
+#include "style/types/CustomProperties.h"
 
 namespace Hummingbird::Core::Utils {
 class CompatibilityWarnings;
@@ -292,7 +293,7 @@ struct ComputedStyle {
     enum class ListStylePosition { Outside, Inside };
     ListStyleType list_style_type = ListStyleType::Disc;
     ListStylePosition list_style_position = ListStylePosition::Outside;
-    std::unordered_map<std::string, std::string> custom_properties;
+    CustomProperties custom_properties;
 };
 
 inline ComputedStyle default_computed_style() {
