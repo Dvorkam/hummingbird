@@ -75,12 +75,31 @@ public:
     void set_has_absolute_descendant(bool value) { m_has_absolute_descendant = value; }
     bool has_absolute_descendant() const { return m_has_absolute_descendant; }
 
+    // How many times `layout()` has been entered since the last reset.
+    //
+    // A whole-document layout should touch each box a small, BOUNDED number of
+    // times. It does not have to be once — shrink-to-fit measures at a probe and
+    // then lays the box out again at the width it chose, and intrinsic sizing
+    // asks for min-content and max-content — but the multiple has to be a
+    // constant, not a function of depth. When it is a function of depth the cost
+    // is exponential, which this engine has already shipped once: an
+    // unconditional second pass in `measure_atomic_inline` doubled the work per
+    // nesting level and took one fixture from 0.033ms to 29ms.
+    //
+    // lemonde.fr lays out in ~2000ms over ~15000 nodes, which is ~136us a box
+    // and far too slow for the work a box does. This counter answers the only
+    // question that matters first: is each box being laid out a few times, or
+    // hundreds (T-PERF-STYLESHEET-REBUILD-STORM-1's sibling question).
+    static uint64_t layout_call_count() { return s_layout_calls; }
+    static void reset_layout_call_count() { s_layout_calls = 0; }
+
     // Non-virtual entry point (NVI). Takes a LayoutInput, which is implicitly
     // constructible from a Rect — so `box->layout(context, rect)` still reads as
     // it always did, while a new piece of layout context becomes one field on
     // LayoutInput instead of a re-typed signature on fifteen overrides
     // (T-LAYOUT-INPUT-STRUCT-1).
     void layout(IGraphicsContext& context, const LayoutInput& input) {
+        ++s_layout_calls;
         m_size_constraint = input.constraint;
         layout_impl(context, input);
         // Children are final by now, so this box can union their extents in O(1)
@@ -206,6 +225,8 @@ public:
     virtual void paint_self(IGraphicsContext& context, const Point& offset) const;
 
 protected:
+    inline static uint64_t s_layout_calls = 0;
+
     explicit RenderObject(const DOM::Node* dom_node) : m_dom_node(dom_node) {}
 
     virtual void layout_impl(IGraphicsContext& context, const LayoutInput& input);

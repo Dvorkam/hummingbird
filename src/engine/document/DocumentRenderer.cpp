@@ -49,6 +49,16 @@ void DocumentRenderer::invalidate_display_list() {
     painter_.invalidate_display_list();
 }
 
+namespace {
+size_t count_boxes(const Layout::RenderObject& box) {
+    size_t total = 1;
+    for (const auto& child : box.get_children()) {
+        if (child) total += count_boxes(*child);
+    }
+    return total;
+}
+}  // namespace
+
 void DocumentRenderer::relayout(IGraphicsContext& graphics, const Layout::Rect& viewport) {
     auto* render_tree = model_.render_tree();
     if (!render_tree) return;
@@ -56,12 +66,26 @@ void DocumentRenderer::relayout(IGraphicsContext& graphics, const Layout::Rect& 
     painter_.invalidate_display_list();
 
     const auto layout_start = Core::Clock::now();
+    Layout::RenderObject::reset_layout_call_count();
     render_tree->layout(graphics, viewport);
     Layout::Positioning::apply_positioning(*render_tree, graphics, viewport);
     const auto layout_end = Core::Clock::now();
     content_height_ = compute_content_height(*render_tree);
+    // `calls` against `boxes` is the first question to ask of a slow layout, and
+    // the one a millisecond figure cannot answer. Each box being laid out a
+    // small constant number of times is the design — shrink-to-fit measures then
+    // lays out again, intrinsic sizing asks for min- and max-content — but the
+    // multiple must not grow with depth. It did once, and doubled per nesting
+    // level until one fixture went from 0.033ms to 29ms.
+    //
+    // lemonde.fr: ~2000ms over ~15000 nodes is ~136us a box, which is far more
+    // than a box's work. Either the multiple is wrong or the per-call cost is,
+    // and this line says which without guessing.
+    const uint64_t calls = Layout::RenderObject::layout_call_count();
+    const size_t boxes = count_boxes(*render_tree);
     HB_LOG_INFO("[perf] layout ms=" << Core::duration_ms(layout_start, layout_end) << " viewport=" << viewport.width
-                                    << "x" << viewport.height);
+                                    << "x" << viewport.height << " boxes=" << boxes << " layout_calls=" << calls
+                                    << " calls_per_box=" << (boxes ? static_cast<double>(calls) / boxes : 0.0));
     // Tree-wide invariants over the page that was actually laid out, not over
     // a fixture someone authored (HB_DEBUG_LAYOUT_INVARIANTS). Off by default
     // and a single cached env read when off. This is the half the test suite
