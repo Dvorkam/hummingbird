@@ -104,6 +104,9 @@ LONG WINAPI on_unhandled_exception(EXCEPTION_POINTERS* info) {
     log_stack_trace();
     // Flush before dying: the whole point is that the last line survives.
     Core::Log::stop_file_logging();
+    // And say where it survived TO. A crash is when someone most needs to open
+    // the log, and least wants to hunt for which one it was.
+    Core::Log::announce_file_on_exit();
     return EXCEPTION_EXECUTE_HANDLER;  // die, but having said why
 }
 #endif
@@ -121,6 +124,7 @@ void on_terminate() {
         HB_LOG_ERROR("[crash] std::terminate with no active exception");
     }
     Core::Log::stop_file_logging();
+    Core::Log::announce_file_on_exit();
     std::abort();
 }
 

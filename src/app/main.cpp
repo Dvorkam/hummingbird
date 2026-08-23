@@ -26,6 +26,7 @@ int main(int /*argc*/, char* /*argv*/[]) {
 
     if (!window->is_open()) {
         Hummingbird::Core::Log::stop_file_logging();
+        Hummingbird::Core::Log::announce_file_on_exit();
         return 1;
     }
 
@@ -37,5 +38,8 @@ int main(int /*argc*/, char* /*argv*/[]) {
     }
 
     Hummingbird::Core::Log::stop_file_logging();
+    // Last word on the console: which file this session went into. The startup
+    // announcement is long gone from the scrollback by now.
+    Hummingbird::Core::Log::announce_file_on_exit();
     return 0;
 }
