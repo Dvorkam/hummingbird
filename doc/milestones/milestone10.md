@@ -1621,17 +1621,26 @@ is a scripting story sitting in a layout milestone, and M10 has been open since
       `T-LAYOUT-EXPLICIT-WIDTH-CLAMP-1` (an explicit `width` is clamped to its
       containing block, so a 500px child of a 100px pane lays out at 100px).
 - [ ] 10.1.2: Static Position For `auto` Insets
-- [ ] 10.9.1: The style-apply freeze *(after 10.5.1; see
-      `T-CSS-SIBLING-INDEX-COST-1` and `T-STYLE-FONT-FAMILY-RESOLUTION-COST-1`,
-      which this pass now also carries)* — **the story's headline number is stale
-      and understated.** It was filed at `style apply ms=884` on lemonde.fr; the
-      2026-08-16 session measured **1133ms style apply and 1715ms stylesheet
-      update** on platform.claude.com at 3011 rules, with layout ~750ms in the same
-      passes. The story's opening instruction stands — measure before fixing — but
-      there are now two measured candidates rather than none: sibling-index
-      recomputation, and **50,366 font-family resolutions of 3 distinct values on
-      one lemonde load** (41,400 of them the same string). The compat-summary
-      dedupes the warning, so that cost is invisible at a glance.
+- [x] 10.9.1: The style-apply freeze — **DONE 2026-08-23.** `style apply ms=884` -> **`81.04ms`** on
+      lemonde.fr, a 10.9x reduction, and `stylesheet update ms=1215` -> **`244.4ms`**. Acceptance was
+      "drops by an order of magnitude"; this clears it.
+      **Both of the story's named candidates were wrong about the dominant cost.** It guessed (a) selector
+      matching and (b) `resolve_font_family` re-scanning. The bottleneck was neither: it was custom-property
+      inheritance, ~358 CSS variables copied into every one of 14632 nodes, 5,237,898 string pairs in one
+      restyle — a cost the story does not mention because nobody had measured it
+      (`T-PERF-STYLE-APPLY-COST-1`). That fix alone took 920ms -> 141.6ms. Candidate (a) WAS the survivor and
+      was then halved (119.5ms -> 61.0ms) by removing a per-candidate vector allocation in `has_all_classes`
+      and a per-candidate `dynamic_cast` in `matches_simple_selector`. Candidate (b) is untouched and keeps
+      its own ticket (`T-STYLE-FONT-FAMILY-RESOLUTION-COST-1`), as does sibling-index recomputation
+      (`T-CSS-SIBLING-INDEX-COST-1`).
+      **The story's own instruction — "the bottleneck is NOT yet proven and must be measured before anything
+      is optimised" — was exactly right**, and worth quoting to whoever writes the next perf story: both
+      inefficiencies visible in the log were real, and neither was the answer.
+      *Superseded, kept for the record: the pre-fix status below noted the 884ms headline was "stale and
+      understated" — the 2026-08-16 session measured 1133ms style apply and 1715ms stylesheet update on
+      platform.claude.com at 3011 rules, and 50,366 font-family resolutions of 3 distinct values on one
+      lemonde load (41,400 of them the same string). Those figures predate this work; platform.claude.com has
+      not been re-measured since, so its number is unknown rather than fixed.*
 - [x] 10.0.2: The full named-entity table — **DONE 2026-08-07.** 32 hand-picked
       names replaced by all 2231, generated from WHATWG's `entities.json` by
       `scripts/update_html_entities.ps1` and pinned by CONTENT HASH rather than an

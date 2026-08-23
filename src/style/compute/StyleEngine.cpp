@@ -193,28 +193,47 @@ MatchedDeclarations collect_matched_properties(const RuleIndex& index, const DOM
     }
     stats().candidates += candidates.size();
     stats().universal_candidates += index.universal.size();
+    const auto gathered = Core::Clock::now();
+    stats().gather_ms += Core::duration_ms(timer.start, gathered);
 
     // Restore cascade (document) order across the mixed buckets before applying.
     std::sort(candidates.begin(), candidates.end(),
               [](const RuleCandidate* a, const RuleCandidate* b) { return a->sequence < b->sequence; });
+    const auto sorted = Core::Clock::now();
+    stats().sort_ms += Core::duration_ms(gathered, sorted);
 
+    // Folding a matched rule's declarations into the cascade is charged to
+    // `merge_ms`, not to `test_ms`. It runs only for candidates that MATCHED -
+    // 21194 of 232988 on lemonde.fr - so leaving it inside the loop's total
+    // would report work that is not selector testing as though it were, and the
+    // whole point of this split is to say which of the four to attack.
     size_t order = 0;
+    double merge_ms = 0.0;
     for (const auto* candidate : candidates) {
         if (!matches_selector(node, *candidate->selector)) continue;
         ++stats().selector_matches;
+        const auto merge_start = Core::Clock::now();
         merge_declarations(candidate->rule->declarations, candidate->selector->specificity(), matched, order);
+        merge_ms += Core::duration_ms(merge_start, Core::Clock::now());
     }
+    stats().test_ms += Core::duration_ms(sorted, Core::Clock::now()) - merge_ms;
 
     // The `style` attribute, last and loudest. CSS puts it in its own cascade
     // layer above every author selector, which a specificity beyond anything a
     // selector can reach models exactly — and because `declaration_wins` tests
     // `!important` FIRST, an `!important` in a stylesheet still beats a plain
     // inline declaration, which is the one case where the attribute does not win.
+    const auto inline_start = Core::Clock::now();
     if (const auto* inline_css = element->find_attribute(Hummingbird::Html::AttributeNames::Style);
         inline_css && !inline_css->empty()) {
         Parser parser(*inline_css);
         merge_declarations(parser.parse_declaration_block(), kInlineStyleSpecificity, matched, order);
     }
+    // The inline `style` attribute is parsed and merged here, after the loop.
+    // Charged to `merge_ms` as well, so that gather + sort + test + merge adds
+    // up to `match_ms` rather than leaving an unexplained remainder.
+    merge_ms += Core::duration_ms(inline_start, Core::Clock::now());
+    stats().merge_ms += merge_ms;
 
     return matched;
 }

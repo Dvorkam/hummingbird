@@ -59,7 +59,23 @@ public:
         // thing that stopped costing anything, so counting it would sit at
         // 5.2 million and never move.
         size_t custom_property_copies = 0;
-        double match_ms = 0.0;  // gathering, sorting and testing candidates
+        double match_ms = 0.0;  // everything below, summed
+        // ...and that total split four ways, because they have four different
+        // fixes. Gathering is bucket lookups and a vector build per element;
+        // sorting restores cascade order across the mixed buckets; testing is
+        // `matches_selector` itself; merging folds the winners into the
+        // cascade. Which one dominates decides whether the answer is a better
+        // index, a cheaper ordering, a faster matcher or a cheaper cascade —
+        // and guessing between them is how this ticket has already gone wrong
+        // once (T-PERF-STYLE-APPLY-COST-1).
+        double gather_ms = 0.0;
+        double sort_ms = 0.0;
+        double test_ms = 0.0;
+        // Folding matched declarations into the cascade, including parsing the
+        // inline `style` attribute. Split out so the four together account for
+        // `match_ms` exactly: a partition that leaves a remainder cannot say
+        // which part to attack, which is the only reason this split exists.
+        double merge_ms = 0.0;
     };
     static const Stats& last_apply_stats();
 

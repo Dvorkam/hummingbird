@@ -169,7 +169,7 @@ private:
     // Allow arena_new to invoke the private constructor while keeping creation centralized.
     friend T* Core::arena_new(Core::ArenaAllocator&, Args&&...);
 
-    explicit Element(std::string_view tag_name) : m_tag_name(tag_name) {}
+    explicit Element(std::string_view tag_name) : m_tag_name(tag_name) { m_is_element = true; }
 
     std::string m_tag_name;
     std::unordered_map<std::string, std::string, AttributeHash, AttributeEq> m_attributes;
