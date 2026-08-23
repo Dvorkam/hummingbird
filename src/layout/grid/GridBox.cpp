@@ -285,9 +285,13 @@ void GridBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
         const float inner_w = std::max(0.0f, cell_w - horizontal_margins(item));
         const float inner_h = std::max(0.0f, cell_h - vertical_margins(item));
 
-        // Re-lay the item at the definite cell width (its earlier measure used the
-        // same width, but this keeps the final rect authoritative).
-        item.box->layout(context, {{0.0f, 0.0f, inner_w, 0.0f}, constraint});
+        // No second layout here. The measuring pass above ran at THIS width —
+        // `inner_w` is computed the same way in both loops and nothing between
+        // them can change it — so laying the item out again reproduces the rect
+        // it already has, at the cost of its whole subtree. That is an
+        // unconditional doubling per nesting level, and nested grids multiply
+        // it (T-PERF-LAYOUT-CALL-MULTIPLIER-1). The stretch below is applied to
+        // the rect, exactly as it was before.
         Rect rect = item.box->get_rect();
         rect.x = cell_x + item.margins.left;
         rect.y = cell_y + item.margins.top;

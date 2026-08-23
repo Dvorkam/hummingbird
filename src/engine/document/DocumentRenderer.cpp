@@ -4,6 +4,7 @@
 #include <cstdlib>
 #include <sstream>
 #include <string>
+#include <typeinfo>
 #include <vector>
 
 #include "core/dom/Element.h"
@@ -35,9 +36,21 @@ float compute_max_subtree_bottom(const Layout::RenderObject& node, float parent_
     return max_bottom;
 }
 
+// The render object's own class, which is the thing a layout-cost investigation
+// is actually looking for. Tag and class name identify the box on the PAGE;
+// they say nothing about which construct is laying it out, and the construct is
+// what multiplies. Two rounds of T-PERF-LAYOUT-CALL-MULTIPLIER-1 were spent
+// inferring that from class names and both inferred wrong.
+std::string describe_layout_type(const Layout::RenderObject& box) {
+    std::string name = typeid(box).name();
+    const size_t last = name.rfind("::");
+    if (last != std::string::npos) name = name.substr(last + 2);
+    return name;
+}
+
 std::string describe_layout_box(const Layout::RenderObject& box) {
     const auto* element = dynamic_cast<const DOM::Element*>(box.get_dom_node());
-    if (!element) return "<anon>";
+    if (!element) return "<anon:" + describe_layout_type(box) + ">";
     std::string text = "<" + std::string(element->get_tag_name()) + ">";
     if (const auto* classes = element->find_attribute(Hummingbird::Html::AttributeNames::Class);
         classes && !classes->empty()) {
@@ -101,11 +114,13 @@ void report_layout_hotspots(const Layout::RenderObject& root) {
         const auto* box = boxes[i];
         if (box->layout_calls_this_pass() <= 1) break;
         std::ostringstream line;
-        line << "[perf] hotspot calls=" << box->layout_calls_this_pass() << " " << describe_layout_box(*box);
+        line << "[perf] hotspot calls=" << box->layout_calls_this_pass() << " " << describe_layout_box(*box) << "["
+             << describe_layout_type(*box) << "]";
         int depth = 0;
         for (const auto* ancestor = box->get_parent(); ancestor && depth < 6;
              ancestor = ancestor->get_parent(), ++depth) {
-            line << " < " << describe_layout_box(*ancestor) << "{" << ancestor->layout_calls_this_pass() << "}";
+            line << " < " << describe_layout_box(*ancestor) << "[" << describe_layout_type(*ancestor) << "]{"
+                 << ancestor->layout_calls_this_pass() << "}";
         }
         HB_LOG_INFO(line.str());
     }

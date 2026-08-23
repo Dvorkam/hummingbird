@@ -96,6 +96,31 @@ Cost measure_flex_nesting(int depth) {
         body.get(), "body, div { margin: 0; padding: 0; } .fx { display: flex; } .blk { display: block; }");
 }
 
+Hummingbird::Core::ArenaPtr<Element> nested_grids(Hummingbird::Core::ArenaAllocator& arena, int depth) {
+    auto innermost = DomFactory::create_element(arena, "div");
+    innermost->set_attribute("class", "blk");
+    innermost->append_child(DomFactory::create_text(arena, "leaf"));
+    Hummingbird::Core::ArenaPtr<Element> current = std::move(innermost);
+    for (int i = 0; i < depth; ++i) {
+        auto grid = DomFactory::create_element(arena, "div");
+        grid->set_attribute("class", "gr");
+        auto block = DomFactory::create_element(arena, "div");
+        block->set_attribute("class", "blk");
+        block->append_child(std::move(current));
+        grid->append_child(std::move(block));
+        current = std::move(grid);
+    }
+    return current;
+}
+
+Cost measure_grid_nesting(int depth) {
+    Hummingbird::Core::ArenaAllocator arena(65536);
+    auto body = DomFactory::create_element(arena, "body");
+    body->append_child(nested_grids(arena, depth));
+    return measure_page(body.get(),
+                        "body, div { margin: 0; padding: 0; } .gr { display: grid; } .blk { display: block; }");
+}
+
 Cost measure_nesting(int depth) {
     Hummingbird::Core::ArenaAllocator arena(65536);
     auto body = DomFactory::create_element(arena, "body");
@@ -184,4 +209,21 @@ TEST(LayoutCostTest, TheIntrinsicCacheDoesNotSurviveIntoTheNextPass) {
     ASSERT_GT(first, 0u);
     EXPECT_EQ(second, first) << "the second pass cost " << second << " layout calls against the first pass's " << first
                              << "; an intrinsic size measured in one pass was reused in the next";
+}
+
+// Grid measured each item to learn its natural height and then laid it out
+// again at the SAME width to "keep the final rect authoritative" - an
+// unconditional second pass over every item's subtree, and so an unconditional
+// doubling per nesting level.
+TEST(LayoutCostTest, NestedGridsDoNotMultiplyWithDepth) {
+    const Cost shallow = measure_grid_nesting(3);
+    const Cost deep = measure_grid_nesting(9);
+
+    ASSERT_GT(shallow.boxes, 0u);
+    ASSERT_GT(deep.boxes, 0u);
+
+    EXPECT_LT(deep.per_box(), shallow.per_box() * 1.5)
+        << "cost per box grows with nesting depth: " << shallow.boxes << " boxes / " << shallow.calls << " calls ("
+        << shallow.per_box() << " per box) at depth 3, versus " << deep.boxes << " boxes / " << deep.calls << " calls ("
+        << deep.per_box() << " per box) at depth 9";
 }
