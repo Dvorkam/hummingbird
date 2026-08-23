@@ -62,21 +62,32 @@ bool has_probe_geometry(const RenderObject& box) {
 
 ProbeResult probe_max_content(IGraphicsContext& context, RenderObject& box) {
     const bool provisional = geometry_is_provisional();
-    auto& entries = cache().entries;
-    if (const auto found = entries.find(&box); found != entries.end()) {
-        if (found->second.provisional && !provisional) {
-            // The size is still right — it is intrinsic — but the rects under
-            // it are the probe's, left there by a pass that expected to be
-            // redone. Nobody is coming, so settle them at the width already
-            // measured rather than measuring the subtree again from scratch.
-            box.layout(context, {Rect{0.0f, 0.0f, found->second.size.width, 0.0f}, SizeConstraint::Definite});
-            found->second.provisional = false;
+    if (const auto found = cache().entries.find(&box); found != cache().entries.end()) {
+        // Copied, not held. `box.layout()` below recurses, and a nested probe
+        // inserting its own entry can rehash this very map — which invalidates
+        // `found` even though the element it names is untouched. Reading
+        // through it afterwards is undefined, and quietly so: the node itself
+        // stays alive on the implementations we build against, so the read
+        // usually succeeds and neither the suite nor ASan has anything to
+        // catch. Nothing here may outlive the call.
+        const ProbeResult size = found->second.size;
+        if (!found->second.provisional || provisional) {
+            return size;
         }
-        return found->second.size;
+        // The size is still right — it is intrinsic — but the rects under it
+        // are the probe's, left there by a pass that expected to be redone.
+        // Nobody is coming, so settle them at the width already measured
+        // rather than measuring the subtree again from scratch.
+        box.layout(context, {Rect{0.0f, 0.0f, size.width, 0.0f}, SizeConstraint::Definite});
+        if (const auto settled = cache().entries.find(&box); settled != cache().entries.end()) {
+            settled->second.provisional = false;
+        }
+        return size;
     }
     box.layout(context, {Rect{0.0f, 0.0f, kIntrinsicProbeWidth, 0.0f}, SizeConstraint::MaxContent});
+    // Likewise looked up only after the recursion has finished.
     const Entry entry{{box.get_rect().width, box.get_rect().height}, provisional};
-    entries.emplace(&box, entry);
+    cache().entries.emplace(&box, entry);
     return entry.size;
 }
 

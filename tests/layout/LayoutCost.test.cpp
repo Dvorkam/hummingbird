@@ -1,7 +1,10 @@
 #include <gtest/gtest.h>
 
+#include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "core/ArenaAllocator.h"
@@ -92,8 +95,8 @@ Cost measure_flex_nesting(int depth) {
     Hummingbird::Core::ArenaAllocator arena(65536);
     auto body = DomFactory::create_element(arena, "body");
     body->append_child(nested_flex(arena, depth));
-    return measure_page(
-        body.get(), "body, div { margin: 0; padding: 0; } .fx { display: flex; } .blk { display: block; }");
+    return measure_page(body.get(),
+                        "body, div { margin: 0; padding: 0; } .fx { display: flex; } .blk { display: block; }");
 }
 
 Cost measure_flex_column_nesting(int depth) {
