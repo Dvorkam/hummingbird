@@ -3,14 +3,13 @@
 #include <gtest/gtest.h>
 
 #include <chrono>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
 #include <string>
 #include <thread>
 #include <vector>
-
-#include <cstdlib>
 
 TEST(LogTest, EmitsWhenEnabled) {
     std::stringstream buffer;
@@ -236,4 +235,75 @@ TEST(LogTest, TheSessionHeaderAnchorsTheOffsetsToWallClockTime) {
     EXPECT_NE(header.find("20"), std::string::npos) << "no absolute date in: " << header;
 
     std::filesystem::remove(path);
+}
+
+// The farewell line. A session log is only useful if you can find it, and the
+// startup announcement is the first thing a long session's scrollback drops -
+// which is exactly the session worth reading back.
+//
+// Asserted on stdout AFTER the sink has closed, because both halves matter: it
+// has to survive `stop_file_logging` (the name is most wanted once the session
+// is over) and it must not try to write into the file it is naming.
+TEST(LogTest, TheLogNamesItselfOnTheConsoleAfterTheSinkCloses) {
+    const auto path = std::filesystem::temp_directory_path() / "hb_log_farewell_test.log";
+    std::filesystem::remove(path);
+    set_env("HB_LOG_FILE", path.string().c_str());
+
+    const std::string started = Hummingbird::Core::Log::start_file_logging();
+    ASSERT_FALSE(started.empty());
+    Hummingbird::Core::Log::stop_file_logging();
+
+    std::stringstream console;
+    auto* old = std::cout.rdbuf(console.rdbuf());
+    Hummingbird::Core::Log::announce_file_on_exit();
+    std::cout.rdbuf(old);
+    set_env("HB_LOG_FILE", nullptr);
+
+    EXPECT_NE(console.str().find(started), std::string::npos)
+        << "the last console line should name the log file, but said: " << console.str();
+    const auto size_after = read_all(path).size();
+    Hummingbird::Core::Log::announce_file_on_exit();
+    EXPECT_EQ(read_all(path).size(), size_after) << "the farewell wrote into the file it had already closed";
+
+    std::filesystem::remove(path);
+}
+
+// Nothing opened, nothing to announce - and in particular not the file from a
+// PREVIOUS successful start. The old version of this test allowed either
+// outcome depending on what had run before it in the binary, which meant it
+// asserted nothing about the behaviour it was named for.
+//
+// Made deterministic by opening a real log and then failing to open a second
+// one, which is the sequence that produced the bug: the sink closed, the new
+// open failed, and the farewell still named the closed file.
+TEST(LogTest, AFailedRestartAnnouncesNothingRatherThanTheOldFile) {
+    const auto path = std::filesystem::temp_directory_path() / "hb_log_restart_test.log";
+    std::filesystem::remove(path);
+    set_env("HB_LOG_FILE", path.string().c_str());
+    const std::string first = Hummingbird::Core::Log::start_file_logging();
+    ASSERT_FALSE(first.empty());
+
+    // A directory is not a file, so this open cannot succeed.
+    const auto unopenable = std::filesystem::temp_directory_path() / "hb_log_restart_dir";
+    std::filesystem::create_directories(unopenable);
+    set_env("HB_LOG_FILE", unopenable.string().c_str());
+
+    std::stringstream swallowed;
+    auto* old_cerr = std::cerr.rdbuf(swallowed.rdbuf());
+    const std::string second = Hummingbird::Core::Log::start_file_logging();
+    std::cerr.rdbuf(old_cerr);
+    set_env("HB_LOG_FILE", nullptr);
+    ASSERT_TRUE(second.empty()) << "opening a directory as a log file should have failed";
+
+    std::stringstream console;
+    auto* old_cout = std::cout.rdbuf(console.rdbuf());
+    Hummingbird::Core::Log::announce_file_on_exit();
+    std::cout.rdbuf(old_cout);
+
+    EXPECT_TRUE(console.str().empty()) << "announced a log file after the open failed: " << console.str();
+    EXPECT_EQ(console.str().find(first), std::string::npos) << "announced the PREVIOUS session's file";
+    EXPECT_TRUE(Hummingbird::Core::Log::file_path().empty());
+
+    std::filesystem::remove(path);
+    std::filesystem::remove(unopenable);
 }

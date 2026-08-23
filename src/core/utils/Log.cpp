@@ -20,6 +20,13 @@ std::mutex& sink_mutex() {
     return mutex;
 }
 
+// Remembered past `stop_file_logging`, so the farewell line can still name the
+// file after the sink has closed.
+std::string& opened_path() {
+    static std::string path;
+    return path;
+}
+
 std::ofstream& file_sink() {
     static std::ofstream file;
     return file;
@@ -110,6 +117,12 @@ void emit(const char* level, const std::string& message) {
 
 std::string start_file_logging() {
     std::lock_guard<std::mutex> lock(sink_mutex());
+    // Forget the previous session's path before trying to open a new one. If
+    // the open below fails there is no file, and the farewell line has to say
+    // nothing rather than name the file from the last successful start — which
+    // is worse than silence, because it points a reader at a file that does not
+    // contain the session they are looking for.
+    opened_path().clear();
     auto& file = file_sink();
     if (file.is_open()) {
         file.close();
@@ -143,7 +156,8 @@ std::string start_file_logging() {
     file << elapsed_stamp() << "[info] [log] session started " << format_local_time("%Y-%m-%d %H:%M:%S")
          << " local; line times are seconds since process start" << std::endl;
 
-    return std::filesystem::absolute(path, ec).string();
+    opened_path() = std::filesystem::absolute(path, ec).string();
+    return opened_path();
 }
 
 void stop_file_logging() {
@@ -152,6 +166,17 @@ void stop_file_logging() {
     if (file.is_open()) {
         file.close();
     }
+}
+
+const std::string& file_path() {
+    return opened_path();
+}
+
+void announce_file_on_exit() {
+    if (opened_path().empty()) {
+        return;
+    }
+    std::cout << "[log] session log: " << opened_path() << std::endl;
 }
 
 }  // namespace Hummingbird::Core::Log

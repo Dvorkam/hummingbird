@@ -37,6 +37,21 @@ std::string start_file_logging();
 // Closes the file sink. Console output continues.
 void stop_file_logging();
 
+// The path `start_file_logging` opened, or empty if it did not. Survives
+// `stop_file_logging`, because the moment it is most worth knowing is after the
+// session has ended.
+const std::string& file_path();
+
+// Names the log on the console as the LAST thing the process says.
+//
+// The path is announced at startup too, but that line is the first casualty of
+// a long session's scrollback — and a long session is exactly the one worth
+// reading back. Written straight to the console rather than through `emit`, so
+// it cannot be compiled out with the log level and cannot land in the file it
+// is naming after that file has closed. Safe to call when no file was opened;
+// it says nothing.
+void announce_file_on_exit();
+
 }  // namespace Hummingbird::Core::Log
 
 #ifndef HB_LOG_LEVEL
