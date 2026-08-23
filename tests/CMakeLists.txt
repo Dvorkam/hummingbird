@@ -81,6 +81,7 @@ add_executable(HummingbirdTests
     layout/LayoutInvariants.test.cpp
     layout/RenderControl.test.cpp
     layout/RenderObject.test.cpp
+    layout/LayoutCost.test.cpp
     layout/RenderSelect.test.cpp
     layout/FlexLayout.test.cpp
     layout/GridLayout.test.cpp

@@ -8,6 +8,7 @@
 #include "layout/flow/inline/IInlineParticipant.h"
 #include "layout/flow/inline/InlineRef.h"
 #include "layout/geometry/Geometry.h"
+#include "layout/geometry/metrics/IntrinsicProbe.h"
 
 namespace Hummingbird {
 class IGraphicsContext;
@@ -102,24 +103,26 @@ void apply_ellipsis_to_first_line(IGraphicsContext& context, std::vector<InlineL
 }  // namespace
 
 AtomicInlineSize measure_atomic_inline(IGraphicsContext& context, RenderObject& box) {
-    box.layout(context, {Rect{0.0f, 0.0f, kInlineAtomicProbeWidth, 0.0f}, SizeConstraint::MaxContent});
-
-    // Shrink-to-fit has now chosen a used width. Lay the subtree out again at
-    // it, so the descendants agree with the box they are inside.
+    // Shrink-to-fit measures at an oversized probe and then lays the subtree out
+    // again at the width it chose, so the descendants agree with the box they
+    // are inside.
     //
-    // Only a BLOCK-LEVEL child needs it. A block child stretches to fill
-    // whatever it is given, so after the probe it is ~100000px wide and stale.
-    // An inline-level child sizes to its own content and is already correct —
-    // and if it is itself an atomic inline, it ran this same function and
-    // handled its own subtree.
+    // Only a BLOCK-LEVEL child needs that second pass. A block child stretches
+    // to fill whatever it is given, so after the probe it is ~100000px wide and
+    // stale. An inline-level child sizes to its own content and is already
+    // correct - and if it is itself an atomic inline, it ran this same function
+    // and handled its own subtree.
     //
     // That distinction is not a micro-optimisation, it is the difference
     // between linear and EXPONENTIAL. Re-laying out unconditionally means each
     // nested atomic redoes both passes of every atomic inside it, so the cost
     // doubles per nesting level: measured at 0.03ms for depth 4 and 29ms for
-    // depth 14, and it took lemonde.fr's worst layout pass from 781ms to
-    // 2002ms. Nested inline-blocks are ordinary markup — nav items, badges,
-    // cards — so this is not a pathological case.
+    // depth 14, and it took lemonde.fr's worst layout pass from 781ms to 2002ms.
+    // Nested inline-blocks are ordinary markup - nav items, badges, cards - so
+    // this is not a pathological case.
+    //
+    // Structural, so it is known BEFORE the probe runs, which is what lets the
+    // probe tell its descendants whether their own geometry is scratch work.
     const bool has_block_child = [&] {
         for (const auto& child : box.get_children()) {
             if (child && !child->Inline()) {
@@ -128,16 +131,40 @@ AtomicInlineSize measure_atomic_inline(IGraphicsContext& context, RenderObject& 
         }
         return false;
     }();
-    if (has_block_child) {
-        const float used_width = box.get_rect().width;
-        box.layout(context, {Rect{0.0f, 0.0f, used_width, 0.0f}, SizeConstraint::Definite});
+    // If an ancestor is already going to lay this subtree out again, the second
+    // pass here would be tidying geometry that ancestor is about to overwrite.
+    // That waste was the other half of the doubling: the block-child guard above
+    // removed the second pass at the leaves, while a measuring ancestor kept
+    // paying for it at every level above (T-PERF-LAYOUT-CALL-MULTIPLIER-1).
+    const bool definite_pass_follows = has_block_child && !Metrics::geometry_is_provisional();
+
+    Metrics::ProbeResult probe;
+    {
+        // Everything measured inside is scratch work exactly when this box is
+        // about to redo it.
+        Metrics::ProvisionalGeometryScope provisional(definite_pass_follows);
+        // Shared with FlexBox's flex-basis and cross-size measurements, which
+        // were the same probe under a different constant, and cached for the
+        // pass so an ancestor that measures this box and then lays it out again
+        // pays for the subtree ONCE instead of once per ancestor.
+        probe = Metrics::probe_max_content(context, box);
     }
 
-    // Read the size AFTER the definite pass, not from the probe. They normally
-    // agree — the used width IS the max-content width, so nothing re-wraps —
-    // but if they ever disagree the definite pass is the one that describes
-    // the box being painted.
-    return {box.get_rect().width, box.get_rect().height};
+    if (definite_pass_follows) {
+        box.layout(context, {Rect{0.0f, 0.0f, probe.width, 0.0f}, SizeConstraint::Definite});
+        // Read the size AFTER the definite pass, not from the probe. They
+        // normally agree - the used width IS the max-content width, so nothing
+        // re-wraps - but if they ever disagree the definite pass is the one that
+        // describes the box being painted.
+        return {box.get_rect().width, box.get_rect().height};
+    }
+
+    // No second pass ran, so the rect may still hold what an earlier measurement
+    // of this same box left behind. State the probe's answer rather than
+    // trusting it to be there.
+    const Rect& rect = box.get_rect();
+    box.set_rect({rect.x, rect.y, probe.width, probe.height});
+    return {probe.width, probe.height};
 }
 
 void measure_inline_participants(IGraphicsContext& context, std::vector<std::unique_ptr<RenderObject>>& children,

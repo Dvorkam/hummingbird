@@ -9,6 +9,7 @@
 #include "layout/flow/FlowLayoutUtils.h"
 #include "layout/geometry/PositioningUtils.h"
 #include "layout/geometry/metrics/InlineBaselineUtils.h"
+#include "layout/geometry/metrics/IntrinsicProbe.h"
 #include "layout/geometry/metrics/LayoutMetricsUtils.h"
 #include "style/types/ComputedStyle.h"
 
@@ -19,8 +20,6 @@ class IGraphicsContext;
 namespace Hummingbird::Layout {
 
 namespace {
-
-constexpr float kIntrinsicMeasureWidth = 100000.0f;
 
 using Css::ComputedStyle;
 
@@ -35,6 +34,15 @@ struct FlexItem {
     float shrink = 1.0f;
     int order = 0;
     bool has_explicit_cross = false;
+    // The width this item was already laid out at while measuring, or negative
+    // if it was not laid out then. A COLUMN container measures an item by
+    // laying it out at the available cross width and then, under the default
+    // `align-items: stretch`, lays it out again at that same width - the
+    // expressions are identical and nothing between them can change either. So
+    // the second pass reproduced the rect the item already had at the cost of
+    // its whole subtree, doubling per nesting level, which is what lemonde.fr's
+    // card chain was made of (T-PERF-LAYOUT-CALL-MULTIPLIER-1).
+    float measured_at_width = -1.0f;
 };
 
 float main_margins(const FlexItem& item, bool row) {
@@ -100,6 +108,9 @@ void apply_explicit_height(RenderObject& box, const ComputedStyle* style,
 
 void FlexBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
     const SizeConstraint constraint = input.constraint;
+    // Read BEFORE any probe below opens a scope of its own, or it would report
+    // this container's own scratch work rather than an ancestor's intent.
+    const bool items_are_provisional = Metrics::geometry_is_provisional();
     const Rect& bounds = input.bounds;
     const auto* style = get_computed_style();
     Metrics::BoxMetrics metrics =
@@ -180,16 +191,25 @@ void FlexBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
                     item.box->layout(context, {{0.0f, 0.0f, metrics.content_width, 0.0f}, constraint});
                     basis = item.box->get_rect().width;
                 } else {
-                    item.box->layout(context, {{0.0f, 0.0f, kIntrinsicMeasureWidth, 0.0f}, SizeConstraint::MaxContent});
                     // A display:block item stretches to fill this oversized probe
                     // box; derive its width from content instead, or it balloons
-                    // to ~kIntrinsicMeasureWidth (T-LAYOUT-SHRINK-TO-FIT-1, same
+                    // to ~kIntrinsicProbeWidth (T-LAYOUT-SHRINK-TO-FIT-1, same
                     // bug as T-LAYOUT-TABLE-INTRINSIC-BLOCK-1).
+                    //
+                    // The probe is the shared, pass-cached one: a flex item that
+                    // is measured here and laid out again below costs its whole
+                    // subtree twice, and nested flex containers multiply that
+                    // per level exactly as nested inline-blocks did
+                    // (T-PERF-LAYOUT-CALL-MULTIPLIER-1). The item IS laid out
+                    // again below, so everything measured under it is scratch.
+                    Metrics::ProvisionalGeometryScope provisional(true);
+                    Metrics::probe_max_content(context, *item.box);
                     basis = Metrics::max_content_width(*item.box);
                 }
             } else {
                 float available = std::max(0.0f, metrics.content_width - item.margins.left - item.margins.right);
                 item.box->layout(context, {{0.0f, 0.0f, available, 0.0f}, constraint});
+                item.measured_at_width = available;
                 basis = item.box->get_rect().height;
             }
         }
@@ -284,7 +304,22 @@ void FlexBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
             FlexItem& item = items[i];
             const auto* child_style = item.box->get_computed_style();
             if (row) {
-                item.box->layout(context, {{0.0f, 0.0f, item.target_main, 0.0f}, constraint});
+                // When an ANCESTOR is going to lay this container out again,
+                // its items' rects are discarded with it, so an item already
+                // probed above is laid out for nothing. The probe stretched it
+                // to the oversized available width, at which nothing wraps —
+                // and the main size resolved while measuring is its max-content
+                // size, at which nothing wraps either — so the height the probe
+                // left is the height this pass would compute. `force_rect_main`
+                // below supplies the width, the only part that differs.
+                //
+                // Same argument as `measure_atomic_inline`'s, and the same
+                // exponent if it is missed: nested flex containers cost double
+                // per level, measured at 2046 layout calls for nine levels of
+                // 21 boxes (T-PERF-LAYOUT-CALL-MULTIPLIER-1).
+                if (!items_are_provisional || !Metrics::has_probe_geometry(*item.box)) {
+                    item.box->layout(context, {{0.0f, 0.0f, item.target_main, 0.0f}, constraint});
+                }
                 force_rect_main(*item.box, row, item.target_main);
                 apply_explicit_height(*item.box, child_style, definite_content_height);
                 item.cross = item.box->get_rect().height;
@@ -299,10 +334,18 @@ void FlexBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
                 bool has_width = child_style && child_style->width.has_value();
                 if (align != ComputedStyle::AlignItems::Stretch && !has_width &&
                     !participates_in_inline_layout(*item.box)) {
-                    item.box->layout(context, {{0.0f, 0.0f, kIntrinsicMeasureWidth, 0.0f}, SizeConstraint::MaxContent});
+                    {
+                        Metrics::ProvisionalGeometryScope provisional(true);
+                        Metrics::probe_max_content(context, *item.box);
+                    }
                     layout_width = std::min(cross_avail, Metrics::max_content_width(*item.box));
                 }
-                item.box->layout(context, {{0.0f, 0.0f, layout_width, 0.0f}, constraint});
+                // Only if this is not the width it was already measured at.
+                // `force_rect_main` and `apply_explicit_height` below still run
+                // either way - they act on the rect, not on the subtree.
+                if (layout_width != item.measured_at_width) {
+                    item.box->layout(context, {{0.0f, 0.0f, layout_width, 0.0f}, constraint});
+                }
                 apply_explicit_height(*item.box, child_style, std::nullopt);
                 force_rect_main(*item.box, row, item.target_main);
                 item.cross = item.box->get_rect().width;
