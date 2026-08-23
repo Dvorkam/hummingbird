@@ -2,12 +2,17 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <sstream>
+#include <string>
+#include <vector>
 
+#include "core/dom/Element.h"
 #include "core/platform_api/IGraphicsContext.h"
 #include "core/utils/Log.h"
 #include "core/utils/Timing.h"
 #include "engine/document/DocumentInteraction.h"
 #include "engine/document/DocumentModel.h"
+#include "html/HtmlAttributeNames.h"
 #include "layout/RenderObject.h"
 #include "layout/debug/LayoutInvariants.h"
 #include "layout/geometry/PositioningUtils.h"
@@ -28,6 +33,20 @@ float compute_max_subtree_bottom(const Layout::RenderObject& node, float parent_
         max_bottom = std::max(max_bottom, compute_max_subtree_bottom(*child, abs_y));
     }
     return max_bottom;
+}
+
+std::string describe_layout_box(const Layout::RenderObject& box) {
+    const auto* element = dynamic_cast<const DOM::Element*>(box.get_dom_node());
+    if (!element) return "<anon>";
+    std::string text = "<" + std::string(element->get_tag_name()) + ">";
+    if (const auto* classes = element->find_attribute(Hummingbird::Html::AttributeNames::Class);
+        classes && !classes->empty()) {
+        std::string first(*classes);
+        const size_t space = first.find(' ');
+        if (space != std::string::npos) first = first.substr(0, space);
+        text += "." + first;
+    }
+    return text;
 }
 
 float compute_content_height(const Layout::RenderObject& root) {
@@ -56,6 +75,43 @@ size_t count_boxes(const Layout::RenderObject& box) {
         if (child) total += count_boxes(*child);
     }
     return total;
+}
+
+// The boxes laid out most often in the pass that just ran, and their ancestry.
+//
+// An average of 17.6 layouts per box says something is wrong and not WHICH
+// construct — and every investigation this milestone that stopped at the
+// aggregate cost another browsing round. The chain is here for the same reason
+// the inspector grew one: a box laid out three hundred times is usually being
+// re-measured BY an ancestor, so the ancestor is the answer.
+void report_layout_hotspots(const Layout::RenderObject& root) {
+    std::vector<const Layout::RenderObject*> boxes;
+    const auto gather = [&boxes](const Layout::RenderObject& box, auto&& self) -> void {
+        boxes.push_back(&box);
+        for (const auto& child : box.get_children()) {
+            if (child) self(*child, self);
+        }
+    };
+    gather(root, gather);
+    std::sort(boxes.begin(), boxes.end(),
+              [](const auto* a, const auto* b) { return a->layout_calls_this_pass() > b->layout_calls_this_pass(); });
+
+    const size_t shown = std::min<size_t>(5, boxes.size());
+    for (size_t i = 0; i < shown; ++i) {
+        const auto* box = boxes[i];
+        if (box->layout_calls_this_pass() <= 1) break;
+        std::ostringstream line;
+        line << "[perf] hotspot calls=" << box->layout_calls_this_pass() << " " << describe_layout_box(*box);
+        int depth = 0;
+        for (const auto* ancestor = box->get_parent(); ancestor && depth < 6;
+             ancestor = ancestor->get_parent(), ++depth) {
+            line << " < " << describe_layout_box(*ancestor) << "{" << ancestor->layout_calls_this_pass() << "}";
+        }
+        HB_LOG_INFO(line.str());
+    }
+    for (auto* box : boxes) {
+        const_cast<Layout::RenderObject*>(box)->clear_layout_calls();
+    }
 }
 }  // namespace
 
@@ -91,6 +147,9 @@ void DocumentRenderer::relayout(IGraphicsContext& graphics, const Layout::Rect& 
     // and a single cached env read when off. This is the half the test suite
     // cannot do: every layout defect this milestone found was on a page nobody
     // had written a fixture for.
+    if (relayout_debug_enabled()) {
+        report_layout_hotspots(*render_tree);
+    }
     Layout::Invariants::log_violations_if_enabled(*render_tree, viewport);
     if (relayout_debug_enabled()) {
         const auto& root = render_tree->get_rect();

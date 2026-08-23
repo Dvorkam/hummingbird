@@ -98,8 +98,16 @@ public:
     // it always did, while a new piece of layout context becomes one field on
     // LayoutInput instead of a re-typed signature on fifteen overrides
     // (T-LAYOUT-INPUT-STRUCT-1).
+    // Per-box count for the same pass, so a bad average can be traced to the
+    // boxes causing it. An average of 17.6 says something is wrong; it does not
+    // say WHICH construct, and every previous investigation this milestone that
+    // stopped at the aggregate cost another browsing round.
+    uint32_t layout_calls_this_pass() const { return m_layout_calls; }
+    void clear_layout_calls() { m_layout_calls = 0; }
+
     void layout(IGraphicsContext& context, const LayoutInput& input) {
         ++s_layout_calls;
+        ++m_layout_calls;
         m_size_constraint = input.constraint;
         layout_impl(context, input);
         // Children are final by now, so this box can union their extents in O(1)
@@ -226,6 +234,7 @@ public:
 
 protected:
     inline static uint64_t s_layout_calls = 0;
+    uint32_t m_layout_calls = 0;
 
     explicit RenderObject(const DOM::Node* dom_node) : m_dom_node(dom_node) {}
 
