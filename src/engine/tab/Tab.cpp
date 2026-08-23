@@ -21,6 +21,7 @@
 #include "engine/resources/ResourceRequestPlanner.h"
 #include "engine/tab/TabDocumentReadyPolicy.h"
 #include "html/HtmlAttributeNames.h"
+#include "layout/debug/GeometryDigest.h"
 #include "layout/geometry/ScrollRouting.h"
 #include "style/types/ComputedStyleNames.h"
 
@@ -954,11 +955,29 @@ void Tab::handle_image_ready(IGraphicsContext& graphics, const Layout::Rect& vie
     // having changed — the handle was bound when the tree was built and did not
     // move, which is the point of it.
     const bool updated = document_pipeline_->update_image_resources(navigation_lifecycle_.requested_url());
-    document_pipeline_->relayout(graphics, viewport);
-    update_layout_state(viewport, "handle_image_ready:relayout");
+
+    // The arrival is the TRIGGER, not the evidence. An image whose decoded size
+    // matches the size its box was already laid out at cannot move anything, so
+    // the only work it needs is a REPAINT — which `mark_dirty` below asks for
+    // either way.
+    //
+    // Measured before building this: 9 of 21 image-driven relayouts in one
+    // browsing session changed no geometry, costing 613ms
+    // (T-PERF-RELAYOUT-ON-LOAD-1). The share grows as more images reserve their
+    // space from `width`/`height` attributes, because a correctly reserved box
+    // does not move when the real pixels match what was reserved.
+    //
+    // This is the cheap first slice of SCOPING, not of coalescing. The same
+    // measurement showed coalescing is worth about 12% and the whole-document
+    // relayout of an unchanged tree is where the rest sits.
+    const bool needs_layout = document_pipeline_->replaced_content_resize_pending(graphics);
+    if (needs_layout) {
+        document_pipeline_->relayout(graphics, viewport);
+        update_layout_state(viewport, "handle_image_ready:relayout");
+    }
     const auto image_update_end = Core::Clock::now();
     HB_LOG_INFO("[perf] image update ms=" << Core::duration_ms(image_update_start, image_update_end)
-                                          << " updated=" << updated);
+                                          << " updated=" << updated << (needs_layout ? " relayout" : " SKIPPED"));
     mark_dirty("image_ready");
 }
 
@@ -1073,6 +1092,30 @@ void Tab::update_layout_state(const Layout::Rect& viewport, std::string_view rea
     layout_state_.update(viewport, document_pipeline_->content_height());
     document_pipeline_->sync_viewport_scroll(viewport, layout_state_.scroll_y);
     mark_dirty();
+
+    // Did this whole-document relayout CHANGE anything?
+    //
+    // T-PERF-RELAYOUT-ON-LOAD-1 measured ten to thirty layouts per page load
+    // and named two candidate levers, coalescing arrivals per tick or scoping
+    // to the changed subtree. They fix different things and the pass count
+    // cannot tell them apart: a pass that produces identical geometry is pure
+    // waste that coalescing removes, while a pass that changes one subtree is
+    // what scoping is for. So count them separately before choosing.
+    //
+    // Under the same flag as the rest of the layout-state tracing, and O(N)
+    // over the tree only when that flag is on.
+    if (layout_state_debug_enabled()) {
+        if (auto* tree = document_pipeline_->render_tree_for_scroll()) {
+            const uint64_t digest = Layout::Debug::geometry_digest(*tree);
+            const bool changed = digest != last_geometry_digest_;
+            ++relayout_count_;
+            if (!changed) ++relayout_no_op_count_;
+            last_geometry_digest_ = digest;
+            HB_LOG_INFO("[perf] relayout #" << relayout_count_ << " reason=" << reason
+                                            << (changed ? " CHANGED" : " no-op") << " no_ops=" << relayout_no_op_count_
+                                            << "/" << relayout_count_);
+        }
+    }
     if (layout_state_debug_enabled()) {
         const float max_scroll = std::max(0.0f, layout_state_.content_height - viewport.height);
         HB_LOG_INFO("[layout-debug] reason="

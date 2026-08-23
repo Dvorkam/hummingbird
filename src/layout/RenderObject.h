@@ -75,12 +75,39 @@ public:
     void set_has_absolute_descendant(bool value) { m_has_absolute_descendant = value; }
     bool has_absolute_descendant() const { return m_has_absolute_descendant; }
 
+    // How many times `layout()` has been entered since the last reset.
+    //
+    // A whole-document layout should touch each box a small, BOUNDED number of
+    // times. It does not have to be once — shrink-to-fit measures at a probe and
+    // then lays the box out again at the width it chose, and intrinsic sizing
+    // asks for min-content and max-content — but the multiple has to be a
+    // constant, not a function of depth. When it is a function of depth the cost
+    // is exponential, which this engine has already shipped once: an
+    // unconditional second pass in `measure_atomic_inline` doubled the work per
+    // nesting level and took one fixture from 0.033ms to 29ms.
+    //
+    // lemonde.fr lays out in ~2000ms over ~15000 nodes, which is ~136us a box
+    // and far too slow for the work a box does. This counter answers the only
+    // question that matters first: is each box being laid out a few times, or
+    // hundreds (T-PERF-STYLESHEET-REBUILD-STORM-1's sibling question).
+    static uint64_t layout_call_count() { return s_layout_calls; }
+    static void reset_layout_call_count() { s_layout_calls = 0; }
+
     // Non-virtual entry point (NVI). Takes a LayoutInput, which is implicitly
     // constructible from a Rect — so `box->layout(context, rect)` still reads as
     // it always did, while a new piece of layout context becomes one field on
     // LayoutInput instead of a re-typed signature on fifteen overrides
     // (T-LAYOUT-INPUT-STRUCT-1).
+    // Per-box count for the same pass, so a bad average can be traced to the
+    // boxes causing it. An average of 17.6 says something is wrong; it does not
+    // say WHICH construct, and every previous investigation this milestone that
+    // stopped at the aggregate cost another browsing round.
+    uint32_t layout_calls_this_pass() const { return m_layout_calls; }
+    void clear_layout_calls() { m_layout_calls = 0; }
+
     void layout(IGraphicsContext& context, const LayoutInput& input) {
+        ++s_layout_calls;
+        ++m_layout_calls;
         m_size_constraint = input.constraint;
         layout_impl(context, input);
         // Children are final by now, so this box can union their extents in O(1)
@@ -179,6 +206,20 @@ public:
     // (CSS 2.1 §9.2.1.1), so a missing entry does not merely misalign a box, it
     // breaks the line containing it. `inline-flex` was missing because the value
     // was not implemented at all, which cost one broken line per badge on every
+    // Would this box lay out differently now than it did last time?
+    //
+    // Asked only of REPLACED elements, and only about the one thing that can
+    // change under them without any style or DOM change: a resource arriving
+    // and supplying an intrinsic size. Everything else answers no, which is the
+    // safe answer — a false "no" skips a relayout that was needed, so the
+    // override has to be certain.
+    //
+    // T-PERF-RELAYOUT-ON-LOAD-1 measured 21 whole-document relayouts triggered
+    // by image arrivals in one browsing session, 9 of which changed no geometry
+    // at all. Those exist because the arrival ITSELF was the trigger; nothing
+    // asked whether the box would end up any different. This is that question.
+    virtual bool intrinsic_size_changed(IGraphicsContext& /*context*/) const { return false; }
+
     // seznam.cz headline (T-CSS-INLINE-FLEX-1). `inline-grid` and `inline-table`
     // belong here too, the day they exist.
     virtual bool is_inline_level() const {
@@ -192,6 +233,9 @@ public:
     virtual void paint_self(IGraphicsContext& context, const Point& offset) const;
 
 protected:
+    inline static uint64_t s_layout_calls = 0;
+    uint32_t m_layout_calls = 0;
+
     explicit RenderObject(const DOM::Node* dom_node) : m_dom_node(dom_node) {}
 
     virtual void layout_impl(IGraphicsContext& context, const LayoutInput& input);

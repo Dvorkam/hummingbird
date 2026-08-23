@@ -81,6 +81,25 @@ Off by default and one cached `getenv` when off. The checks live in
 one implementation. **Unset both for normal browsing** — the violation lines
 carry a full ancestor chain and 700 of them on a large page is real I/O.
 
+## Relayout accounting (`HB_DEBUG_LAYOUT_STATE`)
+
+The same flag that traces layout state now also reports whether each
+whole-document relayout **changed anything**:
+
+```
+[perf] relayout #14 reason=handle_image_ready:relayout no-op no_ops=9/14
+```
+
+A page load runs ten to thirty of these, and the count alone does not say what
+to do about it. A pass producing byte-identical geometry is pure waste that
+COALESCING removes; a pass that changes one subtree is what SCOPING is for.
+Those are different fixes, so the ratio decides which to build
+(`T-PERF-RELAYOUT-ON-LOAD-1`).
+
+The digest hashes every rect rather than summing them: a sum cancels, and one
+box moving left by ten while another moves right by ten is exactly the shape of
+a reflow. `src/layout/debug/GeometryDigest.h`.
+
 ## Sanitizers
 
 `-DHB_ENABLE_ASAN=ON` builds the suite under AddressSanitizer. It works locally

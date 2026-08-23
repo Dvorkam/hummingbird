@@ -258,6 +258,11 @@ private:
     // while it holds a value are same-document with respect to that value.
     uint64_t document_generation_ = 0;
     TabLayoutState layout_state_{};
+    // Relayout accounting for T-PERF-RELAYOUT-ON-LOAD-1, only written when
+    // HB_DEBUG_LAYOUT_STATE is set.
+    uint64_t last_geometry_digest_ = 0;
+    int relayout_count_ = 0;
+    int relayout_no_op_count_ = 0;
     TabAnimationTicker animation_ticker_{};
 
     // Document-relative clock (ms) for JS timers (7.3.1). Advanced by the

@@ -62,6 +62,7 @@ void RenderImage::layout_impl(IGraphicsContext& context, const LayoutInput& inpu
         definite && bounds.width > 0.0f ? std::optional<float>(bounds.width) : std::nullopt;
     const std::optional<float> cb_h =
         definite && bounds.height > 0.0f ? std::optional<float>(bounds.height) : std::nullopt;
+    remember_intrinsic(intrinsic.has_width && intrinsic.has_height, intrinsic.width, intrinsic.height);
     ReplacedElementUtils::LayoutSize size = ReplacedSizing::compute_layout_size(
         *element, style, kDefaultImageWidth, kDefaultImageHeight, intrinsic, cb_w, cb_h);
 
@@ -121,6 +122,27 @@ void RenderImage::paint_self(IGraphicsContext& context, const Point& offset) con
     context.draw_text(alt_text, text_x, text_y, text_style);
 }
 
+void RenderImage::remember_intrinsic(bool has_size, float width, float height) const {
+    m_sized_with_intrinsic = has_size;
+    m_sized_intrinsic_width = width;
+    m_sized_intrinsic_height = height;
+}
+
+bool RenderImage::intrinsic_size_changed(IGraphicsContext& context) const {
+    const ImageBitmap* resolved = resolve_image(context);
+    const bool have_now = resolved && resolved->width > 0 && resolved->height > 0;
+    if (have_now != m_sized_with_intrinsic) {
+        // Pixels arrived where there were none (or went away). The box was sized
+        // from a default or an attribute ratio and now has a real measurement.
+        return true;
+    }
+    if (!have_now) {
+        return false;
+    }
+    return static_cast<float>(resolved->width) != m_sized_intrinsic_width ||
+           static_cast<float>(resolved->height) != m_sized_intrinsic_height;
+}
+
 IInlineParticipant* RenderImage::as_inline_participant() {
     return should_inline() ? this : nullptr;
 }
@@ -153,6 +175,7 @@ void RenderImage::measure_inline(IGraphicsContext& context, const InlineMeasureC
     // A percentage HEIGHT still has no basis here: the line box's height is being
     // computed from this measurement, so there is nothing definite to resolve
     // against, and `compute_layout_size` treats that as auto.
+    remember_intrinsic(intrinsic.has_width && intrinsic.has_height, intrinsic.width, intrinsic.height);
     ReplacedElementUtils::LayoutSize size =
         ReplacedSizing::compute_layout_size(*element, style, kDefaultImageWidth, kDefaultImageHeight, intrinsic,
                                             measure.percent_basis, /*cb_height=*/std::nullopt);

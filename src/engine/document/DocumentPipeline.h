@@ -140,6 +140,20 @@ public:
     void apply_styles_and_layout(IGraphicsContext& graphics, const Layout::Rect& viewport, std::string_view base_url);
     bool rebuild_and_layout(IGraphicsContext& graphics, const Layout::Rect& viewport, std::string_view base_url);
     bool update_image_resources(std::string_view base_url);
+
+    // Does any replaced element in the tree now lay out differently than it did?
+    //
+    // An arriving image is the TRIGGER for a relayout, not evidence that one is
+    // needed. Measured over a browsing session, 9 of 21 image-driven
+    // whole-document relayouts changed no geometry at all
+    // (T-PERF-RELAYOUT-ON-LOAD-1) — and that share grows as more images reserve
+    // their space up front, because a box sized from its width/height
+    // attributes does not move when the real pixels turn out to match.
+    //
+    // Conservative by construction: anything that cannot answer certainly says
+    // yes, because a false negative skips a layout that was needed and a false
+    // positive only costs what today already costs.
+    bool replaced_content_resize_pending(IGraphicsContext& graphics) const;
     // Record a URL as visited so anchors pointing at it style with `:visited`
     // (T-HIST-1). The set persists across navigations within the tab.
     void mark_url_visited(std::string_view url);

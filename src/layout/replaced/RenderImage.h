@@ -35,6 +35,12 @@ public:
     bool set_image(ResourceRef image);
     ResourceRef image() const { return m_image_ref; }
 
+    // The intrinsic size this box was last SIZED with, against the intrinsic
+    // size available now. Equal means an arriving decode cannot move anything
+    // and the relayout it would have triggered is pure cost
+    // (T-PERF-RELAYOUT-ON-LOAD-1).
+    bool intrinsic_size_changed(IGraphicsContext& context) const override;
+
     IInlineParticipant* as_inline_participant() override;
     const IInlineParticipant* as_inline_participant() const override;
 
@@ -55,6 +61,15 @@ private:
     bool should_inline() const;
     // Resolves the handle through the context, for the duration of one call.
     const ImageBitmap* resolve_image(IGraphicsContext& context) const;
+    // What `compute_layout_size` was last given as the intrinsic size. Written
+    // by both sizing paths — `layout_impl` and `measure_inline` — because either
+    // may be the one that ran, and a value recorded by only one of them would
+    // make the comparison lie for every inline image.
+    void remember_intrinsic(bool has_size, float width, float height) const;
+    mutable bool m_sized_with_intrinsic = false;
+    mutable float m_sized_intrinsic_width = 0.0f;
+    mutable float m_sized_intrinsic_height = 0.0f;
+
     float m_inline_measured_width = 0.0f;
     float m_inline_measured_height = 0.0f;
     ResourceRef m_image_ref{};
