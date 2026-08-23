@@ -1,5 +1,7 @@
 #pragma once
 
+#include <cstddef>
+
 #include "style/compute/FontFaceRegistry.h"
 #include "style/compute/Stylesheet.h"
 #include "style/types/ComputedStyle.h"
@@ -32,6 +34,34 @@ public:
     // registered @font-face families and stamps ComputedStyle::font_src.
     void apply(const Stylesheet& sheet, DOM::Node* root, const MediaContext& media = {},
                const FontFaceRegistry* fonts = nullptr);
+
+    // What the last `apply` actually spent itself on.
+    //
+    // A millisecond figure says a restyle is slow and not WHY, and that
+    // distinction has already cost this milestone two browsing rounds on the
+    // layout side: `calls_per_box` ended an investigation that a `ms=` line had
+    // not, and the per-box counter with ancestry ended the next one. This is
+    // the same instrument for style, added BEFORE the fix rather than after the
+    // second wrong guess (T-PERF-STYLE-APPLY-COST-1).
+    //
+    // The split matters more than the totals. Selector matching and building
+    // the computed style are different costs with different fixes, and the
+    // candidate counts say whether the rule index is doing its job: an index
+    // that buckets by id/class/tag is only worth having if `universal` stays
+    // small, because every element walks all of that bucket.
+    struct Stats {
+        size_t nodes = 0;                 // every DOM node visited
+        size_t elements = 0;              // those that could match a selector
+        size_t candidates = 0;            // (rule, selector) pairs considered, summed
+        size_t universal_candidates = 0;  // of those, ones from the unbucketed set
+        size_t selector_matches = 0;      // candidates that actually matched
+        // Entries actually COPIED, not entries inherited. Inheriting is the
+        // thing that stopped costing anything, so counting it would sit at
+        // 5.2 million and never move.
+        size_t custom_property_copies = 0;
+        double match_ms = 0.0;  // gathering, sorting and testing candidates
+    };
+    static const Stats& last_apply_stats();
 
 private:
     Core::Utils::CompatibilityWarnings* compatibility_warnings_ = nullptr;

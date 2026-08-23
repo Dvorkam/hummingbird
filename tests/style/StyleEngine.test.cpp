@@ -517,21 +517,21 @@ TEST(StyleEngineTest, StoresAndInheritsCustomProperties) {
     ASSERT_TRUE(child_style);
     ASSERT_TRUE(grandchild_style);
 
-    auto root_brand = root_style->custom_properties.find("--brand");
-    ASSERT_NE(root_brand, root_style->custom_properties.end());
-    EXPECT_EQ(root_brand->second, "#123");
+    const auto* root_brand = root_style->custom_properties.find("--brand");
+    ASSERT_NE(root_brand, nullptr);
+    EXPECT_EQ(*root_brand, "#123");
 
-    auto child_brand = child_style->custom_properties.find("--brand");
-    ASSERT_NE(child_brand, child_style->custom_properties.end());
-    EXPECT_EQ(child_brand->second, "#123");
+    const auto* child_brand = child_style->custom_properties.find("--brand");
+    ASSERT_NE(child_brand, nullptr);
+    EXPECT_EQ(*child_brand, "#123");
 
-    auto grandchild_brand = grandchild_style->custom_properties.find("--brand");
-    ASSERT_NE(grandchild_brand, grandchild_style->custom_properties.end());
-    EXPECT_EQ(grandchild_brand->second, "#123");
+    const auto* grandchild_brand = grandchild_style->custom_properties.find("--brand");
+    ASSERT_NE(grandchild_brand, nullptr);
+    EXPECT_EQ(*grandchild_brand, "#123");
 
-    auto grandchild_accent = grandchild_style->custom_properties.find("--accent");
-    ASSERT_NE(grandchild_accent, grandchild_style->custom_properties.end());
-    EXPECT_EQ(grandchild_accent->second, "10px");
+    const auto* grandchild_accent = grandchild_style->custom_properties.find("--accent");
+    ASSERT_NE(grandchild_accent, nullptr);
+    EXPECT_EQ(*grandchild_accent, "10px");
 }
 
 TEST(StyleEngineTest, ResolvesVarForColors) {
@@ -3331,4 +3331,178 @@ TEST(StyleEngineTest, ASupportedDisplayValueStillApplies) {
     const auto style = body->get_children()[0]->get_computed_style();
     ASSERT_NE(style, nullptr);
     EXPECT_EQ(style->display, ComputedStyle::Display::InlineBlock);
+}
+
+// The instrument itself. `T-PERF-STYLE-APPLY-COST-1` is going to be argued from
+// these counters, and a counter nobody checks is a counter that can lie - the
+// layout investigation it follows spent two browsing rounds on confident
+// readings of the wrong thing.
+//
+// The universal bucket is the number that matters most, because every element
+// walks all of it: a rule the index cannot file under an id, class or tag is
+// paid for by every element on the page, which is how a bucketed index degrades
+// back into the nested loop it replaced.
+TEST(StyleEngineTest, ApplyStatsCountWhatTheRestyleActuallyDid) {
+    Hummingbird::Core::ArenaAllocator arena(8192);
+    auto body = DomFactory::create_element(arena, "body");
+    auto para = DomFactory::create_element(arena, "p");
+    para->set_attribute("class", "lead");
+    para->append_child(DomFactory::create_text(arena, "text"));
+    body->append_child(std::move(para));
+
+    Parser parser("p { color: red; } .lead { color: blue; } * { color: green; }");
+    Stylesheet sheet = parser.parse();
+    StyleEngine engine;
+    engine.apply(sheet, body.get());
+
+    // Copied, not referenced: `last_apply_stats` hands back the live object,
+    // which the applies below reset.
+    const StyleEngine::Stats stats = StyleEngine::last_apply_stats();
+    EXPECT_EQ(stats.elements, 2u) << "body and p can match selectors";
+    EXPECT_EQ(stats.nodes, 3u) << "the text node is styled too, and costs the same tree walk";
+    // <p> considers its tag rule, its class rule and the universal one; <body>
+    // has no matching bucket, so it considers only the universal one.
+    EXPECT_EQ(stats.candidates, 4u);
+    EXPECT_EQ(stats.universal_candidates, 2u) << "one unbucketable rule, walked once per element";
+    EXPECT_EQ(stats.selector_matches, 4u) << "the tag rule, the class rule, and the universal one twice";
+
+    // A rule the index CAN file, matching nothing here, must cost nothing.
+    // That is the index doing its job, and it is the baseline the next check is
+    // measured against.
+    Parser bucketed("p { color: red; } .lead { color: blue; } * { color: green; } article { color: teal; }");
+    Stylesheet bucketed_sheet = bucketed.parse();
+    engine.apply(bucketed_sheet, body.get());
+    const StyleEngine::Stats bucketed_stats = StyleEngine::last_apply_stats();
+    EXPECT_EQ(bucketed_stats.candidates, stats.candidates)
+        << "a rule filed under a tag no element has was walked anyway; the index is not bucketing";
+
+    // An UNBUCKETABLE rule that matches nothing must cost one candidate per
+    // element. This is the cost the ticket is hunting, so the counter has to be
+    // able to see it.
+    Parser unbucketed("p { color: red; } .lead { color: blue; } * { color: green; } *:hover { color: teal; }");
+    Stylesheet unbucketed_sheet = unbucketed.parse();
+    engine.apply(unbucketed_sheet, body.get());
+    const StyleEngine::Stats unbucketed_stats = StyleEngine::last_apply_stats();
+    EXPECT_EQ(unbucketed_stats.candidates, stats.candidates + stats.elements)
+        << "an unbucketable rule did not add one candidate per element, so the counter is not measuring the walk";
+    EXPECT_EQ(unbucketed_stats.universal_candidates, stats.universal_candidates + stats.elements);
+}
+
+// Inheriting custom properties must not COPY them. The table is shared with the
+// parent, and only an element that declares one of its own pays to materialise
+// its own copy.
+//
+// Measured on lemonde.fr, whose design system declares ~358 variables on
+// `:root`: 5,237,898 entries copied across 14632 nodes in one restyle, inside a
+// 920ms style apply of which selector matching was only 137ms
+// (T-PERF-STYLE-APPLY-COST-1).
+TEST(StyleEngineTest, InheritingCustomPropertiesCopiesNothing) {
+    Hummingbird::Core::ArenaAllocator arena(65536);
+    auto body = DomFactory::create_element(arena, "body");
+    Element* deepest = body.get();
+    for (int i = 0; i < 20; ++i) {
+        auto child = DomFactory::create_element(arena, "div");
+        Element* raw = child.get();
+        deepest->append_child(std::move(child));
+        deepest = raw;
+    }
+
+    std::string css = "body {";
+    for (int i = 0; i < 40; ++i) {
+        css += " --v" + std::to_string(i) + ": " + std::to_string(i) + "px;";
+    }
+    css += " }";
+
+    Parser parser(css);
+    Stylesheet sheet = parser.parse();
+    StyleEngine engine;
+    engine.apply(sheet, body.get());
+
+    const StyleEngine::Stats stats = StyleEngine::last_apply_stats();
+    EXPECT_EQ(stats.custom_property_copies, 0u)
+        << "40 properties inherited down 20 levels copied " << stats.custom_property_copies
+        << " entries; nothing declares its own, so nothing should have been copied";
+
+    // ...and they are still all readable at the bottom, or the sharing has
+    // bought speed by losing the data.
+    auto* leaf_style = deepest->get_computed_style().get();
+    ASSERT_NE(leaf_style, nullptr);
+    const auto* value = leaf_style->custom_properties.find("--v39");
+    ASSERT_NE(value, nullptr) << "an inherited custom property went missing";
+    EXPECT_EQ(*value, "39px");
+}
+
+// The aliasing hazard the sharing introduces, and the reason the table tracks
+// whether THIS element allocated it: a child that declares its own property
+// must not write into the table its parent is still handing to everyone else.
+//
+// Without that guard the sibling below inherits `--only-on-first`, which is a
+// correctness bug that no amount of speed excuses - and one that a test
+// asserting only "the child sees its own value" would sail straight past.
+TEST(StyleEngineTest, DeclaringACustomPropertyDoesNotLeakToASibling) {
+    Hummingbird::Core::ArenaAllocator arena(16384);
+    auto body = DomFactory::create_element(arena, "body");
+    auto first = DomFactory::create_element(arena, "div");
+    first->set_attribute("id", "first");
+    auto second = DomFactory::create_element(arena, "div");
+    second->set_attribute("id", "second");
+    body->append_child(std::move(first));
+    body->append_child(std::move(second));
+
+    Parser parser("body { --shared: yes; } #first { --only-on-first: yes; }");
+    Stylesheet sheet = parser.parse();
+    StyleEngine engine;
+    engine.apply(sheet, body.get());
+
+    const auto* first_style = find_element_by_id(body.get(), "first")->get_computed_style().get();
+    const auto* second_style = find_element_by_id(body.get(), "second")->get_computed_style().get();
+    ASSERT_NE(first_style, nullptr);
+    ASSERT_NE(second_style, nullptr);
+
+    ASSERT_NE(first_style->custom_properties.find("--only-on-first"), nullptr);
+    EXPECT_EQ(second_style->custom_properties.find("--only-on-first"), nullptr)
+        << "a sibling's declaration leaked through the shared table";
+
+    // Both still inherit what the parent declared.
+    ASSERT_NE(first_style->custom_properties.find("--shared"), nullptr);
+    ASSERT_NE(second_style->custom_properties.find("--shared"), nullptr);
+
+    // And the parent's own table was not modified from underneath it.
+    const auto* body_style = body->get_computed_style().get();
+    ASSERT_NE(body_style, nullptr);
+    EXPECT_EQ(body_style->custom_properties.find("--only-on-first"), nullptr)
+        << "the child wrote into the table its parent was still using";
+}
+
+// Copy-on-write has two halves, and the sharing half is the one that gets
+// written. A copied style must not be able to reach back into the table it was
+// copied from: the implicit copy constructor carries the writer's licence
+// across, both objects then hold one mutable table, and setting a property on
+// the copy silently rewrites the original's.
+//
+// Tested on the type directly rather than through a restyle, because nothing in
+// `src/` copies a ComputedStyle today - which is exactly what makes this worth
+// pinning. It is a landmine for the first caller that does, and tests already
+// copy computed styles.
+TEST(StyleEngineTest, CopyingCustomPropertiesDoesNotShareTheWritableTable) {
+    CustomProperties original;
+    original.set("--brand", "#123");
+
+    CustomProperties copy = original;
+    ASSERT_NE(copy.find("--brand"), nullptr);
+    EXPECT_EQ(*copy.find("--brand"), "#123") << "the copy did not carry the value";
+
+    copy.set("--brand", "#456");
+    copy.set("--only-on-copy", "yes");
+
+    ASSERT_NE(original.find("--brand"), nullptr);
+    EXPECT_EQ(*original.find("--brand"), "#123") << "writing to the copy overwrote the original";
+    EXPECT_EQ(original.find("--only-on-copy"), nullptr) << "writing to the copy added to the original";
+
+    // And the other direction: the ORIGINAL must not be able to reach the copy
+    // either. Taking a copy is what ends its exclusive ownership, so its next
+    // write has to allocate too.
+    original.set("--only-on-original", "yes");
+    EXPECT_EQ(copy.find("--only-on-original"), nullptr) << "writing to the original leaked into the copy";
+    EXPECT_EQ(*copy.find("--brand"), "#456");
 }
