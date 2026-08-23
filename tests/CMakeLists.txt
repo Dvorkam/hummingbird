@@ -95,6 +95,7 @@ add_executable(HummingbirdTests
     style/SelectorMatcher.test.cpp
     style/StructuralSelectors.test.cpp
     style/StyleEngine.test.cpp
+    style/SelectorMatchingCost.test.cpp
     style/StylesheetSource.test.cpp
     layout/LayoutStyleIntegration.test.cpp
     engine/DocumentPipeline.test.cpp

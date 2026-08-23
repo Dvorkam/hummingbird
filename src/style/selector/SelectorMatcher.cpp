@@ -34,16 +34,13 @@ bool has_all_classes(const DOM::Element& element, const std::vector<std::string>
     if (!value || value->empty()) {
         return false;
     }
-    auto tokens = Core::Utils::split_ascii_whitespace(*value);
+    // Scanned in place rather than split into a vector. This is called once per
+    // (element, candidate) pair, so the vector the obvious version builds was
+    // ~233,000 heap allocations in one restyle of lemonde.fr - each of them
+    // re-splitting the very same attribute the previous candidate had split
+    // (T-PERF-STYLE-APPLY-COST-1).
     for (const auto& cls : expected) {
-        bool found = false;
-        for (auto token : tokens) {
-            if (token == cls) {
-                found = true;
-                break;
-            }
-        }
-        if (!found) {
+        if (!Core::Utils::contains_ascii_whitespace_token(*value, cls)) {
             return false;
         }
     }
@@ -62,7 +59,7 @@ const DOM::Node* previous_element_sibling(const DOM::Node* node) {
         if (child.get() == node) {
             return previous;
         }
-        if (dynamic_cast<const DOM::Element*>(child.get())) {
+        if (child->is_element()) {
             previous = child.get();
         }
     }
@@ -172,10 +169,15 @@ bool matches_structural(const DOM::Element& element, const SelectorPart::Pseudo&
 }  // namespace
 
 bool matches_simple_selector(const DOM::Node* node, const SelectorPart& selector) {
-    auto element = dynamic_cast<const DOM::Element*>(node);
-    if (!element) {
+    // `is_element()` then a static_cast, not a dynamic_cast. This is the hottest
+    // line in style application - once per (element, candidate) pair plus once
+    // per ancestor step, 1.8 million times in one restyle of a 3000-rule
+    // fixture - and RTTI was a measurable fraction of it
+    // (T-PERF-STYLE-APPLY-COST-1).
+    if (!node || !node->is_element()) {
         return false;
     }
+    const auto* element = static_cast<const DOM::Element*>(node);
 
     if (!selector.tag.empty() && selector.tag != "*" && element->get_tag_name() != selector.tag) {
         return false;

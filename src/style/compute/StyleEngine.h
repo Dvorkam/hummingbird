@@ -60,6 +60,16 @@ public:
         // 5.2 million and never move.
         size_t custom_property_copies = 0;
         double match_ms = 0.0;  // gathering, sorting and testing candidates
+        // ...and that total split three ways, because they have three different
+        // fixes. Gathering is bucket lookups and a vector build per element;
+        // sorting restores cascade order across the mixed buckets; testing is
+        // `matches_selector` itself. Which of the three dominates decides
+        // whether the answer is a better index, a cheaper ordering, or a faster
+        // matcher — and guessing between them is how this ticket has already
+        // gone wrong once (T-PERF-STYLE-APPLY-COST-1).
+        double gather_ms = 0.0;
+        double sort_ms = 0.0;
+        double test_ms = 0.0;
     };
     static const Stats& last_apply_stats();
 

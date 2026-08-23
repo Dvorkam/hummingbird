@@ -193,10 +193,14 @@ MatchedDeclarations collect_matched_properties(const RuleIndex& index, const DOM
     }
     stats().candidates += candidates.size();
     stats().universal_candidates += index.universal.size();
+    const auto gathered = Core::Clock::now();
+    stats().gather_ms += Core::duration_ms(timer.start, gathered);
 
     // Restore cascade (document) order across the mixed buckets before applying.
     std::sort(candidates.begin(), candidates.end(),
               [](const RuleCandidate* a, const RuleCandidate* b) { return a->sequence < b->sequence; });
+    const auto sorted = Core::Clock::now();
+    stats().sort_ms += Core::duration_ms(gathered, sorted);
 
     size_t order = 0;
     for (const auto* candidate : candidates) {
@@ -204,6 +208,7 @@ MatchedDeclarations collect_matched_properties(const RuleIndex& index, const DOM
         ++stats().selector_matches;
         merge_declarations(candidate->rule->declarations, candidate->selector->specificity(), matched, order);
     }
+    stats().test_ms += Core::duration_ms(sorted, Core::Clock::now());
 
     // The `style` attribute, last and loudest. CSS puts it in its own cascade
     // layer above every author selector, which a specificity beyond anything a
