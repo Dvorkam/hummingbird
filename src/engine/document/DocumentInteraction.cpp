@@ -57,7 +57,13 @@ std::string describe_ancestors(const Layout::RenderObject& node) {
         // Deep trees are ordinary on real pages — seznam nests twenty-odd divs
         // before reaching content — and the boxes that explain a layout are the
         // near ones.
-        if (++depth > 6) {
+        // Ten, not six. The chain is how a reader finds the box that actually
+        // decided the geometry, and on a component-framework page six links
+        // does not leave the neighbourhood: a seznam.cz services panel ran
+        // slideable-content > position-relative > slideable-content > pt-2 >
+        // gadget__content > gadget and hit the cap still inside its own widget,
+        // with the flex container that placed it one link further out.
+        if (++depth > 10) {
             os << " < …";
             break;
         }
@@ -109,6 +115,20 @@ std::string describe_ancestors(const Layout::RenderObject& node) {
                 if (style->flex_wrap != Css::ComputedStyle::FlexWrap::NoWrap) {
                     os << ",wrap";
                 }
+            }
+            // What each ancestor asked for as an ITEM, when it asked for
+            // anything. The used width is already here; these say why it is
+            // that — and a box that wrapped onto its own line inside a
+            // `row wrap` container looks identical to one that was given the
+            // full width, unless its basis is visible.
+            if (style->flex_grow != 0.0f) {
+                os << ",grow" << style->flex_grow;
+            }
+            if (style->flex_basis) {
+                os << ",basis" << format_optional_length(style->flex_basis);
+            }
+            if (style->width) {
+                os << ",w" << format_optional_length(style->width);
             }
             os << "," << ancestor->get_rect().width << "]";
         }
