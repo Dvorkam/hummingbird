@@ -4,6 +4,9 @@
 #include <functional>
 #include <optional>
 #include <sstream>
+#include <string>
+#include <string_view>
+#include <vector>
 
 #include "core/dom/Element.h"
 #include "core/utils/Log.h"
@@ -152,13 +155,25 @@ const char* skip_name(RenderObject::SkippedPass which) {
 // The skip that abandoned this box, looking UP the chain as well as at the box
 // itself. A skipped pass leaves a whole subtree unvisited, so the box wearing
 // the symptom is usually not the one the decision was made about.
+//
+// The ancestor is NAMED, not just counted. "skipped pass on an ancestor" says a
+// skip is outstanding somewhere above and leaves the reader to guess which of a
+// ten-deep chain it was — and the guess is the expensive part: the tag is a
+// LEAD, because an ancestor that skipped legitimately can sit above a box that
+// ballooned for an unrelated reason. Naming the box, its width and its distance
+// up the chain is what lets a reader check that in one step instead of
+// reasoning about the whole chain (T-LAYOUT-FLEX-COLUMN-SKIP-BALLOON-1).
 std::string describe_outstanding_skip(const RenderObject& box, const std::vector<const RenderObject*>& ancestors) {
     if (const char* own = skip_name(box.skipped_pass())) {
         return std::string(", skipped pass on this box: ") + own;
     }
-    for (auto it = ancestors.rbegin(); it != ancestors.rend(); ++it) {
+    int up = 1;
+    for (auto it = ancestors.rbegin(); it != ancestors.rend(); ++it, ++up) {
         if (const char* inherited = skip_name((*it)->skipped_pass())) {
-            return std::string(", skipped pass on an ancestor: ") + inherited;
+            std::ostringstream out;
+            out << ", skipped pass " << up << " level(s) up on " << describe_box(**it) << " [width "
+                << (*it)->get_rect().width << "]: " << inherited;
+            return out.str();
         }
     }
     return {};
@@ -254,7 +269,7 @@ void visit(const RenderObject& box, const Rect& viewport, const Rect& document, 
             std::ostringstream detail;
             detail << "starts " << -above << "px above its positioning origin, which is more than one "
                    << viewport.height << "px viewport — that content cannot be scrolled to";
-            violations.push_back({"box above document origin", describe_box(box), detail.str()});
+            violations.push_back({"box above document origin", describe_box(box), detail.str(), &box});
             displaced = true;
         }
     }
@@ -272,7 +287,7 @@ void visit(const RenderObject& box, const Rect& viewport, const Rect& document, 
             detail << "starts " << -leftward << "px left of the document origin, which is more than one "
                    << viewport.width
                    << "px viewport — that content cannot be scrolled to; chain:" << describe_chain(ancestors);
-            violations.push_back({"box left of document origin", describe_box(box), detail.str()});
+            violations.push_back({"box left of document origin", describe_box(box), detail.str(), &box});
             displaced = true;
         }
     }
@@ -311,7 +326,7 @@ void visit(const RenderObject& box, const Rect& viewport, const Rect& document, 
                           "this box was measured and never laid out again";
             }
             detail << describe_outstanding_skip(box, ancestors) << "; chain:" << describe_chain(ancestors);
-            violations.push_back({"box wider than the document", describe_box(box), detail.str()});
+            violations.push_back({"box wider than the document", describe_box(box), detail.str(), &box});
         }
     }
 
@@ -324,7 +339,8 @@ void visit(const RenderObject& box, const Rect& viewport, const Rect& document, 
         std::ostringstream detail;
         detail << "holds a decoded image but laid out to " << rect.width << "x" << rect.height
                << ", with no zero width or height asked for; chain:" << describe_chain(ancestors);
-        violations.push_back({"replaced element with content laid out to zero area", describe_box(box), detail.str()});
+        violations.push_back(
+            {"replaced element with content laid out to zero area", describe_box(box), detail.str(), &box});
     }
 
     ancestors.push_back(&box);
@@ -360,6 +376,22 @@ std::string describe(const std::vector<InvariantViolation>& violations) {
     return out.str();
 }
 
+const InvariantViolation* select_violation_to_capture(const std::vector<InvariantViolation>& violations,
+                                                      std::string_view filter) {
+    if (violations.empty()) {
+        return nullptr;
+    }
+    if (filter.empty()) {
+        return &violations.front();
+    }
+    for (const auto& violation : violations) {
+        if (violation.invariant.find(filter) != std::string::npos) {
+            return &violation;
+        }
+    }
+    return nullptr;
+}
+
 bool invariant_logging_enabled() {
     static const bool enabled = std::getenv("HB_DEBUG_LAYOUT_INVARIANTS") != nullptr;
     return enabled;
@@ -374,29 +406,63 @@ bool capture_enabled() {
     return enabled;
 }
 
+// WHICH violation to capture, as a substring of the invariant name. Empty (or
+// `1`) keeps the original behaviour of taking whichever violation came first.
+//
+// Firing on the first one is only useful when a page has one kind of defect. A
+// seznam.cz load reports four zero-area `<svg>`s before it reports the 24982px
+// tag, so a capture aimed at the balloon spent its single shot on an unrelated
+// image and the browse it cost bought nothing
+// (T-LAYOUT-FLEX-COLUMN-SKIP-BALLOON-1). The names are stable strings the
+// checks already carry, so `HB_DEBUG_LAYOUT_CAPTURE=wider` is enough to aim it.
+const std::string& capture_filter() {
+    static const std::string filter = [] {
+        const char* value = std::getenv("HB_DEBUG_LAYOUT_CAPTURE");
+        if (!value) return std::string{};
+        std::string text(value);
+        return text == "1" ? std::string{} : text;
+    }();
+    return filter;
+}
+
 void capture_first_violation(const RenderObject& root, const Rect& viewport,
                              const std::vector<InvariantViolation>& violations) {
     static bool captured = false;
     if (captured || violations.empty()) return;
+
+    // No match is not a miss to report — this layout simply holds none of the
+    // kind being hunted, and a later one may. Returning without setting
+    // `captured` is what saves the single shot for it.
+    const InvariantViolation* chosen = select_violation_to_capture(violations, capture_filter());
+    if (!chosen) return;
     captured = true;
 
-    HB_LOG_INFO("[layout-capture] ==== first violation: " << violations.front().invariant << " on "
-                                                          << violations.front().box << " ====");
-    HB_LOG_INFO("[layout-capture] " << violations.front().detail);
+    HB_LOG_INFO("[layout-capture] ==== violation: " << chosen->invariant << " on " << chosen->box << " ====");
+    HB_LOG_INFO("[layout-capture] " << chosen->detail);
 
     // Walk to the violating box, printing the full style of every ancestor on
     // the way: the fixture needs the chain that produced the geometry, not just
     // the box that ended up wrong.
+    //
+    // Matched by IDENTITY, not by description. A page's cards come from one
+    // template, so `<div> class='ds-card__title' position=static` names dozens
+    // of boxes and the walk stopped at whichever came first — dumping a
+    // correctly-sized twin and spending the one shot on it. The description is
+    // for a reader; the pointer is what says WHICH.
     const RenderObject* target = nullptr;
+    const RenderObject* parent = nullptr;
     std::vector<const RenderObject*> path;
     std::function<bool(const RenderObject&)> find = [&](const RenderObject& box) {
         path.push_back(&box);
-        if (describe_box(box) == violations.front().box && !target) {
+        if (&box == chosen->node && !target) {
             target = &box;
             return true;
         }
         for (const auto& child : box.get_children()) {
-            if (child && find(*child)) return true;
+            if (child && find(*child)) {
+                if (!parent) parent = &box;
+                return true;
+            }
         }
         path.pop_back();
         return false;
@@ -407,6 +473,18 @@ void capture_first_violation(const RenderObject& root, const Rect& viewport,
     for (const auto* ancestor : path) {
         int one = 1;
         capture_subtree(*ancestor, 0, 0, one);
+    }
+    // The SIBLINGS, one line each. A box's width is decided by the formatting
+    // context it shares with them — a flex line distributes free space across
+    // the whole line, and an anonymous box wrapping the inline run next door
+    // never appears in the ancestor chain because it has no element to name
+    // (`describe_chain` skips those). The failing box alone cannot show either.
+    if (parent) {
+        HB_LOG_INFO("[layout-capture] --- siblings (parent's children) ---");
+        int budget = 20;
+        for (const auto& child : parent->get_children()) {
+            if (child) capture_subtree(*child, 0, 0, budget);
+        }
     }
     if (target) {
         HB_LOG_INFO("[layout-capture] --- failing subtree (depth<=4, 60 boxes) ---");
@@ -419,6 +497,40 @@ void capture_first_violation(const RenderObject& root, const Rect& viewport,
 void log_violations_if_enabled(const RenderObject& root, const Rect& viewport) {
     if (!invariant_logging_enabled() && !capture_enabled()) {
         return;
+    }
+    // Say ONCE that the net is up, before saying anything about what it caught.
+    //
+    // Silence from a diagnostic has two readings — "switched off" and "nothing
+    // to report" — and a log cannot be read without knowing which. A seznam.cz
+    // session run to capture a 24982px tag came back with no invariant lines at
+    // all, and there was no way to tell from the log whether the flag had failed
+    // to reach the process or the page had come out clean; the browse had to be
+    // repeated to find out. With this line present, silence means clean
+    // (T-LAYOUT-FLEX-COLUMN-SKIP-BALLOON-1).
+    static bool announced = false;
+    if (!announced) {
+        announced = true;
+        std::ostringstream banner;
+        banner << "[layout-invariant] checks enabled; reporting=" << (invariant_logging_enabled() ? "on" : "off")
+               << ", capture=";
+        if (!capture_enabled()) {
+            banner << "off";
+        } else if (capture_filter().empty()) {
+            banner << "armed for the first violation of any kind";
+        } else {
+            banner << "armed for the first violation matching '" << capture_filter() << "'";
+        }
+        // The promise is only true when reporting is ON. With capture alone,
+        // violations are suppressed by design and a non-matching filter prints
+        // nothing either, so silence would mean three different things — which
+        // is the ambiguity this banner exists to remove, not to relocate.
+        if (invariant_logging_enabled()) {
+            banner << ". No further [layout-invariant] lines means no violations.";
+        } else {
+            banner << ". Reporting is off, so violations are NOT listed; silence here says nothing about whether the "
+                      "page has any. Set HB_DEBUG_LAYOUT_INVARIANTS=1 to list them.";
+        }
+        HB_LOG_INFO(banner.str());
     }
     const auto violations = check_layout_invariants(root, viewport);
     if (violations.empty()) {

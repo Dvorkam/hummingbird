@@ -1,6 +1,7 @@
 #pragma once
 
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "layout/RenderObject.h"
@@ -29,6 +30,16 @@ struct InvariantViolation {
     std::string invariant;  // which rule broke
     std::string box;        // <tag class='...'> — enough to find it
     std::string detail;     // the numbers, so the failure names the bug
+    // The box itself, for a consumer that has to go back to the tree.
+    //
+    // The description is for a READER and is not an identity: a page's cards
+    // are built from one template, so `<div> class='ds-card__title'
+    // position=static` names dozens of boxes. The capture used to re-find its
+    // target by comparing that string and would stop at the first twin, dumping
+    // a correctly-sized box and permanently spending its one shot
+    // (T-LAYOUT-FLEX-COLUMN-SKIP-BALLOON-1 review). Valid only for the tree the
+    // check ran over, which is the only place anything uses it.
+    const RenderObject* node = nullptr;
 };
 
 struct InvariantOptions {
@@ -93,6 +104,19 @@ std::vector<InvariantViolation> check_layout_invariants(const RenderObject& root
                                                         const InvariantOptions& options = {});
 
 std::string describe(const std::vector<InvariantViolation>& violations);
+
+// Which violation a capture should spend its single shot on: the first whose
+// invariant name contains `filter`, or simply the first when `filter` is empty.
+// Null when nothing matches — this layout holds none of the kind being hunted,
+// and the shot is saved for one that does.
+//
+// A free function rather than a detail of the capture because the capture reads
+// its filter from the environment at static-init, which no test can vary. The
+// selection is the part that was WRONG (a seznam.cz capture aimed at a 24982px
+// tag spent itself on an unrelated zero-area `<svg>` reported four boxes
+// earlier), so the selection is the part that has to be pinned.
+const InvariantViolation* select_violation_to_capture(const std::vector<InvariantViolation>& violations,
+                                                      std::string_view filter);
 
 // Runs the checks and logs any violation, gated on HB_DEBUG_LAYOUT_INVARIANTS.
 // Cheap when off (one env read, cached) and O(N) when on.

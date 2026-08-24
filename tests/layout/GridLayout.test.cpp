@@ -36,8 +36,11 @@ struct GridFixture {
     std::unique_ptr<RenderObject> render_root;
     Hummingbird::Test::TestGraphicsContext context;
 
-    // <body><div id="c"> <div class="gi" id="i0"/> ... </div></body>
-    void build(const std::string& css, int item_count) {
+    // <body>[<div id="host">]<div id="c"> <div class="gi" id="i0"/> ... </div></body>
+    //
+    // `shrink_to_fit_host` wraps the grid in a box that has to MEASURE it, which
+    // is the only way an intrinsic width is asked for at all.
+    void build(const std::string& css, int item_count, bool shrink_to_fit_host = false) {
         body = DomFactory::create_element(arena, "body");
         auto container = DomFactory::create_element(arena, "div");
         container->set_attribute("id", "c");
@@ -47,7 +50,14 @@ struct GridFixture {
             item->set_attribute("class", "gi");
             container->append_child(std::move(item));
         }
-        body->append_child(std::move(container));
+        if (shrink_to_fit_host) {
+            auto host = DomFactory::create_element(arena, "div");
+            host->set_attribute("id", "host");
+            host->append_child(std::move(container));
+            body->append_child(std::move(host));
+        } else {
+            body->append_child(std::move(container));
+        }
 
         std::string full_css = "body, div { margin: 0; padding: 0; } .gi { height: 20px; } " + css;
         Parser parser(full_css);
@@ -145,4 +155,36 @@ TEST(GridLayoutTest, ItemsStretchToCellByDefault) {
     // No explicit item width -> stretch across the column.
     fixture.build("#c { display: grid; grid-template-columns: 1fr; width: 250px; }", 1);
     EXPECT_FLOAT_EQ(fixture.rect("i0").width, 250.0f);
+}
+
+// T-LAYOUT-GRID-INTRINSIC-WIDTH-1 (the half that is correct today).
+//
+// A shrink-to-fit grid with fixed tracks measures as the sum of those tracks.
+// Closing the flex justification balloon nearly took this with it: the guard
+// that stops trusting a child's laid-out x was first written to cover grid too,
+// on the argument that a track placement is a placement rather than a running
+// sum. The argument is right and the change was still wrong — the fallback is a
+// block's "widest child" rule, and a grid's intrinsic width is neither a max nor
+// a sum of CHILDREN. It measured this case as 200px instead of 300px.
+//
+// Pinned here because the regression passed every existing test.
+//
+// What this asserts is CURRENT behaviour, and current behaviour reaches 300 by
+// a route that only works for fixed tracks: the items are inline-level, so
+// their laid-out x is trusted, and with fixed tracks that x is a real offset
+// rather than a fraction of the probe. Make the tracks `1fr 1fr` and the same
+// route reports 100000. So this is a regression guard, not a statement that
+// grid intrinsic sizing is right — that is T-LAYOUT-GRID-INTRINSIC-WIDTH-1, and
+// the balloon belongs to the ticket rather than to this fixture.
+TEST(GridLayoutTest, AShrinkToFitGridMeasuresTheSumOfItsFixedTracks) {
+    GridFixture fixture;
+    fixture.build(
+        "#host { display: inline-block; } "
+        "#c { display: grid; grid-template-columns: 100px 200px; } "
+        "#i0, #i1 { display: inline-block; height: 10px; }",
+        2, /*shrink_to_fit_host=*/true);
+
+    EXPECT_FLOAT_EQ(fixture.rect("c").width, 300.0f)
+        << "a 100px + 200px grid measured " << fixture.rect("c").width
+        << "px; 200 is the widest track, which is a block's rule and not a grid's";
 }

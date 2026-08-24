@@ -615,6 +615,328 @@ TEST(FlexLayoutTest, APercentWidthFlexItemDoesNotResolveAgainstTheMeasurementPro
         << "the item resolved 50% against the measurement probe: " << laid_out->get_rect().width << "px";
 }
 
+// T-LAYOUT-FLEX-JUSTIFY-BALLOON-1 — the third door into
+// T-LAYOUT-AUTO-WIDTH-BALLOON-1, after `margin: 0 auto` and `text-align:
+// center` above.
+//
+// `intrinsic_content_right` trusts a child's laid-out x where it encodes a
+// running sum, and asked "is the CHILD inline-level?". But what makes x a
+// running sum belongs to the CONTAINER: an inline formatting context advances
+// its children along a line, while a flex container PLACES them by
+// `justify-content` against the measurement width. So an inline-level item
+// centred in an inline-flex box sat at x ≈ 50000 under the 100000px probe and
+// carried the probe straight into the measured width — the same shape as the
+// two above, through a door neither of them closed.
+//
+// Reported live on lemonde.fr as <div id='live' class='ds-tag ds-card__tag …'>
+// at 24982.4px: a red LIVE badge on a live-blog card, `display: inline-flex`
+// holding a 7px icon and a text run. 24982 rather than ~100000 because
+// `measure_atomic_inline` measures and then lays out again at what it measured,
+// and centring halves the offset each time.
+//
+// The assertion is the PROPERTY, not the number: `justify-content` distributes
+// space inside a box whose size is already decided, so it cannot change that
+// box's intrinsic width. Three values must give one answer.
+TEST(FlexLayoutTest, JustifyContentDoesNotChangeAnInlineFlexBoxsIntrinsicWidth) {
+    const auto measure = [](const char* justify) {
+        Hummingbird::Core::ArenaAllocator arena{1 << 20, 32};
+        Hummingbird::Test::TestGraphicsContext context;
+
+        auto body = DomFactory::create_element(arena, "body");
+        auto host = DomFactory::create_element(arena, "div");
+        host->set_attribute("id", "host");
+        auto tag = DomFactory::create_element(arena, "div");
+        tag->set_attribute("id", "tag");
+        // An inline-level child, so the old guard trusted its x, and a block
+        // child, so the atomic-inline measure runs its second pass.
+        auto icon = DomFactory::create_element(arena, "span");
+        icon->set_attribute("id", "icon");
+        auto label = DomFactory::create_element(arena, "p");
+        label->append_child(DomFactory::create_text(arena, "Live"));
+        tag->append_child(std::move(icon));
+        tag->append_child(std::move(label));
+        host->append_child(std::move(tag));
+        body->append_child(std::move(host));
+
+        const std::string css = std::string("body, div, span, p { margin: 0; padding: 0; }") +
+                                "#host { display: block; }" +
+                                "#tag { display: inline-flex; padding: 0 10px; justify-content: " + justify + "; }" +
+                                "#icon { display: inline-block; width: 7px; height: 7px; }" + "p { display: block; }";
+        Parser parser(css);
+        auto sheet = parser.parse();
+        StyleEngine engine;
+        engine.apply(sheet, body.get());
+
+        TreeBuilder builder;
+        auto render_root = builder.build(body.get());
+        EXPECT_NE(render_root, nullptr);
+        render_root->layout(context, Rect{0, 0, 800, 600});
+        auto* laid_out = find_by_id(render_root.get(), "tag");
+        EXPECT_NE(laid_out, nullptr);
+        return laid_out ? laid_out->get_rect().width : -1.0f;
+    };
+
+    const float start = measure("flex-start");
+    const float centre = measure("center");
+    const float end = measure("flex-end");
+
+    // Both bounds, and the lower one is not decoration. "Did not balloon" is
+    // satisfied by ZERO, and three zeroes agree with each other as happily as
+    // three right answers — so an upper bound plus equality would accept a fix
+    // that replaced the balloon with invisible content. That is the precise
+    // failure this change had to avoid, so the fixture has to be able to see it.
+    //
+    // 10px padding either side, a 7px icon and the label "Live" side by side on
+    // one flex line. The test font is deterministic, so the sum is exact.
+    EXPECT_FLOAT_EQ(start, 10.0f + 7.0f + 32.0f + 10.0f)
+        << "flex-start measured " << start << "px, not its padding + icon + label";
+    EXPECT_FLOAT_EQ(centre, start) << "justify-content: center changed the intrinsic width to " << centre << "px, from "
+                                   << start << "px — a justification offset reached the measurement";
+    EXPECT_FLOAT_EQ(end, start) << "justify-content: flex-end changed the intrinsic width to " << end << "px, from "
+                                << start << "px — a justification offset reached the measurement";
+}
+
+// The COLUMN half of the same defect, and the reason the position guard earns
+// its place. A row container returns the item sum and never consults a laid-out
+// x at all, so the guard is dead code there — it is the cross axis that still
+// reads positions, and in a column the cross axis IS the width. `align-items:
+// center` places an item at x ≈ 50000 under the probe exactly as
+// `justify-content: center` does along a row.
+//
+// Without this the guard would have shipped untested behind the sum, which is
+// how a second door stays open after the first is closed.
+TEST(FlexLayoutTest, AlignItemsDoesNotChangeAColumnFlexBoxsIntrinsicWidth) {
+    const auto measure = [](const char* align) {
+        Hummingbird::Core::ArenaAllocator arena{1 << 20, 32};
+        Hummingbird::Test::TestGraphicsContext context;
+
+        auto body = DomFactory::create_element(arena, "body");
+        auto host = DomFactory::create_element(arena, "div");
+        host->set_attribute("id", "host");
+        auto tag = DomFactory::create_element(arena, "div");
+        tag->set_attribute("id", "tag");
+        auto icon = DomFactory::create_element(arena, "span");
+        icon->set_attribute("id", "icon");
+        auto label = DomFactory::create_element(arena, "p");
+        label->append_child(DomFactory::create_text(arena, "Live"));
+        tag->append_child(std::move(icon));
+        tag->append_child(std::move(label));
+        host->append_child(std::move(tag));
+        body->append_child(std::move(host));
+
+        const std::string css =
+            std::string("body, div, span, p { margin: 0; padding: 0; }") + "#host { display: block; }" +
+            "#tag { display: inline-flex; flex-direction: column; padding: 0 10px; align-items: " + align + "; }" +
+            "#icon { display: inline-block; width: 7px; height: 7px; }" + "p { display: block; }";
+        Parser parser(css);
+        auto sheet = parser.parse();
+        StyleEngine engine;
+        engine.apply(sheet, body.get());
+
+        TreeBuilder builder;
+        auto render_root = builder.build(body.get());
+        EXPECT_NE(render_root, nullptr);
+        render_root->layout(context, Rect{0, 0, 800, 600});
+        auto* laid_out = find_by_id(render_root.get(), "tag");
+        EXPECT_NE(laid_out, nullptr);
+        return laid_out ? laid_out->get_rect().width : -1.0f;
+    };
+
+    const float start = measure("flex-start");
+    const float centre = measure("center");
+    const float end = measure("flex-end");
+
+    // As above, a lower bound as well as an upper one: three collapsed boxes
+    // agree with each other just as neatly as three correct ones. A COLUMN
+    // stacks its items, so the width is the widest of them — the 32px label —
+    // inside 20px of padding, rather than the row's sum.
+    EXPECT_FLOAT_EQ(start, 10.0f + 32.0f + 10.0f)
+        << "flex-start measured " << start << "px, not its padding + widest item";
+    EXPECT_FLOAT_EQ(centre, start) << "align-items: center changed the intrinsic width to " << centre << "px, from "
+                                   << start << "px — an alignment offset reached the measurement";
+    EXPECT_FLOAT_EQ(end, start) << "align-items: flex-end changed the intrinsic width to " << end << "px, from "
+                                << start << "px — an alignment offset reached the measurement";
+}
+
+// The other half of the same fix, and the reason rejecting the position was not
+// enough on its own. A row flex container's max-content main size is the SUM of
+// its items' outer sizes, where a block's is its widest child — so falling back
+// to "widest child" would have cured the balloon by making the box too NARROW,
+// which is the same defect wearing the opposite sign and would have shipped
+// looking like a fix.
+TEST(FlexLayoutTest, ARowFlexBoxMeasuresTheSumOfItsItemsNotTheWidest) {
+    Hummingbird::Core::ArenaAllocator arena{1 << 20, 32};
+    Hummingbird::Test::TestGraphicsContext context;
+
+    auto body = DomFactory::create_element(arena, "body");
+    auto host = DomFactory::create_element(arena, "div");
+    host->set_attribute("id", "host");
+    auto tag = DomFactory::create_element(arena, "div");
+    tag->set_attribute("id", "tag");
+    for (int i = 0; i < 3; ++i) {
+        auto cell = DomFactory::create_element(arena, "span");
+        cell->set_attribute("id", i == 0 ? "first" : "other");
+        tag->append_child(std::move(cell));
+    }
+    host->append_child(std::move(tag));
+    body->append_child(std::move(host));
+
+    const std::string css =
+        "body, div, span { margin: 0; padding: 0; }"
+        "#host { display: block; }"
+        "#tag { display: inline-flex; }"
+        "span { display: inline-block; width: 30px; height: 10px; }";
+    Parser parser(css);
+    auto sheet = parser.parse();
+    StyleEngine engine;
+    engine.apply(sheet, body.get());
+
+    TreeBuilder builder;
+    auto render_root = builder.build(body.get());
+    ASSERT_NE(render_root, nullptr);
+    render_root->layout(context, Rect{0, 0, 800, 600});
+
+    auto* laid_out = find_by_id(render_root.get(), "tag");
+    ASSERT_NE(laid_out, nullptr);
+    EXPECT_FLOAT_EQ(laid_out->get_rect().width, 90.0f)
+        << "three 30px items side by side measured " << laid_out->get_rect().width
+        << "px; 30 would mean the widest item rather than the sum, and the content would be clipped";
+}
+
+// T-LAYOUT-FLEX-GROW-PROBE-SUM-1: the sum must add CONTRIBUTIONS, not laid-out
+// widths.
+//
+// `flex-grow` resizes an item against the space available, and in a measurement
+// that space is the 100000px probe — so a `width: 30px; flex-grow: 1` item ends
+// the probe pass ~100000px wide. `intrinsic_width` hands that rect straight
+// back, because an explicit width normally means "the box was laid out to it",
+// and here it was laid out to something else entirely.
+//
+// Growing needs free space and an intrinsic measurement has none by definition,
+// so the specified width IS the contribution. Predates the justify fix — the
+// old max-over-children reported the same 100000 — but the sum inherited it, so
+// it is fixed here rather than carried forward.
+TEST(FlexLayoutTest, AGrowableItemDoesNotCarryTheProbeIntoTheMeasuredWidth) {
+    Hummingbird::Core::ArenaAllocator arena{1 << 20, 32};
+    Hummingbird::Test::TestGraphicsContext context;
+
+    auto body = DomFactory::create_element(arena, "body");
+    auto host = DomFactory::create_element(arena, "div");
+    host->set_attribute("id", "host");
+    auto tag = DomFactory::create_element(arena, "div");
+    tag->set_attribute("id", "tag");
+    auto item = DomFactory::create_element(arena, "span");
+    item->set_attribute("id", "item");
+    tag->append_child(std::move(item));
+    host->append_child(std::move(tag));
+    body->append_child(std::move(host));
+
+    const std::string css =
+        "body, div, span { margin: 0; padding: 0; }"
+        "#host { display: block; }"
+        "#tag { display: inline-flex; }"
+        "#item { display: inline-block; width: 30px; height: 10px; flex-grow: 1; }";
+    Parser parser(css);
+    auto sheet = parser.parse();
+    StyleEngine engine;
+    engine.apply(sheet, body.get());
+
+    TreeBuilder builder;
+    auto render_root = builder.build(body.get());
+    ASSERT_NE(render_root, nullptr);
+    render_root->layout(context, Rect{0, 0, 800, 600});
+
+    auto* laid_out = find_by_id(render_root.get(), "tag");
+    ASSERT_NE(laid_out, nullptr);
+    EXPECT_FLOAT_EQ(laid_out->get_rect().width, 30.0f)
+        << "the container measured " << laid_out->get_rect().width
+        << "px around a 30px item; ~100000 is the probe arriving through flex-grow";
+}
+
+// An out-of-flow child is not a flex item, so it contributes nothing to the
+// container's intrinsic width (CSS Flexbox §4: absolutely positioned children of
+// a flex container do not participate in flex layout).
+//
+// The sum had to learn this explicitly. Before it, only a MAX was taken, and an
+// out-of-flow child has not been laid out when the measurement runs — its rect
+// is empty, so it contributed nothing by accident. The contribution override
+// reads the DECLARED width instead of the rect, which resurrected it: a
+// `position: absolute; width: 500px` badge added a full 500px to a
+// shrink-to-fit flex row it was never part of.
+//
+// `fixed` as well as `absolute`, because `FlexBox` used to exclude only the
+// latter and grew a fixed child as an item; both now ask one shared predicate,
+// so the measurement cannot describe a set of items the layout does not have.
+TEST(FlexLayoutTest, AnOutOfFlowChildDoesNotContributeToTheMeasuredWidth) {
+    const auto measure = [](const char* position) {
+        Hummingbird::Core::ArenaAllocator arena{1 << 20, 32};
+        Hummingbird::Test::TestGraphicsContext context;
+
+        auto body = DomFactory::create_element(arena, "body");
+        auto host = DomFactory::create_element(arena, "div");
+        host->set_attribute("id", "host");
+        auto row = DomFactory::create_element(arena, "div");
+        row->set_attribute("id", "row");
+        auto real = DomFactory::create_element(arena, "span");
+        real->set_attribute("id", "real");
+        auto badge = DomFactory::create_element(arena, "span");
+        badge->set_attribute("id", "badge");
+        row->append_child(std::move(real));
+        row->append_child(std::move(badge));
+        host->append_child(std::move(row));
+        body->append_child(std::move(host));
+
+        const std::string css =
+            std::string("body, div, span { margin: 0; padding: 0; }") + "#host { display: inline-block; }" +
+            "#row { display: flex; }" + "#real { display: inline-block; width: 20px; height: 10px; }" +
+            "#badge { display: inline-block; width: 500px; height: 10px; position: " + position + "; }";
+        Parser parser(css);
+        auto sheet = parser.parse();
+        StyleEngine engine;
+        engine.apply(sheet, body.get());
+
+        TreeBuilder builder;
+        auto render_root = builder.build(body.get());
+        EXPECT_NE(render_root, nullptr);
+        render_root->layout(context, Rect{0, 0, 800, 600});
+        auto* laid_out = find_by_id(render_root.get(), "row");
+        EXPECT_NE(laid_out, nullptr);
+        return laid_out ? laid_out->get_rect().width : -1.0f;
+    };
+
+    EXPECT_FLOAT_EQ(measure("absolute"), 20.0f)
+        << "an absolutely positioned 500px child was counted into the row's intrinsic width";
+    EXPECT_FLOAT_EQ(measure("fixed"), 20.0f) << "a fixed 500px child was counted into the row's intrinsic width";
+    // The control, so the fixture cannot pass by measuring nothing at all: the
+    // same child IN FLOW must be counted, and counted as a sum.
+    EXPECT_FLOAT_EQ(measure("static"), 520.0f)
+        << "an in-flow 500px child beside a 20px one measured " << measure("static") << "px, not their sum";
+}
+
+// The LAYOUT half of the same rule, which the measurement above cannot see.
+//
+// Excluding out-of-flow children from the measurement makes the container
+// measure right whether or not `FlexBox` also excludes them, so a fixture that
+// only measures leaves the layout untested — the same way the row sum hid the
+// position guard until a column case was written for it. What a fixed child
+// being an item actually changes is the space left for everyone else: it takes
+// a share of the free space and pushes its siblings along the line.
+TEST(FlexLayoutTest, AFixedChildTakesNoSpaceFromItsFlexSiblings) {
+    FlexFixture fixture;
+    fixture.build(R"(
+        #c { display: flex; width: 300px; }
+        #a { flex: 1; height: 10px; }
+        #b { position: fixed; width: 100px; height: 10px; }
+    )");
+
+    auto* a = find_by_id(fixture.render_root.get(), "a");
+    ASSERT_NE(a, nullptr);
+    EXPECT_FLOAT_EQ(a->get_rect().width, 300.0f)
+        << "the growable item got " << a->get_rect().width
+        << "px of a 300px row; 200 means the fixed sibling was laid out as an item and took 100 of it";
+    EXPECT_FLOAT_EQ(a->get_rect().x, 0.0f) << "the growable item was pushed along the line by an out-of-flow sibling";
+}
+
 // T-CSS-FLEX-FLOW-SHORTHAND-1.
 //
 // The engine could already stack a column and wrap a line — `flex-direction`

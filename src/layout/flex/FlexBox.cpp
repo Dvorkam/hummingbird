@@ -129,12 +129,19 @@ void FlexBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
 
     const std::optional<float> definite_content_height = resolve_definite_content_height(style, bounds, insets);
 
-    // Collect flex items (absolutely positioned boxes are out of flow).
+    // Collect flex items. Out-of-flow boxes are not items: they reserve no
+    // space and the line lays out as though they were not there.
+    //
+    // `is_out_of_flow`, not `is_absolute` — asking the narrower question left a
+    // `position: fixed` child being grown and shrunk as an item, which is the
+    // exact mistake that header warns about. `Metrics::intrinsic_content_right`
+    // asks the same question through the same predicate, so the measurement
+    // cannot describe a set of items the layout does not have.
     std::vector<FlexItem> items;
     items.reserve(m_children.size());
     for (auto& child : m_children) {
         const auto* child_style = child->get_computed_style();
-        if (Positioning::is_absolute(child_style)) {
+        if (Positioning::is_out_of_flow(child_style)) {
             continue;
         }
         FlexItem item;
