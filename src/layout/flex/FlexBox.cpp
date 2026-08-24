@@ -45,6 +45,15 @@ struct FlexItem {
     // its whole subtree, doubling per nesting level, which is what lemonde.fr's
     // card chain was made of (T-PERF-LAYOUT-CALL-MULTIPLIER-1).
     float measured_at_width = -1.0f;
+    // An AUTHORED `min-width`/`min-height`, kept past the basis clamp because
+    // shrinking has to respect it too. It did not: the shrink loop floored at a
+    // literal 0, so `min-width: 50px` was honoured while sizing an item and
+    // then ignored while squeezing it.
+    std::optional<float> explicit_min_main;
+    // Set when this item was laid out at a measuring width rather than a real
+    // one, so its geometry is scratch and the final pass may not be skipped. The
+    // same promise `measured_at_width = -1` makes for the column probe.
+    bool measured_for_minimum = false;
 };
 
 float main_margins(const FlexItem& item, bool row) {
@@ -73,6 +82,88 @@ std::optional<float> resolve_definite_content_height(const ComputedStyle* style,
     float resolved = Metrics::resolve_axis_length(*style->height, bounds.height);
     float border_box = Metrics::resolve_border_box_height(style, resolved, insets);
     return std::max(0.0f, border_box - insets.top - insets.bottom);
+}
+
+// The floor `flex-shrink` may not squeeze an item below (CSS Flexbox §4.5,
+// "Automatic Minimum Size of Flex Items").
+//
+// A flex item's `min-width: auto` is not zero: it resolves to the item's
+// content-based minimum, so a row that runs out of room overflows rather than
+// crushing its items. Without it, lemonde.fr's masthead rendered as
+// `Interna/tional`, `Pla/nèt/e` and a left rail one character wide, because the
+// shrink loop floored at a literal `0.0f` and every item was squeezed below its
+// own longest word (T-LAYOUT-FLEX-AUTO-MIN-SIZE-1).
+//
+// Costly, and called accordingly. Measuring a content-based minimum means
+// laying the subtree out again at a wrap width, which is precisely the per-item
+// re-layout this milestone spent itself removing — so the caller asks only for
+// items on a line that is ACTUALLY shrinking. A row with room to spare pays
+// nothing, which is almost every row.
+//
+// ROW ONLY. The rule is written for both axes, but a content-based minimum
+// HEIGHT is a different measurement — it depends on the width the item ends up
+// with — and the reported defect is horizontal. Filed as
+// T-LAYOUT-FLEX-AUTO-MIN-SIZE-COLUMN-1 rather than guessed at.
+float automatic_minimum_main_size(IGraphicsContext& context, FlexItem& item, bool row, SizeConstraint constraint) {
+    if (!row) {
+        return 0.0f;
+    }
+    const auto* child_style = item.box->get_computed_style();
+    // Not while this container is itself being MEASURED.
+    //
+    // The floor protects geometry someone will look at; an intrinsic pass is
+    // scratch, and a min-content pass is in the middle of defining what the
+    // narrowest possible layout looks like — refusing to let its items shrink
+    // would be answering the question with itself.
+    //
+    // It is also what keeps the cost linear. Measuring a minimum lays the item's
+    // subtree out again, and a nested flex container inside that layout shrinks
+    // too, and measures ITS items' minimums: the cost doubles per level, which
+    // is the exact exponent this milestone removed. Measured at 3.3 layout calls
+    // per box for three levels and 97.4 for nine before this line existed
+    // (T-PERF-LAYOUT-CALL-MULTIPLIER-1 is the ticket that shape belongs to).
+    if (is_intrinsic_measurement(constraint)) {
+        // Under MIN-CONTENT, though, this item is RIGHT NOW laid out at its own
+        // min-content size — that is what the pass is doing to it. The answer a
+        // later pass would pay a whole subtree layout for is sitting in the
+        // rects, free, until something else is laid out. Take it.
+        //
+        // This is what makes nesting affordable rather than merely
+        // non-exponential: without it each nested container measured its own
+        // item later, one subtree layout per level, which is quadratic in depth.
+        if (constraint == SizeConstraint::MinContent) {
+            const Metrics::Insets item_insets = Metrics::compute_insets(child_style);
+            Metrics::cache_min_content(*item.box, Metrics::intrinsic_content_right(*item.box, item_insets,
+                                                                                   Metrics::IntrinsicSize::MinContent) +
+                                                      item_insets.right);
+        }
+        return 0.0f;
+    }
+    // `overflow` other than `visible` switches the automatic minimum off — that
+    // is the opt-out the spec gives an author who WANTS a crushable item, and
+    // `min-width: 0` (an explicit minimum, handled by the caller) is the other.
+    if (child_style && child_style->overflow_x != ComputedStyle::Overflow::Visible) {
+        return 0.0f;
+    }
+
+    // Cached for the pass, because a container is laid out several times in one
+    // — its own basis probe, its final pass, and again under every ancestor
+    // that measures it — and re-measuring each time is what made this cost grow
+    // with nesting depth rather than staying bounded.
+    bool laid_out = false;
+    const float content_minimum = Metrics::probe_min_content(context, *item.box, &laid_out);
+    if (laid_out) {
+        // Scratch geometry: the item is now laid out at 1px and the final pass
+        // has to run, whatever else it would have concluded. A cache hit
+        // touched nothing, so it makes no such claim.
+        item.measured_for_minimum = true;
+        item.measured_at_width = -1.0f;
+    }
+    // Capped by the item's own base size, which is §4.5's "specified size
+    // suggestion". Without the cap a floor could exceed the base size and turn
+    // shrinking into GROWING — a fix that makes boxes too wide instead of too
+    // narrow, which is how this family keeps producing its own opposite.
+    return std::max(0.0f, std::min(content_minimum, item.base_main));
 }
 
 void force_rect_main(RenderObject& box, bool row, float target) {
@@ -126,6 +217,26 @@ void FlexBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
 
     const bool wrap = style && style->flex_wrap != ComputedStyle::FlexWrap::NoWrap;
     const bool wrap_reverse = style && style->flex_wrap == ComputedStyle::FlexWrap::WrapReverse;
+
+    // `gap` is space the items do not get. It is subtracted before grow and
+    // shrink divide what is left, exactly as a margin would be, and it has to
+    // appear in every place that counts main-axis space or the parts disagree:
+    // line breaking, free space, placement, the container's own cross size, and
+    // the intrinsic measurement in `Metrics::intrinsic_content_right`.
+    //
+    // The properties have parsed, resolved and been stored on `ComputedStyle`
+    // since grid needed them, and `GridBox` has used them all along — flex
+    // simply never read the two fields, so every gapped flex row on the web
+    // drew tighter than its author asked, silently and without a warning to say
+    // so (T-LAYOUT-FLEX-GAP-1).
+    //
+    // Which field is which axis depends on direction: `column-gap` separates
+    // things laid out along a row.
+    const float main_gap = style ? (row ? style->column_gap : style->row_gap) : 0.0f;
+    const float cross_gap = style ? (row ? style->row_gap : style->column_gap) : 0.0f;
+    const auto gaps_between = [](size_t count, float gap) {
+        return count > 1 ? gap * static_cast<float>(count - 1) : 0.0f;
+    };
 
     const std::optional<float> definite_content_height = resolve_definite_content_height(style, bounds, insets);
 
@@ -249,6 +360,7 @@ void FlexBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
             if (min_main) {
                 clamped = std::max(clamped, *min_main);
             }
+            item.explicit_min_main = min_main;
         }
         item.base_main = clamped;
     }
@@ -267,12 +379,17 @@ void FlexBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
         float run = 0.0f;
         for (size_t i = 0; i < items.size(); ++i) {
             const float outer = items[i].base_main + main_margins(items[i], row);
-            if (i > start && run + outer > main_available + 0.5f) {
+            // The gap rides with the item that follows it: it is what an item
+            // costs to ADD to a line that is already occupied, so it decides
+            // wrapping as much as the item's own size does.
+            const float cost = (i > start) ? outer + main_gap : outer;
+            if (i > start && run + cost > main_available + 0.5f) {
                 lines.push_back({start, i, 0.0f});
                 start = i;
-                run = 0.0f;
+                run = outer;
+                continue;
             }
-            run += outer;
+            run += cost;
         }
         lines.push_back({start, items.size(), 0.0f});
     } else {
@@ -296,8 +413,9 @@ void FlexBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
             sum_grow += item.grow;
             sum_scaled_shrink += item.shrink * item.base_main;
         }
-        const float container_main = main_available >= 0.0f ? main_available : sum_outer;
-        const float free_space = container_main - sum_outer;
+        const float line_gaps = gaps_between(line.end - line.begin, main_gap);
+        const float container_main = main_available >= 0.0f ? main_available : sum_outer + line_gaps;
+        const float free_space = container_main - sum_outer - line_gaps;
         if (free_space > 0.0f && sum_grow > 0.0f) {
             for (size_t i = line.begin; i < line.end; ++i) {
                 items[i].target_main = items[i].base_main + free_space * (items[i].grow / sum_grow);
@@ -305,7 +423,19 @@ void FlexBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
         } else if (free_space < 0.0f && sum_scaled_shrink > 0.0f) {
             for (size_t i = line.begin; i < line.end; ++i) {
                 const float ratio = (items[i].shrink * items[i].base_main) / sum_scaled_shrink;
-                items[i].target_main = std::max(0.0f, items[i].base_main + free_space * ratio);
+                const float shrunk = items[i].base_main + free_space * ratio;
+                // The floor. An authored `min-width` if there is one — that was
+                // being ignored here too, honoured while sizing the item and
+                // then squeezed straight through — and otherwise the item's
+                // automatic minimum, which is what stops text breaking
+                // mid-word.
+                //
+                // Measured only on this branch, so a line with room to spare
+                // never pays for it.
+                const float floor_main = items[i].explicit_min_main
+                                             ? *items[i].explicit_min_main
+                                             : automatic_minimum_main_size(context, items[i], row, constraint);
+                items[i].target_main = std::max(floor_main, std::max(0.0f, shrunk));
             }
         }
 
@@ -326,7 +456,15 @@ void FlexBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
                 // exponent if it is missed: nested flex containers cost double
                 // per level, measured at 2046 layout calls for nine levels of
                 // 21 boxes (T-PERF-LAYOUT-CALL-MULTIPLIER-1).
-                if (!items_are_provisional || !Metrics::has_probe_geometry(*item.box)) {
+                // `measured_for_minimum` overrides the skip. The skip's premise
+                // is that the item still holds the probe geometry an ancestor
+                // will overwrite; measuring its automatic minimum laid it out at
+                // 1px, so that premise is false and the cache entry saying
+                // otherwise is stale. Leaving it out is how the first probe leak
+                // shipped — a skip is a promise that some other pass will redo
+                // the work, and the promise has to be re-checked whenever
+                // anything touches the box in between.
+                if (item.measured_for_minimum || !items_are_provisional || !Metrics::has_probe_geometry(*item.box)) {
                     item.box->layout(context, {{0.0f, 0.0f, item.target_main, 0.0f}, constraint});
                 } else {
                     item.box->note_skipped_pass(RenderObject::SkippedPass::FlexRowFinal);
@@ -398,7 +536,7 @@ void FlexBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
 
     // A single line stretches to fill a definite cross extent (so align works
     // against the whole container); multiple lines keep their measured heights.
-    float total_cross = 0.0f;
+    float total_cross = gaps_between(lines.size(), cross_gap);
     for (const auto& line : lines) {
         total_cross += line.cross;
     }
@@ -421,6 +559,10 @@ void FlexBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
             for (size_t i = line.begin; i < line.end; ++i) {
                 leftover -= items[i].target_main + main_margins(items[i], row);
             }
+            // Gaps are already spent, so `justify-content` may not hand them out
+            // again. Without this, `space-between` on a gapped row distributes
+            // the gutters a second time and the items drift apart.
+            leftover -= gaps_between(count, main_gap);
         }
 
         float lead = 0.0f;
@@ -505,9 +647,9 @@ void FlexBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
                 rect.y = cursor + main_margin_start;
             }
             item.box->set_rect(rect);
-            cursor += main_margin_start + item.target_main + main_margin_end + between;
+            cursor += main_margin_start + item.target_main + main_margin_end + between + main_gap;
         }
-        cross_cursor += line.cross;
+        cross_cursor += line.cross + cross_gap;
     }
 
     // Container cross size (height for row, unchanged content model for column).
@@ -515,7 +657,7 @@ void FlexBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
         float content_height = definite_content_height ? std::max(*definite_content_height, total_cross) : total_cross;
         m_rect.height = insets.top + content_height + insets.bottom;
     } else {
-        float total_main = 0.0f;
+        float total_main = gaps_between(items.size(), main_gap);
         for (auto& item : items) {
             total_main += item.target_main + main_margins(item, row);
         }

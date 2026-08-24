@@ -7,6 +7,8 @@
 #include "core/dom/Element.h"
 #include "core/dom/Text.h"
 #include "layout/TreeBuilder.h"
+#include "layout/geometry/metrics/IntrinsicProbe.h"
+#include "layout/geometry/metrics/LayoutMetricsUtils.h"
 #include "style/compute/StyleEngine.h"
 #include "style/parser/CssParser.h"
 #include "test_utils/LayoutInvariants.h"
@@ -985,4 +987,231 @@ TEST(FlexLayoutTest, FlexFlowRowWrapMovesOverflowingItemsToTheNextLine) {
     EXPECT_FLOAT_EQ(a->get_rect().y, 0.0f);
     EXPECT_GT(b->get_rect().y, 0.0f) << "flex-flow: row wrap did not wrap; both items sat on one line";
     EXPECT_FLOAT_EQ(b->get_rect().x, a->get_rect().x) << "the wrapped item did not start a new line";
+}
+
+// --- automatic minimum size, gaps, and min-content ---------------------------
+
+namespace {
+
+// A row of links too wide for its container, which is what every crowded
+// masthead is.
+struct NavFixture {
+    Hummingbird::Core::ArenaAllocator arena{1 << 20, 32};
+    Hummingbird::Core::ArenaPtr<Element> body;
+    std::unique_ptr<RenderObject> render_root;
+    Hummingbird::Test::TestGraphicsContext context;
+
+    void build(const std::string& extra_css, float viewport_width) {
+        body = DomFactory::create_element(arena, "body");
+        auto nav = DomFactory::create_element(arena, "nav");
+        nav->set_attribute("id", "nav");
+        const char* labels[] = {"International", "Planete", "Economie", "Culture"};
+        int index = 0;
+        for (const char* label : labels) {
+            auto link = DomFactory::create_element(arena, "a");
+            link->set_attribute("id", "l" + std::to_string(index++));
+            link->append_child(DomFactory::create_text(arena, label));
+            nav->append_child(std::move(link));
+        }
+        body->append_child(std::move(nav));
+
+        const std::string css =
+            "body, nav, a { margin: 0; padding: 0; } #nav { display: flex; } a { display: inline-block; }" + extra_css;
+        Parser parser(css);
+        auto sheet = parser.parse();
+        StyleEngine engine;
+        engine.apply(sheet, body.get());
+
+        TreeBuilder builder;
+        render_root = builder.build(body.get());
+        ASSERT_NE(render_root, nullptr);
+        render_root->layout(context, Rect{0, 0, viewport_width, 300});
+    }
+
+    float width_of(const std::string& id) {
+        auto* node = find_by_id(render_root.get(), id);
+        return node ? node->get_rect().width : -1.0f;
+    }
+};
+
+}  // namespace
+
+// T-LAYOUT-FLEX-AUTO-MIN-SIZE-1.
+//
+// CSS Flexbox 4.5: a flex item whose `overflow` is `visible` has an automatic
+// minimum main size equal to its content-based minimum, so shrinking STOPS at
+// the longest unbreakable word and the row overflows instead of crushing it.
+//
+// `FlexBox` had no floor at all. The basis clamp applied `min_main` only when
+// `min-width` HAD a value, and `auto` is `nullopt`, so nothing was applied; the
+// shrink loop then floored at a literal `0.0f`. lemonde.fr rendered its masthead
+// as Interna/tional, Pla/nete, Eco/nomie, and its left rail one character per
+// line. Measured before the fix: an `<a>` 44.4px wide holding a 104px word.
+TEST(FlexLayoutTest, AShrinkingRowDoesNotSqueezeAnItemBelowItsLongestWord) {
+    NavFixture fixture;
+    // Far too narrow for four labels, so shrinking has to bite hard.
+    fixture.build("", 120.0f);
+
+    // "International" is the longest label; its item may not end up narrower
+    // than the word it holds, whatever the container does.
+    const float longest = fixture.width_of("l0");
+    EXPECT_FLOAT_EQ(longest, 104.0f) << "the item holding 'International' shrank to " << longest
+                                     << "px, narrower than the 104px word inside it, so the text breaks mid-word";
+    // Each keeps its OWN word, rather than all of them collapsing to one width.
+    EXPECT_FLOAT_EQ(fixture.width_of("l1"), 56.0f) << "'Planete' was squeezed below its own width";
+}
+
+// The two opt-outs the spec gives an author who WANTS a crushable item. Both
+// must still shrink freely, or the fix has replaced one wrong answer with its
+// opposite - which is how this family keeps regenerating.
+TEST(FlexLayoutTest, TheAutomaticMinimumHasBothOfItsOptOuts) {
+    NavFixture overflow_hidden;
+    overflow_hidden.build("a { overflow: hidden; }", 120.0f);
+    EXPECT_LT(overflow_hidden.width_of("l0"), 104.0f)
+        << "`overflow: hidden` must switch the automatic minimum off, but the item held at "
+        << overflow_hidden.width_of("l0") << "px";
+
+    NavFixture explicit_zero;
+    explicit_zero.build("a { min-width: 0; }", 120.0f);
+    EXPECT_LT(explicit_zero.width_of("l0"), 104.0f)
+        << "an explicit `min-width: 0` must win over the automatic minimum, but the item held at "
+        << explicit_zero.width_of("l0") << "px";
+}
+
+// An authored `min-width` was honoured while SIZING an item and then ignored
+// while squeezing it, because the shrink loop floored at a literal zero. Found
+// while giving `auto` its own floor: the explicit case runs through the same
+// line and was equally unprotected.
+TEST(FlexLayoutTest, AnAuthoredMinWidthSurvivesShrinking) {
+    NavFixture fixture;
+    fixture.build("a { min-width: 90px; }", 120.0f);
+    EXPECT_FLOAT_EQ(fixture.width_of("l1"), 90.0f)
+        << "an item with `min-width: 90px` shrank to " << fixture.width_of("l1") << "px";
+}
+
+// T-LAYOUT-FLEX-GAP-1: `gap` reached `ComputedStyle` and `GridBox` used it, but
+// `FlexBox` never read either field - so every gapped flex row on the web drew
+// tighter than its author asked, silently, with no warning to say so.
+TEST(FlexLayoutTest, ColumnGapSeparatesItemsAlongARow) {
+    FlexFixture without;
+    without.build(R"(
+        #c { display: flex; width: 300px; }
+        #a { width: 50px; height: 10px; }
+        #b { width: 50px; height: 10px; }
+    )");
+    FlexFixture with;
+    with.build(R"(
+        #c { display: flex; width: 300px; gap: 20px; }
+        #a { width: 50px; height: 10px; }
+        #b { width: 50px; height: 10px; }
+    )");
+
+    auto* plain = find_by_id(without.render_root.get(), "b");
+    auto* gapped = find_by_id(with.render_root.get(), "b");
+    ASSERT_NE(plain, nullptr);
+    ASSERT_NE(gapped, nullptr);
+    EXPECT_FLOAT_EQ(plain->get_rect().x, 50.0f);
+    EXPECT_FLOAT_EQ(gapped->get_rect().x, 70.0f)
+        << "a 20px gap left the second item at " << gapped->get_rect().x << "px instead of 70";
+}
+
+// Gaps are space that is already spent, so `justify-content` may not hand it out
+// a second time. Distributing it twice is the ordinary way a gap implementation
+// goes wrong, and it looks correct until the container has room to spare.
+TEST(FlexLayoutTest, JustifyContentDoesNotRedistributeTheGap) {
+    FlexFixture fixture;
+    fixture.build(R"(
+        #c { display: flex; width: 300px; gap: 20px; justify-content: flex-end; }
+        #a { width: 50px; height: 10px; }
+        #b { width: 50px; height: 10px; }
+    )");
+    auto* a = find_by_id(fixture.render_root.get(), "a");
+    auto* b = find_by_id(fixture.render_root.get(), "b");
+    ASSERT_NE(a, nullptr);
+    ASSERT_NE(b, nullptr);
+    // 300 - (50 + 20 + 50) = 180 of free space, all of it ahead of the items.
+    EXPECT_FLOAT_EQ(a->get_rect().x, 180.0f);
+    EXPECT_FLOAT_EQ(b->get_rect().x, 250.0f);
+}
+
+// A row gap separates the LINES of a wrapping container, and the container's own
+// height has to include it or the last line hangs outside its parent.
+TEST(FlexLayoutTest, RowGapSeparatesWrappedLines) {
+    FlexFixture fixture;
+    fixture.build(R"(
+        #c { display: flex; flex-wrap: wrap; width: 100px; row-gap: 30px; }
+        #a { width: 60px; height: 10px; }
+        #b { width: 60px; height: 10px; }
+    )");
+    auto* b = find_by_id(fixture.render_root.get(), "b");
+    auto* c = find_by_id(fixture.render_root.get(), "c");
+    ASSERT_NE(b, nullptr);
+    ASSERT_NE(c, nullptr);
+    EXPECT_FLOAT_EQ(b->get_rect().y, 40.0f) << "the wrapped line ignored the 30px row gap";
+    EXPECT_FLOAT_EQ(c->get_rect().height, 50.0f) << "the container's height left the row gap out";
+}
+
+// A gap also makes items wrap SOONER, because it is part of what an item costs
+// to add to a line that is already occupied.
+TEST(FlexLayoutTest, AGapMakesAWrappingRowBreakEarlier) {
+    FlexFixture snug;
+    snug.build(R"(
+        #c { display: flex; flex-wrap: wrap; width: 100px; }
+        #a { width: 50px; height: 10px; }
+        #b { width: 50px; height: 10px; }
+    )");
+    FlexFixture gapped;
+    // `column-gap`, not `gap`: the shorthand sets the cross-axis gutter too, and
+    // this is about the MAIN axis deciding where the line breaks.
+    gapped.build(R"(
+        #c { display: flex; flex-wrap: wrap; width: 100px; column-gap: 20px; }
+        #a { width: 50px; height: 10px; }
+        #b { width: 50px; height: 10px; }
+    )");
+
+    auto* snug_b = find_by_id(snug.render_root.get(), "b");
+    auto* gapped_b = find_by_id(gapped.render_root.get(), "b");
+    ASSERT_NE(snug_b, nullptr);
+    ASSERT_NE(gapped_b, nullptr);
+    EXPECT_FLOAT_EQ(snug_b->get_rect().y, 0.0f) << "two 50px items fit exactly in 100px and must share a line";
+    EXPECT_FLOAT_EQ(gapped_b->get_rect().y, 10.0f)
+        << "50 + 20 + 50 does not fit in 100px, so the second item must wrap";
+}
+
+// T-LAYOUT-FLEX-MIN-CONTENT-SUM-1: a NOWRAP row cannot stack its items, so the
+// narrowest it can be is the sum of the narrowest they can be - the same
+// argument that makes its max-content size a sum. A table cell holding such a
+// row is what reads this: automatic table layout asks every cell for a
+// min-content width, and was told the widest item instead of the sum.
+TEST(FlexLayoutTest, ANowrapRowsMinContentWidthIsTheSumOfItsItems) {
+    FlexFixture fixture;
+    fixture.build(R"(
+        #c { display: flex; width: 300px; }
+        #a { width: 40px; height: 10px; }
+        #b { width: 70px; height: 10px; }
+    )");
+    auto* container = find_by_id(fixture.render_root.get(), "c");
+    ASSERT_NE(container, nullptr);
+    EXPECT_FLOAT_EQ(Metrics::probe_min_content(fixture.context, *container), 110.0f)
+        << "a nowrap row of 40px and 70px items reported a min-content width of "
+        << Metrics::probe_min_content(fixture.context, *container)
+        << "px; 70 would be the widest item rather than the sum";
+}
+
+// And the boundary, which is why the change had to branch on wrapping rather
+// than apply everywhere: let the row WRAP and the argument fails outright,
+// because items may fold onto later lines. Then the narrowest it can be really
+// is its widest single item.
+TEST(FlexLayoutTest, AWrappingRowsMinContentWidthIsItsWidestItem) {
+    FlexFixture fixture;
+    fixture.build(R"(
+        #c { display: flex; flex-wrap: wrap; width: 300px; }
+        #a { width: 40px; height: 10px; }
+        #b { width: 70px; height: 10px; }
+    )");
+    auto* container = find_by_id(fixture.render_root.get(), "c");
+    ASSERT_NE(container, nullptr);
+    EXPECT_FLOAT_EQ(Metrics::probe_min_content(fixture.context, *container), 70.0f)
+        << "a wrapping row reported " << Metrics::probe_min_content(fixture.context, *container)
+        << "px; it can put each item on its own line, so its minimum is the widest item";
 }

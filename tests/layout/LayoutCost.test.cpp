@@ -133,6 +133,21 @@ Cost measure_grid_nesting(int depth) {
                         "body, div { margin: 0; padding: 0; } .gr { display: grid; } .blk { display: block; }");
 }
 
+// The same nesting, but every level OVERFLOWS, so `flex-shrink` bites at each
+// one. That is the branch on which an item's automatic minimum size is
+// measured, and measuring it lays the item's subtree out again at a wrap width
+// — a per-item re-layout inside a construct that is already nested.
+Cost measure_shrinking_flex_nesting(int depth) {
+    Hummingbird::Core::ArenaAllocator arena(65536);
+    auto body = DomFactory::create_element(arena, "body");
+    body->append_child(nested_flex(arena, depth));
+    // Two items per level, each wider than the 400px viewport can hold, so
+    // there is always negative free space to distribute.
+    return measure_page(body.get(),
+                        "body, div { margin: 0; padding: 0; } .fx { display: flex; width: 300px; } "
+                        ".blk { display: block; width: 400px; }");
+}
+
 Cost measure_nesting(int depth) {
     Hummingbird::Core::ArenaAllocator arena(65536);
     auto body = DomFactory::create_element(arena, "body");
@@ -261,4 +276,49 @@ TEST(LayoutCostTest, NestedColumnFlexContainersDoNotMultiplyWithDepth) {
         << "cost per box grows with nesting depth: " << shallow.boxes << " boxes / " << shallow.calls << " calls ("
         << shallow.per_box() << " per box) at depth 3, versus " << deep.boxes << " boxes / " << deep.calls << " calls ("
         << deep.per_box() << " per box) at depth 9";
+}
+
+// The automatic minimum size (T-LAYOUT-FLEX-AUTO-MIN-SIZE-1) is measured by
+// laying an item's subtree out again at a wrap width. That is exactly the
+// per-item re-layout this milestone spent itself removing, so it is only asked
+// for on a line that is ACTUALLY shrinking — and it has to stay bounded when it
+// IS asked for, or crowded pages pay an exponent again.
+//
+// Nesting is the test because a constant multiple is fine and a multiple per
+// LEVEL is not: 2^depth is what took lemonde.fr to 87025 layout calls.
+TEST(LayoutCostTest, MeasuringAutomaticMinimumSizeDoesNotMultiplyWithDepth) {
+    const Cost shallow = measure_shrinking_flex_nesting(3);
+    const Cost deep = measure_shrinking_flex_nesting(9);
+
+    ASSERT_GT(shallow.boxes, 0u);
+    ASSERT_GT(deep.boxes, 0u);
+
+    EXPECT_LT(deep.per_box(), shallow.per_box() * 1.5)
+        << "cost per box grows with nesting depth once shrinking measures minimums: " << shallow.boxes << " boxes / "
+        << shallow.calls << " calls (" << shallow.per_box() << " per box) at depth 3, versus " << deep.boxes
+        << " boxes / " << deep.calls << " calls (" << deep.per_box() << " per box) at depth 9";
+}
+
+// And the other half: a container with ROOM TO SPARE must not pay for the
+// minimum at all. The measurement is guarded on negative free space, and a
+// guard nobody checks is a guard that quietly stops holding.
+TEST(LayoutCostTest, ARoomyFlexRowDoesNotMeasureAnyMinimums) {
+    Hummingbird::Core::ArenaAllocator roomy_arena(65536);
+    auto roomy_body = DomFactory::create_element(roomy_arena, "body");
+    roomy_body->append_child(nested_flex(roomy_arena, 5));
+    const Cost roomy = measure_page(roomy_body.get(),
+                                    "body, div { margin: 0; padding: 0; } .fx { display: flex; width: 300px; } "
+                                    ".blk { display: block; width: 10px; }");
+
+    Hummingbird::Core::ArenaAllocator tight_arena(65536);
+    auto tight_body = DomFactory::create_element(tight_arena, "body");
+    tight_body->append_child(nested_flex(tight_arena, 5));
+    const Cost tight = measure_page(tight_body.get(),
+                                    "body, div { margin: 0; padding: 0; } .fx { display: flex; width: 300px; } "
+                                    ".blk { display: block; width: 400px; }");
+
+    ASSERT_EQ(roomy.boxes, tight.boxes) << "the two trees must differ only in whether they overflow";
+    EXPECT_LT(roomy.calls, tight.calls)
+        << "a roomy row cost " << roomy.calls << " layout calls and an overflowing one " << tight.calls
+        << "; if they are equal the minimum is being measured whether or not anything shrinks";
 }

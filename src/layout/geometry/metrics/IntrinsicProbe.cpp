@@ -3,6 +3,7 @@
 #include <unordered_map>
 
 #include "layout/RenderObject.h"
+#include "layout/geometry/metrics/LayoutMetricsUtils.h"
 
 namespace Hummingbird::Layout::Metrics {
 
@@ -22,6 +23,10 @@ struct Entry {
 // (AGENTS.md's interface-tax check).
 struct ProbeCache {
     std::unordered_map<const RenderObject*, Entry> entries;
+    // Content-based minimums, same lifetime and same soundness argument as the
+    // max-content entries above; separate because they answer a different
+    // question and a box may be asked for one without the other.
+    std::unordered_map<const RenderObject*, float> minimums;
     int depth = 0;
     bool provisional = false;
 };
@@ -51,8 +56,39 @@ ProbePassScope::ProbePassScope() {
 ProbePassScope::~ProbePassScope() {
     if (--cache().depth == 0) {
         cache().entries.clear();
+        cache().minimums.clear();
         cache().provisional = false;
     }
+}
+
+void cache_min_content(const RenderObject& box, float minimum) {
+    cache().minimums.emplace(&box, minimum);
+}
+
+float probe_min_content(IGraphicsContext& context, RenderObject& box, bool* laid_out) {
+    if (laid_out) {
+        *laid_out = false;
+    }
+    if (const auto found = cache().minimums.find(&box); found != cache().minimums.end()) {
+        return found->second;
+    }
+    // The narrowest POSITIVE width, so every run wraps at its first opportunity
+    // and each unbreakable unit lands on its own line; the widest line is then
+    // the min-content size. Zero would mean "never wrap" and return the widest.
+    constexpr float kMinContentMeasureWidth = 1.0f;
+    box.layout(context, {Rect{0.0f, 0.0f, kMinContentMeasureWidth, 0.0f}, SizeConstraint::MinContent});
+    if (laid_out) {
+        *laid_out = true;
+    }
+    // Decomposed into children rather than asked of `intrinsic_width`, which
+    // short-circuits on an explicit width and would hand back the declared size
+    // instead of the content's.
+    const Insets insets = compute_insets(box.get_computed_style());
+    const float minimum = intrinsic_content_right(box, insets, IntrinsicSize::MinContent) + insets.right;
+    // Inserted only after the recursion above has finished, so no iterator into
+    // this map is held across a layout that can rehash it.
+    cache().minimums.emplace(&box, minimum);
+    return minimum;
 }
 
 bool has_probe_geometry(const RenderObject& box) {
