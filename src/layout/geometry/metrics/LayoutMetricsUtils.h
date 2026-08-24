@@ -4,6 +4,7 @@
 
 #include "layout/RenderObject.h"
 #include "layout/geometry/Geometry.h"
+#include "layout/geometry/PositionPredicates.h"
 #include "layout/geometry/SizeConstraint.h"
 #include "style/types/ComputedStyle.h"
 
@@ -157,6 +158,21 @@ inline float intrinsic_content_right(RenderObject& box, const Insets& insets,
     float row_sum = insets.left;
     for (const auto& child : box.get_children()) {
         const auto* child_style = child->get_computed_style();
+        // A flex container's items are exactly the children `FlexBox` collects,
+        // and it collects none that are out of flow. Measuring one would
+        // describe a layout that never happened.
+        //
+        // Only the SUM was ever wrong: an out-of-flow child has not been laid
+        // out when this runs, so its rect is empty and it contributes nothing to
+        // a max. The contribution override below reads the declared width
+        // instead of the rect, which resurrected it — an `position: absolute;
+        // width: 500px` badge added a full 500px to a shrink-to-fit flex row it
+        // was never part of. Skipped for the whole loop rather than inside the
+        // sum, because a box that is not an item is not an item for either
+        // question, and relying on an empty rect is relying on an accident.
+        if (flex && Positioning::is_out_of_flow(child_style)) {
+            continue;
+        }
         const float margin_right = (child_style && !child_style->margin_right_auto) ? child_style->margin.right : 0.0f;
         const float child_width = intrinsic_width(*child, which);
         const float margin_left = (child_style && !child_style->margin_left_auto) ? child_style->margin.left : 0.0f;

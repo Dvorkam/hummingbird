@@ -56,9 +56,15 @@ $set = {
 }
 
 try {
+    # `if` rather than `?:`. The ternary is PowerShell 7 syntax and this script
+    # is the one thing a reporter runs before anything else, so it must not fail
+    # to PARSE under the `powershell.exe` that ships with Windows — a syntax
+    # error there is indistinguishable from the browser being broken.
+    $captureValue = if ($Capture) { $Capture } else { $null }
+    $stateValue = if ($State) { "1" } else { $null }
     & $set "HB_DEBUG_LAYOUT_INVARIANTS" "1"
-    & $set "HB_DEBUG_LAYOUT_CAPTURE" ($Capture ? $Capture : $null)
-    & $set "HB_DEBUG_LAYOUT_STATE" ($State ? "1" : $null)
+    & $set "HB_DEBUG_LAYOUT_CAPTURE" $captureValue
+    & $set "HB_DEBUG_LAYOUT_STATE" $stateValue
 
     Write-Host "HB_DEBUG_LAYOUT_INVARIANTS=1"
     if ($Capture) { Write-Host "HB_DEBUG_LAYOUT_CAPTURE=$Capture" }

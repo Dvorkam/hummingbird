@@ -853,6 +853,90 @@ TEST(FlexLayoutTest, AGrowableItemDoesNotCarryTheProbeIntoTheMeasuredWidth) {
         << "px around a 30px item; ~100000 is the probe arriving through flex-grow";
 }
 
+// An out-of-flow child is not a flex item, so it contributes nothing to the
+// container's intrinsic width (CSS Flexbox §4: absolutely positioned children of
+// a flex container do not participate in flex layout).
+//
+// The sum had to learn this explicitly. Before it, only a MAX was taken, and an
+// out-of-flow child has not been laid out when the measurement runs — its rect
+// is empty, so it contributed nothing by accident. The contribution override
+// reads the DECLARED width instead of the rect, which resurrected it: a
+// `position: absolute; width: 500px` badge added a full 500px to a
+// shrink-to-fit flex row it was never part of.
+//
+// `fixed` as well as `absolute`, because `FlexBox` used to exclude only the
+// latter and grew a fixed child as an item; both now ask one shared predicate,
+// so the measurement cannot describe a set of items the layout does not have.
+TEST(FlexLayoutTest, AnOutOfFlowChildDoesNotContributeToTheMeasuredWidth) {
+    const auto measure = [](const char* position) {
+        Hummingbird::Core::ArenaAllocator arena{1 << 20, 32};
+        Hummingbird::Test::TestGraphicsContext context;
+
+        auto body = DomFactory::create_element(arena, "body");
+        auto host = DomFactory::create_element(arena, "div");
+        host->set_attribute("id", "host");
+        auto row = DomFactory::create_element(arena, "div");
+        row->set_attribute("id", "row");
+        auto real = DomFactory::create_element(arena, "span");
+        real->set_attribute("id", "real");
+        auto badge = DomFactory::create_element(arena, "span");
+        badge->set_attribute("id", "badge");
+        row->append_child(std::move(real));
+        row->append_child(std::move(badge));
+        host->append_child(std::move(row));
+        body->append_child(std::move(host));
+
+        const std::string css =
+            std::string("body, div, span { margin: 0; padding: 0; }") + "#host { display: inline-block; }" +
+            "#row { display: flex; }" + "#real { display: inline-block; width: 20px; height: 10px; }" +
+            "#badge { display: inline-block; width: 500px; height: 10px; position: " + position + "; }";
+        Parser parser(css);
+        auto sheet = parser.parse();
+        StyleEngine engine;
+        engine.apply(sheet, body.get());
+
+        TreeBuilder builder;
+        auto render_root = builder.build(body.get());
+        EXPECT_NE(render_root, nullptr);
+        render_root->layout(context, Rect{0, 0, 800, 600});
+        auto* laid_out = find_by_id(render_root.get(), "row");
+        EXPECT_NE(laid_out, nullptr);
+        return laid_out ? laid_out->get_rect().width : -1.0f;
+    };
+
+    EXPECT_FLOAT_EQ(measure("absolute"), 20.0f)
+        << "an absolutely positioned 500px child was counted into the row's intrinsic width";
+    EXPECT_FLOAT_EQ(measure("fixed"), 20.0f) << "a fixed 500px child was counted into the row's intrinsic width";
+    // The control, so the fixture cannot pass by measuring nothing at all: the
+    // same child IN FLOW must be counted, and counted as a sum.
+    EXPECT_FLOAT_EQ(measure("static"), 520.0f)
+        << "an in-flow 500px child beside a 20px one measured " << measure("static") << "px, not their sum";
+}
+
+// The LAYOUT half of the same rule, which the measurement above cannot see.
+//
+// Excluding out-of-flow children from the measurement makes the container
+// measure right whether or not `FlexBox` also excludes them, so a fixture that
+// only measures leaves the layout untested — the same way the row sum hid the
+// position guard until a column case was written for it. What a fixed child
+// being an item actually changes is the space left for everyone else: it takes
+// a share of the free space and pushes its siblings along the line.
+TEST(FlexLayoutTest, AFixedChildTakesNoSpaceFromItsFlexSiblings) {
+    FlexFixture fixture;
+    fixture.build(R"(
+        #c { display: flex; width: 300px; }
+        #a { flex: 1; height: 10px; }
+        #b { position: fixed; width: 100px; height: 10px; }
+    )");
+
+    auto* a = find_by_id(fixture.render_root.get(), "a");
+    ASSERT_NE(a, nullptr);
+    EXPECT_FLOAT_EQ(a->get_rect().width, 300.0f)
+        << "the growable item got " << a->get_rect().width
+        << "px of a 300px row; 200 means the fixed sibling was laid out as an item and took 100 of it";
+    EXPECT_FLOAT_EQ(a->get_rect().x, 0.0f) << "the growable item was pushed along the line by an out-of-flow sibling";
+}
+
 // T-CSS-FLEX-FLOW-SHORTHAND-1.
 //
 // The engine could already stack a column and wrap a line — `flex-direction`
