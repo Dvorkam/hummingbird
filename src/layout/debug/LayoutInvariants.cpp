@@ -115,6 +115,20 @@ std::string style_digest(const RenderObject& box) {
         << "," << style->border_width.left << ")"
         << " marg=(" << style->margin.top << "," << style->margin.right << "," << style->margin.bottom << ","
         << style->margin.left << ")";
+    // The flex facts, for the same reason the inspector line now carries them:
+    // a capture exists so a fixture can be rebuilt from it, and a fixture
+    // rebuilt without `flex-direction` is a different layout. Reconstructing the
+    // lemonde.fr badge needed a five-way sweep over the directions this digest
+    // did not print (T-DIAG-FLEX-PROPERTIES-1).
+    if (style->display == Css::ComputedStyle::Display::Flex ||
+        style->display == Css::ComputedStyle::Display::InlineFlex) {
+        out << " flex-flow=" << Css::Names::flex_direction(style->flex_direction) << "/"
+            << Css::Names::flex_wrap(style->flex_wrap)
+            << " justify=" << Css::Names::justify_content(style->justify_content)
+            << " align-items=" << Css::Names::align_items(style->align_items) << " gap=" << style->row_gap << "/"
+            << style->column_gap;
+    }
+    out << " flex=" << style->flex_grow << " " << style->flex_shrink;
     return out.str();
 }
 

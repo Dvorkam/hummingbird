@@ -95,6 +95,21 @@ std::string describe_ancestors(const Layout::RenderObject& node) {
             if (style->z_index) {
                 os << ",z" << *style->z_index;
             }
+            // Which WAY a flex container lays its children out. `[flex,static,952]`
+            // says an ancestor is a flex container and leaves the one thing that
+            // decides whether its children sit side by side or stacked to be
+            // guessed — and "this should be a box on the right, it is a row" is
+            // exactly that question. A seznam.cz services panel reported
+            // `div.d-flex[flex,static,952]` above a full-width child, which is
+            // consistent with a column container AND with a row whose siblings
+            // collapsed, and the line could not separate them.
+            if (style->display == Css::ComputedStyle::Display::Flex ||
+                style->display == Css::ComputedStyle::Display::InlineFlex) {
+                os << "," << Css::Names::flex_direction(style->flex_direction);
+                if (style->flex_wrap != Css::ComputedStyle::FlexWrap::NoWrap) {
+                    os << ",wrap";
+                }
+            }
             os << "," << ancestor->get_rect().width << "]";
         }
     }
@@ -119,6 +134,38 @@ std::string describe(const Layout::RenderObject& node, const Layout::Rect& absol
         os << " display=" << Css::Names::display(style->display)
            << " position=" << Css::Names::position(style->position);
         os << " width=" << format_optional_length(style->width) << " height=" << format_optional_length(style->height);
+        // The min/max pair, because "why is this box that width" has them as
+        // answers as often as `width` does — and a flex item's automatic minimum
+        // is now a real floor, so `min-width: auto` versus `min-width: 0` is the
+        // difference between a row that overflows and one that crushes.
+        os << " min-w=" << format_optional_length(style->min_width)
+           << " max-w=" << format_optional_length(style->max_width);
+        // How this box takes part in a flex layout, as a CONTAINER and as an
+        // ITEM. Both halves are needed and they are different boxes' business:
+        // the container decides the axis and the distribution, the item decides
+        // its own share.
+        //
+        // Absent entirely until now, on a line whose whole purpose is "why is
+        // this box here" — and the pages this engine is being pointed at lay
+        // themselves out with flex. A seznam.cz services panel reported
+        // `display=flex` with no direction and no grow, which is the two facts
+        // that decide whether it is a right-hand box or a full-width row
+        // (T-DIAG-FLEX-PROPERTIES-1).
+        if (style->display == Css::ComputedStyle::Display::Flex ||
+            style->display == Css::ComputedStyle::Display::InlineFlex) {
+            os << " flex-flow=" << Css::Names::flex_direction(style->flex_direction) << "/"
+               << Css::Names::flex_wrap(style->flex_wrap)
+               << " justify=" << Css::Names::justify_content(style->justify_content)
+               << " align-items=" << Css::Names::align_items(style->align_items);
+            if (style->row_gap != 0.0f || style->column_gap != 0.0f) {
+                os << " gap=" << style->row_gap << "/" << style->column_gap;
+            }
+        }
+        // Printed unconditionally rather than only inside a flex parent: the
+        // reader is looking at ONE box and cannot see what its parent is, and
+        // `flex: 0 1 auto` is exactly as informative as `flex: 1`.
+        os << " flex=" << style->flex_grow << " " << style->flex_shrink << " "
+           << (style->flex_basis ? format_optional_length(style->flex_basis) : std::string("auto"));
         os << " margin=(" << style->margin.top << " " << style->margin.right << " " << style->margin.bottom << " "
            << style->margin.left << ")";
         os << " padding=(" << style->padding.top << " " << style->padding.right << " " << style->padding.bottom << " "
