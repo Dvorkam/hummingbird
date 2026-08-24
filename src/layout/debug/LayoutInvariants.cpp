@@ -491,6 +491,31 @@ void log_violations_if_enabled(const RenderObject& root, const Rect& viewport) {
     if (!invariant_logging_enabled() && !capture_enabled()) {
         return;
     }
+    // Say ONCE that the net is up, before saying anything about what it caught.
+    //
+    // Silence from a diagnostic has two readings — "switched off" and "nothing
+    // to report" — and a log cannot be read without knowing which. A seznam.cz
+    // session run to capture a 24982px tag came back with no invariant lines at
+    // all, and there was no way to tell from the log whether the flag had failed
+    // to reach the process or the page had come out clean; the browse had to be
+    // repeated to find out. With this line present, silence means clean
+    // (T-LAYOUT-FLEX-COLUMN-SKIP-BALLOON-1).
+    static bool announced = false;
+    if (!announced) {
+        announced = true;
+        std::ostringstream banner;
+        banner << "[layout-invariant] checks enabled; reporting=" << (invariant_logging_enabled() ? "on" : "off")
+               << ", capture=";
+        if (!capture_enabled()) {
+            banner << "off";
+        } else if (capture_filter().empty()) {
+            banner << "armed for the first violation of any kind";
+        } else {
+            banner << "armed for the first violation matching '" << capture_filter() << "'";
+        }
+        banner << ". No further [layout-invariant] lines means no violations.";
+        HB_LOG_INFO(banner.str());
+    }
     const auto violations = check_layout_invariants(root, viewport);
     if (violations.empty()) {
         return;
