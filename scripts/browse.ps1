@@ -38,12 +38,33 @@ if ($newestSource -and $newestSource.LastWriteTime -gt $built) {
     Write-Warning "Run scripts\build.ps1 first, or this session tests the previous build."
 }
 
-$env:HB_DEBUG_LAYOUT_INVARIANTS = "1"
-if ($Capture) { $env:HB_DEBUG_LAYOUT_CAPTURE = $Capture } else { Remove-Item env:HB_DEBUG_LAYOUT_CAPTURE -ErrorAction SilentlyContinue }
-if ($State) { $env:HB_DEBUG_LAYOUT_STATE = "1" } else { Remove-Item env:HB_DEBUG_LAYOUT_STATE -ErrorAction SilentlyContinue }
+# Dot-sourced or run in the caller's session, these assignments OUTLIVE the
+# script: every later browser launch from the same shell would silently inherit
+# invariant checking and tracing, and the next log would be full of diagnostics
+# nobody asked for. Saved and restored in `finally`, so Ctrl-C restores them too.
+$names = @("HB_DEBUG_LAYOUT_INVARIANTS", "HB_DEBUG_LAYOUT_CAPTURE", "HB_DEBUG_LAYOUT_STATE")
+$saved = @{}
+foreach ($name in $names) { $saved[$name] = [Environment]::GetEnvironmentVariable($name) }
 
-Write-Host "HB_DEBUG_LAYOUT_INVARIANTS=1"
-if ($Capture) { Write-Host "HB_DEBUG_LAYOUT_CAPTURE=$Capture" }
-if ($State) { Write-Host "HB_DEBUG_LAYOUT_STATE=1" }
-Write-Host "launching $exe (built $built)"
-& $exe @args
+$set = {
+    param($name, $value)
+    if ($null -eq $value) {
+        Remove-Item "env:$name" -ErrorAction SilentlyContinue
+    } else {
+        Set-Item "env:$name" $value
+    }
+}
+
+try {
+    & $set "HB_DEBUG_LAYOUT_INVARIANTS" "1"
+    & $set "HB_DEBUG_LAYOUT_CAPTURE" ($Capture ? $Capture : $null)
+    & $set "HB_DEBUG_LAYOUT_STATE" ($State ? "1" : $null)
+
+    Write-Host "HB_DEBUG_LAYOUT_INVARIANTS=1"
+    if ($Capture) { Write-Host "HB_DEBUG_LAYOUT_CAPTURE=$Capture" }
+    if ($State) { Write-Host "HB_DEBUG_LAYOUT_STATE=1" }
+    Write-Host "launching $exe (built $built)"
+    & $exe @args
+} finally {
+    foreach ($name in $names) { & $set $name $saved[$name] }
+}

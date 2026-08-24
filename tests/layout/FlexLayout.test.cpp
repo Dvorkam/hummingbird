@@ -680,9 +680,16 @@ TEST(FlexLayoutTest, JustifyContentDoesNotChangeAnInlineFlexBoxsIntrinsicWidth) 
     const float centre = measure("center");
     const float end = measure("flex-end");
 
-    // A short icon and the word "Live" inside 20px of padding. Anything in the
-    // thousands is the probe riding in on a justification offset.
-    EXPECT_LT(start, 800.0f) << "flex-start ballooned to " << start << "px";
+    // Both bounds, and the lower one is not decoration. "Did not balloon" is
+    // satisfied by ZERO, and three zeroes agree with each other as happily as
+    // three right answers — so an upper bound plus equality would accept a fix
+    // that replaced the balloon with invisible content. That is the precise
+    // failure this change had to avoid, so the fixture has to be able to see it.
+    //
+    // 10px padding either side, a 7px icon and the label "Live" side by side on
+    // one flex line. The test font is deterministic, so the sum is exact.
+    EXPECT_FLOAT_EQ(start, 10.0f + 7.0f + 32.0f + 10.0f)
+        << "flex-start measured " << start << "px, not its padding + icon + label";
     EXPECT_FLOAT_EQ(centre, start) << "justify-content: center changed the intrinsic width to " << centre << "px, from "
                                    << start << "px — a justification offset reached the measurement";
     EXPECT_FLOAT_EQ(end, start) << "justify-content: flex-end changed the intrinsic width to " << end << "px, from "
@@ -739,7 +746,12 @@ TEST(FlexLayoutTest, AlignItemsDoesNotChangeAColumnFlexBoxsIntrinsicWidth) {
     const float centre = measure("center");
     const float end = measure("flex-end");
 
-    EXPECT_LT(start, 800.0f) << "flex-start ballooned to " << start << "px";
+    // As above, a lower bound as well as an upper one: three collapsed boxes
+    // agree with each other just as neatly as three correct ones. A COLUMN
+    // stacks its items, so the width is the widest of them — the 32px label —
+    // inside 20px of padding, rather than the row's sum.
+    EXPECT_FLOAT_EQ(start, 10.0f + 32.0f + 10.0f)
+        << "flex-start measured " << start << "px, not its padding + widest item";
     EXPECT_FLOAT_EQ(centre, start) << "align-items: center changed the intrinsic width to " << centre << "px, from "
                                    << start << "px — an alignment offset reached the measurement";
     EXPECT_FLOAT_EQ(end, start) << "align-items: flex-end changed the intrinsic width to " << end << "px, from "
@@ -789,6 +801,56 @@ TEST(FlexLayoutTest, ARowFlexBoxMeasuresTheSumOfItsItemsNotTheWidest) {
     EXPECT_FLOAT_EQ(laid_out->get_rect().width, 90.0f)
         << "three 30px items side by side measured " << laid_out->get_rect().width
         << "px; 30 would mean the widest item rather than the sum, and the content would be clipped";
+}
+
+// T-LAYOUT-FLEX-GROW-PROBE-SUM-1: the sum must add CONTRIBUTIONS, not laid-out
+// widths.
+//
+// `flex-grow` resizes an item against the space available, and in a measurement
+// that space is the 100000px probe — so a `width: 30px; flex-grow: 1` item ends
+// the probe pass ~100000px wide. `intrinsic_width` hands that rect straight
+// back, because an explicit width normally means "the box was laid out to it",
+// and here it was laid out to something else entirely.
+//
+// Growing needs free space and an intrinsic measurement has none by definition,
+// so the specified width IS the contribution. Predates the justify fix — the
+// old max-over-children reported the same 100000 — but the sum inherited it, so
+// it is fixed here rather than carried forward.
+TEST(FlexLayoutTest, AGrowableItemDoesNotCarryTheProbeIntoTheMeasuredWidth) {
+    Hummingbird::Core::ArenaAllocator arena{1 << 20, 32};
+    Hummingbird::Test::TestGraphicsContext context;
+
+    auto body = DomFactory::create_element(arena, "body");
+    auto host = DomFactory::create_element(arena, "div");
+    host->set_attribute("id", "host");
+    auto tag = DomFactory::create_element(arena, "div");
+    tag->set_attribute("id", "tag");
+    auto item = DomFactory::create_element(arena, "span");
+    item->set_attribute("id", "item");
+    tag->append_child(std::move(item));
+    host->append_child(std::move(tag));
+    body->append_child(std::move(host));
+
+    const std::string css =
+        "body, div, span { margin: 0; padding: 0; }"
+        "#host { display: block; }"
+        "#tag { display: inline-flex; }"
+        "#item { display: inline-block; width: 30px; height: 10px; flex-grow: 1; }";
+    Parser parser(css);
+    auto sheet = parser.parse();
+    StyleEngine engine;
+    engine.apply(sheet, body.get());
+
+    TreeBuilder builder;
+    auto render_root = builder.build(body.get());
+    ASSERT_NE(render_root, nullptr);
+    render_root->layout(context, Rect{0, 0, 800, 600});
+
+    auto* laid_out = find_by_id(render_root.get(), "tag");
+    ASSERT_NE(laid_out, nullptr);
+    EXPECT_FLOAT_EQ(laid_out->get_rect().width, 30.0f)
+        << "the container measured " << laid_out->get_rect().width
+        << "px around a 30px item; ~100000 is the probe arriving through flex-grow";
 }
 
 // T-CSS-FLEX-FLOW-SHORTHAND-1.

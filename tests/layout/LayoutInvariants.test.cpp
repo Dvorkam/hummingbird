@@ -390,6 +390,51 @@ TEST(LayoutInvariantsTest, CaptureSelectionPicksTheInvariantBeingHunted) {
     EXPECT_EQ(Invariants::select_violation_to_capture({}, "wider"), nullptr);
 }
 
+// A violation has to name WHICH box, not just describe one.
+//
+// Pages are built from templates, so `describe_box` is not an identity: a card
+// list yields dozens of boxes reading `<div> class='card__title'
+// position=static`. The capture re-found its target by comparing that string and
+// stopped at the first match, so a correctly-sized twin earlier in the tree
+// could absorb the one-shot dump.
+TEST(LayoutInvariantsTest, AViolationNamesTheBoxItselfNotJustItsDescription) {
+    PageFixture fixture;
+    // Three identical twins; only the last one is broken, so a description match
+    // finds the wrong box and a pointer match finds the right one.
+    fixture.build(
+        "<div id='host'>"
+        "<div class='card__title'>a</div><div class='card__title'>b</div><div class='card__title'>c</div>"
+        "</div>",
+        "div { margin: 0; padding: 0; }");
+
+    std::vector<RenderObject*> twins;
+    std::function<void(RenderObject*)> visit = [&](RenderObject* n) {
+        if (!n) return;
+        if (const auto* e = dynamic_cast<const Hummingbird::DOM::Element*>(n->get_dom_node())) {
+            if (const auto* c = e->find_attribute("class"); c && *c == "card__title") twins.push_back(n);
+        }
+        for (const auto& child : n->get_children()) visit(child.get());
+    };
+    visit(fixture.root.get());
+    ASSERT_EQ(twins.size(), 3u);
+
+    Rect broken = twins.back()->get_rect();
+    broken.width = 99969.0f;
+    twins.back()->set_rect(broken);
+
+    auto violations = Hummingbird::Test::check_layout_invariants(*fixture.root, fixture.viewport);
+    ASSERT_EQ(violations.size(), 1u) << Hummingbird::Test::describe(violations);
+    EXPECT_EQ(violations[0].node, twins.back())
+        << "the violation points at a different box than the one that violates; a capture following it would dump "
+           "a correctly-sized twin and spend its single shot on it";
+    // The three carry no id and the same class, so `describe_box` returns one
+    // string for all of them — the pointer is what distinguishes, and a walk
+    // matching on the description would stop at the first twin, which is two
+    // boxes early.
+    EXPECT_NE(violations[0].box.find("card__title"), std::string::npos) << violations[0].box;
+    EXPECT_NE(violations[0].node, twins.front());
+}
+
 // The horizontal twin of the origin check. A user reported the Wikipedia Los
 // Angeles page "exploding leftward" while the checker said nothing, because
 // every invariant it had looked only at y. A 100238px box floated right in a

@@ -269,7 +269,7 @@ void visit(const RenderObject& box, const Rect& viewport, const Rect& document, 
             std::ostringstream detail;
             detail << "starts " << -above << "px above its positioning origin, which is more than one "
                    << viewport.height << "px viewport — that content cannot be scrolled to";
-            violations.push_back({"box above document origin", describe_box(box), detail.str()});
+            violations.push_back({"box above document origin", describe_box(box), detail.str(), &box});
             displaced = true;
         }
     }
@@ -287,7 +287,7 @@ void visit(const RenderObject& box, const Rect& viewport, const Rect& document, 
             detail << "starts " << -leftward << "px left of the document origin, which is more than one "
                    << viewport.width
                    << "px viewport — that content cannot be scrolled to; chain:" << describe_chain(ancestors);
-            violations.push_back({"box left of document origin", describe_box(box), detail.str()});
+            violations.push_back({"box left of document origin", describe_box(box), detail.str(), &box});
             displaced = true;
         }
     }
@@ -326,7 +326,7 @@ void visit(const RenderObject& box, const Rect& viewport, const Rect& document, 
                           "this box was measured and never laid out again";
             }
             detail << describe_outstanding_skip(box, ancestors) << "; chain:" << describe_chain(ancestors);
-            violations.push_back({"box wider than the document", describe_box(box), detail.str()});
+            violations.push_back({"box wider than the document", describe_box(box), detail.str(), &box});
         }
     }
 
@@ -339,7 +339,8 @@ void visit(const RenderObject& box, const Rect& viewport, const Rect& document, 
         std::ostringstream detail;
         detail << "holds a decoded image but laid out to " << rect.width << "x" << rect.height
                << ", with no zero width or height asked for; chain:" << describe_chain(ancestors);
-        violations.push_back({"replaced element with content laid out to zero area", describe_box(box), detail.str()});
+        violations.push_back(
+            {"replaced element with content laid out to zero area", describe_box(box), detail.str(), &box});
     }
 
     ancestors.push_back(&box);
@@ -442,12 +443,18 @@ void capture_first_violation(const RenderObject& root, const Rect& viewport,
     // Walk to the violating box, printing the full style of every ancestor on
     // the way: the fixture needs the chain that produced the geometry, not just
     // the box that ended up wrong.
+    //
+    // Matched by IDENTITY, not by description. A page's cards come from one
+    // template, so `<div> class='ds-card__title' position=static` names dozens
+    // of boxes and the walk stopped at whichever came first — dumping a
+    // correctly-sized twin and spending the one shot on it. The description is
+    // for a reader; the pointer is what says WHICH.
     const RenderObject* target = nullptr;
     const RenderObject* parent = nullptr;
     std::vector<const RenderObject*> path;
     std::function<bool(const RenderObject&)> find = [&](const RenderObject& box) {
         path.push_back(&box);
-        if (describe_box(box) == chosen->box && !target) {
+        if (&box == chosen->node && !target) {
             target = &box;
             return true;
         }
@@ -513,7 +520,16 @@ void log_violations_if_enabled(const RenderObject& root, const Rect& viewport) {
         } else {
             banner << "armed for the first violation matching '" << capture_filter() << "'";
         }
-        banner << ". No further [layout-invariant] lines means no violations.";
+        // The promise is only true when reporting is ON. With capture alone,
+        // violations are suppressed by design and a non-matching filter prints
+        // nothing either, so silence would mean three different things — which
+        // is the ambiguity this banner exists to remove, not to relocate.
+        if (invariant_logging_enabled()) {
+            banner << ". No further [layout-invariant] lines means no violations.";
+        } else {
+            banner << ". Reporting is off, so violations are NOT listed; silence here says nothing about whether the "
+                      "page has any. Set HB_DEBUG_LAYOUT_INVARIANTS=1 to list them.";
+        }
         HB_LOG_INFO(banner.str());
     }
     const auto violations = check_layout_invariants(root, viewport);

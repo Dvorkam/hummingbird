@@ -30,6 +30,16 @@ struct InvariantViolation {
     std::string invariant;  // which rule broke
     std::string box;        // <tag class='...'> — enough to find it
     std::string detail;     // the numbers, so the failure names the bug
+    // The box itself, for a consumer that has to go back to the tree.
+    //
+    // The description is for a READER and is not an identity: a page's cards
+    // are built from one template, so `<div> class='ds-card__title'
+    // position=static` names dozens of boxes. The capture used to re-find its
+    // target by comparing that string and would stop at the first twin, dumping
+    // a correctly-sized box and permanently spending its one shot
+    // (T-LAYOUT-FLEX-COLUMN-SKIP-BALLOON-1 review). Valid only for the tree the
+    // check ran over, which is the only place anything uses it.
+    const RenderObject* node = nullptr;
 };
 
 struct InvariantOptions {

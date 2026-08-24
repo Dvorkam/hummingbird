@@ -128,15 +128,23 @@ inline float intrinsic_content_right(RenderObject& box, const Insets& insets,
     const auto display = box_style ? box_style->display : Css::ComputedStyle::Display::Block;
     const bool flex =
         display == Css::ComputedStyle::Display::Flex || display == Css::ComputedStyle::Display::InlineFlex;
-    const bool grid = display == Css::ComputedStyle::Display::Grid;
     // Whether THIS box advances its children along a line. That is the property
     // that makes a child's x a running sum, and it belongs to the container, not
     // to the child — which is the distinction the guard below originally missed
     // (T-LAYOUT-FLEX-JUSTIFY-BALLOON-1). A flex container places items by
-    // `justify-content` and a grid by track, both against the measurement width,
-    // so under a 100000px probe a centred item sits at x ≈ 50000 exactly as a
-    // `margin: 0 auto` block does.
-    const bool advances_children_along_a_line = !flex && !grid;
+    // `justify-content` against the measurement width, so under a 100000px probe
+    // a centred item sits at x ≈ 50000 exactly as a `margin: 0 auto` block does.
+    //
+    // GRID is deliberately NOT excluded here, though the same argument applies
+    // to a track placement. Excluding it measured a fixed `100px 200px` grid as
+    // 200px — the widest child instead of the sum of the tracks — because the
+    // fallback below is a block's rule and a grid's intrinsic width is neither a
+    // max nor a sum of children. That trade was measured, not reasoned: fixed
+    // tracks go 300 -> 200 (wrong), and `1fr 1fr` merely goes 100000 -> 50000
+    // (still a balloon). Half of a balloon is not a fix, and it is not worth a
+    // correct case. Grid needs its own intrinsic sizing, filed as
+    // T-LAYOUT-GRID-INTRINSIC-WIDTH-1 with both numbers.
+    const bool advances_children_along_a_line = !flex;
     const bool row_flex = flex && (box_style->flex_direction == Css::ComputedStyle::FlexDirection::Row ||
                                    box_style->flex_direction == Css::ComputedStyle::FlexDirection::RowReverse);
 
@@ -164,7 +172,26 @@ inline float intrinsic_content_right(RenderObject& box, const Insets& insets,
         const float child_left = position_is_meaningful ? child->get_rect().x : insets.left + margin_left;
 
         content_right = std::max(content_right, child_left + child_width + margin_right);
-        row_sum += margin_left + child_width + margin_right;
+
+        // An item's CONTRIBUTION, which is not its laid-out width. `flex-grow`
+        // and `flex-shrink` resize an item against the space available, and in
+        // a measurement that space is the 100000px probe — so a
+        // `width: 30px; flex-grow: 1` item ends the probe pass ~100000px wide
+        // and `intrinsic_width` hands that rect straight back, because an
+        // explicit width normally means "the box was laid out to it". Here it
+        // was laid out to something else entirely, and summing that reported an
+        // inline-flex container at exactly 100000px.
+        //
+        // The specified width IS the contribution: growing needs free space,
+        // and an intrinsic measurement has none by definition. This also fixes
+        // the mirror case, where a shrunk item under-reported
+        // (T-LAYOUT-FLEX-GROW-PROBE-SUM-1).
+        float contribution = child_width;
+        if (row_flex && child_style && child_style->width.has_value() && !child_style->width->has_percent) {
+            const Insets child_insets = compute_insets(child_style);
+            contribution = resolve_border_box_width(child_style, child_style->width->px, child_insets);
+        }
+        row_sum += margin_left + contribution + margin_right;
     }
     // Deliberately max-content only. A NOWRAP row's min-content main size is a
     // sum too, by the same argument, but this returns the widest item today and
