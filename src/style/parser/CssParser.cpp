@@ -121,6 +121,14 @@ std::optional<SelectorPart::Pseudo> lookup_plain_pseudo(std::string_view name) {
     if (name == "visited") return simple(PseudoClass::Visited);
     if (name == "link") return simple(PseudoClass::Link);
     if (name == "root") return simple(PseudoClass::Root);
+    // The state lives on the `checked` attribute, which is where the input
+    // painter reads it and the script host writes it, so there is nothing new to
+    // track — only a selector that can ask.
+    if (name == "checked") return simple(PseudoClass::Checked);
+    // The state lives on the `checked` attribute, which is where the input
+    // painter reads it and the script host writes it, so there is nothing new to
+    // track — only a selector that can ask.
+
     if (name == "first-child") return positional(PseudoClass::NthChild);
     if (name == "last-child") return positional(PseudoClass::NthLastChild);
     if (name == "first-of-type") return positional(PseudoClass::NthOfType);
@@ -208,6 +216,47 @@ bool Parser::parse_not_argument(std::vector<SelectorPart>& out, int depth) {
     }
 }
 
+// `:has()`'s argument is a RELATIVE selector list: each entry may lead with a
+// combinator describing how it relates to the subject, and a bare compound means
+// a descendant.
+//
+// Only a single compound per entry, as with `:not()`. A complex argument
+// (`:has(.a .b)`) is rejected, which drops the rule — the same conservative
+// answer the parser already gives for anything it cannot evaluate faithfully,
+// and strictly better than the status quo where every `:has()` rule is dropped.
+bool Parser::parse_has_argument(std::vector<SelectorPart>& out, std::vector<SelectorCombinator>& combinators,
+                                int depth) {
+    while (true) {
+        skip_whitespace_tokens();
+        SelectorCombinator combinator = SelectorCombinator::Descendant;
+        if (match(TokenType::Greater)) {
+            combinator = SelectorCombinator::Child;
+        } else if (match(TokenType::Plus)) {
+            combinator = SelectorCombinator::NextSibling;
+        } else if (match(TokenType::Tilde)) {
+            combinator = SelectorCombinator::SubsequentSibling;
+        }
+        skip_whitespace_tokens();
+        if (!is_selector_start(peek().type)) {
+            return false;
+        }
+        bool argument_valid = true;
+        SelectorPart part = parse_simple_selector(argument_valid, depth + 1);
+        if (!argument_valid) {
+            return false;
+        }
+        out.push_back(std::move(part));
+        combinators.push_back(combinator);
+        skip_whitespace_tokens();
+        if (peek().type == TokenType::RParen || eof()) {
+            return true;
+        }
+        if (!match(TokenType::Comma)) {
+            return false;
+        }
+    }
+}
+
 // Parses `<name>(...)` with the cursor on the '('. On success the pseudo is
 // appended to `part`; on failure nothing is appended and the group is consumed
 // anyway, so the caller's only job is to invalidate the selector.
@@ -229,15 +278,18 @@ bool Parser::parse_functional_pseudo(const std::string& name, SelectorPart& part
         return true;
     }
 
-    if (name != "not" || depth >= kMaxSelectorDepth) {
+    const bool is_not = name == "not";
+    const bool is_has = name == "has";
+    if ((!is_not && !is_has) || depth >= kMaxSelectorDepth) {
         skip_parenthesized_group();
         return false;
     }
 
     const size_t group_start = m_pos;
     advance();  // '('
-    SelectorPart::Pseudo pseudo{SelectorPart::PseudoClass::Not, {}, {}};
-    const bool parsed = parse_not_argument(pseudo.arguments, depth);
+    SelectorPart::Pseudo pseudo{is_has ? SelectorPart::PseudoClass::Has : SelectorPart::PseudoClass::Not, {}, {}, {}};
+    const bool parsed = is_has ? parse_has_argument(pseudo.arguments, pseudo.argument_combinators, depth)
+                               : parse_not_argument(pseudo.arguments, depth);
     // Rewind and re-consume the group as an opaque unit either way: on failure
     // the cursor is stranded mid-argument, and on success the argument parser
     // stops AT the ')' without eating it. One path for both is less to get

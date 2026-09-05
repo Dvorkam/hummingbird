@@ -154,3 +154,45 @@ TEST(SelectorMatchingCostTest, WorkPerElementDoesNotGrowWithUnrelatedRules) {
     EXPECT_NEAR(parts, base_stats.match_ms, base_stats.match_ms * 0.05 + 0.5)
         << "gather+sort+test+merge=" << parts << " does not account for match_ms=" << base_stats.match_ms;
 }
+
+// `:has()` is the one selector whose cost is a SUBTREE WALK per element tested,
+// so what keeps it affordable is never being tested against elements it cannot
+// match. A rule's index key is its rightmost compound, and `:has()` sits inside
+// that compound rather than replacing it — `.panel:has(.x)` keys on `.panel`
+// exactly as `.panel` does.
+//
+// Asserted as equality with the same sheet minus the `:has()`, because the claim
+// is that adding it changes nothing about who gets tested.
+TEST(SelectorMatchingCostTest, HasRulesAreBucketedByTheirKeyLikeAnyOther) {
+    BigPage plain;
+    plain.build(200, 0, 1000);
+    StyleEngine plain_engine;
+    plain_engine.apply(plain.sheet, plain.body.get());
+    const StyleEngine::Stats plain_stats = StyleEngine::last_apply_stats();
+
+    // The same page, plus 200 rules that each carry a `:has()` on a class key
+    // no element has. They must reach nobody.
+    BigPage relational;
+    relational.build(200, 0, 1000);
+    std::string extra;
+    for (size_t i = 0; i < 200; ++i) {
+        extra += ".zz" + std::to_string(i) + ":has(.qq" + std::to_string(i) + ") { color: rgb(9,9,9); }\n";
+    }
+    Parser extra_parser(extra);
+    Stylesheet extra_sheet = extra_parser.parse();
+    ASSERT_EQ(extra_sheet.rules.size(), 200u) << "the `:has()` rules must parse, or this measures nothing";
+    for (auto& rule : extra_sheet.rules) {
+        relational.sheet.rules.push_back(std::move(rule));
+    }
+    StyleEngine relational_engine;
+    relational_engine.apply(relational.sheet, relational.body.get());
+    const StyleEngine::Stats relational_stats = StyleEngine::last_apply_stats();
+
+    ASSERT_EQ(relational_stats.elements, plain_stats.elements);
+    EXPECT_EQ(relational_stats.candidates, plain_stats.candidates)
+        << "200 unmatchable `:has()` rules added " << (relational_stats.candidates - plain_stats.candidates)
+        << " candidate tests; each one that reaches an element pays a subtree walk";
+    EXPECT_EQ(relational_stats.universal_candidates, plain_stats.universal_candidates)
+        << "a `:has()` rule landed in the universal bucket, which every element walks — and for this selector that "
+           "means every element's SUBTREE";
+}

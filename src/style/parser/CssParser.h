@@ -46,6 +46,7 @@ private:
     SelectorPart parse_simple_selector(bool& valid, int depth = 0);
     bool parse_functional_pseudo(const std::string& name, SelectorPart& part, int depth);
     bool parse_not_argument(std::vector<SelectorPart>& out, int depth);
+    bool parse_has_argument(std::vector<SelectorPart>& out, std::vector<SelectorCombinator>& combinators, int depth);
     std::string read_parenthesized_text();
     std::vector<Selector> parse_selectors();
     Property parse_property();

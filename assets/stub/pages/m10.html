@@ -124,6 +124,14 @@
       .img-frame img { max-width: 100%; height: auto; }
       .img-frame-block img { display: block; }
       .ifx-demo { margin-top: 12px; border: 1px solid #cbd5e1; padding: 8px; background: #f8fafc; }
+      .disclosure { border: 1px solid #cbd5e1; padding: 8px; width: 320px; margin: 8px 0; }
+      .disclosure .panel { display: none; padding-top: 6px; color: #1d2433; }
+      .disclosure:has(> input:checked) .panel { display: block; }
+      .disclosure:has(> input:checked) .shut { display: none; }
+      .disclosure .open-label { display: none; }
+      .disclosure:has(> input:checked) .open-label { display: inline; }
+      .rel-demo p { border: 1px solid #cbd5e1; padding: 4px; margin: 4px 0; }
+      .rel-demo p:has(.tag) { background: #e0e7ff; }
       .amin-row, .amin-crush, .gap-row, .gap-none { display: flex; width: 260px;
         border: 1px solid #cbd5e1; margin: 8px 0; }
       .amin-row a, .amin-crush a, .gap-row span, .gap-none span { background: #e0e7ff;
@@ -806,6 +814,43 @@
           <code>gap: 16px</code> and should show <strong>two even gutters</strong> &mdash; between
           the first and second box, and between the second and third &mdash; with none before
           &ldquo;one&rdquo; or after &ldquo;three&rdquo;.</p>
+      </div>
+
+      <div class="card">
+        <h2>A disclosure that opens without JavaScript</h2>
+        <p class="card-lead">CSS gained a way to ask about an element&rsquo;s <em>contents</em>:
+          <code>:has()</code> matches a box by what is inside it. That is what makes a checkbox
+          drive the styling of its own container, and it is now the ordinary way to build a
+          disclosure with no script at all &mdash;
+          <code>.disclosure:has(&gt; input:checked) .panel { display: block }</code>.</p>
+        <p class="card-lead">The engine dropped every rule containing <code>:has()</code>, and
+          <code>:checked</code> was not in the property registry either. A toggle built this way was
+          therefore stuck in whichever state its base rules described, permanently &mdash; no amount
+          of clicking could change it. That is why seznam.cz&rsquo;s services panel could not be
+          expanded, and it is the reported bug this card demonstrates.</p>
+        <label class="disclosure">
+          <input type="checkbox">
+          <strong class="shut">Show the details</strong><strong class="open-label">Hide the details</strong>
+          <span class="panel">Here are the details. This paragraph is <code>display: none</code>
+            until the checkbox above is ticked, and nothing but CSS makes it appear.</span>
+        </label>
+        <p class="note">Click the box. The label should swap from &ldquo;Show&rdquo; to
+          &ldquo;Hide&rdquo; and this panel should appear, with no script running. Both halves are
+          needed and neither is any use alone: <code>:has()</code> without <code>:checked</code>
+          cannot see the state, and <code>:checked</code> without <code>:has()</code> cannot reach
+          the ancestor that has to change.</p>
+
+        <p class="card-lead">The relationship is the point, so here it is on its own. Only the
+          paragraph that <em>contains</em> a tag is highlighted &mdash;
+          <code>p:has(.tag)</code>.</p>
+        <div class="rel-demo">
+          <p>A paragraph with <span class="tag">a tag</span> inside it.</p>
+          <p>A paragraph with nothing inside it.</p>
+        </div>
+        <p class="note">The first paragraph should have a tinted background and the second should
+          not. A selector that highlighted both would be matching the tag&rsquo;s ANCESTORS
+          generally rather than answering the containment question, and the second paragraph is what
+          stops that passing.</p>
       </div>
 
       <p class="note"><a href="https://example.dev/">&laquo; Back to the stub web</a></p>

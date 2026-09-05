@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "core/ArenaAllocator.h"
+#include "core/GraphicsTypes.h"
 #include "core/dom/Element.h"
 #include "core/dom/Node.h"
 #include "html/HtmlParser.h"
@@ -23,15 +24,23 @@ using namespace Hummingbird::DOM;
 // is split evenly across the two. The pipeline is the unit under test.
 namespace {
 
-// The marker has to be a NON-INHERITED property, and `background` is also
-// optional so "did this element match" is exactly "does it have one".
+// The marker has to be a NON-INHERITED property, and it has to be one no
+// element already has.
 //
 // `color` was the first choice and it silently broke the `:not()` cases:
 // `:not(li)` matches <ul>, every <li> INHERITS the colour from it, and the test
 // reported that `:not(li)` had matched the li elements. An inherited marker
 // answers "was this element or an ancestor matched", which is a different
 // question from the one every test here is asking.
-constexpr const char* kMarker = "background: red";
+//
+// The second trap took the `:checked` tests: asking only whether a background is
+// PRESENT reports every `<input>` as matched, because the user-agent sheet gives
+// form controls one. So the check is on the VALUE — a box counts as marked only
+// if its background is this exact colour. That keeps the harness honest for
+// elements the UA sheet has opinions about, which is most of the interesting
+// ones.
+constexpr const char* kMarker = "background: rgb(1, 2, 3)";
+constexpr Hummingbird::Color kMarkerColor{1, 2, 3, 255};
 
 class StructuralSelectorTest : public ::testing::Test {
 protected:
@@ -67,7 +76,8 @@ private:
         if (const auto* element = dynamic_cast<const Element*>(node)) {
             const auto style = element->get_computed_style();
             const auto* id = element->find_attribute("id");
-            if (style && id && style->background.has_value()) {
+            if (style && id && style->background.has_value() && style->background->r == kMarkerColor.r &&
+                style->background->g == kMarkerColor.g && style->background->b == kMarkerColor.b) {
                 ids.push_back(*id);
             }
         }
@@ -273,4 +283,82 @@ TEST(StructuralSelectorParseTest, ARejectedArgumentDoesNotDesyncTheRestOfTheShee
     ASSERT_EQ(sheet.rules[0].selectors.size(), 1u);
     ASSERT_EQ(sheet.rules[0].selectors[0].parts.size(), 1u);
     EXPECT_EQ(sheet.rules[0].selectors[0].parts[0].tag, "p");
+}
+
+// --- :has(), the relational pseudo-class (T-CSS-HAS-SELECTOR-1) ---------------
+//
+// Driven through the same pipeline as everything above, for the same reason: the
+// feature is split evenly between the parser (a relative argument with a leading
+// combinator) and the matcher (four different walks), and a hand-built
+// `SelectorPart` would prove neither half agrees with the other.
+
+TEST_F(StructuralSelectorTest, HasMatchesAnElementContainingTheArgument) {
+    EXPECT_EQ(matched(".card:has(.badge)",
+                      "<div class='card' id='with'><p><span class='badge'>x</span></p></div>"
+                      "<div class='card' id='without'><p>plain</p></div>"),
+              (std::vector<std::string>{"with"}))
+        << "`:has()` must match the CONTAINER, not the descendant that satisfied it";
+}
+
+TEST_F(StructuralSelectorTest, HasWithAChildCombinatorLooksOnlyOneLevelDown) {
+    // The distinction the combinator exists to draw: `.direct` holds the badge
+    // as a child, `.nested` only as a grandchild.
+    EXPECT_EQ(matched(".card:has(> .badge)",
+                      "<div class='card' id='direct'><span class='badge'>x</span></div>"
+                      "<div class='card' id='nested'><p><span class='badge'>x</span></p></div>"),
+              (std::vector<std::string>{"direct"}));
+}
+
+TEST_F(StructuralSelectorTest, HasWithSiblingCombinatorsLooksForward) {
+    // `+` is the immediately following element; `~` is any later one. The
+    // difference only shows when something sits between, which is what `#gap`
+    // is for.
+    EXPECT_EQ(matched(".t:has(+ .x)",
+                      "<p class='t' id='next'></p><p class='x'></p>"
+                      "<p class='t' id='gap'></p><p class='mid'></p><p class='x'></p>"),
+              (std::vector<std::string>{"next"}));
+    EXPECT_EQ(matched(".t:has(~ .x)",
+                      "<p class='t' id='next'></p><p class='x'></p>"
+                      "<p class='t' id='gap'></p><p class='mid'></p><p class='x'></p>"),
+              (std::vector<std::string>{"next", "gap"}));
+}
+
+TEST_F(StructuralSelectorTest, HasWithASelectorListMatchesEither) {
+    EXPECT_EQ(matched(".card:has(.badge, .flag)",
+                      "<div class='card' id='a'><span class='badge'></span></div>"
+                      "<div class='card' id='b'><span class='flag'></span></div>"
+                      "<div class='card' id='c'><span class='other'></span></div>"),
+              (std::vector<std::string>{"a", "b"}));
+}
+
+TEST_F(StructuralSelectorTest, HasStopsMatchingWhenTheArgumentIsAbsent) {
+    // The negative half, stated separately because "matches when present" is
+    // satisfied by a selector that matches everything.
+    EXPECT_TRUE(matched(".card:has(.badge)", "<div class='card' id='a'><p>no badge here</p></div>").empty());
+}
+
+// `:checked` reads the `checked` ATTRIBUTE, which is where this engine keeps the
+// state — the input painter reads it and the script host writes it.
+TEST_F(StructuralSelectorTest, CheckedMatchesACheckedInput) {
+    EXPECT_EQ(matched("input:checked", "<input id='on' checked><input id='off'>"), (std::vector<std::string>{"on"}));
+}
+
+// The case the whole ticket was filed for: a CSS-only disclosure. seznam.cz
+// builds its services panel this way — `label.atm-collapsible-trigger` inside
+// `div.atm-collapsible`, with the open state carried by `:has()` rules the
+// parser used to throw away — and it is why that panel could not be expanded.
+//
+// The two halves are useless apart, which is why they land together: `:has()`
+// without `:checked` cannot see the state, and `:checked` without `:has()`
+// cannot reach the ancestor that has to change.
+TEST_F(StructuralSelectorTest, TheCheckboxHackDisclosureOpens) {
+    const char* kClosed =
+        "<div class='collapsible' id='shut'><input type='checkbox'><div class='panel'>hidden</div></div>";
+    const char* kOpen =
+        "<div class='collapsible' id='open'><input type='checkbox' checked><div class='panel'>shown</div></div>";
+
+    EXPECT_TRUE(matched(".collapsible:has(> input:checked)", kClosed).empty())
+        << "an unchecked disclosure must not match, or it is stuck open";
+    EXPECT_EQ(matched(".collapsible:has(> input:checked)", kOpen), (std::vector<std::string>{"open"}))
+        << "a checked disclosure must match, or it is stuck shut — which is the reported bug";
 }

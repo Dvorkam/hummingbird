@@ -1144,17 +1144,71 @@ TEST(CSSParserTest, AFunctionalPseudoDropsTheWholeRuleAndParsingContinues) {
     // Dropping the rule is the correct failure for a functional pseudo the
     // engine does not evaluate. The rule AFTER it must still parse — a dropped
     // rule must not desync the stylesheet, which is what makes this safe to do
-    // at all. `:has()` stands in for the family here because `:not()` is
-    // implemented since T-CSS-STRUCTURAL-PSEUDO-1; the inversion bug it used to
-    // demonstrate (`a:not(.hidden)` parsing as `a.hidden` and styling exactly
-    // the elements the author excluded) is now covered by a matcher test.
-    Parser parser("a:has(.hidden) { color: red; } .after { color: blue; }");
+    // at all.
+    //
+    // `:is()` stands in for the family. It used to be `:has()`, and before that
+    // `:not()`: each in turn stopped being an example by being implemented,
+    // which is the good kind of test churn. The bug this guards is unchanged —
+    // an unevaluable part being silently dropped and the REST of the compound
+    // kept, so `a:not(.hidden)` styled exactly the elements the author excluded.
+    Parser parser("a:is(.hidden) { color: red; } .after { color: blue; }");
     auto sheet = parser.parse();
     ASSERT_EQ(sheet.rules.size(), 1u);
     ASSERT_EQ(sheet.rules[0].selectors.size(), 1u);
     ASSERT_EQ(sheet.rules[0].selectors[0].parts.size(), 1u);
     ASSERT_EQ(sheet.rules[0].selectors[0].parts[0].classes.size(), 1u);
     EXPECT_EQ(sheet.rules[0].selectors[0].parts[0].classes[0], "after");
+}
+
+// T-CSS-HAS-SELECTOR-1. The argument is a RELATIVE selector, so the combinator
+// in front of it is part of the meaning, not decoration.
+TEST(CSSParserTest, HasParsesItsRelativeArgumentAndCombinator) {
+    Parser parser(
+        ".a:has(.x) { color: red; }"
+        ".b:has(> .x) { color: red; }"
+        ".c:has(+ .x) { color: red; }"
+        ".d:has(~ .x) { color: red; }"
+        ".e:has(.x, .y) { color: red; }");
+    auto sheet = parser.parse();
+    ASSERT_EQ(sheet.rules.size(), 5u) << "every `:has()` form must survive parsing";
+
+    using Combinator = Hummingbird::Css::SelectorCombinator;
+    const auto pseudo_of = [&](size_t rule) -> const SelectorPart::Pseudo& {
+        return sheet.rules[rule].selectors[0].parts[0].pseudo_classes.at(0);
+    };
+    EXPECT_EQ(pseudo_of(0).argument_combinators.at(0), Combinator::Descendant);
+    EXPECT_EQ(pseudo_of(1).argument_combinators.at(0), Combinator::Child);
+    EXPECT_EQ(pseudo_of(2).argument_combinators.at(0), Combinator::NextSibling);
+    EXPECT_EQ(pseudo_of(3).argument_combinators.at(0), Combinator::SubsequentSibling);
+    EXPECT_EQ(pseudo_of(4).arguments.size(), 2u) << "a selector list inside `:has()` is an OR of both";
+}
+
+// A COMPLEX argument is more than this engine evaluates, so the rule is dropped
+// rather than approximated. That is the same conservative answer the parser
+// gives everywhere else, and it is strictly better than the status quo it
+// replaces, where every `:has()` rule was dropped.
+TEST(CSSParserTest, HasWithAComplexArgumentDropsTheRule) {
+    Parser parser(".a:has(.x .y) { color: red; } .after { color: blue; }");
+    auto sheet = parser.parse();
+    ASSERT_EQ(sheet.rules.size(), 1u);
+    EXPECT_EQ(sheet.rules[0].selectors[0].parts[0].classes.at(0), "after");
+}
+
+// `:has()` weighs its most specific ARGUMENT and nothing of its own, as `:not()`
+// does (Selectors 4 §17). Counting it as a plain pseudo-class would let
+// `li:has(p)` outrank `li#x`.
+TEST(CSSParserTest, HasContributesItsArgumentsSpecificity) {
+    Parser parser(".a:has(#x) { color: red; } .a:has(p) { color: red; }");
+    auto sheet = parser.parse();
+    ASSERT_EQ(sheet.rules.size(), 2u);
+    EXPECT_EQ(sheet.rules[0].selectors[0].parts[0].specificity(), 110) << "class 10 + id 100";
+    EXPECT_EQ(sheet.rules[1].selectors[0].parts[0].specificity(), 11) << "class 10 + tag 1";
+}
+
+TEST(CSSParserTest, CheckedIsARecognisedPseudoClass) {
+    Parser parser("input:checked { color: red; }");
+    auto sheet = parser.parse();
+    ASSERT_EQ(sheet.rules.size(), 1u) << "`:checked` must not drop the rule";
 }
 
 TEST(CSSParserTest, OneInvalidSelectorInAListInvalidatesTheWholeRule) {
