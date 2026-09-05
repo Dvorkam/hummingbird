@@ -400,6 +400,47 @@ bool establishes_root_font_size(const DOM::Node* node) {
     return element && element->get_tag_name() != Hummingbird::Html::TagNames::Root;
 }
 
+// CSS Display §2.7: a flex or grid ITEM is blockified — its `display` computes
+// to the block-level equivalent, so `inline` and `inline-block` become `block`
+// and `inline-flex` becomes `flex`.
+//
+// This is not a formality. An item that keeps its inline display goes down the
+// engine's inline path, and the difference is invisible while the item is wide
+// enough for its text and appears the moment one is not: an `<a>` flex item
+// crushed to 70.9px around a 104px word laid out 48px tall — three lines —
+// where the same item declared `display: block` was 16px. Every crushed nav
+// link on a real page has that shape (T-LAYOUT-FLEX-BLOCKIFY-ITEMS-1).
+ComputedStyle::Display blockify(ComputedStyle::Display display) {
+    switch (display) {
+        case ComputedStyle::Display::Inline:
+        case ComputedStyle::Display::InlineBlock:
+            return ComputedStyle::Display::Block;
+        case ComputedStyle::Display::InlineFlex:
+            return ComputedStyle::Display::Flex;
+        // `list-item` and `table` blockify to themselves; `none` generates no
+        // box to blockify.
+        default:
+            return display;
+    }
+}
+
+// FLEX only, though the spec blockifies grid items by exactly the same rule.
+//
+// Grid was measured and left out rather than reasoned about. `GridBox` has no
+// intrinsic sizing of its own, and today a shrink-to-fit grid reaches the right
+// answer only because its items are often inline-level and
+// `intrinsic_content_right` trusts an inline child's laid-out x. Blockify them
+// and that route closes: a fixed `100px 200px` grid measures 200 — the widest
+// child, which is a block's rule — instead of 300. Correcting one rule to break
+// another is not a fix, so grid keeps its inline items until it can size itself
+// (T-LAYOUT-GRID-INTRINSIC-WIDTH-1 carries both numbers).
+bool establishes_flex_items(const ComputedStyle* style) {
+    if (!style) {
+        return false;
+    }
+    return style->display == ComputedStyle::Display::Flex || style->display == ComputedStyle::Display::InlineFlex;
+}
+
 void compute_node(const RuleIndex& index, DOM::Node* node, const ComputedStyle* parent_style,
                   const FontFaceRegistry* fonts, Core::Utils::CompatibilityWarnings* compatibility_warnings,
                   std::optional<float> root_font_size) {
@@ -436,6 +477,16 @@ void compute_node(const RuleIndex& index, DOM::Node* node, const ComputedStyle* 
     // and the reverse order must agree.
     if (!ComputedStyle::border_style_paints(style.border_style)) {
         style.border_width = {};
+    }
+
+    // Blockification, for the same reason and in the same place as the rule
+    // above: it is a COMPUTED-value rule, so everything downstream — the render
+    // tree's choice of box class most of all — has to see the blockified value
+    // rather than rediscover it. Elements only; a text node generates an inline
+    // box by its nature, and the anonymous flex item wrapping it is the render
+    // tree's business rather than the cascade's.
+    if (node->is_element() && establishes_flex_items(parent_style)) {
+        style.display = blockify(style.display);
     }
 
     node->set_computed_style(std::make_shared<ComputedStyle>(std::move(style)));

@@ -119,12 +119,27 @@ enum class IntrinsicSize { MinContent, MaxContent };
 
 inline float intrinsic_width(RenderObject& box, IntrinsicSize which);
 
+// How to size one child, for a caller that already knows.
+//
+// `intrinsic_width` answers by walking the child's whole subtree, which is the
+// right thing when the answer is not known and quadratic when it is: a caller
+// measuring every node in a subtree pays that walk once per node, so an N-deep
+// chain of auto-sized blocks costs N + (N-1) + ... visits to produce N answers.
+// A memoising caller passes its table in here instead and the same traversal
+// becomes linear (T-LAYOUT-MIN-CONTENT-SUBTREE-COST-1).
+//
+// A plain function pointer rather than a std::function: the one caller keeps its
+// table in file scope, and this sits in the middle of every intrinsic
+// measurement in the engine.
+using ChildIntrinsicWidthFn = float (*)(RenderObject&, IntrinsicSize);
+
 // The furthest right edge reached by `box`'s children, in `box`'s coordinates.
 // Shared by max_content_width, BlockBox's shrink-to-fit and the table cell
 // measurement, which each had their own copy of this loop and so each had their
 // own copy of the balloon bug (T-LAYOUT-AUTO-WIDTH-BALLOON-1).
 inline float intrinsic_content_right(RenderObject& box, const Insets& insets,
-                                     IntrinsicSize which = IntrinsicSize::MaxContent) {
+                                     IntrinsicSize which = IntrinsicSize::MaxContent,
+                                     ChildIntrinsicWidthFn child_width_fn = nullptr) {
     const auto* box_style = box.get_computed_style();
     const auto display = box_style ? box_style->display : Css::ComputedStyle::Display::Block;
     const bool flex =
@@ -156,6 +171,10 @@ inline float intrinsic_content_right(RenderObject& box, const Insets& insets,
     // balloon by making the box too NARROW instead, which is the same defect
     // wearing the opposite sign.
     float row_sum = insets.left;
+    // `column-gap` is the main-axis gutter of a row, and `FlexBox` reads the
+    // same field for the same axis.
+    const float main_gap = box_style ? box_style->column_gap : 0.0f;
+    size_t item_count = 0;
     for (const auto& child : box.get_children()) {
         const auto* child_style = child->get_computed_style();
         // A flex container's items are exactly the children `FlexBox` collects,
@@ -174,7 +193,7 @@ inline float intrinsic_content_right(RenderObject& box, const Insets& insets,
             continue;
         }
         const float margin_right = (child_style && !child_style->margin_right_auto) ? child_style->margin.right : 0.0f;
-        const float child_width = intrinsic_width(*child, which);
+        const float child_width = child_width_fn ? child_width_fn(*child, which) : intrinsic_width(*child, which);
         const float margin_left = (child_style && !child_style->margin_left_auto) ? child_style->margin.left : 0.0f;
 
         // A child's laid-out x is trusted ONLY where it encodes a running sum:
@@ -208,15 +227,25 @@ inline float intrinsic_content_right(RenderObject& box, const Insets& insets,
             contribution = resolve_border_box_width(child_style, child_style->width->px, child_insets);
         }
         row_sum += margin_left + contribution + margin_right;
+        ++item_count;
     }
-    // Deliberately max-content only. A NOWRAP row's min-content main size is a
-    // sum too, by the same argument, but this returns the widest item today and
-    // no reported defect turns on it; widening the change would be altering
-    // behaviour nothing here measures (T-LAYOUT-FLEX-MIN-CONTENT-SUM-1). Gaps
-    // are likewise absent because `FlexBox` does not implement `gap` at all —
-    // measuring one the layout will not leave would be the measurement lying
-    // (T-LAYOUT-FLEX-GAP-1).
-    if (row_flex && which == IntrinsicSize::MaxContent) {
+    // Gutters are part of the main size, so a measurement that leaves them out
+    // describes a narrower row than the one that will be drawn — and the box
+    // gets shrink-wrapped to a width its own contents overflow. This is why
+    // T-LAYOUT-FLEX-GAP-1 could not land separately from the sum: for as long as
+    // `FlexBox` ignored `gap`, adding it here would have been the measurement
+    // lying in the other direction.
+    row_sum += item_count > 1 ? main_gap * static_cast<float>(item_count - 1) : 0.0f;
+    // Min-content is a sum too, but only when the row CANNOT wrap.
+    //
+    // Items on a nowrap line sit side by side and never stack, so the narrowest
+    // the row can be is the sum of the narrowest its items can be — the same
+    // argument that makes max-content a sum, applied to a different question of
+    // each item. Let it wrap and the argument fails outright: items may fold
+    // onto later lines, and the narrowest the row can be is then the widest
+    // single item (T-LAYOUT-FLEX-MIN-CONTENT-SUM-1).
+    const bool nowrap = !box_style || box_style->flex_wrap == Css::ComputedStyle::FlexWrap::NoWrap;
+    if (row_flex && (which == IntrinsicSize::MaxContent || nowrap)) {
         return row_sum;
     }
     return content_right;

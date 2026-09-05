@@ -63,4 +63,72 @@ inline const char* position(ComputedStyle::Position value) {
     return "?";
 }
 
+// The flex properties a DIAGNOSTIC needs, which are the ones that decide where
+// a box ends up rather than the ones that decide what it looks like.
+//
+// `display: flex` on its own does not say whether children sit side by side or
+// stacked, and that is the whole of "this should be a box on the right and it is
+// a row" — the question a seznam.cz services panel raised and neither the
+// inspector line nor the layout capture could answer, because both printed
+// `display` and stopped (T-DIAG-FLEX-PROPERTIES-1).
+inline const char* flex_direction(ComputedStyle::FlexDirection value) {
+    switch (value) {
+        case ComputedStyle::FlexDirection::Row:
+            return "row";
+        case ComputedStyle::FlexDirection::RowReverse:
+            return "row-reverse";
+        case ComputedStyle::FlexDirection::Column:
+            return "column";
+        case ComputedStyle::FlexDirection::ColumnReverse:
+            return "column-reverse";
+    }
+    return "?";
+}
+
+inline const char* flex_wrap(ComputedStyle::FlexWrap value) {
+    switch (value) {
+        case ComputedStyle::FlexWrap::NoWrap:
+            return "nowrap";
+        case ComputedStyle::FlexWrap::Wrap:
+            return "wrap";
+        case ComputedStyle::FlexWrap::WrapReverse:
+            return "wrap-reverse";
+    }
+    return "?";
+}
+
+inline const char* justify_content(ComputedStyle::JustifyContent value) {
+    switch (value) {
+        case ComputedStyle::JustifyContent::FlexStart:
+            return "flex-start";
+        case ComputedStyle::JustifyContent::FlexEnd:
+            return "flex-end";
+        case ComputedStyle::JustifyContent::Center:
+            return "center";
+        case ComputedStyle::JustifyContent::SpaceBetween:
+            return "space-between";
+        case ComputedStyle::JustifyContent::SpaceAround:
+            return "space-around";
+        case ComputedStyle::JustifyContent::SpaceEvenly:
+            return "space-evenly";
+    }
+    return "?";
+}
+
+inline const char* align_items(ComputedStyle::AlignItems value) {
+    switch (value) {
+        case ComputedStyle::AlignItems::Stretch:
+            return "stretch";
+        case ComputedStyle::AlignItems::FlexStart:
+            return "flex-start";
+        case ComputedStyle::AlignItems::FlexEnd:
+            return "flex-end";
+        case ComputedStyle::AlignItems::Center:
+            return "center";
+        case ComputedStyle::AlignItems::Baseline:
+            return "baseline";
+    }
+    return "?";
+}
+
 }  // namespace Hummingbird::Css::Names

@@ -115,6 +115,26 @@ std::string style_digest(const RenderObject& box) {
         << "," << style->border_width.left << ")"
         << " marg=(" << style->margin.top << "," << style->margin.right << "," << style->margin.bottom << ","
         << style->margin.left << ")";
+    // The flex facts, for the same reason the inspector line now carries them:
+    // a capture exists so a fixture can be rebuilt from it, and a fixture
+    // rebuilt without `flex-direction` is a different layout. Reconstructing the
+    // lemonde.fr badge needed a five-way sweep over the directions this digest
+    // did not print (T-DIAG-FLEX-PROPERTIES-1).
+    if (style->display == Css::ComputedStyle::Display::Flex ||
+        style->display == Css::ComputedStyle::Display::InlineFlex) {
+        out << " flex-flow=" << Css::Names::flex_direction(style->flex_direction) << "/"
+            << Css::Names::flex_wrap(style->flex_wrap)
+            << " justify=" << Css::Names::justify_content(style->justify_content)
+            << " align-items=" << Css::Names::align_items(style->align_items) << " gap=" << style->row_gap << "/"
+            << style->column_gap;
+    }
+    // All THREE components. A capture exists so a fixture can be rebuilt from
+    // it, and `flex: 0 1 auto` and `flex: 0 1 20px` lay out differently — the
+    // basis is the item's whole starting size, so omitting it left the one
+    // number a reader most needs to reproduce the case. The interactive
+    // inspector already printed all three; this had drifted from it.
+    out << " flex=" << style->flex_grow << " " << style->flex_shrink << " "
+        << (style->flex_basis ? length(style->flex_basis) : std::string("auto"));
     return out.str();
 }
 

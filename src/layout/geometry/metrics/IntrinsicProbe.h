@@ -87,6 +87,27 @@ ProbeResult probe_max_content(IGraphicsContext& context, RenderObject& box);
 // geometry in place of laying the box out again.
 bool has_probe_geometry(const RenderObject& box);
 
+// The narrowest `box` can be: its CONTENT-BASED minimum, cached for the pass on
+// the same terms and for the same reason as the max-content probe above.
+//
+// Sound for the identical reason: a min-content size is a pure function of the
+// subtree, so two askings inside one pass cannot disagree. Measured by laying
+// the box out at the narrowest POSITIVE width — not zero, which
+// `InlineLineBuilder::should_wrap` reads as "never wrap", returning the widest
+// line rather than the narrowest (T-LAYOUT-WRAP-WIDTH-SENTINEL-1).
+//
+// The cache is what keeps the answer affordable. `FlexBox` asks once per item
+// per SHRINKING LINE, and a container is laid out several times in a pass —
+// basis probe, final pass, and again for every ancestor that measures it — so
+// without caching the subtree is re-measured every time. Nested nine deep that
+// cost 110 layout calls over 21 boxes where 44 was the bound
+// (T-LAYOUT-FLEX-AUTO-MIN-SIZE-1).
+//
+// `laid_out` reports whether this call actually laid the box out, because that
+// leaves the subtree holding measuring geometry the caller must overwrite. A
+// cache hit touches nothing.
+float probe_min_content(IGraphicsContext& context, RenderObject& box, bool* laid_out = nullptr);
+
 // Bounds the lifetime of the cache to a single layout pass, so a stale
 // intrinsic size cannot outlive the tree it was measured from. Opened by the
 // OUTERMOST `RenderObject::layout()` on the stack and closed when it returns —
