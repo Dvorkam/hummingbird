@@ -119,12 +119,27 @@ enum class IntrinsicSize { MinContent, MaxContent };
 
 inline float intrinsic_width(RenderObject& box, IntrinsicSize which);
 
+// How to size one child, for a caller that already knows.
+//
+// `intrinsic_width` answers by walking the child's whole subtree, which is the
+// right thing when the answer is not known and quadratic when it is: a caller
+// measuring every node in a subtree pays that walk once per node, so an N-deep
+// chain of auto-sized blocks costs N + (N-1) + ... visits to produce N answers.
+// A memoising caller passes its table in here instead and the same traversal
+// becomes linear (T-LAYOUT-MIN-CONTENT-SUBTREE-COST-1).
+//
+// A plain function pointer rather than a std::function: the one caller keeps its
+// table in file scope, and this sits in the middle of every intrinsic
+// measurement in the engine.
+using ChildIntrinsicWidthFn = float (*)(RenderObject&, IntrinsicSize);
+
 // The furthest right edge reached by `box`'s children, in `box`'s coordinates.
 // Shared by max_content_width, BlockBox's shrink-to-fit and the table cell
 // measurement, which each had their own copy of this loop and so each had their
 // own copy of the balloon bug (T-LAYOUT-AUTO-WIDTH-BALLOON-1).
 inline float intrinsic_content_right(RenderObject& box, const Insets& insets,
-                                     IntrinsicSize which = IntrinsicSize::MaxContent) {
+                                     IntrinsicSize which = IntrinsicSize::MaxContent,
+                                     ChildIntrinsicWidthFn child_width_fn = nullptr) {
     const auto* box_style = box.get_computed_style();
     const auto display = box_style ? box_style->display : Css::ComputedStyle::Display::Block;
     const bool flex =
@@ -178,7 +193,7 @@ inline float intrinsic_content_right(RenderObject& box, const Insets& insets,
             continue;
         }
         const float margin_right = (child_style && !child_style->margin_right_auto) ? child_style->margin.right : 0.0f;
-        const float child_width = intrinsic_width(*child, which);
+        const float child_width = child_width_fn ? child_width_fn(*child, which) : intrinsic_width(*child, which);
         const float margin_left = (child_style && !child_style->margin_left_auto) ? child_style->margin.left : 0.0f;
 
         // A child's laid-out x is trusted ONLY where it encodes a running sum:

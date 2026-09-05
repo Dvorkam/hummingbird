@@ -82,10 +82,38 @@ namespace {
 // exactly the boxes it would need to catch. A correct fix needs a predicate for
 // "carries intrinsic content" that does not mean "is inline-level"
 // (T-LAYOUT-REPLACED-CONTENT-MINIMUM-1).
+// A child's min-content width, from the table when it is already there.
+//
+// `cache_subtree_min_content` fills the table depth-first, so by the time a
+// parent is measured every one of its children is already in it — and taking
+// the answer from the table instead of re-deriving it is what keeps that walk
+// linear rather than quadratic.
+//
+// The two short-circuits mirror `intrinsic_width` exactly, and have to: a box
+// laid out to an explicit width, or one that sizes itself rather than
+// stretching, is its own answer and is never entered in the table.
+float cached_child_min_content(RenderObject& child, IntrinsicSize which) {
+    if (which != IntrinsicSize::MinContent) {
+        return intrinsic_width(child, which);
+    }
+    const auto* style = child.get_computed_style();
+    if (style && style->width.has_value() && !style->width->has_percent) {
+        return child.get_rect().width;
+    }
+    if (static_cast<bool>(child.Inline())) {
+        return child.get_rect().width;
+    }
+    if (const auto found = cache().minimums.find(&child); found != cache().minimums.end()) {
+        return found->second;
+    }
+    return intrinsic_width(child, which);
+}
+
 float min_content_from_current_geometry(RenderObject& box) {
     const auto* style = box.get_computed_style();
     const Insets insets = compute_insets(style);
-    float minimum = intrinsic_content_right(box, insets, IntrinsicSize::MinContent) + insets.right;
+    float minimum =
+        intrinsic_content_right(box, insets, IntrinsicSize::MinContent, &cached_child_min_content) + insets.right;
     if (box.get_children().empty()) {
         const bool authored_width = style && style->width.has_value() && !style->width->has_percent;
         if (!authored_width) {

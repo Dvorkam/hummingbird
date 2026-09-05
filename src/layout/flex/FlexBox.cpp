@@ -55,10 +55,14 @@ struct FlexItem {
     // same promise `measured_at_width = -1` makes for the column probe.
     bool measured_for_minimum = false;
     // Whether this item's flex base size came from an authored `width` or
-    // `flex-basis` rather than from measuring its content. The basis loop lays
-    // out only the items it has to MEASURE, so this is also the answer to "has
-    // this item been laid out during this pass" — which is the precondition for
-    // reading its min-content size out of its rects for free.
+    // `flex-basis` rather than from measuring its content.
+    //
+    // It decides whether the automatic minimum is worth asking for at all. A
+    // basis derived from CONTENT is a max-content or shrink-to-fit width and is
+    // therefore already at least the min-content width, so the floor could never
+    // raise it; only an authored size can put the base below the item's own
+    // content. That is what keeps the measurement off nearly every item on a
+    // page.
     bool basis_is_authored = false;
 };
 
