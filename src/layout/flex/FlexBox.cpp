@@ -54,6 +54,12 @@ struct FlexItem {
     // one, so its geometry is scratch and the final pass may not be skipped. The
     // same promise `measured_at_width = -1` makes for the column probe.
     bool measured_for_minimum = false;
+    // Whether this item's flex base size came from an authored `width` or
+    // `flex-basis` rather than from measuring its content. The basis loop lays
+    // out only the items it has to MEASURE, so this is also the answer to "has
+    // this item been laid out during this pass" — which is the precondition for
+    // reading its min-content size out of its rects for free.
+    bool basis_is_authored = false;
 };
 
 float main_margins(const FlexItem& item, bool row) {
@@ -104,7 +110,8 @@ std::optional<float> resolve_definite_content_height(const ComputedStyle* style,
 // HEIGHT is a different measurement — it depends on the width the item ends up
 // with — and the reported defect is horizontal. Filed as
 // T-LAYOUT-FLEX-AUTO-MIN-SIZE-COLUMN-1 rather than guessed at.
-float automatic_minimum_main_size(IGraphicsContext& context, FlexItem& item, bool row, SizeConstraint constraint) {
+float automatic_minimum_main_size(IGraphicsContext& context, FlexItem& item, bool row, SizeConstraint constraint,
+                                  float container_content_width) {
     if (!row) {
         return 0.0f;
     }
@@ -123,20 +130,6 @@ float automatic_minimum_main_size(IGraphicsContext& context, FlexItem& item, boo
     // per box for three levels and 97.4 for nine before this line existed
     // (T-PERF-LAYOUT-CALL-MULTIPLIER-1 is the ticket that shape belongs to).
     if (is_intrinsic_measurement(constraint)) {
-        // Under MIN-CONTENT, though, this item is RIGHT NOW laid out at its own
-        // min-content size — that is what the pass is doing to it. The answer a
-        // later pass would pay a whole subtree layout for is sitting in the
-        // rects, free, until something else is laid out. Take it.
-        //
-        // This is what makes nesting affordable rather than merely
-        // non-exponential: without it each nested container measured its own
-        // item later, one subtree layout per level, which is quadratic in depth.
-        if (constraint == SizeConstraint::MinContent) {
-            const Metrics::Insets item_insets = Metrics::compute_insets(child_style);
-            Metrics::cache_min_content(*item.box, Metrics::intrinsic_content_right(*item.box, item_insets,
-                                                                                   Metrics::IntrinsicSize::MinContent) +
-                                                      item_insets.right);
-        }
         return 0.0f;
     }
     // `overflow` other than `visible` switches the automatic minimum off — that
@@ -172,9 +165,18 @@ float automatic_minimum_main_size(IGraphicsContext& context, FlexItem& item, boo
     // An authored `width` is different: it IS a statement about the box's size,
     // so an empty `width: 200px` item still has a content minimum of nothing and
     // may be squeezed to nothing.
-    if (child_style && child_style->width.has_value() && !child_style->width->has_percent) {
+    //
+    // A PERCENTAGE counts, when it is definite. §4.5 defines the suggestion by
+    // definiteness, not by spelling: `width: 10%` of a definite 400px container
+    // is a definite 40px and caps a 104px word exactly as `width: 40px` does.
+    // Testing `!has_percent` instead let the two disagree — 40 against 104 for
+    // the same used width. Definiteness is not in doubt here: an intrinsic pass
+    // returned above, so the container width this resolves against is a real
+    // one.
+    if (child_style && child_style->width.has_value()) {
         const Metrics::Insets width_insets = Metrics::compute_insets(child_style);
-        const float specified = Metrics::resolve_border_box_width(child_style, child_style->width->px, width_insets);
+        const float resolved = Metrics::resolve_axis_length(*child_style->width, container_content_width);
+        const float specified = Metrics::resolve_border_box_width(child_style, resolved, width_insets);
         return std::max(0.0f, std::min(content_minimum, specified));
     }
     return std::max(0.0f, content_minimum);
@@ -387,11 +389,12 @@ void FlexBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
         // or shrink-to-fit width and therefore already at least the min-content
         // width, so the floor could never raise it. Only an authored `width` or
         // `flex-basis` can put the base below the item's own content.
-        const bool basis_is_authored =
+        item.basis_is_authored =
             child_style && (child_style->flex_basis.has_value() ||
                             (row ? child_style->width.has_value() : child_style->height.has_value()));
-        if (row && basis_is_authored && !item.explicit_min_main) {
-            clamped = std::max(clamped, automatic_minimum_main_size(context, item, row, constraint));
+        if (row && item.basis_is_authored && !item.explicit_min_main) {
+            clamped =
+                std::max(clamped, automatic_minimum_main_size(context, item, row, constraint, metrics.content_width));
         }
         item.base_main = clamped;
     }
@@ -473,7 +476,8 @@ void FlexBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
             for (size_t offset = 0; offset < count; ++offset) {
                 FlexItem& item = items[line.begin + offset];
                 floors[offset] = item.explicit_min_main ? *item.explicit_min_main
-                                                        : automatic_minimum_main_size(context, item, row, constraint);
+                                                        : automatic_minimum_main_size(context, item, row, constraint,
+                                                                                      metrics.content_width);
             }
 
             // Bounded by the item count: every iteration freezes at least one

@@ -1401,3 +1401,52 @@ TEST(FlexLayoutTest, AnInlineFlexItemIsBlockifiedLikeItsBlockTwin) {
         << "a `display: inline-block` flex item laid out " << measure("inline-block") << "px tall against " << as_block
         << "px";
 }
+
+// CSS Flexbox 4.5 defines the specified size suggestion by DEFINITENESS, not by
+// spelling. `width: 10%` of a definite 400px container is a definite 40px and
+// caps a 104px word exactly as `width: 40px` does.
+//
+// Testing `!has_percent` instead let the two disagree: the percentage item
+// floored at 104 where its pixel twin floored at 40, for the same used width.
+// Asserted as EQUALITY between the two spellings, because that is the claim.
+TEST(FlexLayoutTest, ADefinitePercentageWidthCapsTheAutomaticMinimum) {
+    const auto measure = [](const char* item_width) {
+        Hummingbird::Core::ArenaAllocator arena{1 << 20, 32};
+        Hummingbird::Test::TestGraphicsContext context;
+
+        auto body = DomFactory::create_element(arena, "body");
+        auto container = DomFactory::create_element(arena, "div");
+        container->set_attribute("id", "c");
+        auto item = DomFactory::create_element(arena, "div");
+        item->set_attribute("id", "item");
+        item->append_child(DomFactory::create_text(arena, "International"));
+        auto filler = DomFactory::create_element(arena, "div");
+        filler->set_attribute("id", "filler");
+        container->append_child(std::move(item));
+        container->append_child(std::move(filler));
+        body->append_child(std::move(container));
+
+        const std::string css = std::string("body, div { margin: 0; padding: 0; }") +
+                                "#c { display: flex; width: 400px; }" + "#filler { width: 600px; }" +
+                                "#item { width: " + item_width + "; }";
+        Parser parser(css);
+        auto sheet = parser.parse();
+        StyleEngine engine;
+        engine.apply(sheet, body.get());
+
+        TreeBuilder builder;
+        auto render_root = builder.build(body.get());
+        EXPECT_NE(render_root, nullptr);
+        render_root->layout(context, Rect{0, 0, 800, 600});
+        auto* laid_out = find_by_id(render_root.get(), "item");
+        EXPECT_NE(laid_out, nullptr);
+        return laid_out ? laid_out->get_rect().width : -1.0f;
+    };
+
+    // 10% of the 400px container is 40px, so both spellings are the same box.
+    EXPECT_FLOAT_EQ(measure("10%"), measure("40px"))
+        << "`width: 10%` floored at " << measure("10%") << "px and `width: 40px` at " << measure("40px")
+        << "px; the percentage was not recognised as a definite specified size";
+    // And the cap is real rather than both being uncapped at the 104px word.
+    EXPECT_FLOAT_EQ(measure("40px"), 40.0f);
+}

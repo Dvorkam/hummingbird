@@ -61,9 +61,71 @@ ProbePassScope::~ProbePassScope() {
     }
 }
 
-void cache_min_content(const RenderObject& box, float minimum) {
-    cache().minimums.emplace(&box, minimum);
+namespace {
+
+// The min-content width of a box whose subtree is ALREADY laid out at
+// min-content, read out of the rects without laying anything out again.
+//
+// A box with no CHILDREN decomposes into nothing and the loop returns its
+// insets. That is right for an empty box and wrong for one that carries content
+// itself — a text run placed straight into the render tree reported a minimum of
+// zero, so a tight row squeezed it to nothing. An AUTHORED width is excluded
+// because it is a statement about the box rather than its content: an empty
+// `width: 200px` item may still be squeezed to nothing.
+//
+// That exclusion also catches REPLACED leaves, which is wrong and is not fixed
+// here: an intrinsically 100px `<img>` declared `width: 200px` has a content
+// minimum of 100 and is reported as having none. The obvious discriminator —
+// "does the box take part in inline layout" — does not work, because
+// `RenderImage::should_inline` gates on the computed `display`, and blockifying
+// flex items makes every replaced item block-level, so `Inline()` is false for
+// exactly the boxes it would need to catch. A correct fix needs a predicate for
+// "carries intrinsic content" that does not mean "is inline-level"
+// (T-LAYOUT-REPLACED-CONTENT-MINIMUM-1).
+float min_content_from_current_geometry(RenderObject& box) {
+    const auto* style = box.get_computed_style();
+    const Insets insets = compute_insets(style);
+    float minimum = intrinsic_content_right(box, insets, IntrinsicSize::MinContent) + insets.right;
+    if (box.get_children().empty()) {
+        const bool authored_width = style && style->width.has_value() && !style->width->has_percent;
+        if (!authored_width) {
+            minimum = std::max(minimum, box.get_rect().width);
+        }
+    }
+    return minimum;
 }
+
+// Records the min-content width of every box in a subtree that has just been
+// laid out at min-content.
+//
+// This is where the nesting cost goes. Laying one box out at a wrap width lays
+// its WHOLE subtree out at that width too, so every box inside is momentarily
+// sitting at its own min-content size — the answer for all of them is on the
+// floor, free, and gone the instant anything is laid out again. Without taking
+// it, each nested container re-measured its own items later: one full subtree
+// layout per level, quadratic in depth, and 97.4 layout calls per box at nine
+// levels where the bound is 3.3.
+//
+// It is taken HERE, and only here, because this is the one place the precondition
+// is known rather than assumed. An earlier version let `FlexBox` cache from its
+// basis loop during a min-content pass, which looked equivalent and was not: an
+// item whose basis comes from an authored `width` or `flex-basis` is resolved
+// from style and never laid out there, so that write published whatever rects
+// the item happened to be carrying — a previous pass's max-content, or nothing
+// at all — as its minimum, for every later reader in the pass to believe.
+//
+// Depth-first, so a parent is measured after the children it decomposes into.
+// `emplace` never overwrites: a value measured directly is at least as good.
+void cache_subtree_min_content(RenderObject& box) {
+    for (const auto& child : box.get_children()) {
+        if (child) {
+            cache_subtree_min_content(*child);
+        }
+    }
+    cache().minimums.emplace(&box, min_content_from_current_geometry(box));
+}
+
+}  // namespace
 
 float probe_min_content(IGraphicsContext& context, RenderObject& box, bool* laid_out) {
     if (laid_out) {
@@ -83,31 +145,12 @@ float probe_min_content(IGraphicsContext& context, RenderObject& box, bool* laid
     // Decomposed into children rather than asked of `intrinsic_width`, which
     // short-circuits on an explicit width and would hand back the declared size
     // instead of the content's.
-    const auto* style = box.get_computed_style();
-    const Insets insets = compute_insets(style);
-    float minimum = intrinsic_content_right(box, insets, IntrinsicSize::MinContent) + insets.right;
-    // A box with no CHILDREN decomposes into nothing, and the loop above returns
-    // its insets — normally zero. That is right for an empty box and wrong for
-    // the two kinds that carry content themselves: a text run placed straight
-    // into the render tree, and a replaced element. Both are ordinary flex items
-    // (`<div style="display:flex">some text</div>` builds a TextBox child), and
-    // both reported a minimum of 0, so a tight row squeezed them to nothing —
-    // the very thing the automatic minimum exists to stop. Every fixture we had
-    // wrapped its text in an element, so all of them missed it.
     //
-    // After the min-content layout above, such a box's own rect IS its
-    // min-content size. An AUTHORED width is excluded: that is a statement about
-    // the box rather than about its content, and reading it back here would say
-    // an empty `width: 200px` item cannot be squeezed below 200.
-    if (box.get_children().empty()) {
-        const bool authored_width = style && style->width.has_value() && !style->width->has_percent;
-        if (!authored_width) {
-            minimum = std::max(minimum, box.get_rect().width);
-        }
-    }
-    // Inserted only after the recursion above has finished, so no iterator into
-    // this map is held across a layout that can rehash it.
-    cache().minimums.emplace(&box, minimum);
+    // Every DESCENDANT is recorded at the same time. The layout above put the
+    // whole subtree at min-content, so their answers cost nothing to read now
+    // and a full subtree layout each if they are asked for later.
+    cache_subtree_min_content(box);
+    const float minimum = min_content_from_current_geometry(box);
     return minimum;
 }
 

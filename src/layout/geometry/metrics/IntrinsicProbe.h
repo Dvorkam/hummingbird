@@ -108,21 +108,6 @@ bool has_probe_geometry(const RenderObject& box);
 // cache hit touches nothing.
 float probe_min_content(IGraphicsContext& context, RenderObject& box, bool* laid_out = nullptr);
 
-// Records a minimum somebody obtained WITHOUT paying for a layout, so the probe
-// above can serve it later.
-//
-// The saving is what makes nesting affordable. Laying one box out at a wrap
-// width lays its whole subtree out at that width too, so every flex item inside
-// it is momentarily sitting at its own min-content size — the answer for all of
-// them is on the floor, free, and gone the instant anything is laid out again.
-// Without this each nested container re-measured its own item later, one full
-// subtree layout per level, which is quadratic in depth
-// (T-LAYOUT-FLEX-AUTO-MIN-SIZE-1).
-//
-// Caller's responsibility that the box really is at min-content geometry right
-// now; there is no way for this to check.
-void cache_min_content(const RenderObject& box, float minimum);
-
 // Bounds the lifetime of the cache to a single layout pass, so a stale
 // intrinsic size cannot outlive the tree it was measured from. Opened by the
 // OUTERMOST `RenderObject::layout()` on the stack and closed when it returns —
