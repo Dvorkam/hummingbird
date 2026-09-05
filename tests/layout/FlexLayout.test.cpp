@@ -1344,3 +1344,60 @@ TEST(FlexLayoutTest, ALeafTextItemIsFlooredAtItsOwnWord) {
     EXPECT_FLOAT_EQ(text_width, 104.0f) << "the bare text item is " << text_width
                                         << "px wide around a 104px word; a leaf reported no minimum at all";
 }
+
+// T-LAYOUT-FLEX-BLOCKIFY-ITEMS-1: a flex item is blockified, so `display:
+// inline` on one computes to `block` (CSS Display 2.7).
+//
+// The engine did not blockify anywhere, so an `<a>` item stayed inline-level and
+// went down the inline path. The difference hides while an item is wide enough
+// for its text and appears the moment one is not: an item crushed narrower than
+// its own word grew extra lines that the same item declared `block` did not.
+// Found by the demo card added for the automatic minimum, whose two rows came
+// out 22px and 54px tall for reasons that had nothing to do with what it was
+// demonstrating.
+//
+// Asserted as EQUALITY between the three displays rather than against a number:
+// blockification is precisely the claim that they are the same box.
+TEST(FlexLayoutTest, AnInlineFlexItemIsBlockifiedLikeItsBlockTwin) {
+    const auto measure = [](const char* item_display) {
+        Hummingbird::Core::ArenaAllocator arena{1 << 20, 32};
+        Hummingbird::Test::TestGraphicsContext context;
+
+        auto body = DomFactory::create_element(arena, "body");
+        auto container = DomFactory::create_element(arena, "div");
+        container->set_attribute("id", "c");
+        auto item = DomFactory::create_element(arena, "a");
+        item->set_attribute("id", "item");
+        item->append_child(DomFactory::create_text(arena, "International"));
+        container->append_child(std::move(item));
+        // A second item so the first is forced narrower than its own word.
+        auto filler = DomFactory::create_element(arena, "div");
+        filler->set_attribute("id", "filler");
+        container->append_child(std::move(filler));
+        body->append_child(std::move(container));
+
+        const std::string css = std::string("body, div, a { margin: 0; padding: 0; }") +
+                                "#c { display: flex; width: 120px; }" + "#filler { width: 200px; height: 10px; }" +
+                                "#item { overflow: hidden; display: " + item_display + "; }";
+        Parser parser(css);
+        auto sheet = parser.parse();
+        StyleEngine engine;
+        engine.apply(sheet, body.get());
+
+        TreeBuilder builder;
+        auto render_root = builder.build(body.get());
+        EXPECT_NE(render_root, nullptr);
+        render_root->layout(context, Rect{0, 0, 400, 300});
+        auto* laid_out = find_by_id(render_root.get(), "item");
+        EXPECT_NE(laid_out, nullptr);
+        return laid_out ? laid_out->get_rect().height : -1.0f;
+    };
+
+    const float as_block = measure("block");
+    EXPECT_FLOAT_EQ(measure("inline"), as_block)
+        << "a `display: inline` flex item laid out " << measure("inline") << "px tall against the block twin's "
+        << as_block << "px; it was not blockified, so it went down the inline path";
+    EXPECT_FLOAT_EQ(measure("inline-block"), as_block)
+        << "a `display: inline-block` flex item laid out " << measure("inline-block") << "px tall against " << as_block
+        << "px";
+}

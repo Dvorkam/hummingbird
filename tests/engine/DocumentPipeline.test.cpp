@@ -777,11 +777,32 @@ TEST(DocumentPipelineTest, TodoDemoAssetsDriveTheFullFlow) {
         return source;
     });
 
+    // Searches the painted text as a STREAM rather than looking for one draw
+    // call that happens to contain the whole phrase.
+    //
+    // The engine already emits one `draw_text` per word — this page paints
+    // `[Tick] [ ] [the] [ ] [checkbox] ...` throughout — and this assertion
+    // passed only because the todo label was an inline `<span>`, the one
+    // remaining shape that drew its run whole. Blockifying flex items moved it
+    // onto the same path as everything else and the exact-match broke, though
+    // the text still painted, in the right place, in the right order.
+    //
+    // The question this test is asking is "did the seeded todo reach the
+    // screen", not "in how many calls", so it should not have been able to fail
+    // for that reason. Joining is deliberate rather than lax: the runs are
+    // concatenated in paint order, so the phrase only appears if those words
+    // were painted, adjacent, in sequence.
+    //
+    // The per-call granularity is its own defect — it breaks shaping and
+    // kerning across a run and multiplies draw calls — and is filed as
+    // T-RENDER-TEXT-RUN-PER-WORD-1 rather than absorbed here.
     const auto painted_has = [&](const char* text) {
         graphics.drawn_texts.clear();
         pipeline.apply_styles_and_layout(graphics, viewport, base);
         pipeline.paint(graphics, {viewport, false, 0.0f});
-        return std::find(graphics.drawn_texts.begin(), graphics.drawn_texts.end(), text) != graphics.drawn_texts.end();
+        std::string painted;
+        for (const auto& run : graphics.drawn_texts) painted += run;
+        return painted.find(text) != std::string::npos;
     };
 
     // The external script seeded two todos via createElement/appendChild.
