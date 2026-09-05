@@ -783,6 +783,14 @@
         <p class="note">The pair is the point. A fix that floors everything would make both rows
           identical and would be just as wrong as the bug: the second row is what stops that
           passing. <code>min-width: 0</code> is the other opt-out and behaves like the second row.</p>
+        <p class="note">Read the <strong>widths</strong> here, not the heights. The second row&rsquo;s
+          items also come out roughly twice as TALL, and that is a different defect this card happened
+          to catch: a flex item must be blockified &mdash; <code>display: inline</code> on one computes
+          to <code>block</code> &mdash; and the engine does not do it, so an <code>&lt;a&gt;</code>
+          narrower than its own word grows extra lines that the same item declared
+          <code>display: block</code> does not. Filed as
+          <code>T-LAYOUT-FLEX-BLOCKIFY-ITEMS-1</code>; when it lands, both rows should be one line
+          tall.</p>
       </div>
 
       <div class="card">
