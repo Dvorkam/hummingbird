@@ -128,7 +128,13 @@ std::string style_digest(const RenderObject& box) {
             << " align-items=" << Css::Names::align_items(style->align_items) << " gap=" << style->row_gap << "/"
             << style->column_gap;
     }
-    out << " flex=" << style->flex_grow << " " << style->flex_shrink;
+    // All THREE components. A capture exists so a fixture can be rebuilt from
+    // it, and `flex: 0 1 auto` and `flex: 0 1 20px` lay out differently — the
+    // basis is the item's whole starting size, so omitting it left the one
+    // number a reader most needs to reproduce the case. The interactive
+    // inspector already printed all three; this had drifted from it.
+    out << " flex=" << style->flex_grow << " " << style->flex_shrink << " "
+        << (style->flex_basis ? length(style->flex_basis) : std::string("auto"));
     return out.str();
 }
 

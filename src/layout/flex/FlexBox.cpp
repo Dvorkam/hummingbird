@@ -159,11 +159,25 @@ float automatic_minimum_main_size(IGraphicsContext& context, FlexItem& item, boo
         item.measured_for_minimum = true;
         item.measured_at_width = -1.0f;
     }
-    // Capped by the item's own base size, which is §4.5's "specified size
-    // suggestion". Without the cap a floor could exceed the base size and turn
-    // shrinking into GROWING — a fix that makes boxes too wide instead of too
-    // narrow, which is how this family keeps producing its own opposite.
-    return std::max(0.0f, std::min(content_minimum, item.base_main));
+    // §4.5's "specified size suggestion" is the item's own `width` when that is
+    // definite — NOT its flex base size, which is what this used to cap by.
+    //
+    // The difference is the whole point of the rule. `flex-basis: 20px` on a box
+    // holding a 104px word says how big the item WANTS to be, and the automatic
+    // minimum exists precisely to say it cannot have that: the floor is the
+    // word. Capping by the base size made the floor 20px, so the basis silently
+    // overrode the minimum meant to constrain it, and the text broke mid-word
+    // again for items that had a basis at all.
+    //
+    // An authored `width` is different: it IS a statement about the box's size,
+    // so an empty `width: 200px` item still has a content minimum of nothing and
+    // may be squeezed to nothing.
+    if (child_style && child_style->width.has_value() && !child_style->width->has_percent) {
+        const Metrics::Insets width_insets = Metrics::compute_insets(child_style);
+        const float specified = Metrics::resolve_border_box_width(child_style, child_style->width->px, width_insets);
+        return std::max(0.0f, std::min(content_minimum, specified));
+    }
+    return std::max(0.0f, content_minimum);
 }
 
 void force_rect_main(RenderObject& box, bool row, float target) {
@@ -362,6 +376,23 @@ void FlexBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
             }
             item.explicit_min_main = min_main;
         }
+        // The automatic minimum floors the HYPOTHETICAL main size, not just the
+        // shrunk one. An item with `flex-basis: 20px` around a 104px word is
+        // 104px wide in a container with room to spare — the minimum is a real
+        // minimum, not a limit on how far shrinking may go.
+        //
+        // Asked only where it can possibly bind, which is the whole reason this
+        // is affordable. A basis derived from CONTENT — `width: auto` with no
+        // `flex-basis`, which is nearly every item on a page — is a max-content
+        // or shrink-to-fit width and therefore already at least the min-content
+        // width, so the floor could never raise it. Only an authored `width` or
+        // `flex-basis` can put the base below the item's own content.
+        const bool basis_is_authored =
+            child_style && (child_style->flex_basis.has_value() ||
+                            (row ? child_style->width.has_value() : child_style->height.has_value()));
+        if (row && basis_is_authored && !item.explicit_min_main) {
+            clamped = std::max(clamped, automatic_minimum_main_size(context, item, row, constraint));
+        }
         item.base_main = clamped;
     }
 
@@ -421,21 +452,70 @@ void FlexBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
                 items[i].target_main = items[i].base_main + free_space * (items[i].grow / sum_grow);
             }
         } else if (free_space < 0.0f && sum_scaled_shrink > 0.0f) {
-            for (size_t i = line.begin; i < line.end; ++i) {
-                const float ratio = (items[i].shrink * items[i].base_main) / sum_scaled_shrink;
-                const float shrunk = items[i].base_main + free_space * ratio;
-                // The floor. An authored `min-width` if there is one — that was
-                // being ignored here too, honoured while sizing the item and
-                // then squeezed straight through — and otherwise the item's
-                // automatic minimum, which is what stops text breaking
-                // mid-word.
-                //
-                // Measured only on this branch, so a line with room to spare
-                // never pays for it.
-                const float floor_main = items[i].explicit_min_main
-                                             ? *items[i].explicit_min_main
-                                             : automatic_minimum_main_size(context, items[i], row, constraint);
-                items[i].target_main = std::max(floor_main, std::max(0.0f, shrunk));
+            // CSS Flexbox §9.7: freeze every item that hits its floor and
+            // redistribute what is left over the rest, until nothing more is
+            // clamped.
+            //
+            // Distributing once and then clamping independently does not add up.
+            // Two 100px items in a 150px container, the first with
+            // `min-width: 100px`: one pass gives each 75, the first clamps back
+            // to 100, and the line is 175px wide inside a 150px box. The 50px
+            // the first item refused to give has to come out of the second, and
+            // only a second pass can move it there.
+            //
+            // Each item's floor is read ONCE, before the loop — an authored
+            // `min-width` where there is one, otherwise the automatic minimum,
+            // which is the expensive part and is why this whole branch exists
+            // only when a line is genuinely over-full.
+            const size_t count = line.end - line.begin;
+            std::vector<float> floors(count, 0.0f);
+            std::vector<bool> frozen(count, false);
+            for (size_t offset = 0; offset < count; ++offset) {
+                FlexItem& item = items[line.begin + offset];
+                floors[offset] = item.explicit_min_main ? *item.explicit_min_main
+                                                        : automatic_minimum_main_size(context, item, row, constraint);
+            }
+
+            // Bounded by the item count: every iteration freezes at least one
+            // item or stops, so this cannot spin.
+            for (size_t pass = 0; pass <= count; ++pass) {
+                float frozen_outer = 0.0f;
+                float unfrozen_outer = 0.0f;
+                float unfrozen_scaled_shrink = 0.0f;
+                for (size_t offset = 0; offset < count; ++offset) {
+                    const FlexItem& item = items[line.begin + offset];
+                    const float margins = main_margins(item, row);
+                    if (frozen[offset]) {
+                        frozen_outer += item.target_main + margins;
+                    } else {
+                        unfrozen_outer += item.base_main + margins;
+                        unfrozen_scaled_shrink += item.shrink * item.base_main;
+                    }
+                }
+                const float remaining = container_main - line_gaps - frozen_outer - unfrozen_outer;
+                bool clamped_any = false;
+                for (size_t offset = 0; offset < count; ++offset) {
+                    if (frozen[offset]) {
+                        continue;
+                    }
+                    FlexItem& item = items[line.begin + offset];
+                    float target = item.base_main;
+                    if (remaining < 0.0f && unfrozen_scaled_shrink > 0.0f) {
+                        const float ratio = (item.shrink * item.base_main) / unfrozen_scaled_shrink;
+                        target = item.base_main + remaining * ratio;
+                    }
+                    target = std::max(0.0f, target);
+                    if (target < floors[offset]) {
+                        item.target_main = floors[offset];
+                        frozen[offset] = true;
+                        clamped_any = true;
+                    } else {
+                        item.target_main = target;
+                    }
+                }
+                if (!clamped_any) {
+                    break;
+                }
             }
         }
 

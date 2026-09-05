@@ -124,6 +124,12 @@
       .img-frame img { max-width: 100%; height: auto; }
       .img-frame-block img { display: block; }
       .ifx-demo { margin-top: 12px; border: 1px solid #cbd5e1; padding: 8px; background: #f8fafc; }
+      .amin-row, .amin-crush, .gap-row, .gap-none { display: flex; width: 260px;
+        border: 1px solid #cbd5e1; margin: 8px 0; }
+      .amin-row a, .amin-crush a, .gap-row span, .gap-none span { background: #e0e7ff;
+        border: 1px solid #6366f1; padding: 2px 4px; }
+      .amin-crush a { overflow: hidden; }
+      .gap-row { gap: 16px; }
       .ifx-badge { display: inline-flex; background: #e0e7ff; border: 1px solid #6366f1;
                    border-radius: 3px; padding: 1px 6px; font-size: 12px; }
       .ifx-badge span { padding: 0 3px; }
@@ -752,6 +758,48 @@
         <p class="note">The two are deliberately side by side. A fix that made everything inline
           would look right here on the first paragraph and be just as wrong as the bug &mdash; the
           second paragraph is what stops that passing.</p>
+      </div>
+
+      <div class="card">
+        <h2>A flex row runs out of room without breaking words</h2>
+        <p class="card-lead">CSS gives a flex item an automatic minimum size: shrinking stops at the
+          item&rsquo;s own longest unbreakable word, and the row overflows instead of crushing it
+          (Flexbox &sect;4.5). The engine had no floor at all &mdash; the shrink loop stopped at a
+          literal zero &mdash; so lemonde.fr&rsquo;s masthead read
+          <code>Interna/tional</code>, <code>Pla/n&egrave;t/e</code>, and its left rail came out one
+          character per line.</p>
+        <p class="card-lead">Both rows below are 260px wide and hold the same four labels, which do
+          not fit.</p>
+        <div class="amin-row">
+          <a href="#">International</a><a href="#">Politique</a><a href="#">&Eacute;conomie</a><a href="#">Culture</a>
+        </div>
+        <div class="amin-crush">
+          <a href="#">International</a><a href="#">Politique</a><a href="#">&Eacute;conomie</a><a href="#">Culture</a>
+        </div>
+        <p class="note">The first row must keep every label <strong>readable as a word</strong> and
+          spill past its right border. The second sets <code>overflow: hidden</code> on each item,
+          which is the opt-out the spec gives an author who <em>wants</em> a crushable item &mdash;
+          it should squeeze narrower than the first and may break words.</p>
+        <p class="note">The pair is the point. A fix that floors everything would make both rows
+          identical and would be just as wrong as the bug: the second row is what stops that
+          passing. <code>min-width: 0</code> is the other opt-out and behaves like the second row.</p>
+      </div>
+
+      <div class="card">
+        <h2>A gap is space the items do not get</h2>
+        <p class="card-lead"><code>gap</code> has been parsed, resolved and stored since grid needed
+          it, and grid has used it all along &mdash; but flex never read either field, so every
+          gapped flex row on the web drew tighter than its author asked, silently and with no
+          warning to say so. It has to be subtracted before <code>flex-grow</code> and
+          <code>flex-shrink</code> divide what is left, and again before
+          <code>justify-content</code> distributes the remainder, or the gutters get handed out a
+          second time.</p>
+        <div class="gap-none"><span>one</span><span>two</span><span>three</span></div>
+        <div class="gap-row"><span>one</span><span>two</span><span>three</span></div>
+        <p class="note">The first row has no gap and its three boxes should touch. The second sets
+          <code>gap: 16px</code> and should show <strong>two even gutters</strong> &mdash; between
+          the first and second box, and between the second and third &mdash; with none before
+          &ldquo;one&rdquo; or after &ldquo;three&rdquo;.</p>
       </div>
 
       <p class="note"><a href="https://example.dev/">&laquo; Back to the stub web</a></p>

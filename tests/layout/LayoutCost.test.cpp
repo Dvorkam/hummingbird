@@ -299,23 +299,38 @@ TEST(LayoutCostTest, MeasuringAutomaticMinimumSizeDoesNotMultiplyWithDepth) {
         << " boxes / " << deep.calls << " calls (" << deep.per_box() << " per box) at depth 9";
 }
 
-// And the other half: a container with ROOM TO SPARE must not pay for the
-// minimum at all. The measurement is guarded on negative free space, and a
-// guard nobody checks is a guard that quietly stops holding.
-TEST(LayoutCostTest, ARoomyFlexRowDoesNotMeasureAnyMinimums) {
+// And the other half: an item whose size comes from its CONTENT is never
+// measured for a minimum, however tight or roomy its container is.
+//
+// The first version of this test asserted something stronger and wrong — that a
+// roomy container never measures at all — on the strength of the measurement
+// being guarded by negative free space. It is not, and must not be: the
+// automatic minimum floors the HYPOTHETICAL main size, so an item with an
+// authored `flex-basis: 20px` around a 104px word is 104px wide in a container
+// with all the room in the world (CSS Flexbox §4.5). Measuring it there is
+// correct, not waste, and the old assertion was pinning a spec violation as if
+// it were a performance guarantee.
+//
+// What survives, and what actually keeps this affordable, is narrower: a basis
+// derived from content — `width: auto` with no `flex-basis`, which is nearly
+// every item on a real page — is already at least the min-content size, so the
+// floor could never raise it and is never asked for. Only a line that is
+// genuinely over-full pays.
+TEST(LayoutCostTest, ContentSizedItemsAreOnlyMeasuredWhenTheLineIsOverFull) {
+    // Identical trees and identical styles; only the container width differs, so
+    // the roomy one never shrinks and the tight one always does.
+    const char* kAutoWidthItems = "body, div { margin: 0; padding: 0; } .blk { display: block; } .fx ";
+
     Hummingbird::Core::ArenaAllocator roomy_arena(65536);
     auto roomy_body = DomFactory::create_element(roomy_arena, "body");
     roomy_body->append_child(nested_flex(roomy_arena, 5));
-    const Cost roomy = measure_page(roomy_body.get(),
-                                    "body, div { margin: 0; padding: 0; } .fx { display: flex; width: 300px; } "
-                                    ".blk { display: block; width: 10px; }");
+    const Cost roomy =
+        measure_page(roomy_body.get(), std::string(kAutoWidthItems) + "{ display: flex; width: 300px; }");
 
     Hummingbird::Core::ArenaAllocator tight_arena(65536);
     auto tight_body = DomFactory::create_element(tight_arena, "body");
     tight_body->append_child(nested_flex(tight_arena, 5));
-    const Cost tight = measure_page(tight_body.get(),
-                                    "body, div { margin: 0; padding: 0; } .fx { display: flex; width: 300px; } "
-                                    ".blk { display: block; width: 400px; }");
+    const Cost tight = measure_page(tight_body.get(), std::string(kAutoWidthItems) + "{ display: flex; width: 4px; }");
 
     ASSERT_EQ(roomy.boxes, tight.boxes) << "the two trees must differ only in whether they overflow";
     EXPECT_LT(roomy.calls, tight.calls)

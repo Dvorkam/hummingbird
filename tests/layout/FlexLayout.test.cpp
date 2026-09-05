@@ -1215,3 +1215,132 @@ TEST(FlexLayoutTest, AWrappingRowsMinContentWidthIsItsWidestItem) {
         << "a wrapping row reported " << Metrics::probe_min_content(fixture.context, *container)
         << "px; it can put each item on its own line, so its minimum is the widest item";
 }
+
+// CSS Flexbox 9.7: shrinking freezes each item that hits its floor and
+// redistributes what is left over the rest.
+//
+// Distributing once and clamping independently does not add up. Two 100px items
+// in a 150px container, the first with `min-width: 100px`: one pass gives each
+// 75, the first clamps back to 100, and the line is 175px wide inside a 150px
+// box. The 50px the first item refused to give has to come out of the second.
+TEST(FlexLayoutTest, ShrinkingRedistributesWhatAClampedItemRefusedToGive) {
+    FlexFixture fixture;
+    fixture.build(R"(
+        #c { display: flex; width: 150px; }
+        #a { width: 100px; height: 10px; min-width: 100px; }
+        #b { width: 100px; height: 10px; }
+    )");
+
+    auto* a = find_by_id(fixture.render_root.get(), "a");
+    auto* b = find_by_id(fixture.render_root.get(), "b");
+    ASSERT_NE(a, nullptr);
+    ASSERT_NE(b, nullptr);
+    EXPECT_FLOAT_EQ(a->get_rect().width, 100.0f) << "the floored item did not keep its minimum";
+    EXPECT_FLOAT_EQ(b->get_rect().width, 50.0f)
+        << "the unfloored item is " << b->get_rect().width << "px; 75 means the shrink its neighbour refused was "
+        << "never redistributed, and the two items overflow their own container";
+    EXPECT_FLOAT_EQ(a->get_rect().width + b->get_rect().width, 150.0f) << "the line does not add up to its container";
+}
+
+// The automatic minimum floors the HYPOTHETICAL main size, not merely how far
+// shrinking may go, and the cap on it is the item's authored `width` -- NOT its
+// flex base size.
+//
+// Capping by the base made `flex-basis: 20px` its own minimum, so a basis
+// silently overrode the rule meant to constrain it and the text broke mid-word
+// again for any item that had one. There is room to spare here on purpose: an
+// item is floored at its content whether or not anything is shrinking.
+TEST(FlexLayoutTest, AFlexBasisSmallerThanTheContentDoesNotBecomeTheMinimum) {
+    Hummingbird::Core::ArenaAllocator arena{1 << 20, 32};
+    Hummingbird::Test::TestGraphicsContext context;
+
+    auto body = DomFactory::create_element(arena, "body");
+    auto container = DomFactory::create_element(arena, "div");
+    container->set_attribute("id", "c");
+    auto item = DomFactory::create_element(arena, "div");
+    item->set_attribute("id", "item");
+    item->append_child(DomFactory::create_text(arena, "International"));
+    container->append_child(std::move(item));
+    body->append_child(std::move(container));
+
+    const std::string css =
+        "body, div { margin: 0; padding: 0; }"
+        "#c { display: flex; width: 400px; }"
+        "#item { flex-basis: 20px; flex-grow: 0; height: 10px; }";
+    Parser parser(css);
+    auto sheet = parser.parse();
+    StyleEngine engine;
+    engine.apply(sheet, body.get());
+
+    TreeBuilder builder;
+    auto render_root = builder.build(body.get());
+    ASSERT_NE(render_root, nullptr);
+    render_root->layout(context, Rect{0, 0, 400, 300});
+
+    auto* laid_out = find_by_id(render_root.get(), "item");
+    ASSERT_NE(laid_out, nullptr);
+    EXPECT_FLOAT_EQ(laid_out->get_rect().width, 104.0f)
+        << "the item is " << laid_out->get_rect().width
+        << "px; 20 means its flex-basis was taken as its minimum, and the 104px word inside it overflows";
+}
+
+// An authored `width` IS a statement about the box, so it still caps the
+// minimum: an empty `width: 200px` item has no content and may be squeezed to
+// nothing. The pair matters -- without this, "do not cap by the basis" turns
+// into "never cap", and every explicit width becomes an immovable floor.
+TEST(FlexLayoutTest, AnAuthoredWidthStillCapsTheAutomaticMinimum) {
+    FlexFixture fixture;
+    fixture.build(R"(
+        #c { display: flex; width: 100px; }
+        #a { width: 200px; height: 10px; }
+        #b { width: 200px; height: 10px; }
+    )");
+    auto* a = find_by_id(fixture.render_root.get(), "a");
+    ASSERT_NE(a, nullptr);
+    EXPECT_FLOAT_EQ(a->get_rect().width, 50.0f) << "an empty 200px item would not shrink past " << a->get_rect().width
+                                                << "px; it has no content, so nothing should stop it";
+}
+
+// A LEAF flex item -- text placed straight into the container, with no element
+// around it -- gets the same floor as a wrapped one.
+//
+// `probe_min_content` decomposes a box into its children, and a box with no
+// children decomposed into its insets: zero. So a bare text run and a replaced
+// element both reported that they could be squeezed to nothing, which is exactly
+// what the automatic minimum exists to prevent. Every fixture written for it
+// wrapped its text in an element and missed the case entirely.
+TEST(FlexLayoutTest, ALeafTextItemIsFlooredAtItsOwnWord) {
+    Hummingbird::Core::ArenaAllocator arena{1 << 20, 32};
+    Hummingbird::Test::TestGraphicsContext context;
+
+    auto body = DomFactory::create_element(arena, "body");
+    auto container = DomFactory::create_element(arena, "div");
+    container->set_attribute("id", "c");
+    // No wrapper: the text is a direct child of the flex container.
+    container->append_child(DomFactory::create_text(arena, "International"));
+    auto filler = DomFactory::create_element(arena, "div");
+    filler->set_attribute("id", "filler");
+    container->append_child(std::move(filler));
+    body->append_child(std::move(container));
+
+    const std::string css =
+        "body, div { margin: 0; padding: 0; }"
+        "#c { display: flex; width: 60px; }"
+        "#filler { width: 200px; height: 10px; }";
+    Parser parser(css);
+    auto sheet = parser.parse();
+    StyleEngine engine;
+    engine.apply(sheet, body.get());
+
+    TreeBuilder builder;
+    auto render_root = builder.build(body.get());
+    ASSERT_NE(render_root, nullptr);
+    render_root->layout(context, Rect{0, 0, 400, 300});
+
+    auto* container_box = find_by_id(render_root.get(), "c");
+    ASSERT_NE(container_box, nullptr);
+    ASSERT_FALSE(container_box->get_children().empty());
+    const float text_width = container_box->get_children().front()->get_rect().width;
+    EXPECT_FLOAT_EQ(text_width, 104.0f) << "the bare text item is " << text_width
+                                        << "px wide around a 104px word; a leaf reported no minimum at all";
+}

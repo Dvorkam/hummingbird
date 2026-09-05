@@ -83,8 +83,28 @@ float probe_min_content(IGraphicsContext& context, RenderObject& box, bool* laid
     // Decomposed into children rather than asked of `intrinsic_width`, which
     // short-circuits on an explicit width and would hand back the declared size
     // instead of the content's.
-    const Insets insets = compute_insets(box.get_computed_style());
-    const float minimum = intrinsic_content_right(box, insets, IntrinsicSize::MinContent) + insets.right;
+    const auto* style = box.get_computed_style();
+    const Insets insets = compute_insets(style);
+    float minimum = intrinsic_content_right(box, insets, IntrinsicSize::MinContent) + insets.right;
+    // A box with no CHILDREN decomposes into nothing, and the loop above returns
+    // its insets — normally zero. That is right for an empty box and wrong for
+    // the two kinds that carry content themselves: a text run placed straight
+    // into the render tree, and a replaced element. Both are ordinary flex items
+    // (`<div style="display:flex">some text</div>` builds a TextBox child), and
+    // both reported a minimum of 0, so a tight row squeezed them to nothing —
+    // the very thing the automatic minimum exists to stop. Every fixture we had
+    // wrapped its text in an element, so all of them missed it.
+    //
+    // After the min-content layout above, such a box's own rect IS its
+    // min-content size. An AUTHORED width is excluded: that is a statement about
+    // the box rather than about its content, and reading it back here would say
+    // an empty `width: 200px` item cannot be squeezed below 200.
+    if (box.get_children().empty()) {
+        const bool authored_width = style && style->width.has_value() && !style->width->has_percent;
+        if (!authored_width) {
+            minimum = std::max(minimum, box.get_rect().width);
+        }
+    }
     // Inserted only after the recursion above has finished, so no iterator into
     // this map is held across a layout that can rehash it.
     cache().minimums.emplace(&box, minimum);
