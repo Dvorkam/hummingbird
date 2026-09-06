@@ -81,6 +81,8 @@
       .pp-after { color: #566; padding-top: 6px; }
       .pp-sides { background-color: #eef1f8; padding: 10% 25% 5% 50%; }
       .pp-sides span { background-color: #b4315f; color: #ffffff; display: block; padding: 2px 4px; }
+      /* T-CSS-PERCENT-MARGIN-1 — the same rule, the other property. */
+      .pm-box { background-color: #1b5fbf; color: #ffffff; margin: 10% 0 5% 25%; padding: 4px 6px; }
 
       /* T-CSS-STRUCTURAL-PSEUDO-1 — every rule in this block is a structural
          pseudo-class, so if they stop matching the whole card goes flat grey
@@ -337,6 +339,16 @@
           strip, 160px to its left, 80px to its right, 16px below. If the top and bottom resolved
           against the height instead they would collapse towards nothing, and the strip would sit
           against the top of its grey box rather than below a band of space.</p>
+
+        <p class="card-lead">Margins follow the same rule, and were dropped the same way:
+          <code>margin: 10% 0 5% 25%</code> on the blue box below.</p>
+        <div class="pp-column">
+          <div class="pm-box">margin: 10% 0 5% 25%</div>
+        </div>
+        <p class="note">Against the same 320px: 32px of space above the blue box, 80px to its left,
+          16px below. A margin also has an <code>auto</code> state that padding does not, and a
+          percentage is a real value, so it wins &mdash; a box like this one is offset by its
+          percentage rather than centred by any <code>auto</code> underneath it.</p>
       </div>
 
       <div class="card">

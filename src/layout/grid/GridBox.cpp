@@ -81,7 +81,7 @@ void GridBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
         }
         GridItem item;
         item.box = child.get();
-        item.margins = FlowLayout::compute_child_margins(child_style, false);
+        item.margins = FlowLayout::compute_child_margins(child_style, false, metrics.content_width, constraint);
         if (child_style) {
             item.has_width = child_style->width.has_value();
             item.has_height = child_style->height.has_value();

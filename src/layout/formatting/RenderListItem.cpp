@@ -135,7 +135,8 @@ void RenderListItem::layout_impl(IGraphicsContext& context, const LayoutInput& i
             ++i;
             continue;
         }
-        FlowLayout::ChildMargins margins = FlowLayout::compute_child_margins(child_style, false);
+        FlowLayout::ChildMargins margins =
+            FlowLayout::compute_child_margins(child_style, false, metrics.content_width, constraint);
 
         Css::ComputedStyle::Float float_type = FlowLayout::resolve_float_type(*child, false);
         if (float_type != Css::ComputedStyle::Float::None) {

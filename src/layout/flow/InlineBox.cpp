@@ -17,22 +17,11 @@
 namespace Hummingbird::Layout {
 
 namespace {
-struct ChildMargins {
-    float left;
-    float right;
-    float top;
-    float bottom;
-};
-
 bool has_insets(const Css::ComputedStyle* style) {
     Metrics::Insets insets = Metrics::compute_insets(style);
     return insets.left > 0.0f || insets.right > 0.0f || insets.top > 0.0f || insets.bottom > 0.0f;
 }
 
-ChildMargins compute_child_margins(const Css::ComputedStyle* style) {
-    return {style ? style->margin.left : 0.0f, style ? style->margin.right : 0.0f, style ? style->margin.top : 0.0f,
-            style ? style->margin.bottom : 0.0f};
-}
 }  // namespace
 
 void InlineBox::reset_inline_layout() {
@@ -211,7 +200,8 @@ void InlineBox::layout_impl(IGraphicsContext& context, const LayoutInput& input)
             continue;
         }
         const auto* child_style = child->get_computed_style();
-        ChildMargins margins = compute_child_margins(child_style);
+        FlowLayout::ChildMargins margins =
+            FlowLayout::compute_child_margins(child_style, false, metrics.content_width, constraint);
 
         float child_x = cursor_x + margins.left;
         float child_y = cursor_y + margins.top;

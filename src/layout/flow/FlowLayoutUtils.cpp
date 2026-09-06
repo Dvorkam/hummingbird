@@ -14,7 +14,8 @@ bool record_static_position(RenderObject& child, const Point& anchor) {
     return true;
 }
 
-ChildMargins compute_child_margins(const Css::ComputedStyle* style, bool allow_auto) {
+ChildMargins compute_child_margins(const Css::ComputedStyle* style, bool allow_auto, float percent_basis,
+                                   SizeConstraint constraint) {
     ChildMargins margins;
     if (!style) {
         return margins;
@@ -23,6 +24,14 @@ ChildMargins compute_child_margins(const Css::ComputedStyle* style, bool allow_a
     margins.right = style->margin.right;
     margins.top = style->margin.top;
     margins.bottom = style->margin.bottom;
+    if (style->has_percent_margin && constraint == SizeConstraint::Definite) {
+        // Every side against the containing block's WIDTH, top and bottom
+        // included -- the same rule percentage padding follows.
+        margins.left += style->margin_percent.left * 0.01f * percent_basis;
+        margins.right += style->margin_percent.right * 0.01f * percent_basis;
+        margins.top += style->margin_percent.top * 0.01f * percent_basis;
+        margins.bottom += style->margin_percent.bottom * 0.01f * percent_basis;
+    }
     if (allow_auto) {
         margins.left_auto = style->margin_left_auto;
         margins.right_auto = style->margin_right_auto;

@@ -230,14 +230,28 @@ void apply_length(float& target, const Value& value, const StyleValueUtils::Leng
     target = StyleValueUtils::value_to_length(value, target, length_context);
 }
 
-void apply_margin_value(float& target, bool& auto_flag, const Value& value,
+void apply_margin_value(float& target, float& percent, bool& any_percent, bool& auto_flag, const Value& value,
                         const StyleValueUtils::LengthResolutionContext& length_context) {
     if (value.type == Value::Type::Identifier && value.ident == ValueNames::Auto) {
         auto_flag = true;
         target = 0.0f;
+        percent = 0.0f;
         return;
     }
     auto_flag = false;
+    if (value.type == Value::Type::Length && value.length.unit == Unit::Percent) {
+        target = 0.0f;
+        percent = value.length.value;
+        any_percent = true;
+        return;
+    }
+    if (value.type == Value::Type::Calc) {
+        target = value.calc.px;
+        percent = value.calc.percent;
+        any_percent = any_percent || percent != 0.0f;
+        return;
+    }
+    percent = 0.0f;
     target = StyleValueUtils::value_to_length(value, target, length_context);
 }
 
@@ -653,19 +667,31 @@ bool apply_layout_property(Property property, const Value& value, ComputedStyle&
             }
             return true;
         case Property::Margin:
-            apply_edge(style.margin, StyleValueUtils::value_to_length(value, 0.0f, length_context));
+            // Through the same helper as the longhands, so a percentage reaches
+            // every side. `auto` rides along with it, which the old
+            // `value_to_length` path silently dropped.
+            apply_margin_value(style.margin.top, style.margin_percent.top, style.has_percent_margin,
+                               style.margin_top_auto, value, length_context);
+            style.margin.right = style.margin.bottom = style.margin.left = style.margin.top;
+            style.margin_percent.right = style.margin_percent.bottom = style.margin_percent.left =
+                style.margin_percent.top;
+            style.margin_right_auto = style.margin_bottom_auto = style.margin_left_auto = style.margin_top_auto;
             return true;
         case Property::MarginTop:
-            apply_margin_value(style.margin.top, style.margin_top_auto, value, length_context);
+            apply_margin_value(style.margin.top, style.margin_percent.top, style.has_percent_margin,
+                               style.margin_top_auto, value, length_context);
             return true;
         case Property::MarginRight:
-            apply_margin_value(style.margin.right, style.margin_right_auto, value, length_context);
+            apply_margin_value(style.margin.right, style.margin_percent.right, style.has_percent_margin,
+                               style.margin_right_auto, value, length_context);
             return true;
         case Property::MarginBottom:
-            apply_margin_value(style.margin.bottom, style.margin_bottom_auto, value, length_context);
+            apply_margin_value(style.margin.bottom, style.margin_percent.bottom, style.has_percent_margin,
+                               style.margin_bottom_auto, value, length_context);
             return true;
         case Property::MarginLeft:
-            apply_margin_value(style.margin.left, style.margin_left_auto, value, length_context);
+            apply_margin_value(style.margin.left, style.margin_percent.left, style.has_percent_margin,
+                               style.margin_left_auto, value, length_context);
             return true;
         case Property::Padding:
             apply_padding_side(style.padding.top, style.padding_percent.top, style.has_percent_padding, value,

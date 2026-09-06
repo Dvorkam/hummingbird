@@ -94,7 +94,8 @@ void BlockBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) 
             ++i;
             continue;
         }
-        FlowLayout::ChildMargins margins = FlowLayout::compute_child_margins(child_style, true);
+        FlowLayout::ChildMargins margins =
+            FlowLayout::compute_child_margins(child_style, true, metrics.content_width, constraint);
 
         // `clear` drops this child below the bottom edge of earlier floats on
         // the relevant side(s). Applied as a delta so any pending inline line

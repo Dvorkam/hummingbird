@@ -277,7 +277,7 @@ void FlexBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
         }
         FlexItem item;
         item.box = child.get();
-        item.margins = FlowLayout::compute_child_margins(child_style, false);
+        item.margins = FlowLayout::compute_child_margins(child_style, false, metrics.content_width, constraint);
         if (child_style) {
             item.grow = child_style->flex_grow;
             item.shrink = child_style->flex_shrink;
