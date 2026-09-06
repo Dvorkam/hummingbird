@@ -2,6 +2,10 @@
 > kickoff. Stories were moved here from the backlog; **revalidate every Scope line
 > against the codebase at kickoff.**
 
+## September 6 ownership update
+
+See [M10 public-announcement triage](m10_public_release.md). M10 (10.12.4) now owns **11.1.1 paste** and **11.1.2 password masking**; their detailed scopes below remain source records. Full textarea/select/focus/selection, font fallback and consolidated line-clamp work remain M11. The triage also names promoted chrome, selector and scroll tickets, and moves deferred performance work to M14.
+
 ## Milestone 11 North Star Deliverable
 
 **Before (after Milestone 10):**
@@ -332,8 +336,8 @@ Foundational
 - [ ] 11.2.2: Textarea DOM and Full Form Semantics *(decides the value model 11.2.1 edits)*
 
 P0: Proof target (reliable login + comfortable text entry)
-- [ ] 11.1.1: Paste Into Focused Text Controls
-- [ ] 11.1.2: Mask `<input type=password>` Text
+- [ ] M10 prerequisite (formerly 11.1.1): Paste Into Focused Text Controls
+- [ ] M10 prerequisite (formerly 11.1.2): Mask `<input type=password>` Text
 - [ ] 11.3.1: Tab Order and Keyboard Routing
 - [ ] 11.2.1: Textarea Selection, Navigation, and Editing
 - [ ] 11.2.4: Native `<select>` Dropdown Control

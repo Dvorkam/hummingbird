@@ -227,13 +227,15 @@ Detailed doc: [milestone9.md](milestone9.md) *(scope revalidated at kickoff 2026
 
 ## Milestone 10: The Layouter II (Fixed/Sticky + Scroll Containers + Stacking) — Active
 
+**First wider public announcement.** [September 6 release triage](m10_public_release.md) adds named-flow validation and basic public-use requirements; Phase 3 remains committed. Initial proposed announced flows: DDG HTML search, Hacker News reading/session interactions, Wikipedia desktop reading and old.reddit browsing. News/MDN sites remain previews until chosen flows pass.
+
 Detailed doc: [milestone10.md](milestone10.md) *(created 2026-07-26 from the backlog; scope revalidated at kickoff 2026-08-02 — read that doc's "What the 2026-08-02 revalidation changed" section before starting)*
 
 **Theme:** *Layout Features Deferred From M6*
 **Goal:** The positioning/scrolling primitives that desktop-class pages assume.
 
-* **Positioning:** `position: fixed` (non-negotiable), `sticky`, `absolute` correctness improvements. *(Note: `fixed`/`sticky` currently compute to `static`, so such an element is laid out in flow.)*
-* **Overflow + Scrolling v2:** real scroll containers (not just document scroll), clip/scroll offsets, hit-testing through scroll transforms, and the script surface pages drive them with (`scrollTop`, `scrollIntoView`, `scroll` events) — none of which exists today.
+* **Positioning:** `position: fixed` (non-negotiable), `sticky`, `absolute` correctness improvements. *(Fixed/sticky shipped during M10; absolute static-position correctness remains.)*
+* **Overflow + Scrolling v2:** real scroll containers (not just document scroll), clip/scroll offsets, hit-testing through scroll transforms, and the script surface pages drive them with (`scrollTop`, `scrollIntoView`, `scroll` events) — shipped during M10, with remaining correctness findings tracked in the release triage.
 * **Stacking Context v1:** a real stacking-context model replacing the current sibling-only z-index sort, so headers/menus layer sanely.
 * **Cascade and document foundations:** unsupported selectors must invalidate their rule (they currently over-match), every document gets an `html`/`head`/`body` skeleton, and the named-entity table goes from 32 references to ~2231.
 * **History baseline:** back/forward/reload with a stable document lifecycle (no leaks, no dangling `string_view`) — needed before SPA navigation in M12.

@@ -5,6 +5,10 @@
 > shape of the milestone, and leaves the long tail to be filled in from the log.
 > Revalidate everything at kickoff.
 
+## September 6 ownership update
+
+See [M10 public-announcement triage](m10_public_release.md). Container queries, real `getComputedStyle`, document-writing semantics and generated-content extensions belong here. M10 owns baseline attribute/relational selectors and string pseudo-element content. The combined JS diagnosis was superseded: `getComputedStyle` already has a callable empty-value stub; capture the failed expression before selecting implementation work.
+
 ## Milestone 12 North Star Deliverable
 
 **Before (after Milestone 11):**

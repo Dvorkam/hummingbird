@@ -8,6 +8,10 @@
 > pre-written scopes that no longer matched the tree; this one found four, listed
 > under "What the 2026-08-02 revalidation changed".
 
+## Current release scope — public announcement, 2026-09-06
+
+**M10 is the first wider public announcement.** [Public-release triage](m10_public_release.md) owns the current named-site matrix, promotions/deferrals and acceptance changes. It supersedes older dated decisions where they differ; Phase 3 remains in. Read it before selecting work.
+
 ## Milestone 10 North Star Deliverable
 
 **Before (after Milestone 9):**
@@ -1426,6 +1430,16 @@ is a scripting story sitting in a layout milestone, and M10 has been open since
 
 ---
 
+## Public-release additions — 10.12
+
+Canonical scopes: [m10_public_release.md](m10_public_release.md). Each ticket is a separate reviewable unit.
+
+- [ ] 10.12.1: Attribute and complex relational selectors.
+- [ ] 10.12.2: Generated-content string baseline.
+- [ ] 10.12.3: Scroll review findings, latching/reclamping and interactive scrollbars.
+- [ ] 10.12.4: Public chrome, depth-crash handling, password masking and paste (formerly 11.1.1/.2).
+- [ ] 10.12.5: Exact selector diagnostics, bounded seznam JS diagnosis, named-flow certification and release documentation.
+
 ## Execution Order Checklist
 
 **Phase 0 — tooling and truth (days, not weeks; unblocks measurement)**
@@ -1451,9 +1465,7 @@ is a scripting story sitting in a layout milestone, and M10 has been open since
       at the end of the prototype chain of `EventTarget.prototype`, `document`,
       `location` and `navigator`; reads that miss everything real are named. The
       existing test that *pinned the blind spot* was inverted rather than deleted.
-- [ ] Record a baseline sweep over the "Real-world validation set" table
-      *(do this AFTER 10.0.4 — a sweep taken before it is a lower bound and not
-      comparable with later ones)*
+- [x] Baseline sweeps recorded during August (including 2026-08-16). The outstanding task is the release-candidate named-site matrix in `m10_public_release.md`.
 
 **Phase 1 — foundational (everything downstream gets simpler or more trustworthy)**
 - [x] 10.5.2: Tokenize Parentheses — **DONE 2026-08-04.** `repeat()` may now appear
@@ -1552,7 +1564,7 @@ is a scripting story sitting in a layout milestone, and M10 has been open since
       **The predicted shotgun surgery did not happen** — see the note below.
 - [x] 10.1.3: `inset` shorthand — **DONE 2026-08-07** with 10.1.1. One expander,
       the same 1-4 edge form as `margin`.
-- [ ] 10.3.2: Retained display list under fixed + nested scroll — **re-scoped
+- [ ] 10.3.2: **DEFERRED TO M14, 2026-09-06** (performance only; script invalidation correctness was fixed in review). Retained display list under fixed + nested scroll — **re-scoped
       2026-08-07 after 10.1.1 landed: this is a PERFORMANCE story, not a correctness
       one.** The story's premise was that a single `display_list_scroll_y_` breaks by
       construction once a fixed element exists. It does not, because the list is
@@ -1745,14 +1757,12 @@ is a scripting story sitting in a layout milestone, and M10 has been open since
       release prep, not before)*
 
 **Phase 2.6 — pulled into M10 2026-08-19**
-- [ ] `T-PERF-RELAYOUT-ON-LOAD-1`: a page load runs 10-30 whole-document
+- [ ] `T-PERF-RELAYOUT-ON-LOAD-1`: **PARTLY DELIVERED** (image-arrival skip landed; remaining work needs fresh timings). A page load runs 10-30 whole-document
       layouts *(P1; the load-path subset of the M13 incremental-layout story,
       promoted because it is measured and bounded: 62 of 125 layout passes in
       one session were image arrivals, and seznam.cz spends 2s in layout with
       no single pass over 86ms)*
-- [ ] `T-LAYOUT-TABLE-PROBE-WIDTH-1`: the Wikipedia infobox table lays out at
-      the ~100000px probe *(P1; three reconstructions failed, capture tooling
-      landed 2026-08-19 to end the guessing)*
+- [x] `T-LAYOUT-TABLE-PROBE-WIDTH-1`: **DONE 2026-08-19**. Per-cell tracing found a block child inflating an inline intrinsic width; fixed and fault-injected. Evidence in `doc/TODOs.md`.
 
 **Phase 3 — layout model + CSS correctness**
 > **Triage 2026-08-17: none of Phase 3 is a "Milestone 10 Done When" item, and it
