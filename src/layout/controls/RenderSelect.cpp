@@ -170,7 +170,7 @@ void RenderSelect::paint_self(IGraphicsContext& context, const Point& offset) co
     if (!style) {
         return;
     }
-    const Metrics::Insets insets = Metrics::compute_insets(style);
+    const Metrics::Insets insets = Metrics::compute_insets(*this);
     const Rect box{offset.x + m_rect.x, offset.y + m_rect.y, m_rect.width, m_rect.height};
     const Rect content{box.x + insets.left, box.y + insets.top, std::max(0.0f, box.width - insets.left - insets.right),
                        std::max(0.0f, box.height - insets.top - insets.bottom)};

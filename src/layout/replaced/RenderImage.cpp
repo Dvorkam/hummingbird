@@ -58,8 +58,11 @@ void RenderImage::layout_impl(IGraphicsContext& context, const LayoutInput& inpu
     // block, so there is no basis to resolve a percentage against — say so
     // rather than handing down a number downstream has to second-guess.
     const bool definite = !is_intrinsic_measurement(constraint);
-    const std::optional<float> cb_w =
-        definite && bounds.width > 0.0f ? std::optional<float>(bounds.width) : std::nullopt;
+    // The containing block, not `bounds.width` -- that is the space left for
+    // this box once its own margins came out, and sizing against it disagreed
+    // with the padding this same box records and paints.
+    const float basis = input.percent_basis > 0.0f ? input.percent_basis : bounds.width;
+    const std::optional<float> cb_w = definite && basis > 0.0f ? std::optional<float>(basis) : std::nullopt;
     const std::optional<float> cb_h =
         definite && bounds.height > 0.0f ? std::optional<float>(bounds.height) : std::nullopt;
     remember_intrinsic(intrinsic.has_width && intrinsic.has_height, intrinsic.width, intrinsic.height);

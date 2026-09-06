@@ -237,7 +237,7 @@ void RenderTableCell::layout_impl(IGraphicsContext& context, const LayoutInput& 
         return;
     }
 
-    Metrics::Insets insets = Metrics::compute_insets(style);
+    Metrics::Insets insets = Metrics::compute_insets(*this);
     float content_width = m_rect.width - insets.left - insets.right;
     if (content_width <= 0.0f) {
         return;

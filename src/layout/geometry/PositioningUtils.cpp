@@ -95,7 +95,10 @@ Point resolve_static_position(const RenderObject& node, const Css::EdgeSizes& ma
     const bool flex = parent_style && (parent_style->display == Style::Display::Flex ||
                                        parent_style->display == Style::Display::InlineFlex);
     if (parent_style && (flex || parent_style->display == Style::Display::Grid)) {
-        const auto insets = Metrics::compute_insets(parent_style);
+        // The parent is already laid out, so this reads its resolved padding
+        // rather than the px half: an abspos child of a percentage-padded flex
+        // or grid container anchored at the border edge instead.
+        const auto insets = Metrics::compute_insets(*parent);
         anchor = {insets.left, insets.top};
         if (flex) {
             // Flex abspos children align as the sole fixed-size item, after

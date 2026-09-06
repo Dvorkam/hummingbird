@@ -381,3 +381,62 @@ TEST_F(PercentLengthTest, ATablesIntrinsicPassDoesNotInheritTheDefinitePassesPad
             << "; laying the same tree out twice must give the same answer";
     }
 }
+
+// --- the paths reached only under pressure, or through another box ----------
+
+// Flex SHRINKING, which the fixtures above never reached because they all had
+// free space. The automatic minimum is a border-box floor, so it has to count
+// the padding it exists to protect: measured with the percentage at zero the
+// floor came in under it, and `force_rect_main` then collapsed a 300px item to
+// 114px in a 200px row -- narrower than its own padding, with its content
+// pushed outside itself.
+TEST_F(PercentLengthTest, AShrinkingFlexItemIsNotSqueezedBelowItsPercentagePadding) {
+    build("<div id='column'><div id='a'>xxxx</div><div id='b'>yyyy</div></div>",
+          "#column { display:flex; width:200px; } #a { width:300px; padding-left:50%; } #b { width:300px; }");
+    // 50% of the 200px container is 100px of padding, and the word underneath
+    // it cannot be squeezed away either.
+    EXPECT_GE(rect("a").width, 100.0f) << "the item shrank to " << rect("a").width
+                                       << ", which is narrower than its own 100px padding";
+    EXPECT_FLOAT_EQ(rect("a").width, 132.0f) << "100 of padding plus the 32px the word needs";
+}
+
+// A block-level replaced element sizes against its CONTAINING BLOCK. It used
+// `bounds.width` -- the space left after its own margins -- so sizing said 180
+// while the padding the same box records and paints said 200: a 220px box with
+// its picture squeezed into 20px.
+TEST_F(PercentLengthTest, AFloatedImageSizesAgainstTheBlockNotWhatIsLeftAfterItsMargins) {
+    build("<div id='column'><img id='img' width='40' height='20'></div>",
+          "#column { width:400px; } #img { float:left; margin:0 20px; padding-left:50%; display:block; }");
+    auto* img = find_by_id(root.get(), "img");
+    ASSERT_NE(img, nullptr);
+    EXPECT_FLOAT_EQ(rect("img").width, 240.0f)
+        << "the image box is " << rect("img").width << "px; 220 is 50% of the 360 left after its margins";
+    EXPECT_FLOAT_EQ(img->used_padding().left, 200.0f) << "sizing and painting must agree on the same number";
+}
+
+// An inline box establishes no containing block, so a span nested inside an
+// inset-bearing span resolves against the same block the outer one does. Two
+// things were needed: the basis has to reach `InlineBox::layout_impl` at all,
+// and the outer box has to run the definite pass that resolves it -- which it
+// skips unless something under it needs one.
+TEST_F(PercentLengthTest, APercentagePaddedSpanNestedInsideAnInsetSpanStillResolves) {
+    build("<div id='column'><span id='outer'><span id='inner'>x</span></span></div>",
+          "#column { width:400px; } #outer { padding-left:10px; } #inner { padding-left:25%; }");
+    EXPECT_FLOAT_EQ(rect("inner").width, 108.0f)
+        << "the inner span is " << rect("inner").width << "px; 8 means its padding never resolved";
+    EXPECT_FLOAT_EQ(rect("outer").width, 118.0f) << "the outer span has to grow around it";
+}
+
+// An out-of-flow child of a flex or grid container anchors at the parent's USED
+// padding edge. That branch read the parent's style directly, so a
+// percentage-padded container put the child on its border edge instead.
+//
+// Note the parent's own percentage resolves against ITS containing block -- the
+// 800px viewport here, not its own 400px width -- which is why this is 200.
+TEST_F(PercentLengthTest, AnAbsoluteChildOfAPercentagePaddedFlexContainerAnchorsAtThePaddingEdge) {
+    build("<div id='column'><div id='abs'>x</div></div>",
+          "#column { display:flex; width:400px; padding-left:25%; position:relative; }"
+          "#abs { position:absolute; }");
+    EXPECT_FLOAT_EQ(rect("abs").x, 200.0f)
+        << "the child sits at " << rect("abs").x << "; 0 means it anchored on the border rather than the padding";
+}

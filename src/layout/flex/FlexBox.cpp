@@ -148,7 +148,13 @@ float automatic_minimum_main_size(IGraphicsContext& context, FlexItem& item, boo
     // that measures it — and re-measuring each time is what made this cost grow
     // with nesting depth rather than staying bounded.
     bool laid_out = false;
-    const float content_minimum = Metrics::probe_min_content(context, *item.box, &laid_out);
+    // The probe measures min-content under an intrinsic pass, where a percentage
+    // padding is correctly zero -- so it has to be added back before the result
+    // is used as a border-box floor, exactly as the shrink-to-fit widths do.
+    // Without it the floor came in under the padding it exists to protect, and
+    // `force_rect_main` collapsed a 300px item to 114px in a 200px row.
+    const float content_minimum = Metrics::probe_min_content(context, *item.box, &laid_out) +
+                                  Metrics::percent_padding_inline(child_style, container_content_width);
     if (laid_out) {
         // Scratch geometry: the item is now laid out at 1px and the final pass
         // has to run, whatever else it would have concluded. A cache hit
@@ -178,7 +184,11 @@ float automatic_minimum_main_size(IGraphicsContext& context, FlexItem& item, boo
     // returned above, so the container width this resolves against is a real
     // one.
     if (child_style && child_style->width.has_value()) {
-        const Metrics::Insets width_insets = Metrics::compute_insets(child_style);
+        // With the percentage left out, the floor could come in UNDER the
+        // padding it was supposed to protect, and `force_rect_main` then
+        // collapsed the item below its own content: a 300px item with
+        // `padding-left: 50%` shrank to 114px in a 200px row.
+        const Metrics::Insets width_insets = Metrics::compute_insets(child_style, container_content_width);
         const float resolved = Metrics::resolve_axis_length(*child_style->width, container_content_width);
         const float specified = Metrics::resolve_border_box_width(child_style, resolved, width_insets);
         return std::max(0.0f, std::min(content_minimum, specified));

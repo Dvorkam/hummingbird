@@ -67,7 +67,7 @@ protected:
 
     void collect_inline_runs(IGraphicsContext& context, std::vector<InlineRun>& runs) override {
         const auto* style = this->get_computed_style();
-        Metrics::Insets insets = Metrics::compute_insets(style);
+        Metrics::Insets insets = Metrics::compute_insets(*this);
         const auto* element = dynamic_cast<const DOM::Element*>(this->get_dom_node());
         const bool use_text_baseline = InlineBaselineUtils::needs_text_baseline(element, !this->m_children.empty());
         InlineRun run;

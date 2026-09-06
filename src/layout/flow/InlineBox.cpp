@@ -215,7 +215,12 @@ void InlineBox::layout_impl(IGraphicsContext& context, const LayoutInput& input)
         float child_y = cursor_y + margins.top;
         float available_width = metrics.content_width - (child_x - metrics.insets.left);
         Rect child_bounds{child_x, child_y, available_width, 0.0f};
-        child->layout(context, {child_bounds, constraint});
+        // An inline box establishes no containing block, whatever `m_inline_atomic`
+        // says -- that flag means "measured as one unit", not "is a block
+        // container" -- so its children resolve against the same block it does.
+        // Passing nothing dropped a percentage padding on any span nested inside
+        // an inset-bearing one.
+        child->layout(context, {child_bounds, constraint, input.percent_basis});
 
         float child_height = child->get_rect().height + margins.top + margins.bottom;
         line_height = std::max(line_height, child_height);
