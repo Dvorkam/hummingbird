@@ -81,7 +81,7 @@ void BlockBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) 
     const SizeConstraint constraint = input.constraint;
     const auto* style = get_computed_style();
     Metrics::BoxMetrics metrics =
-        Metrics::compute_box_metrics(style, bounds, m_rect, box_width_policy(), 0.0f, constraint);
+        Metrics::compute_box_metrics(*this, bounds, m_rect, box_width_policy(), 0.0f, constraint);
     FlowLayout::LineCursor cursor{metrics.insets.left, metrics.insets.top, 0.0f};
     std::vector<FloatLayout::FloatBox> floats;
     float max_float_bottom = cursor.y;

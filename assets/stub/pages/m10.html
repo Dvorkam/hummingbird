@@ -69,6 +69,18 @@
       .sp-line { font-size: 17px; line-height: 1.5; }
       .sp-badge { background-color: #1b5fbf; border-radius: 4px; color: #ffffff; font-size: 13px;
                   padding: 1px 5px; position: absolute; }
+      /* T-CSS-PERCENT-PADDING-1. `padding-top: 56.25%` is 9/16 of the WIDTH, so
+         the frame is a 16:9 box that holds nothing at all -- if the percentage
+         resolved against the height, or were dropped, the frame would collapse
+         and the poster would paint over the text below it. */
+      .pp-column { border: 1px dashed #cfd8ea; padding: 8px; width: 320px; }
+      .pp-frame { background-color: #eef1f8; padding-top: 56.25%; position: relative; }
+      .pp-poster { align-items: center; background-color: #1b5fbf; color: #ffffff; display: flex;
+                   font-weight: bold; height: 100%; justify-content: center; left: 0; position: absolute;
+                   top: 0; width: 100%; }
+      .pp-after { color: #566; padding-top: 6px; }
+      .pp-sides { background-color: #eef1f8; padding: 10% 25% 5% 50%; }
+      .pp-sides span { background-color: #b4315f; color: #ffffff; display: block; padding: 2px 4px; }
 
       /* T-CSS-STRUCTURAL-PSEUDO-1 — every rule in this block is a structural
          pseudo-class, so if they stop matching the whole card goes flat grey
@@ -299,6 +311,32 @@
         <div class="inset-stage">
           <div class="inset-box">inset: 12px</div>
         </div>
+      </div>
+
+      <div class="card">
+        <h2>A box that reserves space for content it does not contain</h2>
+        <p class="card-lead">A percentage padding is a fraction of the containing block&rsquo;s
+          <strong>width</strong> &mdash; on <em>every</em> side, <code>padding-top</code> and
+          <code>padding-bottom</code> included. That looks like a quirk and is actually the whole
+          mechanism behind the aspect-ratio box: <code>padding-top: 56.25%</code> is 9/16, so a
+          container with no content at all becomes a 16:9 hole for a video or an embed to fill.
+          The engine dropped percentage padding entirely, so the container reserved nothing and a
+          novinky.cz article had its video poster painted straight over three paragraphs.</p>
+        <div class="pp-column">
+          <div class="pp-frame"><div class="pp-poster">16:9, and empty</div></div>
+          <p class="pp-after">This line sits below the frame, not under it.</p>
+        </div>
+        <p class="note">The column&rsquo;s content box is 320px wide, so the blue box should be
+          <strong>180px tall</strong> &mdash; 9/16 of the width, never of the height &mdash; and the
+          sentence below it must be clear of it. A collapsed frame would put that sentence behind
+          the blue box, which is the reported bug.</p>
+        <div class="pp-column">
+          <div class="pp-sides"><span>padding: 10% 25% 5% 50%</span></div>
+        </div>
+        <p class="note">All four sides measure against that same 320px width: 32px above the pink
+          strip, 160px to its left, 80px to its right, 16px below. If the top and bottom resolved
+          against the height instead they would collapse towards nothing, and the strip would sit
+          against the top of its grey box rather than below a band of space.</p>
       </div>
 
       <div class="card">

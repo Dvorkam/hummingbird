@@ -201,7 +201,7 @@ void InlineBox::layout_impl(IGraphicsContext& context, const LayoutInput& input)
     const SizeConstraint constraint = input.constraint;
     const Rect& bounds = input.bounds;
     const auto* style = get_computed_style();
-    Metrics::BoxMetrics metrics = Metrics::compute_box_metrics(style, bounds, m_rect, Metrics::BoxWidthPolicy::Ignore);
+    Metrics::BoxMetrics metrics = Metrics::compute_box_metrics(*this, bounds, m_rect, Metrics::BoxWidthPolicy::Ignore);
     float cursor_x = metrics.insets.left;
     float cursor_y = metrics.insets.top;
     float line_height = 0.0f;

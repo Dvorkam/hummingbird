@@ -132,6 +132,7 @@ public:
         ++s_layout_calls;
         ++m_layout_calls;
         m_size_constraint = input.constraint;
+        resolve_used_padding(input);
         // Actually laid out, so no skip is outstanding on this box any more.
         m_skipped_pass = SkippedPass::None;
         layout_impl(context, input);
@@ -143,6 +144,13 @@ public:
     // The pass this box was last laid out in. Read by sizing helpers that are
     // called too deep to be handed the constraint directly.
     SizeConstraint size_constraint() const { return m_size_constraint; }
+
+    // This box's padding as a USED value: the px part plus whatever its
+    // percentages came to against the containing block it was last laid out in.
+    // The computed style keeps the percentage, so the next layout at another
+    // width resolves it afresh; this is the resolved answer everything after
+    // layout -- painting, hit-testing, the inspector -- should be reading.
+    const Css::EdgeSizes& used_padding() const { return m_used_padding; }
 
     // --- scroll containers (story 10.2.1.0) ---------------------------------
     // True when this box scrolls or clips its own content rather than letting it
@@ -278,8 +286,37 @@ protected:
     const DOM::Node* m_dom_node;  // Non-owning pointer
     RenderObject* m_parent = nullptr;
     std::vector<std::unique_ptr<RenderObject>> m_children;
+    // Resolves this box's percentage padding against the containing block it is
+    // being laid out in. Every side resolves against the containing block's
+    // WIDTH -- top and bottom too (CSS 2.1 8.4), which is what lets
+    // `padding-top: 56.25%` reserve a 16:9 box that holds no content.
+    //
+    // A percentage contributes NOTHING during an intrinsic pass. The probe hands
+    // down a 100000px sentinel width, so resolving against it would turn
+    // `padding-top: 56.25%` into 56250px of intrinsic height -- the balloon this
+    // engine has met from three other directions already. It is also the right
+    // answer rather than merely the safe one: a percentage of an indefinite
+    // width is itself indefinite, and CSS 2.1 8.4 leaves it to the used value.
+    void resolve_used_padding(const LayoutInput& input) {
+        const auto* style = get_computed_style();
+        if (!style) {
+            m_used_padding = {};
+            return;
+        }
+        m_used_padding = style->padding;
+        if (!style->has_percent_padding || input.constraint != SizeConstraint::Definite) {
+            return;
+        }
+        const float basis = input.percent_basis;
+        m_used_padding.top += style->padding_percent.top * 0.01f * basis;
+        m_used_padding.right += style->padding_percent.right * 0.01f * basis;
+        m_used_padding.bottom += style->padding_percent.bottom * 0.01f * basis;
+        m_used_padding.left += style->padding_percent.left * 0.01f * basis;
+    }
+
     Rect m_rect;
     Point m_static_position{};
+    Css::EdgeSizes m_used_padding{};
     // Defaults to the border box; update_visual_overflow unions the descendants
     // in. Kept in this box's own coordinates so it survives the box moving.
     Rect m_visual_overflow{};

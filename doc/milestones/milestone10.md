@@ -1789,7 +1789,19 @@ Canonical scopes: [m10_public_release.md](m10_public_release.md). Each ticket is
 > 2.5 first, and specifically land **10.11.3's invariant helper before starting
 > here**: eight layout stories against a suite that can detect a balloon is a
 > different risk profile from eight without one.
-- [ ] 10.4.5: Percentage padding (the aspect-ratio box)
+- [~] 10.4.5: Percentage padding (the aspect-ratio box) — **PADDING DONE 2026-09-06; margins split out.**
+      A percentage padding now resolves against the containing block's WIDTH on every side, top and
+      bottom included, so `padding-top: 56.25%` reserves a 16:9 box that holds no content. The
+      percentage is carried in the computed style (`padding_percent` beside `padding`) and resolved to a
+      USED value at layout, never folded back — fold it and the box could never be laid out again at
+      another width. It contributes NOTHING to an intrinsic pass: the probe measures at 100000px, and
+      resolving against that made a shrink-to-fit box 50008px wide in the fixture that now pins it.
+      Acceptance met exactly: 588 x 9/16 = 330.75px, with the absolute child filling it and the
+      following text clear of it. Six fixtures, all fault-injected; demoed on m10.html.
+      **Percentage MARGINS are not done** and are now `T-CSS-PERCENT-MARGIN-1`: the story assumed they
+      would ride along, and they are a different consumer — a margin is resolved by the box's PARENT
+      before the child is laid out, and interacts with the `margin_*_auto` flags. This story stays open
+      until that lands.
 - [ ] 10.4.2: Propagate Definite Containing-Block Heights — **two known
       stale-height sites become live defects the moment this lands**, both found
       by the grep `doc/dev_guide/width_resolution.md` now recommends, both

@@ -71,7 +71,9 @@ void layout_block_child(IGraphicsContext& context, RenderObject& child, const Ch
         available_width = 0.0f;
     }
     Rect child_bounds = {child_x, child_y, available_width, 0.0f};
-    child.layout(context, {child_bounds, constraint});
+    // The percentage basis is the containing block's content width, BEFORE this
+    // child's margins came out of it -- `available_width` is not that number.
+    child.layout(context, {child_bounds, constraint, content_width});
     if (margins.left_auto || margins.right_auto) {
         float remaining = content_width - child.get_rect().width - (margins.left_auto ? 0.0f : margins.left) -
                           (margins.right_auto ? 0.0f : margins.right);

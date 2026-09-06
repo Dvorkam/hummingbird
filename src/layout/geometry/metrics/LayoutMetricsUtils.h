@@ -41,6 +41,35 @@ inline Insets compute_insets(const Css::ComputedStyle* style) {
             padding_bottom + border_bottom};
 }
 
+// A box's own insets, with its percentage padding already resolved against the
+// containing block it was laid out in.
+//
+// Prefer this over the style overload wherever the RenderObject is in hand. The
+// style overload cannot see a percentage -- it has no containing block to
+// resolve one against -- so it answers as if `padding-top: 56.25%` were zero,
+// which is right for an intrinsic probe and wrong for anything reading a box
+// that has already been laid out.
+inline Insets compute_insets(const RenderObject& box) {
+    const auto* style = box.get_computed_style();
+    // Without a percentage there is no used value to speak of -- the computed
+    // padding IS the used padding -- so read the style and keep one source of
+    // truth. This is not an optimisation: `m_used_padding` is only refreshed by
+    // `RenderObject::layout()`, and a box re-measured through a direct
+    // `layout_impl` call (a table sizing its own columns) never passes through
+    // it. Trusting the cached copy there dropped every table cell's 1px UA
+    // padding and shrank four fixtures by exactly 2px.
+    if (!style || !style->has_percent_padding) {
+        return compute_insets(style);
+    }
+    const auto& padding = box.used_padding();
+    const float border_left = style ? style->border_width.left : 0.0f;
+    const float border_right = style ? style->border_width.right : 0.0f;
+    const float border_top = style ? style->border_width.top : 0.0f;
+    const float border_bottom = style ? style->border_width.bottom : 0.0f;
+    return {padding.left + border_left, padding.right + border_right, padding.top + border_top,
+            padding.bottom + border_bottom};
+}
+
 inline float content_width(float total_width, const Insets& insets, float extra = 0.0f) {
     float width = total_width - insets.left - insets.right - extra;
     if (width < 0.0f) {
@@ -279,10 +308,9 @@ inline float min_content_width(RenderObject& box) {
     return intrinsic_width(box, IntrinsicSize::MinContent);
 }
 
-inline BoxMetrics compute_box_metrics(const Css::ComputedStyle* style, const Rect& bounds, Rect& rect,
-                                      BoxWidthPolicy width_policy = BoxWidthPolicy::WidthOnly, float extra_width = 0.0f,
-                                      SizeConstraint constraint = SizeConstraint::Definite) {
-    Insets insets = compute_insets(style);
+inline BoxMetrics compute_box_metrics_with_insets(const Css::ComputedStyle* style, const Insets& insets,
+                                                  const Rect& bounds, Rect& rect, BoxWidthPolicy width_policy,
+                                                  float extra_width, SizeConstraint constraint) {
     // `bounds.width` is the available border box. Width constraints apply to
     // the sizing box selected by box-sizing, so normalize the auto tentative
     // width before comparing it with min/max. Otherwise a content-box child
@@ -327,6 +355,27 @@ inline BoxMetrics compute_box_metrics(const Css::ComputedStyle* style, const Rec
 
     float width = content_width(rect.width, insets, extra_width);
     return {insets, width};
+}
+
+// A box measuring ITSELF, with its percentage padding already resolved. This is
+// the overload every formatting context should use: a `padding-top: 56.25%`
+// container has no height at all through the style overload, because a style on
+// its own cannot say what the percentage is a percentage OF.
+inline BoxMetrics compute_box_metrics(const RenderObject& box, const Rect& bounds, Rect& rect,
+                                      BoxWidthPolicy width_policy = BoxWidthPolicy::WidthOnly, float extra_width = 0.0f,
+                                      SizeConstraint constraint = SizeConstraint::Definite) {
+    return compute_box_metrics_with_insets(box.get_computed_style(), compute_insets(box), bounds, rect, width_policy,
+                                           extra_width, constraint);
+}
+
+// Measuring some OTHER box from its style alone -- an intrinsic probe sizing a
+// child it has not laid out yet. Percentage padding reads as zero here, which
+// is what an intrinsic pass wants anyway.
+inline BoxMetrics compute_box_metrics(const Css::ComputedStyle* style, const Rect& bounds, Rect& rect,
+                                      BoxWidthPolicy width_policy = BoxWidthPolicy::WidthOnly, float extra_width = 0.0f,
+                                      SizeConstraint constraint = SizeConstraint::Definite) {
+    return compute_box_metrics_with_insets(style, compute_insets(style), bounds, rect, width_policy, extra_width,
+                                           constraint);
 }
 
 }  // namespace Hummingbird::Layout::Metrics

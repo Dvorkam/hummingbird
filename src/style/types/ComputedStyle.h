@@ -196,6 +196,19 @@ struct ComputedStyle {
     bool margin_top_auto = false;
     bool margin_bottom_auto = false;
     EdgeSizes padding;
+    // The PERCENTAGE part of each padding side, in percent units, kept beside
+    // the px part above rather than folded into it. A percentage padding has no
+    // number until the containing block does, and it must keep its percentage
+    // afterwards so the next layout at another width can resolve it again --
+    // folding the used value back into `padding` would be a one-way door.
+    //
+    // Both parts are live at once because `calc(10px + 5%)` is one value.
+    // Resolution is `px + percent% x the containing block's WIDTH`, on the TOP
+    // and BOTTOM sides as well as left and right (CSS 2.1 8.4) -- that is the
+    // whole mechanism behind the aspect-ratio box, and the part that is easy to
+    // implement wrongly.
+    EdgeSizes padding_percent;
+    bool has_percent_padding = false;
     enum class BoxSizing { ContentBox, BorderBox };
     BoxSizing box_sizing = BoxSizing::ContentBox;
     bool transform_has_translate = false;

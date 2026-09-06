@@ -146,6 +146,37 @@ void apply_edge(EdgeSizes& edges, float value) {
     edges.top = edges.right = edges.bottom = edges.left = value;
 }
 
+// One padding side. A percentage cannot be resolved here -- it needs the
+// containing block's width, which style computation does not have -- so it is
+// carried through to layout and the px part is cleared, and vice versa.
+//
+// Both halves are written on every declaration, so a value fully REPLACES what
+// was there rather than adding to it. The user-agent sheet is what makes that
+// bite: it writes px straight onto the style before any author rule, so
+// `padding-left: 10%` on a `<ul>` would otherwise come to the UA's 20px indent
+// plus the percentage. Only that direction is observable today -- the cascade
+// resolves to one winning declaration per property, and no UA default is a
+// percentage -- but the halves are written together on purpose, because a
+// struct updated down one path and not the other is a bug waiting for the first
+// caller that sets both.
+void apply_padding_side(float& px, float& percent, bool& any_percent, const Value& value,
+                        const StyleValueUtils::LengthResolutionContext& length_context) {
+    if (value.type == Value::Type::Length && value.length.unit == Unit::Percent) {
+        px = 0.0f;
+        percent = value.length.value;
+        any_percent = true;
+        return;
+    }
+    if (value.type == Value::Type::Calc) {
+        px = value.calc.px;
+        percent = value.calc.percent;
+        any_percent = any_percent || percent != 0.0f;
+        return;
+    }
+    px = StyleValueUtils::value_to_length(value, px, length_context);
+    percent = 0.0f;
+}
+
 // A single corner radius value. Percentages are kept unresolved (they need the
 // box dimensions, which only exist at paint time); absolute/font-relative
 // lengths resolve to px here.
@@ -637,19 +668,27 @@ bool apply_layout_property(Property property, const Value& value, ComputedStyle&
             apply_margin_value(style.margin.left, style.margin_left_auto, value, length_context);
             return true;
         case Property::Padding:
-            apply_edge(style.padding, StyleValueUtils::value_to_length(value, 0.0f, length_context));
+            apply_padding_side(style.padding.top, style.padding_percent.top, style.has_percent_padding, value,
+                               length_context);
+            style.padding.right = style.padding.bottom = style.padding.left = style.padding.top;
+            style.padding_percent.right = style.padding_percent.bottom = style.padding_percent.left =
+                style.padding_percent.top;
             return true;
         case Property::PaddingTop:
-            apply_length(style.padding.top, value, length_context);
+            apply_padding_side(style.padding.top, style.padding_percent.top, style.has_percent_padding, value,
+                               length_context);
             return true;
         case Property::PaddingRight:
-            apply_length(style.padding.right, value, length_context);
+            apply_padding_side(style.padding.right, style.padding_percent.right, style.has_percent_padding, value,
+                               length_context);
             return true;
         case Property::PaddingBottom:
-            apply_length(style.padding.bottom, value, length_context);
+            apply_padding_side(style.padding.bottom, style.padding_percent.bottom, style.has_percent_padding, value,
+                               length_context);
             return true;
         case Property::PaddingLeft:
-            apply_length(style.padding.left, value, length_context);
+            apply_padding_side(style.padding.left, style.padding_percent.left, style.has_percent_padding, value,
+                               length_context);
             return true;
         case Property::BoxSizing:
             if (value.type == Value::Type::Identifier) {

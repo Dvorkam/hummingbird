@@ -56,9 +56,22 @@ constexpr bool is_intrinsic_measurement(SizeConstraint constraint) {
 struct LayoutInput {
     Rect bounds;
     SizeConstraint constraint = SizeConstraint::Definite;
+    // What a PERCENTAGE resolves against: the containing block's content width.
+    //
+    // Not the same number as `bounds.width`, which already has this box's own
+    // margins taken out of it -- a percentage is a fraction of the containing
+    // block, not of what is left for this box inside it. It defaults to
+    // `bounds.width` because for the overwhelming majority of boxes (no
+    // horizontal margins) the two ARE the same, and a caller that knows better
+    // says so; `layout_block_child` is the one that does.
+    float percent_basis = 0.0f;
 
-    LayoutInput(const Rect& rect) : bounds(rect) {}  // NOLINT(google-explicit-constructor)
-    LayoutInput(const Rect& rect, SizeConstraint size_constraint) : bounds(rect), constraint(size_constraint) {}
+    LayoutInput(const Rect& rect)  // NOLINT(google-explicit-constructor)
+        : bounds(rect), percent_basis(rect.width) {}
+    LayoutInput(const Rect& rect, SizeConstraint size_constraint)
+        : bounds(rect), constraint(size_constraint), percent_basis(rect.width) {}
+    LayoutInput(const Rect& rect, SizeConstraint size_constraint, float basis)
+        : bounds(rect), constraint(size_constraint), percent_basis(basis) {}
 };
 
 }  // namespace Hummingbird::Layout
