@@ -131,6 +131,10 @@ void RenderListItem::layout_impl(IGraphicsContext& context, const LayoutInput& i
     while (i < m_children.size()) {
         auto& child = m_children[i];
         const auto* child_style = child->get_computed_style();
+        if (FlowLayout::record_static_position(*child, {metrics.insets.left + marker_offset, cursor.y})) {
+            ++i;
+            continue;
+        }
         FlowLayout::ChildMargins margins = FlowLayout::compute_child_margins(child_style, false);
 
         Css::ComputedStyle::Float float_type = FlowLayout::resolve_float_type(*child, false);

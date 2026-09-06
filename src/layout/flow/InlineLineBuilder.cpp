@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <utility>
 
+#include "layout/RenderObject.h"
 #include "layout/geometry/Geometry.h"
 
 namespace Hummingbird::Layout {
@@ -63,8 +64,17 @@ std::vector<InlineLine> InlineLineBuilder::layout(float max_width, float start_x
         line.ascent = line_ascent;
         line.descent = line_descent;
         line.height = line_ascent + line_descent;
+        bool preceding_content = false;
         for (auto& fragment : line.fragments) {
             const auto& run = m_runs[fragment.run_index];
+            if (run.static_position) {
+                fragment.rect.y = line_top;
+                if (!run.owner->is_inline_level() && preceding_content) {
+                    fragment.rect.y += line.height;
+                }
+                continue;
+            }
+            preceding_content = true;
             float run_ascent = resolve_run_ascent(run);
             switch (run.vertical_align) {
                 case InlineVerticalAlign::Top:
@@ -108,6 +118,10 @@ std::vector<InlineLine> InlineLineBuilder::layout(float max_width, float start_x
             has_line = true;
         }
         current_line.fragments.push_back(build_fragment(i, cursor, run));
+
+        if (run.static_position) {
+            continue;
+        }
 
         float run_ascent = resolve_run_ascent(run);
         float run_descent = run.height - run_ascent;

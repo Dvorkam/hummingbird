@@ -21,6 +21,17 @@ class RenderObject;
 
 namespace Hummingbird::Layout::FlowLayout {
 
+// Record an out-of-flow child's hypothetical margin edge without advancing flow.
+//
+// `anchor` is the START of the current line, and that is the only thing a block
+// formatting context ever has to offer: an out-of-flow child sitting MID-line
+// never reaches here, because `collect_inline_runs` continues an inline group
+// straight through one and places it from the line itself (an inline-level box
+// keeps its position in the line; a block-level one starts the next). Asserted
+// the hard way -- a probe that aborted whenever the line start and the live
+// cursor disagreed ran the whole suite without firing.
+bool record_static_position(RenderObject& child, const Point& anchor);
+
 // The width inline content may occupy before it wraps.
 //
 // **Zero is a SENTINEL meaning "never wrap"** — it is how `white-space: nowrap`

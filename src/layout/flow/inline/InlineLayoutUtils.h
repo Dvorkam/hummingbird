@@ -20,6 +20,8 @@ class RenderObject;
 
 namespace Hummingbird::Layout::InlineLayout {
 
+void append_static_position_run(RenderObject& box, std::vector<InlineRun>& runs);
+
 // The width an atomic inline is measured at. Oversized on purpose: it is a
 // PROBE, so inline content sits at its natural unwrapped position and the
 // shrink-to-fit result is the max-content width. Nothing may compare against

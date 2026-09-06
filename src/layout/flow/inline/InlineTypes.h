@@ -39,6 +39,9 @@ struct InlineRun {
     // reader sees is a blank line under some headlines and not others, depending
     // on how the title happened to wrap (T-LAYOUT-INLINE-NOWRAP-1).
     bool no_break_before = false;
+    // A zero-size placeholder records an out-of-flow child's position in the
+    // line. It contributes neither ink, width nor baseline metrics.
+    bool static_position = false;
 };
 
 struct InlineFragment {

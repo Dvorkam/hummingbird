@@ -1632,7 +1632,26 @@ Canonical scopes: [m10_public_release.md](m10_public_release.md). Each ticket is
       cannot fire twice in one frame. Found and filed rather than worked around:
       `T-LAYOUT-EXPLICIT-WIDTH-CLAMP-1` (an explicit `width` is clamped to its
       containing block, so a 500px child of a 100px pane lays out at 100px).
-- [ ] 10.1.2: Static Position For `auto` Insets
+- [x] 10.1.2: Static Position For `auto` Insets — **DONE 2026-09-06.** An `auto` inset now means the
+      STATIC position, not zero. Flow layout records each out-of-flow child's anchor as it passes it —
+      the start of the current line in a block context, and a placeholder run in a line for the inline
+      case, which is how an absolute box keeps its place mid-sentence without taking width, breaking
+      the line or adding to its height. `resolve_horizontal_offset`/`resolve_vertical_offset` return
+      `nullopt` rather than 0 when their inset is absent, so the two axes stay independent: `right:5px`
+      with no `top` anchors horizontally to the containing block and vertically to the flow.
+      The DDG header logo (`position:absolute; margin-top:-8px`, no `top`) is a fixture, and the
+      margin is measured FROM the static position as the spec requires. Flex parents use the sole-item
+      alignment (Flexbox §4.1) rather than the corner. Demoed on m10.html.
+      **Two behaviours had no test until fault injection said so** and both are now covered: an inline
+      wrapper holding nothing but an out-of-flow child needs a real origin (visible only when it is
+      `position:relative` and therefore the CONTAINING BLOCK — the tooltip idiom; with a bare static
+      child the wrapper's error and the child's cancel out), and a BLOCK-level out-of-flow box
+      interrupting a line anchors to the next line rather than the one it interrupted.
+      A third branch — an inline/block split inside `record_static_position` — was **removed**: a probe
+      that aborted whenever its two arms disagreed ran the whole suite without firing, because the
+      inline run path takes every mid-line case before the block path can see it.
+      Filed on the way: `T-LAYOUT-NONDETERMINISTIC-FLEX-SHRINK-1` (a flex row lays out two different
+      ways from the same binary about once in thirty runs).
 - [x] 10.9.1: The style-apply freeze — **DONE 2026-08-23.** `style apply ms=884` -> **`81.04ms`** on
       lemonde.fr, a 10.9x reduction, and `stylesheet update ms=1215` -> **`244.4ms`**. Acceptance was
       "drops by an order of magnitude"; this clears it.

@@ -1048,3 +1048,197 @@ TEST(PositioningLayoutTest, AFixedBoxNestedInAnInlineDoesNotScroll) {
     EXPECT_FLOAT_EQ(at_top.y, at_bottom.y)
         << "the fixed box moved from " << at_top.y << " to " << at_bottom.y << " when the page scrolled";
 }
+
+namespace {
+class AbsoluteStaticPositionTest : public ::testing::Test {
+protected:
+    Hummingbird::Core::ArenaAllocator arena{1 << 20, 32};
+    Hummingbird::Test::TestGraphicsContext context;
+    Hummingbird::Core::ArenaPtr<Node> dom;
+    std::unique_ptr<RenderObject> root;
+    Rect viewport{0, 0, 400, 300};
+
+    void build(std::string_view html, const std::string& css) {
+        Hummingbird::Html::Parser parser(arena, html);
+        dom = std::move(parser.parse().dom);
+        Parser styles("html, body, div, p, ul, li { margin:0; padding:0; } " + css);
+        auto sheet = styles.parse();
+        StyleEngine engine;
+        engine.apply(sheet, dom.get());
+        TreeBuilder builder;
+        root = builder.build(dom.get());
+        layout();
+    }
+    void layout() {
+        ASSERT_NE(root, nullptr);
+        root->layout(context, viewport);
+        Positioning::apply_positioning(*root, context, viewport);
+    }
+    RenderObject* box(std::string_view id) { return find_by_id(root.get(), id); }
+    Rect rect(std::string_view id) {
+        auto* found = box(id);
+        EXPECT_NE(found, nullptr) << id;
+        return found ? found->get_rect() : Rect{};
+    }
+    Rect painted(std::string_view id, const Rect& view) {
+        for (const auto& entry : Stacking::build_paint_order(*root, &view)) {
+            if (entry.node == box(id)) return entry.absolute;
+        }
+        ADD_FAILURE() << "missing painted box " << id;
+        return {};
+    }
+};
+}  // namespace
+
+TEST_F(AbsoluteStaticPositionTest, BlockAnchorPreservesFlowAndMarginsAcrossReflow) {
+    build("<div id='parent'><div id='before'></div><div id='abs'></div><div id='after'></div></div>",
+          "#parent { position:relative; padding:10px; border:2px solid black; }"
+          "#before { height:30px; margin-bottom:7px; } #after { height:20px; }"
+          "#abs { position:absolute; top:auto; left:auto; width:60px; height:90px; margin: -8px 0 0 5px; }");
+    EXPECT_FLOAT_EQ(rect("abs").x, 17);
+    EXPECT_FLOAT_EQ(rect("abs").y, 41);
+    EXPECT_FLOAT_EQ(rect("after").y, 49);
+    EXPECT_FLOAT_EQ(rect("parent").height, 81);
+    viewport.width = 260;
+    layout();
+    EXPECT_FLOAT_EQ(rect("abs").x, 17);
+    EXPECT_FLOAT_EQ(rect("abs").y, 41);
+    EXPECT_FLOAT_EQ(rect("after").y, 49);
+}
+
+TEST_F(AbsoluteStaticPositionTest, DdgLogoAutoTopUsesHeaderFlowAndNegativeMargin) {
+    build("<div id='header'><a id='logo' class='header__logo-wrap'>Logo</a></div>",
+          "#header { position:relative; padding:17px 12px; }"
+          ".header__logo-wrap { position:absolute; margin-top:-8px; top:auto; }");
+    EXPECT_FLOAT_EQ(rect("logo").x, 12);
+    EXPECT_FLOAT_EQ(rect("logo").y, 9);
+    EXPECT_FLOAT_EQ(rect("header").height, 34);
+}
+
+TEST_F(AbsoluteStaticPositionTest, OppositeInsetsWinAndAutoAxesStayIndependent) {
+    build("<div id='parent'><div id='before'></div><div id='right'></div><div id='bottom'></div></div>",
+          "#parent { position:relative; width:200px; height:100px; padding:10px; border:2px solid black; }"
+          "#before { height:30px; } #right, #bottom { position:absolute; width:40px; height:20px; }"
+          "#right { right:5px; margin-right:3px; margin-top:4px; }"
+          "#bottom { bottom:6px; margin-bottom:2px; margin-left:7px; }");
+    EXPECT_FLOAT_EQ(rect("right").x, 174);
+    EXPECT_FLOAT_EQ(rect("right").y, 46);
+    EXPECT_FLOAT_EQ(rect("bottom").x, 19);
+    EXPECT_FLOAT_EQ(rect("bottom").y, 94);
+}
+
+TEST_F(AbsoluteStaticPositionTest, InlineAnchorDoesNotBreakOrEnlargeTheLine) {
+    build("<div id='parent'><span id='before'>AB</span><span id='abs'>large</span><span id='after'>CD</span></div>",
+          "#parent { position:relative; font-size:20px; } #abs { position:absolute; width:180px; height:100px; }");
+    EXPECT_FLOAT_EQ(rect("abs").x, rect("before").x + rect("before").width);
+    EXPECT_FLOAT_EQ(rect("after").x, rect("abs").x);
+    EXPECT_FLOAT_EQ(rect("after").y, rect("before").y);
+    EXPECT_FLOAT_EQ(rect("abs").y, 0);
+    EXPECT_LT(rect("parent").height, 40);
+}
+
+// A BLOCK-level out-of-flow box interrupting a line does not sit in that line:
+// had it been in flow it would have broken the line and started a new one, so
+// its static position is the start of the NEXT line (CSS 2.1 10.6.4). An
+// inline-level one keeps its place in the line, which the test above pins --
+// this is the other half, and the two differ only when inline content precedes.
+TEST_F(AbsoluteStaticPositionTest, ABlockLevelOutOfFlowBoxAnchorsToTheNextLine) {
+    build("<div id='parent'><span id='before'>AB</span><div id='abs'>x</div><span id='after'>CD</span></div>",
+          "#parent { position:relative; padding:10px; font-size:20px; }"
+          "#abs { position:absolute; width:30px; height:15px; }");
+    // The out-of-flow box took no room, so the parent is exactly one line tall
+    // and `after` never left the line `before` is on.
+    EXPECT_FLOAT_EQ(painted("after", viewport).y, painted("before", viewport).y);
+    const float line_height = rect("parent").height - 20.0f;
+    ASSERT_GT(line_height, 0.0f) << "the parent must have a line for this to test anything";
+    EXPECT_FLOAT_EQ(rect("abs").x, 10) << "a block-level box starts at the content edge, not mid-line";
+    EXPECT_FLOAT_EQ(rect("abs").y, 10 + line_height)
+        << "a block-level box anchors one line box down, not to the top of the line it interrupted";
+}
+
+TEST_F(AbsoluteStaticPositionTest, NestedInlineAnchorsUseTheFormattingContextThenBecomeLocal) {
+    build(
+        "<div id='parent'><span>prefix </span><span id='wrap'><span>AB</span><span id='abs'>X</span><span "
+        "id='after'>CD</span></span></div>",
+        "#parent { position:relative; padding:12px; font-size:20px; } #abs { position:absolute; }");
+    const auto abs = painted("abs", viewport);
+    const auto after = painted("after", viewport);
+    EXPECT_FLOAT_EQ(abs.x, after.x);
+    EXPECT_FLOAT_EQ(abs.y, 12);
+    viewport.width = 90;
+    layout();
+    EXPECT_GE(painted("abs", viewport).y, 12);
+    EXPECT_LT(painted("abs", viewport).x, 90);
+}
+
+TEST_F(AbsoluteStaticPositionTest, EmptyInlineWrapperRetainsItsAnchor) {
+    build(
+        "<div id='parent'><span id='before'>AB</span><span id='wrap'><span id='abs'>X</span></span><span "
+        "id='after'>CD</span></div>",
+        "#parent { position:relative; padding:12px; font-size:20px; } #abs { position:absolute; }");
+    EXPECT_FLOAT_EQ(painted("abs", viewport).x, painted("after", viewport).x);
+    EXPECT_FLOAT_EQ(painted("abs", viewport).y, 12);
+    EXPECT_FLOAT_EQ(rect("wrap").width, 0);
+}
+
+// An inline wrapper whose only child is out of flow keeps a real position, and
+// the case that proves it is the tooltip idiom: `position:relative` on the
+// wrapper makes it the CONTAINING BLOCK, so its origin is what the child's
+// `left`/`top` are measured from. Collapsed to the line's origin instead, the
+// tooltip appears at the start of the line rather than beside its own word --
+// and a static-position-only test cannot see the difference, because the two
+// errors cancel when the child is anchored to that same collapsed origin.
+TEST_F(AbsoluteStaticPositionTest, ARelativeEmptyWrapperIsTheContainingBlockAtItsAnchor) {
+    build(
+        "<div id='parent'><span id='before'>ABAB</span><span id='wrap'><span id='tip'>T</span></span>"
+        "<span id='after'>CD</span></div>",
+        "#parent { padding:12px; font-size:20px; } #wrap { position:relative; }"
+        "#tip { position:absolute; left:5px; top:4px; }");
+    // `after` follows a zero-width wrapper, so its left edge IS the anchor.
+    const float anchor_x = painted("after", viewport).x;
+    ASSERT_GT(anchor_x, 12.0f) << "the wrapper must sit past the padding for this to test anything";
+    EXPECT_FLOAT_EQ(painted("tip", viewport).x, anchor_x + 5);
+    EXPECT_FLOAT_EQ(painted("tip", viewport).y, 16);
+}
+
+TEST_F(AbsoluteStaticPositionTest, NestedAbsoluteParentRelayoutRefreshesChildAnchor) {
+    build(
+        "<div id='outer'><div id='before'></div><div id='abs'><div id='filler'></div><div "
+        "id='inner'></div></div></div>",
+        "#outer { position:relative; padding:10px; } #before { height:30px; }"
+        "#abs { position:absolute; width:100px; padding:5px; } #filler { height:20px; }"
+        "#inner { position:absolute; width:10px; height:10px; }");
+    EXPECT_FLOAT_EQ(rect("abs").y, 40);
+    EXPECT_FLOAT_EQ(rect("inner").x, 5);
+    EXPECT_FLOAT_EQ(rect("inner").y, 25);
+    EXPECT_FLOAT_EQ(painted("inner", viewport).y, 65);
+    layout();
+    EXPECT_FLOAT_EQ(painted("inner", viewport).y, 65);
+}
+
+TEST_F(AbsoluteStaticPositionTest, FlexAnchorUsesSoleItemAlignmentNotOtherSiblings) {
+    build("<div id='parent'><div id='flow'></div><div id='abs'></div></div>",
+          "#parent { display:flex; position:relative; width:200px; height:100px; padding:10px; justify-content:center; "
+          "align-items:center; }"
+          "#flow { width:120px; height:20px; } #abs { position:absolute; width:40px; height:20px; }");
+    EXPECT_FLOAT_EQ(rect("abs").x, 90);
+    EXPECT_FLOAT_EQ(rect("abs").y, 50);
+    EXPECT_FLOAT_EQ(rect("flow").x, 50);
+}
+
+TEST_F(AbsoluteStaticPositionTest, FixedGridAndListChildrenReserveNoSpace) {
+    build(
+        "<div id='grid'><div id='fixed'></div><div id='cell'></div></div><ul><li id='li'><div id='flow'></div><div "
+        "id='abs'></div></li></ul>",
+        "#grid { display:grid; grid-template-columns:100px; padding:10px; }"
+        "#fixed { position:fixed; width:40px; height:80px; } #cell, #flow { height:20px; }"
+        "#li { position:relative; list-style-type:none; padding:7px; } #abs { position:absolute; width:20px; "
+        "height:90px; }");
+    EXPECT_FLOAT_EQ(rect("grid").height, 40);
+    EXPECT_FLOAT_EQ(rect("fixed").y, 10);
+    EXPECT_FLOAT_EQ(rect("li").height, 34);
+    EXPECT_FLOAT_EQ(rect("abs").y, 27);
+    Rect scrolled = viewport;
+    scrolled.y = 100;
+    EXPECT_FLOAT_EQ(painted("fixed", viewport).y, painted("fixed", scrolled).y);
+}
