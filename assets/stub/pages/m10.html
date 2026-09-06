@@ -346,7 +346,11 @@
           <div class="pm-box">margin: 10% 0 5% 25%</div>
         </div>
         <p class="note">Against the same 320px: 32px of space above the blue box, 80px to its left,
-          16px below. A margin also has an <code>auto</code> state that padding does not, and a
+          16px below. The right margin is <code>0</code>, and the 9px still showing on that side is
+          the dashed container&rsquo;s own <code>padding: 8px</code> and 1px border &mdash; a margin
+          is measured from the container&rsquo;s <em>content</em> box, so zero can never reach as far
+          as the dashes. The same 9px is on the left too; it is simply buried under the 80px.</p>
+        <p class="note">A margin also has an <code>auto</code> state that padding does not, and a
           percentage is a real value, so it wins &mdash; a box like this one is offset by its
           percentage rather than centred by any <code>auto</code> underneath it.</p>
       </div>
