@@ -54,6 +54,21 @@
                      height: 120px; position: relative; }
       .inset-box { background-color: #1b5fbf; border-radius: 4px; color: #ffffff; font-weight: bold;
                    inset: 12px; padding: 6px 8px; position: absolute; }
+      /* T-CSS-ABS-STATIC-1. Not one of these boxes names a `top` or a `left`:
+         every position below is the STATIC one, so a box that anchored to the
+         containing block instead would pile up in the stage's top-left corner
+         and the labels would stop describing what is on screen. */
+      .sp-stage { background-color: #eef1f8; border: 1px solid #cfd8ea; border-radius: 6px;
+                  margin: 10px 0; padding: 10px; position: relative; }
+      .sp-flow { background-color: #ffffff; border: 1px solid #cfd8ea; border-bottom: 2px solid #1b5fbf;
+                 height: 54px; padding: 6px 8px; }
+      .sp-abs { background-color: #1b5fbf; border-radius: 4px; color: #ffffff; font-weight: bold;
+                padding: 6px 8px; position: absolute; }
+      .sp-after { color: #566; padding: 6px 8px; }
+      .sp-pull { background-color: #b4315f; margin-top: -14px; }
+      .sp-line { font-size: 17px; line-height: 1.5; }
+      .sp-badge { background-color: #1b5fbf; border-radius: 4px; color: #ffffff; font-size: 13px;
+                  padding: 1px 5px; position: absolute; }
 
       /* T-CSS-STRUCTURAL-PSEUDO-1 — every rule in this block is a structural
          pseudo-class, so if they stop matching the whole card goes flat grey
@@ -284,6 +299,41 @@
         <div class="inset-stage">
           <div class="inset-box">inset: 12px</div>
         </div>
+      </div>
+
+      <div class="card">
+        <h2>An absolute box with no offsets stays where it would have been</h2>
+        <p class="card-lead">An <code>auto</code> inset does not mean zero. It means &ldquo;the
+          <strong>static position</strong>&rdquo; &mdash; where the box would have sat had it never
+          been taken out of flow. The engine read <code>auto</code> as zero and pinned every such box
+          to its containing block&rsquo;s top-left corner, which is why DuckDuckGo&rsquo;s header logo
+          (<code>position: absolute; margin-top: -8px</code>, no <code>top</code>) rendered ~9px too
+          high, and it is one of the two causes behind the seznam.cz overlap class.</p>
+        <div class="sp-stage">
+          <div class="sp-flow">A 54px block in normal flow. The blue rule is its bottom edge.</div>
+          <div class="sp-abs">top: auto; left: auto</div>
+          <div class="sp-after">&hellip; and this in-flow block sits directly under the 54px one,
+            because the absolute box between them reserved no space at all.</div>
+        </div>
+        <p class="note">The blue box should sit <strong>flush against the blue rule</strong>, at the
+          stage&rsquo;s left padding &mdash; the corner where the next in-flow block begins. Pinned to
+          the top-left corner instead, it would cover the first line of text, which is the bug.</p>
+
+        <div class="sp-stage">
+          <div class="sp-flow">The same block, and the same absolute box &mdash; but pulled up by
+            <code>margin-top: -14px</code>.</div>
+          <div class="sp-abs sp-pull">margin-top: -14px</div>
+        </div>
+        <p class="note">A margin is measured <em>from</em> the static position, so this one should
+          straddle the rule: 14px above where the box above it sits. That is the DuckDuckGo logo,
+          and a box anchored to the corner has nothing to be pulled up from.</p>
+
+        <p class="sp-line">The anchor is a point in the line, not a corner of the box: this sentence
+          contains <span class="sp-badge">an absolute badge</span> that should appear right here,
+          between &ldquo;contains&rdquo; and the word after it, overlapping the text rather than
+          pushing it along.</p>
+        <p class="note">The line must be no taller for it and the words must not break around it
+          &mdash; an out-of-flow box takes no room on the line it merely remembers.</p>
       </div>
 
       <div class="card">

@@ -4,6 +4,7 @@
 #include <utility>
 #include <vector>
 
+#include "layout/flow/FlowLayoutUtils.h"
 #include "layout/flow/inline/InlineLayoutUtils.h"
 #include "layout/flow/inline/InlineRef.h"
 #include "layout/flow/inline/InlineTypes.h"
@@ -66,7 +67,7 @@ void InlineBox::measure_inline(IGraphicsContext& context, const InlineMeasureCon
     // measurement context passes straight through.
     m_inline_atomic = false;
     for (auto& child : m_children) {
-        if (Positioning::is_absolute(child->get_computed_style())) {
+        if (Positioning::is_out_of_flow(child->get_computed_style())) {
             continue;
         }
         if (auto p = child->Inline()) {
@@ -107,7 +108,8 @@ void InlineBox::collect_inline_runs(IGraphicsContext& context, std::vector<Inlin
     const size_t first_run = runs.size();
 
     for (auto& child : m_children) {
-        if (Positioning::is_absolute(child->get_computed_style())) {
+        if (Positioning::is_out_of_flow(child->get_computed_style())) {
+            InlineLayout::append_static_position_run(*child, runs);
             continue;
         }
         if (auto p = child->Inline()) {
@@ -149,7 +151,7 @@ void InlineBox::finalize_inline_layout() {
     float max_y = 0.0f;
 
     for (const auto& child : m_children) {
-        if (Positioning::is_absolute(child->get_computed_style())) {
+        if (Positioning::is_out_of_flow(child->get_computed_style())) {
             continue;
         }
         if (auto p = child->Inline()) {
@@ -171,8 +173,11 @@ void InlineBox::finalize_inline_layout() {
     }
 
     if (!has_bounds) {
-        m_rect = {};
-        return;
+        // A wrapper containing only placeholders still needs an origin, so
+        // its children's formatting-context coordinates can become local.
+        const auto anchor = m_children.front()->static_position();
+        min_x = max_x = anchor.x;
+        min_y = max_y = anchor.y;
     }
 
     m_rect.x = min_x;
@@ -181,7 +186,9 @@ void InlineBox::finalize_inline_layout() {
     m_rect.height = max_y - min_y;
 
     for (auto& child : m_children) {
-        if (Positioning::is_absolute(child->get_computed_style())) {
+        if (Positioning::is_out_of_flow(child->get_computed_style())) {
+            const auto anchor = child->static_position();
+            child->set_static_position({anchor.x - min_x, anchor.y - min_y});
             continue;
         }
         if (auto p = child->Inline()) {
@@ -200,7 +207,7 @@ void InlineBox::layout_impl(IGraphicsContext& context, const LayoutInput& input)
     float line_height = 0.0f;
 
     for (auto& child : m_children) {
-        if (Positioning::is_absolute(child->get_computed_style())) {
+        if (FlowLayout::record_static_position(*child, {metrics.insets.left, cursor_y})) {
             continue;
         }
         const auto* child_style = child->get_computed_style();

@@ -39,6 +39,10 @@ public:
     const DOM::Node* get_dom_node() const { return m_dom_node; }
     const Rect& get_rect() const { return m_rect; }
     void set_rect(const Rect& rect) { m_rect = rect; }
+    // Margin-edge position recorded by the parent formatting context. Kept
+    // separately from m_rect: positioning re-lays out and moves that rect.
+    Point static_position() const { return m_static_position; }
+    void set_static_position(Point position) { m_static_position = position; }
     const Css::ComputedStyle* get_computed_style() const {
         auto style = m_dom_node ? m_dom_node->get_computed_style() : nullptr;
         return style ? style.get() : nullptr;
@@ -275,6 +279,7 @@ protected:
     RenderObject* m_parent = nullptr;
     std::vector<std::unique_ptr<RenderObject>> m_children;
     Rect m_rect;
+    Point m_static_position{};
     // Defaults to the border box; update_visual_overflow unions the descendants
     // in. Kept in this box's own coordinates so it survives the box moving.
     Rect m_visual_overflow{};

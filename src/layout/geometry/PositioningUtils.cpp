@@ -18,7 +18,8 @@ float resolve_inset(const Css::ComputedStyle::LengthValue& value, float referenc
     return value.resolve(reference);
 }
 
-float resolve_horizontal_offset(const Css::ComputedStyle* style, float container_width, float box_width) {
+std::optional<float> resolve_horizontal_offset(const Css::ComputedStyle* style, float container_width,
+                                               float box_width) {
     if (!style) {
         return 0.0f;
     }
@@ -41,10 +42,11 @@ float resolve_horizontal_offset(const Css::ComputedStyle* style, float container
         float margin_right = style->margin_right_auto ? 0.0f : style->margin.right;
         return container_width - resolve_inset(*style->right, container_width) - margin_right - box_width;
     }
-    return 0.0f;
+    return std::nullopt;
 }
 
-float resolve_vertical_offset(const Css::ComputedStyle* style, float container_height, float box_height) {
+std::optional<float> resolve_vertical_offset(const Css::ComputedStyle* style, float container_height,
+                                             float box_height) {
     if (!style) {
         return 0.0f;
     }
@@ -63,7 +65,61 @@ float resolve_vertical_offset(const Css::ComputedStyle* style, float container_h
         float margin_bottom = style->margin_bottom_auto ? 0.0f : style->margin.bottom;
         return container_height - resolve_inset(*style->bottom, container_height) - margin_bottom - box_height;
     }
-    return 0.0f;
+    return std::nullopt;
+}
+
+float sole_item_alignment(Css::ComputedStyle::JustifyContent justify) {
+    using Justify = Css::ComputedStyle::JustifyContent;
+    switch (justify) {
+        case Justify::FlexEnd:
+            return 1.0f;
+        case Justify::Center:
+        case Justify::SpaceAround:
+        case Justify::SpaceEvenly:
+            return 0.5f;
+        default:
+            return 0.0f;
+    }
+}
+
+Point resolve_static_position(const RenderObject& node) {
+    const auto* style = node.get_computed_style();
+    Point anchor = node.static_position();
+    const auto* parent = node.get_parent();
+    const auto* parent_style = parent ? parent->get_computed_style() : nullptr;
+    using Style = Css::ComputedStyle;
+    const bool flex = parent_style && (parent_style->display == Style::Display::Flex ||
+                                       parent_style->display == Style::Display::InlineFlex);
+    if (parent_style && (flex || parent_style->display == Style::Display::Grid)) {
+        const auto insets = Metrics::compute_insets(parent_style);
+        anchor = {insets.left, insets.top};
+        if (flex) {
+            // Flex abspos children align as the sole fixed-size item, after
+            // the container and child have their used sizes (Flexbox §4.1).
+            const auto direction = parent_style->flex_direction;
+            const bool row = direction == Style::FlexDirection::Row || direction == Style::FlexDirection::RowReverse;
+            const bool reverse =
+                direction == Style::FlexDirection::RowReverse || direction == Style::FlexDirection::ColumnReverse;
+            float main = sole_item_alignment(parent_style->justify_content);
+            if (reverse) main = 1.0f - main;
+            float cross = parent_style->align_items == Style::AlignItems::Center    ? 0.5f
+                          : parent_style->align_items == Style::AlignItems::FlexEnd ? 1.0f
+                                                                                    : 0.0f;
+            if (parent_style->flex_wrap == Style::FlexWrap::WrapReverse) cross = 1.0f - cross;
+            const auto& size = node.get_rect();
+            const float free_x = parent->get_rect().width - insets.left - insets.right - size.width -
+                                 style->margin.left - style->margin.right;
+            const float free_y = parent->get_rect().height - insets.top - insets.bottom - size.height -
+                                 style->margin.top - style->margin.bottom;
+            anchor.x += free_x * (row ? main : cross);
+            anchor.y += free_y * (row ? cross : main);
+        }
+    }
+    // Static position describes the margin edge. Auto margins are zero when
+    // the corresponding insets are auto; explicit negative margins still move it.
+    anchor.x += style->margin_left_auto ? 0.0f : style->margin.left;
+    anchor.y += style->margin_top_auto ? 0.0f : style->margin.top;
+    return anchor;
 }
 
 // Whether a box's own height is DEFINITE — authored, rather than derived from
@@ -194,8 +250,11 @@ bool apply_positioning_recursive(RenderObject& node, IGraphicsContext& context, 
             node.set_rect(rect);
         }
 
-        float x = base.x + resolve_horizontal_offset(style, base.width, rect.width);
-        float y = base.y + resolve_vertical_offset(style, base.height, rect.height);
+        const Point static_position = resolve_static_position(node);
+        const auto horizontal = resolve_horizontal_offset(style, base.width, rect.width);
+        const auto vertical = resolve_vertical_offset(style, base.height, rect.height);
+        float x = horizontal ? base.x + *horizontal : parent_abs.x + static_position.x;
+        float y = vertical ? base.y + *vertical : parent_abs.y + static_position.y;
         rect.x = x - parent_abs.x;
         rect.y = y - parent_abs.y;
         node.set_rect(rect);

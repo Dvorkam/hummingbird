@@ -76,7 +76,7 @@ void GridBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
     items.reserve(m_children.size());
     for (auto& child : m_children) {
         const auto* child_style = child->get_computed_style();
-        if (Positioning::is_absolute(child_style)) {
+        if (Positioning::is_out_of_flow(child_style)) {
             continue;
         }
         GridItem item;

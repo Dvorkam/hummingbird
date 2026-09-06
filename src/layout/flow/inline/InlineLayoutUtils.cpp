@@ -8,6 +8,7 @@
 #include "layout/flow/inline/IInlineParticipant.h"
 #include "layout/flow/inline/InlineRef.h"
 #include "layout/geometry/Geometry.h"
+#include "layout/geometry/PositionPredicates.h"
 #include "layout/geometry/metrics/IntrinsicProbe.h"
 
 namespace Hummingbird {
@@ -102,6 +103,14 @@ void apply_ellipsis_to_first_line(IGraphicsContext& context, std::vector<InlineL
 
 }  // namespace
 
+void append_static_position_run(RenderObject& box, std::vector<InlineRun>& runs) {
+    InlineRun run;
+    run.owner = &box;
+    run.static_position = true;
+    run.no_break_before = true;
+    runs.push_back(std::move(run));
+}
+
 AtomicInlineSize measure_atomic_inline(IGraphicsContext& context, RenderObject& box) {
     // Shrink-to-fit measures at an oversized probe and then lays the subtree out
     // again at the width it chose, so the descendants agree with the box they
@@ -176,6 +185,10 @@ AtomicInlineSize measure_atomic_inline(IGraphicsContext& context, RenderObject& 
 void measure_inline_participants(IGraphicsContext& context, std::vector<std::unique_ptr<RenderObject>>& children,
                                  size_t& i, const InlineMeasureContext& measure) {
     while (i < children.size()) {
+        if (Positioning::is_out_of_flow(children[i]->get_computed_style())) {
+            ++i;
+            continue;
+        }
         auto inl = children[i]->Inline();
         if (!inl) break;
 
@@ -188,6 +201,11 @@ void measure_inline_participants(IGraphicsContext& context, std::vector<std::uni
 void collect_inline_runs(IGraphicsContext& context, std::vector<std::unique_ptr<RenderObject>>& children, size_t& i,
                          std::vector<InlineRun>& runs) {
     while (i < children.size()) {
+        if (Positioning::is_out_of_flow(children[i]->get_computed_style())) {
+            append_static_position_run(*children[i], runs);
+            ++i;
+            continue;
+        }
         auto inl = children[i]->Inline();
         if (!inl) break;
 
@@ -292,10 +310,15 @@ InlineLayoutResult apply_inline_fragments(const std::vector<InlineLine>& lines, 
             InlineFragment resolved = fragment;
             resolved.rect.x += base_x;
             resolved.rect.y += base_y;
+            auto& run = runs[resolved.run_index];
+            if (run.static_position) {
+                run.owner->set_static_position(
+                    {run.owner->is_inline_level() ? resolved.rect.x : base_x, resolved.rect.y});
+                continue;
+            }
             if (capture_fragments) {
                 result.fragments.push_back(resolved);
             }
-            auto& run = runs[resolved.run_index];
             if (run.owner) {
                 if (auto inl = run.owner->Inline()) {
                     inl.get().apply_inline_fragment(run.local_index, resolved, run);

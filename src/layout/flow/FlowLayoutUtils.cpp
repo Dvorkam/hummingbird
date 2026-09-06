@@ -6,6 +6,14 @@
 
 namespace Hummingbird::Layout::FlowLayout {
 
+bool record_static_position(RenderObject& child, const Point& anchor) {
+    if (!Positioning::is_out_of_flow(child.get_computed_style())) {
+        return false;
+    }
+    child.set_static_position(anchor);
+    return true;
+}
+
 ChildMargins compute_child_margins(const Css::ComputedStyle* style, bool allow_auto) {
     ChildMargins margins;
     if (!style) {
