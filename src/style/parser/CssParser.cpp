@@ -351,8 +351,18 @@ SelectorPart Parser::parse_simple_selector(bool& valid, int depth) {
                 continue;
             }
             if (functional) {
+                const size_t group_start = m_pos;
                 if (!parse_functional_pseudo(pseudo, selector, depth)) {
-                    note_unsupported_selector(describe_selector_context(selector, pseudo + "()"));
+                    // With the argument VERBATIM, not as `has()`. The bare form
+                    // says a rule with `:has()` was dropped and nothing about
+                    // why — and once `:has()` itself parses, "why" is the only
+                    // question left. Two seznam.cz rules kept being reported as
+                    // `.atm-collapsible:has()` after the selector landed, and
+                    // whether the culprit was an attribute selector, a nested
+                    // pseudo or a complex argument could not be read off the
+                    // log at all. The source text answers it in one line.
+                    note_unsupported_selector(
+                        describe_selector_context(selector, pseudo + source_between(group_start, m_pos)));
                     valid = false;
                 }
                 continue;
@@ -396,6 +406,18 @@ std::vector<Selector> Parser::parse_selectors() {
         }
     }
     return selectors;
+}
+
+// The source text of a token span, for a diagnostic that has to show what it
+// could not parse. Lexemes are substrings of the source (or decoded escapes that
+// stand in for one), so concatenating them reproduces the author's spelling —
+// whitespace tokens included, which is what keeps `:has(> .x)` readable.
+std::string Parser::source_between(size_t from, size_t to) const {
+    std::string text;
+    for (size_t i = from; i < to && i < m_stream.tokens.size(); ++i) {
+        text += m_stream.tokens[i].lexeme;
+    }
+    return text;
 }
 
 // Unsupported selector syntax is a real compatibility gap, so it is reported

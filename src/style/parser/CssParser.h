@@ -75,6 +75,7 @@ private:
     // Reports selector syntax the engine cannot evaluate (deduped).
     void note_unsupported_selector(std::string_view text);
     static std::string describe_selector_context(const SelectorPart& part, std::string_view pseudo);
+    std::string source_between(size_t from, size_t to) const;
     std::string read_one_grid_track();
     // Steps over a balanced (...) group the cursor is sitting on.
     void skip_parenthesized_group();
