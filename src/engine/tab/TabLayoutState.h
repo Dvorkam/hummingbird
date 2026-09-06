@@ -51,6 +51,15 @@ public:
         scroll_y = y;
         clamp_scroll(last_viewport.height);
     }
+
+    // The same move with the viewport supplied, as `scroll_by` takes it: a
+    // keyboard scroll arrives with the live window size in hand, and
+    // clamping against that rather than the last-laid-out one is what keeps
+    // End honest across a resize.
+    void scroll_to(float y, float viewport_height) {
+        scroll_y = y;
+        clamp_scroll(viewport_height);
+    }
 };
 
 }  // namespace Hummingbird::Engine

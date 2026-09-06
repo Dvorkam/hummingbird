@@ -778,6 +778,12 @@ void Tab::scroll_by(float delta_px, float viewport_height) {
     }
 }
 
+void Tab::scroll_to(float y, float viewport_height) {
+    layout_state_.scroll_to(y, viewport_height);
+    document_pipeline_->set_viewport_scroll_offset(layout_state_.scroll_y);
+    mark_dirty();
+}
+
 void Tab::consume_pending_resources(IGraphicsContext& graphics, const Layout::Rect& viewport) {
     auto result = resource_loader_->consume_pending_updates();
     if (result.pending_count == 0) return;

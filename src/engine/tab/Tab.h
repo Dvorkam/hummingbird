@@ -146,6 +146,9 @@ public:
     // chaining the remainder outward and finally to the document.
     void scroll_at(const Layout::Point& point, float delta_px, const Layout::Rect& viewport);
     void scroll_by(float delta_px, float viewport_height);
+    // An ABSOLUTE position, clamped to the content: Home is 0 and End is
+    // anything past the bottom. The same clamp `window.scrollTo` gets.
+    void scroll_to(float y, float viewport_height);
 
     float scroll_y() const { return layout_state_.scroll_y; }
     float content_height() const { return layout_state_.content_height; }

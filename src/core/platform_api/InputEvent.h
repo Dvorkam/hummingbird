@@ -81,6 +81,8 @@ enum class Key : uint8_t {
     Insert,
     Home,
     End,
+    PageUp,
+    PageDown,
     Left,
     Right,
     Enter,

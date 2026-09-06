@@ -83,7 +83,12 @@ SDLWindow::~SDLWindow() {
 
 void SDLWindow::open() {
     const bool headless = env_truthy("HB_HEADLESS");
-    const Uint32 window_flags = headless ? SDL_WINDOW_HIDDEN : SDL_WINDOW_SHOWN;
+    // Resizable. The resize event was already translated and the media
+    // queries already re-evaluated against the live viewport; only the flag
+    // was missing, and its absence cost three rounds of comparing a fixed
+    // 1024px window against a reference browser at some other width and
+    // reading the difference in layout MODE as a bug.
+    const Uint32 window_flags = headless ? SDL_WINDOW_HIDDEN : (SDL_WINDOW_SHOWN | SDL_WINDOW_RESIZABLE);
 
     m_window = SDL_CreateWindow("Hummingbird", 100, 100, 1024, 768, window_flags);
     if (m_window == nullptr) {

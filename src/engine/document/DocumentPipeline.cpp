@@ -94,6 +94,10 @@ KeyFields key_fields(const InputEvent& event) {
             return {"Home", "Home"};
         case Key::End:
             return {"End", "End"};
+        case Key::PageUp:
+            return {"PageUp", "PageUp"};
+        case Key::PageDown:
+            return {"PageDown", "PageDown"};
         case Key::Left:
             return {"ArrowLeft", "ArrowLeft"};
         case Key::Right:
