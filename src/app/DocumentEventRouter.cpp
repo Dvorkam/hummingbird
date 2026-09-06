@@ -56,6 +56,20 @@ bool DocumentEventRouter::handle_key_down(const Hummingbird::InputEvent& event) 
     if (tab_result.needs_repaint) {
         render_.set_controls_dirty();
     }
+    // Keyboard scrolling, for a key the document did not CLAIM. A focused text
+    // field takes Home/End for its caret and a listener that called
+    // `preventDefault()` takes anything, and both report `handled`; a listener
+    // that merely changed the DOM has claimed nothing, which is why the rebuild
+    // above comes first and the scroll still follows. The order every browser
+    // resolves the conflict in.
+    //
+    // The wheel was the only way to move a long page until now, and on a
+    // portal that runs to 40000px that is a great many notches; asked for by
+    // name after the third such page in a row.
+    if (!tab_result.handled && scroll_for_key(event)) {
+        render_.set_document_dirty();
+        return true;
+    }
     return tab_result.handled || tab_result.mutated;
 }
 
@@ -124,6 +138,31 @@ void DocumentEventRouter::handle_mouse_down(const Hummingbird::InputEvent& event
         return;
     }
     (void)handle_document_hit_navigation(point, viewport);
+}
+
+bool DocumentEventRouter::scroll_for_key(const Hummingbird::InputEvent& event) {
+    auto [win_w, win_h] = window_->get_size();
+    const auto viewport = chrome_.content_viewport(win_w, win_h);
+    auto& tab = app_.active_tab();
+    // A page keeps a strip of the previous screen in view so the reader does
+    // not lose their place — the fraction every browser has settled on.
+    const float page = viewport.height * 0.9f;
+    // Through the page-scroll entry points and never `scroll_by` directly: a
+    // pinned viewport (`overflow: hidden` on `html`) refuses them, as it does
+    // the wheel, and a modal's backdrop stays put under PageDown.
+    switch (event.key.key) {
+        case Hummingbird::Key::Home:
+            return tab.scroll_page_to(0.0f, viewport.height);
+        case Hummingbird::Key::End:
+            // Past any content; the clamp lands it on the last screen.
+            return tab.scroll_page_to(tab.content_height(), viewport.height);
+        case Hummingbird::Key::PageUp:
+            return tab.scroll_page_by(page, viewport.height);
+        case Hummingbird::Key::PageDown:
+            return tab.scroll_page_by(-page, viewport.height);
+        default:
+            return false;
+    }
 }
 
 void DocumentEventRouter::handle_mouse_wheel(const Hummingbird::InputEvent& event) {

@@ -66,6 +66,10 @@ Key to_key(SDL_Keycode kc) {
             return Key::Home;
         case SDLK_END:
             return Key::End;
+        case SDLK_PAGEUP:
+            return Key::PageUp;
+        case SDLK_PAGEDOWN:
+            return Key::PageDown;
         case SDLK_LEFT:
             return Key::Left;
         case SDLK_RIGHT:

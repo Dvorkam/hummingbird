@@ -756,15 +756,30 @@ void Tab::scroll_at(const Layout::Point& point, float delta_px, const Layout::Re
         return;
     }
     latched_to_pane_ = false;
-    // `overflow: hidden` on `html`/`body` propagates to the VIEWPORT and pins the
-    // page (story 10.2.1.5) — that is how a modal or a fullscreen app stops the
-    // document scrolling behind it.
-    const bool page_may_scroll = !tree || Layout::Scroll::viewport_is_scrollable(*tree);
-    if (remaining.y != 0.0f && page_may_scroll) {
+    if (remaining.y != 0.0f && page_may_scroll()) {
         scroll_by(-remaining.y, viewport.height);
         return;
     }
     mark_dirty("scroll_at");
+}
+
+bool Tab::page_may_scroll() const {
+    const auto* tree = document_pipeline_->render_root();
+    return !tree || Layout::Scroll::viewport_is_scrollable(*tree);
+}
+
+bool Tab::scroll_page_by(float delta_px, float viewport_height) {
+    if (!page_may_scroll()) return false;
+    scroll_by(delta_px, viewport_height);
+    return true;
+}
+
+bool Tab::scroll_page_to(float y, float viewport_height) {
+    if (!page_may_scroll()) return false;
+    layout_state_.scroll_to(y, viewport_height);
+    document_pipeline_->set_viewport_scroll_offset(layout_state_.scroll_y);
+    mark_dirty();
+    return true;
 }
 
 void Tab::scroll_by(float delta_px, float viewport_height) {

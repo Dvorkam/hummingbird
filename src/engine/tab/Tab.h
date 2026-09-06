@@ -146,6 +146,16 @@ public:
     // chaining the remainder outward and finally to the document.
     void scroll_at(const Layout::Point& point, float delta_px, const Layout::Rect& viewport);
     void scroll_by(float delta_px, float viewport_height);
+    // Whether the USER may scroll the document: `overflow: hidden` on `html` or
+    // `body` pins the viewport (story 10.2.1.5), which is how a modal or a
+    // fullscreen app keeps the page from moving behind it. Script scrolls are
+    // not subject to it, so `scroll_by` above stays unguarded.
+    bool page_may_scroll() const;
+    // The keyboard's page scrolls, relative and absolute. Both refuse a pinned
+    // page exactly as the wheel does and report whether they moved. End asks
+    // for a position past the bottom and the clamp lands it on the last screen.
+    bool scroll_page_by(float delta_px, float viewport_height);
+    bool scroll_page_to(float y, float viewport_height);
 
     float scroll_y() const { return layout_state_.scroll_y; }
     float content_height() const { return layout_state_.content_height; }

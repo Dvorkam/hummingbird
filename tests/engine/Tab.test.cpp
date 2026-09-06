@@ -1669,3 +1669,75 @@ TEST(EngineTabTest, M7DemoPageLoadsExternalScriptFromAssets) {
     EXPECT_EQ(script->state, Hummingbird::Engine::ResourceState::Ready);
     EXPECT_NE(script->body.find("step-external"), std::string::npos);
 }
+
+// Keyboard scrolling lands on an ABSOLUTE position, clamped to the content --
+// the move behind Home and End. Asserted against the geometry rather than a
+// number: End is "the last screen", which is content height less the viewport,
+// whatever either happens to be.
+TEST(EngineTabTest, ScrollToClampsToTheContentAtBothEnds) {
+    std::string body;
+    for (int i = 0; i < 80; ++i) {
+        body += "<p>Paragraph " + std::to_string(i) + " keeps the page well past one screen.</p>\n";
+    }
+    const std::string html = "<!doctype html><html><body>" + body + "</body></html>";
+
+    auto provider = Hummingbird::create_resource_provider();
+    ASSERT_NE(provider, nullptr);
+    HeadlessTabHarness harness(std::make_unique<InlineNetwork>(html), std::make_unique<InlineNetwork>(html),
+                               std::move(provider), nullptr);
+    harness.navigate("https://example.dev");
+    ASSERT_TRUE(harness.tick());
+    harness.paint(false);
+
+    const float viewport_height = harness.viewport().height;
+    auto& tab = harness.tab();
+    // The guard that keeps the rest from passing on a short page: a document
+    // that fits its viewport has nowhere to scroll and would satisfy every
+    // assertion below with zeros.
+    ASSERT_GT(tab.content_height(), viewport_height * 2.0f) << "the fixture must be taller than two screens";
+
+    EXPECT_TRUE(tab.scroll_page_to(1.0e9f, viewport_height));
+    EXPECT_FLOAT_EQ(tab.scroll_y(), tab.content_height() - viewport_height)
+        << "End must land on the last screen, not past it";
+
+    EXPECT_TRUE(tab.scroll_page_to(0.0f, viewport_height));
+    EXPECT_FLOAT_EQ(tab.scroll_y(), 0.0f) << "Home must land on the first screen";
+
+    EXPECT_TRUE(tab.scroll_page_to(-500.0f, viewport_height));
+    EXPECT_FLOAT_EQ(tab.scroll_y(), 0.0f) << "a negative request clamps to the top rather than going above it";
+}
+
+// A page pinned with `overflow: hidden` on `html` — a modal's backdrop, a
+// fullscreen app — refuses the keyboard exactly as it refuses the wheel. The
+// first cut of the keys went straight to `scroll_by` and moved a pinned page
+// the wheel would not; review finding.
+TEST(EngineTabTest, KeyboardPageScrollsRefuseAPinnedViewport) {
+    std::string body;
+    for (int i = 0; i < 80; ++i) {
+        body += "<p>Paragraph " + std::to_string(i) + " keeps the page well past one screen.</p>\n";
+    }
+    const std::string html =
+        "<!doctype html><html><head><style>html { overflow: hidden; }</style></head><body>" + body + "</body></html>";
+
+    auto provider = Hummingbird::create_resource_provider();
+    ASSERT_NE(provider, nullptr);
+    HeadlessTabHarness harness(std::make_unique<InlineNetwork>(html), std::make_unique<InlineNetwork>(html),
+                               std::move(provider), nullptr);
+    harness.navigate("https://example.dev");
+    ASSERT_TRUE(harness.tick());
+    harness.paint(false);
+
+    const float viewport_height = harness.viewport().height;
+    auto& tab = harness.tab();
+    ASSERT_GT(tab.content_height(), viewport_height * 2.0f) << "the fixture must be taller than two screens";
+    ASSERT_FALSE(tab.page_may_scroll()) << "`overflow: hidden` on html must pin the viewport";
+
+    EXPECT_FALSE(tab.scroll_page_to(1.0e9f, viewport_height)) << "End must report that it did not move";
+    EXPECT_FLOAT_EQ(tab.scroll_y(), 0.0f) << "End moved a pinned page";
+    EXPECT_FALSE(tab.scroll_page_by(-500.0f, viewport_height)) << "PageDown must report that it did not move";
+    EXPECT_FLOAT_EQ(tab.scroll_y(), 0.0f) << "PageDown moved a pinned page";
+
+    // A script scroll is not the user's, and `overflow: hidden` does not stop it.
+    tab.scroll_by(-500.0f, viewport_height);
+    EXPECT_FLOAT_EQ(tab.scroll_y(), 500.0f) << "a programmatic scroll must still move a pinned page";
+}

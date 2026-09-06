@@ -1,13 +1,20 @@
 #include <gtest/gtest.h>
 
+#include <chrono>
 #include <deque>
 #include <memory>
 #include <optional>
 #include <string>
+#include <thread>
 
 #include "app/BrowserApp.h"
+#include "app/BrowserChrome.h"
+#include "core/dom/Element.h"
 #include "core/platform_api/IWindow.h"
 #include "engine/tab/Tab.h"
+#include "layout/RenderObject.h"
+#include "layout/geometry/GeometryUtils.h"
+#include "layout/paint/StackingContext.h"
 #include "test_utils/TestGraphicsContext.h"
 
 namespace {
@@ -118,6 +125,33 @@ Hummingbird::InputEvent make_text_input(std::string text) {
     event.type = Hummingbird::EventType::TextInput;
     event.text.text = std::move(text);
     return event;
+}
+
+Hummingbird::InputEvent make_mouse_down(int x, int y) {
+    Hummingbird::InputEvent event;
+    event.type = Hummingbird::EventType::MouseDown;
+    event.mouse_button.x = x;
+    event.mouse_button.y = y;
+    event.mouse_button.button = Hummingbird::MouseButton::Left;
+    return event;
+}
+
+// The window-space centre of the first `<input>` visible in `viewport`, found
+// through the same paint order the hit-tester walks, so the click lands where
+// the engine believes the box is rather than where a hand-computed offset
+// chain puts it.
+std::optional<Hummingbird::Layout::Point> visible_text_field_centre(const Hummingbird::Layout::RenderObject& root,
+                                                                    const Hummingbird::Layout::Rect& viewport) {
+    for (const auto& entry : Hummingbird::Layout::Stacking::build_paint_order(root, &viewport)) {
+        const auto* element = dynamic_cast<const Hummingbird::DOM::Element*>(entry.node->get_dom_node());
+        if (!element || element->get_tag_name() != "input") continue;
+        const auto& box = entry.absolute;
+        const Hummingbird::Layout::Point centre{box.x + box.width * 0.5f, box.y + box.height * 0.5f};
+        if (!Hummingbird::Layout::rect_contains_point(viewport, centre)) continue;
+        if (entry.clip && !Hummingbird::Layout::rect_contains_point(*entry.clip, centre)) continue;
+        return centre;
+    }
+    return std::nullopt;
 }
 }  // namespace
 
@@ -256,4 +290,94 @@ TEST(BrowserAppTabsTest, GpuResourcesAreReleasedBeforeTheWindowCloses) {
     EXPECT_TRUE(graphics->released_before_window_close)
         << "textures were released after the renderer was destroyed (or not at all)";
     EXPECT_TRUE(graphics->window_closed) << "the window should still be closed during shutdown";
+}
+
+// Home, End, PageDown and PageUp move the document when nothing is editing.
+//
+// Driven through the real window event queue and the real router, because the
+// interesting decision is not the arithmetic but WHO gets the key: a focused
+// text field takes Home/End for its caret and the page must not move, and an
+// unfocused page must. The wheel was the only way to move a long page before
+// this; a 40000px portal is a great many notches.
+TEST(BrowserAppTabsTest, NavigationKeysScrollTheDocumentWhenNothingIsEditing) {
+    auto window = std::make_unique<QueuedWindow>();
+    ASSERT_NE(window, nullptr);
+    window->open();
+    auto* window_ptr = window.get();
+
+    Hummingbird::App::BrowserApp app(std::move(window));
+    app.start();
+    // The start page fits the window, which the guard below caught on the first
+    // run: a page that fits has nowhere to scroll and every assertion here
+    // would hold with zeros. m10.html is the longest page the stub web serves.
+    //
+    // Navigated the way a person does — the bar is focused at start with the
+    // caret after `https://example.dev`, so type the path and submit — because
+    // Enter is what blurs the URL bar. A programmatic navigation left it
+    // focused, and End then rightly went to its caret and never to the page.
+    window_ptr->push_event(make_text_input("/m10"));
+    ASSERT_TRUE(app.tick());
+    window_ptr->push_event(make_plain_key(Hummingbird::Key::Enter));
+    ASSERT_TRUE(app.tick());
+    ASSERT_EQ(app.active_tab().requested_url(), "https://example.dev/m10");
+    // The stub web answers on a thread pool, so this waits on the clock rather
+    // than on a tick count: forty ticks took 7ms and the page was not in yet.
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (app.active_tab().content_height() <= 768.0f && std::chrono::steady_clock::now() < deadline) {
+        ASSERT_TRUE(app.tick());
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    auto& tab = app.active_tab();
+    ASSERT_GT(tab.content_height(), 768.0f)
+        << "the page must be taller than the window for this to test anything; it is " << tab.content_height() << "px";
+    ASSERT_FLOAT_EQ(tab.scroll_y(), 0.0f);
+
+    window_ptr->push_event(make_plain_key(Hummingbird::Key::End));
+    ASSERT_TRUE(app.tick());
+    const float at_end = tab.scroll_y();
+    EXPECT_GT(at_end, 0.0f) << "End did not move the page";
+    EXPECT_LT(at_end, tab.content_height()) << "End scrolled past the content";
+
+    window_ptr->push_event(make_plain_key(Hummingbird::Key::Home));
+    ASSERT_TRUE(app.tick());
+    EXPECT_FLOAT_EQ(tab.scroll_y(), 0.0f) << "Home did not return to the top";
+
+    window_ptr->push_event(make_plain_key(Hummingbird::Key::PageDown));
+    ASSERT_TRUE(app.tick());
+    const float after_page_down = tab.scroll_y();
+    EXPECT_GT(after_page_down, 0.0f) << "PageDown did not move the page";
+    EXPECT_LT(after_page_down, at_end) << "one PageDown must not reach what End reaches";
+
+    window_ptr->push_event(make_plain_key(Hummingbird::Key::PageUp));
+    ASSERT_TRUE(app.tick());
+    EXPECT_FLOAT_EQ(tab.scroll_y(), 0.0f) << "PageUp after one PageDown must be back at the top";
+
+    // The first conflict case: a text field IN THE PAGE. Its caret takes
+    // Home/End and the page must stay put — the document router's decision,
+    // since the chrome never sees a key bound for the page. The demo card at
+    // the foot of the page carries such a field, so End brings it on screen.
+    window_ptr->push_event(make_plain_key(Hummingbird::Key::End));
+    ASSERT_TRUE(app.tick());
+    const float scrolled_to_end = tab.scroll_y();
+    ASSERT_GT(scrolled_to_end, 0.0f);
+    ASSERT_NE(tab.render_root(), nullptr);
+    const auto viewport = Hummingbird::App::BrowserChrome{}.content_viewport(1024, 768);
+    const auto field = visible_text_field_centre(*tab.render_root(), viewport);
+    ASSERT_TRUE(field.has_value()) << "the keyboard card on m10.html must carry a text field, visible at End";
+    window_ptr->push_event(make_mouse_down(static_cast<int>(field->x), static_cast<int>(field->y)));
+    ASSERT_TRUE(app.tick());
+    ASSERT_TRUE(tab.has_focused_input()) << "the click did not focus the page's text field";
+    window_ptr->push_event(make_plain_key(Hummingbird::Key::Home));
+    ASSERT_TRUE(app.tick());
+    EXPECT_FLOAT_EQ(tab.scroll_y(), scrolled_to_end)
+        << "Home while a page field is editing moved the page instead of the caret";
+
+    // The second: with the URL bar editing, the same keys belong to its caret.
+    window_ptr->push_event(make_ctrl_key(Hummingbird::Key::L));  // focus the URL bar
+    ASSERT_TRUE(app.tick());
+    const float before_caret_key = tab.scroll_y();
+    window_ptr->push_event(make_plain_key(Hummingbird::Key::Home));
+    ASSERT_TRUE(app.tick());
+    EXPECT_FLOAT_EQ(tab.scroll_y(), before_caret_key)
+        << "Home while the URL bar is editing moved the page instead of the caret";
 }
