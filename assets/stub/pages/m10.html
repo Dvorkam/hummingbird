@@ -329,11 +329,13 @@
           and a box anchored to the corner has nothing to be pulled up from.</p>
 
         <p class="sp-line">The anchor is a point in the line, not a corner of the box: this sentence
-          contains <span class="sp-badge">an absolute badge</span> that should appear right here,
-          between &ldquo;contains&rdquo; and the word after it, overlapping the text rather than
-          pushing it along.</p>
-        <p class="note">The line must be no taller for it and the words must not break around it
-          &mdash; an out-of-flow box takes no room on the line it merely remembers.</p>
+          contains <span class="sp-badge">an absolute badge</span> and the words it now hides are
+          still in the line underneath it &mdash; an out-of-flow box paints over its neighbours
+          instead of pushing them along.</p>
+        <p class="note">So the badge belongs immediately after &ldquo;contains&rdquo;, where its
+          <code>&lt;span&gt;</code> actually sits, and the line must be no taller for it and must not
+          break around it &mdash; an out-of-flow box takes no room on the line it merely remembers.
+          (The sentence reading oddly is the point: those words are painted over, not dropped.)</p>
       </div>
 
       <div class="card">
