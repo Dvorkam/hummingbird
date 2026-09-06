@@ -280,7 +280,7 @@ bool Parser::parse_functional_pseudo(const std::string& name, SelectorPart& part
 
     const bool is_not = name == "not";
     const bool is_has = name == "has";
-    if ((!is_not && !is_has) || depth >= kMaxSelectorDepth) {
+    if ((!is_not && !is_has) || depth >= kMaxSelectorDepth || (is_has && m_inside_has)) {
         skip_parenthesized_group();
         return false;
     }
@@ -288,8 +288,11 @@ bool Parser::parse_functional_pseudo(const std::string& name, SelectorPart& part
     const size_t group_start = m_pos;
     advance();  // '('
     SelectorPart::Pseudo pseudo{is_has ? SelectorPart::PseudoClass::Has : SelectorPart::PseudoClass::Not, {}, {}, {}};
+    const bool was_inside_has = m_inside_has;
+    m_inside_has = was_inside_has || is_has;
     const bool parsed = is_has ? parse_has_argument(pseudo.arguments, pseudo.argument_combinators, depth)
                                : parse_not_argument(pseudo.arguments, depth);
+    m_inside_has = was_inside_has;
     // Rewind and re-consume the group as an opaque unit either way: on failure
     // the cursor is stranded mid-argument, and on success the argument parser
     // stops AT the ')' without eating it. One path for both is less to get

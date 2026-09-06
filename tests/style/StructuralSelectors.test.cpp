@@ -331,6 +331,21 @@ TEST_F(StructuralSelectorTest, HasWithASelectorListMatchesEither) {
               (std::vector<std::string>{"a", "b"}));
 }
 
+// `:has()` may not nest (Selectors 4 §4.5), directly or through `:not()`, and
+// the whole selector is invalid when it does — the conservative-rejection
+// contract, not an approximation that happens to match. The first cut let
+// `parse_simple_selector` recurse into another `:has()`; review finding.
+TEST_F(StructuralSelectorTest, ANestedHasIsInvalidAndDropsTheSelector) {
+    const char* kNested = "<div class='a' id='a'><div class='b'><div class='c'>x</div></div></div>";
+    EXPECT_TRUE(matched(".a:has(.b:has(.c))", kNested).empty()) << "`:has()` inside `:has()` is invalid";
+    EXPECT_TRUE(matched(".a:has(:not(:has(.c)))", kNested).empty()) << "`:has()` under `:not()` inside `:has()` too";
+    // The guard is scoped to the argument: a second `:has()` BESIDE the first
+    // is ordinary, and so is one on a later selector in the same list.
+    EXPECT_EQ(matched(".a:has(.b):has(.c)", kNested), (std::vector<std::string>{"a"}));
+    EXPECT_EQ(matched(".a:has(.b:has(.c)), .a:has(.c)", kNested), (std::vector<std::string>{}))
+        << "an invalid selector invalidates its whole list, as CSS requires";
+}
+
 TEST_F(StructuralSelectorTest, HasStopsMatchingWhenTheArgumentIsAbsent) {
     // The negative half, stated separately because "matches when present" is
     // satisfied by a selector that matches everything.
@@ -340,7 +355,26 @@ TEST_F(StructuralSelectorTest, HasStopsMatchingWhenTheArgumentIsAbsent) {
 // `:checked` reads the `checked` ATTRIBUTE, which is where this engine keeps the
 // state — the input painter reads it and the script host writes it.
 TEST_F(StructuralSelectorTest, CheckedMatchesACheckedInput) {
-    EXPECT_EQ(matched("input:checked", "<input id='on' checked><input id='off'>"), (std::vector<std::string>{"on"}));
+    EXPECT_EQ(matched("input:checked", "<input id='on' type='checkbox' checked><input id='off' type='checkbox'>"),
+              (std::vector<std::string>{"on"}));
+}
+
+// ...but only on the elements that HAVE a checkedness: a checkbox, a radio, a
+// selected option (Selectors 4 §14.3.4). The first cut matched any element
+// carrying the attribute, so `<div checked>` and a text input with a stray
+// `checked` lit up; review finding.
+TEST_F(StructuralSelectorTest, CheckedIsOnlyAToggleInputOrASelectedOption) {
+    EXPECT_EQ(matched(":checked",
+                      "<div id='div' checked>x</div>"
+                      "<input id='text' type='text' checked>"
+                      "<input id='untyped' checked>"
+                      "<input id='box' type='checkbox' checked>"
+                      "<input id='radio' type='radio' checked>"
+                      "<input id='off' type='checkbox'>"),
+              (std::vector<std::string>{"box", "radio"}));
+    EXPECT_EQ(matched("option:checked",
+                      "<select><option id='plain'>a</option><option id='picked' selected>b</option></select>"),
+              (std::vector<std::string>{"picked"}));
 }
 
 // The case the whole ticket was filed for: a CSS-only disclosure. seznam.cz

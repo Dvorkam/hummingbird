@@ -12,6 +12,7 @@
 #include "core/utils/StringUtils.h"
 #include "html/HtmlAttributeNames.h"
 #include "html/HtmlTagNames.h"
+#include "style/compute/StyleDefaults.h"
 #include "style/compute/Stylesheet.h"
 
 namespace Hummingbird::Css {
@@ -22,6 +23,23 @@ bool matches_simple_selector(const DOM::Node* node, const SelectorPart& selector
 bool has_relative_match(const DOM::Element& subject, const SelectorPart& argument, SelectorCombinator combinator);
 
 namespace {
+// `:checked` (Selectors 4 §14.3.4) is defined for a checked checkbox or radio
+// and a selected option — nothing else, so `<div checked>` and a text input
+// carrying a stray `checked` do not match. The attribute IS the state here:
+// the input painter reads it and the script host writes it, so a `checked`
+// property set from JavaScript and a `checked` attribute in the markup are
+// the same thing to this selector, which is what a page expects.
+bool is_checked_control(const DOM::Element& element) {
+    const auto& tag = element.get_tag_name();
+    if (tag == Hummingbird::Html::TagNames::Input) {
+        return StyleDefaults::input_type_is_toggle(element) && element.find_attribute("checked") != nullptr;
+    }
+    if (tag == Hummingbird::Html::TagNames::Option) {
+        return element.find_attribute("selected") != nullptr;
+    }
+    return false;
+}
+
 bool has_id(const DOM::Element& element, const std::string& expected) {
     const auto* value = element.find_attribute(Hummingbird::Html::AttributeNames::Id);
     return value && *value == expected;
@@ -287,11 +305,7 @@ bool matches_simple_selector(const DOM::Node* node, const SelectorPart& selector
                 matches = matches_structural(*element, pseudo);
                 break;
             case SelectorPart::PseudoClass::Checked:
-                // The attribute IS the state: the input painter reads it and
-                // the script host writes it, so a `checked` property set from
-                // JavaScript and a `checked` attribute in the markup are the
-                // same thing to this selector, which is what a page expects.
-                matches = element->find_attribute("checked") != nullptr;
+                matches = is_checked_control(*element);
                 break;
             case SelectorPart::PseudoClass::Has: {
                 // A selector LIST is an OR: `:has(.a, .b)` matches an element

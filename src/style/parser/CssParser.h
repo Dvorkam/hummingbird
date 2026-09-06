@@ -92,6 +92,10 @@ private:
     // Kept as one member so the two cannot be separated by accident.
     TokenStream m_stream;
     size_t m_pos = 0;
+    // Set while a `:has()` argument is being parsed: `:has()` may not nest
+    // (Selectors 4 §4.5), at any depth of the argument — `:has(:not(:has()))`
+    // is as invalid as `:has(:has())` — and the whole selector is dropped.
+    bool m_inside_has = false;
     Core::Utils::WarnOnce m_unknown_properties;
     Core::Utils::WarnOnce m_unsupported_selectors;
 };
