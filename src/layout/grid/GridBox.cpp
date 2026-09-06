@@ -223,7 +223,7 @@ void GridBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
     for (auto& item : items) {
         const float cell_w = span_width(item.col, item.col_span);
         const float inner_w = std::max(0.0f, cell_w - horizontal_margins(item));
-        item.box->layout(context, {{0.0f, 0.0f, inner_w, 0.0f}, constraint});
+        item.box->layout(context, {{0.0f, 0.0f, inner_w, 0.0f}, constraint, cell_w});
         item.natural_height = item.box->get_rect().height;
     }
 

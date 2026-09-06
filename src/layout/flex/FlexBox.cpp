@@ -328,7 +328,8 @@ void FlexBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
         if (!basis) {
             if (row) {
                 if (participates_in_inline_layout(*item.box)) {
-                    item.box->layout(context, {{0.0f, 0.0f, metrics.content_width, 0.0f}, constraint});
+                    item.box->layout(context,
+                                     {{0.0f, 0.0f, metrics.content_width, 0.0f}, constraint, metrics.content_width});
                     basis = item.box->get_rect().width;
                 } else {
                     // A display:block item stretches to fill this oversized probe
@@ -348,7 +349,7 @@ void FlexBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
                 }
             } else {
                 float available = std::max(0.0f, metrics.content_width - item.margins.left - item.margins.right);
-                item.box->layout(context, {{0.0f, 0.0f, available, 0.0f}, constraint});
+                item.box->layout(context, {{0.0f, 0.0f, available, 0.0f}, constraint, metrics.content_width});
                 item.measured_at_width = available;
                 basis = item.box->get_rect().height;
             }
@@ -553,7 +554,8 @@ void FlexBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
                 // the work, and the promise has to be re-checked whenever
                 // anything touches the box in between.
                 if (item.measured_for_minimum || !items_are_provisional || !Metrics::has_probe_geometry(*item.box)) {
-                    item.box->layout(context, {{0.0f, 0.0f, item.target_main, 0.0f}, constraint});
+                    item.box->layout(context,
+                                     {{0.0f, 0.0f, item.target_main, 0.0f}, constraint, metrics.content_width});
                 } else {
                     item.box->note_skipped_pass(RenderObject::SkippedPass::FlexRowFinal);
                 }
@@ -589,7 +591,7 @@ void FlexBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
                 // `force_rect_main` and `apply_explicit_height` below still run
                 // either way - they act on the rect, not on the subtree.
                 if (layout_width != item.measured_at_width) {
-                    item.box->layout(context, {{0.0f, 0.0f, layout_width, 0.0f}, constraint});
+                    item.box->layout(context, {{0.0f, 0.0f, layout_width, 0.0f}, constraint, metrics.content_width});
                 } else {
                     item.box->note_skipped_pass(RenderObject::SkippedPass::FlexColumnFinal);
                 }

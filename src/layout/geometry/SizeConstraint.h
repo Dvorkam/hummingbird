@@ -56,20 +56,22 @@ constexpr bool is_intrinsic_measurement(SizeConstraint constraint) {
 struct LayoutInput {
     Rect bounds;
     SizeConstraint constraint = SizeConstraint::Definite;
-    // What a PERCENTAGE resolves against: the containing block's content width.
+    // What a PERCENTAGE resolves against: the containing block's content width,
+    // which the CALLER has to state because only it knows.
     //
-    // Not the same number as `bounds.width`, which already has this box's own
-    // margins taken out of it -- a percentage is a fraction of the containing
-    // block, not of what is left for this box inside it. It defaults to
-    // `bounds.width` because for the overwhelming majority of boxes (no
-    // horizontal margins) the two ARE the same, and a caller that knows better
-    // says so; `layout_block_child` is the one that does.
+    // It is emphatically NOT `bounds.width`. That is the space left for this
+    // box, and every interesting caller has already taken something out of it:
+    // a float's own margins, a flex item's flexed main size, a grid item's cell
+    // less its margins, an atomic inline's shrink-to-fit result. Defaulting to
+    // it looked harmless and silently resolved a 50% padding on a float in a
+    // 400px block to 180px instead of 200 -- a wrong answer that reads as a
+    // plausible one, which is the worst kind. Zero is the default instead: an
+    // unstated basis makes a percentage vanish, and a missing padding is
+    // something a fixture and an eye can both catch.
     float percent_basis = 0.0f;
 
-    LayoutInput(const Rect& rect)  // NOLINT(google-explicit-constructor)
-        : bounds(rect), percent_basis(rect.width) {}
-    LayoutInput(const Rect& rect, SizeConstraint size_constraint)
-        : bounds(rect), constraint(size_constraint), percent_basis(rect.width) {}
+    LayoutInput(const Rect& rect) : bounds(rect) {}  // NOLINT(google-explicit-constructor)
+    LayoutInput(const Rect& rect, SizeConstraint size_constraint) : bounds(rect), constraint(size_constraint) {}
     LayoutInput(const Rect& rect, SizeConstraint size_constraint, float basis)
         : bounds(rect), constraint(size_constraint), percent_basis(basis) {}
 };

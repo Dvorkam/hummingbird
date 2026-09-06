@@ -303,15 +303,11 @@ protected:
             m_used_padding = {};
             return;
         }
-        m_used_padding = style->padding;
         if (!style->has_percent_padding || input.constraint != SizeConstraint::Definite) {
+            m_used_padding = style->padding;
             return;
         }
-        const float basis = input.percent_basis;
-        m_used_padding.top += style->padding_percent.top * 0.01f * basis;
-        m_used_padding.right += style->padding_percent.right * 0.01f * basis;
-        m_used_padding.bottom += style->padding_percent.bottom * 0.01f * basis;
-        m_used_padding.left += style->padding_percent.left * 0.01f * basis;
+        m_used_padding = style->used_padding(input.percent_basis);
     }
 
     Rect m_rect;

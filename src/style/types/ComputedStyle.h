@@ -215,6 +215,20 @@ struct ComputedStyle {
     // implement wrongly.
     EdgeSizes padding_percent;
     bool has_percent_padding = false;
+    // The used padding against a containing block `basis` px wide. Lives here,
+    // beside the two halves it adds together, because three places need it --
+    // a box resolving its own, a replaced element sizing itself, and anything
+    // measuring one -- and a rule written three times gets fixed in one.
+    EdgeSizes used_padding(float basis) const {
+        EdgeSizes used = padding;
+        if (has_percent_padding) {
+            used.left += padding_percent.left * 0.01f * basis;
+            used.right += padding_percent.right * 0.01f * basis;
+            used.top += padding_percent.top * 0.01f * basis;
+            used.bottom += padding_percent.bottom * 0.01f * basis;
+        }
+        return used;
+    }
     enum class BoxSizing { ContentBox, BorderBox };
     BoxSizing box_sizing = BoxSizing::ContentBox;
     bool transform_has_translate = false;

@@ -77,7 +77,7 @@ void RenderImage::paint_self(IGraphicsContext& context, const Point& offset) con
 
     auto* element = static_cast<const DOM::Element*>(get_dom_node());
     const auto* style = get_computed_style();
-    Metrics::Insets insets = Metrics::compute_insets(style);
+    Metrics::Insets insets = Metrics::compute_insets(*this);
 
     Rect content{offset.x + m_rect.x + insets.left, offset.y + m_rect.y + insets.top,
                  m_rect.width - insets.left - insets.right, m_rect.height - insets.top - insets.bottom};

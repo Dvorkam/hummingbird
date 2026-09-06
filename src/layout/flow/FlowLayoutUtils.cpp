@@ -115,7 +115,9 @@ void layout_float_child(IGraphicsContext& context, RenderObject& child, const Ch
         available_width = 0.0f;
     }
     Rect child_bounds = {content_left, cursor.y, available_width, 0.0f};
-    child.layout(context, {child_bounds, constraint});
+    // `available_width` already has this float's margins out of it; a percentage
+    // is a fraction of the containing block, so the basis is the full content box.
+    child.layout(context, {child_bounds, constraint, content_right - content_left});
 
     FloatLayout::FloatPlacement placement =
         FloatLayout::place_float(floats, float_type, cursor.y, child.get_rect().width, child.get_rect().height,

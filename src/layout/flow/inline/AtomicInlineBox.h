@@ -51,13 +51,16 @@ protected:
         m_inline_measured_height = 0.0f;
     }
 
-    // The measurement context is unused on purpose: an atomic inline is measured
-    // at the probe and shrink-to-fits, so it resolves percentages against the
-    // width it is finally given rather than against its parent's. That second,
-    // definite pass is inside `measure_atomic_inline`.
-    void measure_inline(IGraphicsContext& context, const InlineMeasureContext& /*measure*/) override {
+    // The measurement context carries the CONTAINING BLOCK's content width, and
+    // the definite pass inside `measure_atomic_inline` needs it: an atomic
+    // inline shrink-to-fits, but a percentage padding on it is a fraction of the
+    // block it sits in, not of the width it shrank to. Ignoring the context here
+    // made `display: inline-block; padding-left: 50%` come out as no padding at
+    // all, because the only pass that could have resolved it was measuring
+    // against itself.
+    void measure_inline(IGraphicsContext& context, const InlineMeasureContext& measure) override {
         m_inline_atomic = true;
-        const auto measured = InlineLayout::measure_atomic_inline(context, *this);
+        const auto measured = InlineLayout::measure_atomic_inline(context, *this, measure.percent_basis);
         m_inline_measured_width = measured.width;
         m_inline_measured_height = measured.height;
     }

@@ -19,7 +19,15 @@ namespace Hummingbird::Layout {
 namespace {
 bool has_insets(const Css::ComputedStyle* style) {
     Metrics::Insets insets = Metrics::compute_insets(style);
-    return insets.left > 0.0f || insets.right > 0.0f || insets.top > 0.0f || insets.bottom > 0.0f;
+    if (insets.left > 0.0f || insets.right > 0.0f || insets.top > 0.0f || insets.bottom > 0.0f) {
+        return true;
+    }
+    // A percentage padding is an inset too, and `compute_insets(style)` can only
+    // see the px half -- a style on its own has no containing block to resolve
+    // the other against. Without this a `<span style="padding-left: 25%">` was
+    // not atomic, so nothing ever measured its padding and it laid out as bare
+    // text hard against the word before it.
+    return style && style->has_percent_padding;
 }
 
 }  // namespace
@@ -45,7 +53,7 @@ void InlineBox::measure_inline(IGraphicsContext& context, const InlineMeasureCon
         // subtree that is inline by construction, and the alternative is two
         // spellings of the same operation, which is how the alignment rule came
         // to be fixed in one of them and not the other.
-        const auto measured = InlineLayout::measure_atomic_inline(context, *this);
+        const auto measured = InlineLayout::measure_atomic_inline(context, *this, measure.percent_basis);
         m_inline_measured_width = measured.width;
         m_inline_measured_height = measured.height;
         return;
@@ -69,7 +77,7 @@ void InlineBox::measure_inline(IGraphicsContext& context, const InlineMeasureCon
 void InlineBox::collect_inline_runs(IGraphicsContext& context, std::vector<InlineRun>& runs) {
     if (m_inline_atomic) {
         const auto* style = get_computed_style();
-        Metrics::Insets insets = Metrics::compute_insets(style);
+        Metrics::Insets insets = Metrics::compute_insets(*this);
         InlineRun run;
         run.owner = this;
         run.local_index = 0;

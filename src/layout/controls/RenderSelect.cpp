@@ -101,7 +101,7 @@ std::string RenderSelect::selected_label() const {
 void RenderSelect::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
     const Rect& bounds = input.bounds;
     const auto* style = get_computed_style();
-    const Metrics::Insets insets = Metrics::compute_insets(style);
+    const Metrics::Insets insets = Metrics::compute_insets(*this);
 
     // Sized to the WIDEST option, not to the selected one: a drop-down that
     // resized every time the user picked something would be worse than one that

@@ -45,7 +45,7 @@ void RenderTable::layout_impl(IGraphicsContext& context, const LayoutInput& inpu
     const Rect& bounds = input.bounds;
     const SizeConstraint constraint = input.constraint;
     const auto* style = get_computed_style();
-    Metrics::Insets insets = Metrics::compute_insets(style);
+    Metrics::Insets insets = Metrics::compute_insets(*this);
     float available_width = Metrics::compute_available_width(bounds, insets);
     auto plan = compute_table_column_layout(*this, context, available_width, constraint);
 
@@ -99,7 +99,7 @@ void RenderTableRow::layout_row(IGraphicsContext& context, const Rect& bounds, c
             cell_width += column_widths[i];
         }
         Rect cell_bounds{cursor_x, 0.0f, cell_width, 0.0f};
-        cell->layout(context, {cell_bounds, constraint});
+        cell->layout(context, {cell_bounds, constraint, cell_width});
         row_height = std::max(row_height, cell->get_rect().height);
         cursor_x += cell->get_rect().width;
         col += span;

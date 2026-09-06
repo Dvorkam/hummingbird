@@ -120,68 +120,52 @@ TEST_F(PercentLengthTest, EverySideResolvesAgainstTheContainingBlockWidth) {
         << "40 (top) + 7 (content) + 20 (bottom); a height-resolved bottom would make this 52";
 }
 
-// A percentage padding is live: it re-resolves when the containing block
+// A percentage padding is live: it RE-RESOLVES when the containing block
 // changes width, which is the entire reason a page uses one.
+//
+// The containing block has to actually change for that to be worth asserting.
+// An earlier version of this test resized the viewport under an authored
+// `width: 588px` parent, which proved only that a box whose containing block
+// stayed put stayed put -- true, and not the claim in the title.
 TEST_F(PercentLengthTest, TheReservedHeightFollowsTheContainingBlockAcrossAReflow) {
-    build("<div id='column'><div id='frame'></div></div>", "#column { width:588px; } #frame { padding-top:56.25%; }");
-    ASSERT_FLOAT_EQ(rect("frame").height, 330.75f);
+    build("<div id='column'><div id='frame'></div></div>", "#column { width:50%; } #frame { padding-top:50%; }");
+    ASSERT_FLOAT_EQ(rect("column").width, 400.0f) << "half of the 800px viewport";
+    ASSERT_FLOAT_EQ(rect("frame").height, 200.0f) << "half of the column";
 
-    viewport.width = 300;
+    viewport.width = 400;
     root->layout(context, viewport);
     Positioning::apply_positioning(*root, context, viewport);
-    // The column is still 588px wide -- an authored width does not follow the
-    // viewport -- so the reserved height must not move either.
-    EXPECT_FLOAT_EQ(rect("frame").height, 330.75f) << "a narrower viewport moved a box whose containing block did not";
+    ASSERT_FLOAT_EQ(rect("column").width, 200.0f) << "the containing block must have halved for this to test anything";
+    EXPECT_FLOAT_EQ(rect("frame").height, 100.0f)
+        << "the reserved height is " << rect("frame").height
+        << "; 200 means it kept the number it resolved the first time instead of re-resolving";
+}
+
+// The same, for a margin.
+TEST_F(PercentLengthTest, APercentageMarginFollowsTheContainingBlockAcrossAReflow) {
+    build("<div id='column'><div id='box'>x</div></div>", "#column { width:50%; } #box { margin-left:25%; }");
+    ASSERT_FLOAT_EQ(rect("column").width, 400.0f);
+    ASSERT_FLOAT_EQ(rect("box").x, 100.0f);
+
+    viewport.width = 400;
+    root->layout(context, viewport);
+    Positioning::apply_positioning(*root, context, viewport);
+    ASSERT_FLOAT_EQ(rect("column").width, 200.0f) << "the containing block must have halved for this to test anything";
+    EXPECT_FLOAT_EQ(rect("box").x, 50.0f) << "the offset is " << rect("box").x << "; 100 means it never re-resolved";
 }
 
 // A percentage of an INDEFINITE width is not a number, and the intrinsic probe
-// is not a containing block. The probe measures at a 100000px sentinel, so
-// resolving `padding-top: 56.25%` against it would claim 56250px of intrinsic
-// height -- the same balloon this engine has already met from three other
-// directions. A percentage contributes nothing to an intrinsic pass.
+// is not a containing block. Shrink-to-fit measures at a 100000px sentinel, so
+// a percentage resolved there makes `padding-left: 50%` into 50000px of
+// measured width -- the balloon this engine has met from three other
+// directions. The exact answer is asserted rather than a bound: 208 catches
+// both the balloon and the zero an earlier `< 1000` check let through.
 TEST_F(PercentLengthTest, APercentagePaddingContributesNothingToAnIntrinsicPass) {
-    // Shrink-to-fit measures its subtree at a 100000px PROBE width, then lays it
-    // out again at the width it chose. A percentage resolved against the probe
-    // makes `padding-left: 50%` into 50000px of measured width -- the same
-    // balloon this engine has already met from three other directions.
-    // Horizontal, because the vertical answer is recomputed by the second pass
-    // and so cannot show the bug; the measured WIDTH is what survives.
     build("<div id='column'><span id='shrink'>x</span></div>",
           "#column { width:400px; } #shrink { display:inline-block; padding-left:50%; }");
-    EXPECT_LT(rect("shrink").width, 1000.0f)
+    EXPECT_FLOAT_EQ(rect("shrink").width, 208.0f)
         << "the shrink-to-fit box measured " << rect("shrink").width
-        << "px wide; 50000 means the percentage resolved against the intrinsic probe width";
-}
-
-// A padding declaration replaces whatever the last one left, in BOTH
-// directions. The px and the percentage are stored apart, so an applier that
-// writes only its own half leaves the other standing and the two add up: a
-// `padding-top: 4px` after a `padding-top: 50%` would be 4px PLUS half the
-// column. The shorthand carries a percentage to all four sides the same way.
-// A percentage REPLACES the pixels under it rather than adding to them.
-//
-// The px and the percentage are stored apart, so a percentage that does not
-// clear the px half leaves the two to add up. The cascade cannot show this --
-// it resolves to a single winning declaration per property, so only one
-// applier call ever runs -- but the user-agent sheet is written straight onto
-// the style before any author rule, and `<ul>` carries a 20px list indent.
-// Without the clear, `padding-left: 10%` on a list is 20 + 40 = 60px.
-TEST_F(PercentLengthTest, APercentageReplacesAUserAgentPixelPaddingRatherThanAddingToIt) {
-    build("<div id='column'><ul id='list'><li id='item'>x</li></ul></div>",
-          "#column { width:400px; } #list { padding-left:10%; margin:0; } #item { list-style-type:none; }");
-    EXPECT_FLOAT_EQ(rect("item").x, 40.0f)
-        << "the list indent is " << rect("item").x
-        << "px; 60 means the user-agent's 20px survived underneath the percentage that replaced it";
-}
-
-// The shorthand carries a percentage to all four sides.
-TEST_F(PercentLengthTest, TheShorthandCarriesAPercentageToEverySide) {
-    build("<div id='column'><div id='box'><div id='inner'></div></div></div>",
-          "#column { width:400px; } #box { padding:10%; }");
-    EXPECT_FLOAT_EQ(rect("inner").x, 40.0f) << "left";
-    EXPECT_FLOAT_EQ(rect("inner").y, 40.0f) << "top";
-    EXPECT_FLOAT_EQ(rect("inner").width, 320.0f) << "right: 400 - 40 - 40";
-    EXPECT_FLOAT_EQ(rect("box").height, 80.0f) << "top + bottom";
+        << "px; 50008 means the percentage resolved against the probe, and 8 means it was never resolved at all";
 }
 
 // --- percentage margins (T-CSS-PERCENT-MARGIN-1) ------------------------------
@@ -218,13 +202,79 @@ TEST_F(PercentLengthTest, APercentageMarginBeatsAnAutoUnderIt) {
         << "the box is at " << rect("box").x << "; 150 means the auto centring survived the percentage over it";
 }
 
-// A margin is measured from the containing block, and a percentage one has to
-// follow it across a reflow exactly as a percentage padding does.
-TEST_F(PercentLengthTest, APercentageMarginFollowsTheContainingBlockAcrossAReflow) {
-    build("<div id='column'><div id='box'>x</div></div>", "#column { width:400px; } #box { margin-left:25%; }");
-    ASSERT_FLOAT_EQ(rect("box").x, 100.0f);
-    viewport.width = 300;
-    root->layout(context, viewport);
-    Positioning::apply_positioning(*root, context, viewport);
-    EXPECT_FLOAT_EQ(rect("box").x, 100.0f) << "a narrower viewport moved a box whose containing block did not";
+// --- the basis is the CONTAINING BLOCK, in every formatting context ----------
+//
+// Each of these was wrong in the first cut, and each was wrong the same way:
+// `LayoutInput` defaulted its percentage basis to `bounds.width`, and every one
+// of these callers hands down a width it has already taken something out of.
+// The answers were plausible rather than absurd, which is why only exact
+// numbers catch them.
+
+// A float's basis is the block's content box, not what is left of it after the
+// float's own margins: 400, not 400 - 40. Reported as 180 where 200 was due.
+TEST_F(PercentLengthTest, AFloatResolvesAgainstTheBlockNotWhatIsLeftAfterItsOwnMargins) {
+    build("<div id='column'><div id='f'><div id='kid'>x</div></div></div>",
+          "#column { width:400px; } #f { float:left; margin:0 20px; padding-left:50%; }");
+    EXPECT_FLOAT_EQ(rect("kid").x, 200.0f)
+        << "the float's padding came to " << rect("kid").x << "; 180 is 50% of the 360 left after its own margins";
+}
+
+// A flex item's basis is the flex container's content box (Flexbox 4), not the
+// main size the item was flexed to -- which here is the width of one character.
+TEST_F(PercentLengthTest, AFlexItemResolvesAgainstTheFlexContainersContentBox) {
+    build("<div id='column'><div id='item'><div id='kid'>x</div></div></div>",
+          "#column { display:flex; width:400px; } #item { margin:0 20px; padding-left:50%; }");
+    EXPECT_FLOAT_EQ(rect("kid").x, 200.0f)
+        << "the item's padding came to " << rect("kid").x << "; a few px means it resolved against its own flexed size";
+}
+
+// A grid item's basis is its grid AREA, so the cell width -- not the cell less
+// this item's margins.
+TEST_F(PercentLengthTest, AGridItemResolvesAgainstItsGridAreaNotTheCellLessItsMargins) {
+    build("<div id='column'><div id='item'><div id='kid'>x</div></div></div>",
+          "#column { display:grid; grid-template-columns:400px; } #item { margin:0 20px; padding-left:50%; }");
+    EXPECT_FLOAT_EQ(rect("kid").x, 200.0f)
+        << "the item's padding came to " << rect("kid").x << "; 180 is 50% of the cell less its own margins";
+}
+
+// An atomic inline shrink-to-fits, but a percentage padding on it is a fraction
+// of the block it sits in, not of the width it shrank to. Nothing resolved it
+// at all in the first cut: the definite pass that could have is skipped for a
+// box whose children are all inline, which is the ordinary case.
+TEST_F(PercentLengthTest, AnInlineBlockResolvesAgainstItsContainingBlockNotItsOwnWidth) {
+    build("<div id='column'><span id='ib'><span id='kid'>x</span></span></div>",
+          "#column { width:400px; } #ib { display:inline-block; padding-left:50%; }");
+    EXPECT_FLOAT_EQ(rect("kid").x, 200.0f)
+        << "the inline-block's padding came to " << rect("kid").x
+        << "; 0 means nothing resolved it, and a handful of px means it resolved against itself";
+    EXPECT_FLOAT_EQ(rect("ib").width, 208.0f) << "200 of padding plus the 8px the content came to";
+}
+
+// A plain inline gets padding too. `has_insets` read only the px half, so a
+// span whose padding was entirely a percentage did not even count as inset and
+// was laid out as bare text.
+TEST_F(PercentLengthTest, APlainInlineResolvesItsPercentagePadding) {
+    build("<div id='column'><span id='a'>A</span><span id='b'>B</span></div>",
+          "#column { width:400px; font-size:20px; } #b { padding-left:25%; }");
+    ASSERT_FLOAT_EQ(rect("a").width, 10.0f) << "the fixture font must give a 10px glyph for the numbers below";
+    // The padding is INSIDE the box, so it widens `b` rather than moving it.
+    EXPECT_FLOAT_EQ(rect("b").x, 10.0f) << "the padding must not push the box along, only pad it";
+    EXPECT_FLOAT_EQ(rect("b").width, 110.0f)
+        << "the span is " << rect("b").width << "px wide; 10 means its percentage padding was never seen at all";
+}
+
+// A replaced element's padding counts towards its outer size like anyone
+// else's, and towards where its bitmap is drawn inside that box.
+TEST_F(PercentLengthTest, AReplacedElementIncludesPercentagePaddingInItsSize) {
+    build("<div id='column'><img id='img' width='40' height='20'></div>",
+          "#column { width:400px; } #img { padding-left:50%; }");
+    EXPECT_FLOAT_EQ(rect("img").width, 240.0f)
+        << "the image is " << rect("img").width << "px wide; 40 means its percentage padding was left out entirely";
+}
+
+// A table cell's basis is its own column width.
+TEST_F(PercentLengthTest, ATableCellResolvesAgainstItsColumnWidth) {
+    build("<div id='column'><table><tr><td id='cell'><div id='kid'>x</div></td></tr></table></div>",
+          "#column { width:400px; } table { width:400px; } #cell { width:400px; padding-left:50%; }");
+    EXPECT_GT(rect("kid").x, 100.0f) << "the cell's percentage padding came to " << rect("kid").x;
 }

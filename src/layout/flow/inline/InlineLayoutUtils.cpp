@@ -111,7 +111,8 @@ void append_static_position_run(RenderObject& box, std::vector<InlineRun>& runs)
     runs.push_back(std::move(run));
 }
 
-AtomicInlineSize measure_atomic_inline(IGraphicsContext& context, RenderObject& box) {
+AtomicInlineSize measure_atomic_inline(IGraphicsContext& context, RenderObject& box,
+                                       std::optional<float> percent_basis) {
     // Shrink-to-fit measures at an oversized probe and then lays the subtree out
     // again at the width it chose, so the descendants agree with the box they
     // are inside.
@@ -145,7 +146,16 @@ AtomicInlineSize measure_atomic_inline(IGraphicsContext& context, RenderObject& 
     // That waste was the other half of the doubling: the block-child guard above
     // removed the second pass at the leaves, while a measuring ancestor kept
     // paying for it at every level above (T-PERF-LAYOUT-CALL-MULTIPLIER-1).
-    const bool definite_pass_follows = has_block_child && !Metrics::geometry_is_provisional();
+    // Percentage padding needs that second pass too, whatever the children are.
+    // The probe resolves it to zero -- correctly, it has no containing block --
+    // so without a definite pass an `inline-block` with `padding-left: 50%` ends
+    // up with no padding at all, which is what shipped. Boxes with a percentage
+    // padding are rare, so this widens the exponential case above by very
+    // little, and the pass is still skipped when an ancestor promises to redo it.
+    const auto* box_style = box.get_computed_style();
+    const bool needs_percent_padding = percent_basis.has_value() && box_style && box_style->has_percent_padding;
+    const bool definite_pass_follows =
+        (has_block_child || needs_percent_padding) && !Metrics::geometry_is_provisional();
 
     Metrics::ProbeResult probe;
     {
@@ -160,7 +170,21 @@ AtomicInlineSize measure_atomic_inline(IGraphicsContext& context, RenderObject& 
     }
 
     if (definite_pass_follows) {
-        box.layout(context, {Rect{0.0f, 0.0f, probe.width, 0.0f}, SizeConstraint::Definite});
+        // The probe measured this box with its percentage padding at zero, which
+        // is right for an intrinsic pass and leaves `probe.width` describing the
+        // CONTENT alone. The definite pass has a containing block, so the
+        // padding now has a number and the box is that much wider: an
+        // `inline-block` with `padding-left: 50%` in a 400px block is 200px of
+        // padding plus whatever its content came to.
+        float percent_padding = 0.0f;
+        if (percent_basis) {
+            const auto* style = box.get_computed_style();
+            if (style && style->has_percent_padding) {
+                percent_padding = (style->padding_percent.left + style->padding_percent.right) * 0.01f * *percent_basis;
+            }
+        }
+        box.layout(context, {Rect{0.0f, 0.0f, probe.width + percent_padding, 0.0f}, SizeConstraint::Definite,
+                             percent_basis.value_or(0.0f)});
         // Read the size AFTER the definite pass, not from the probe. They
         // normally agree - the used width IS the max-content width, so nothing
         // re-wraps - but if they ever disagree the definite pass is the one that

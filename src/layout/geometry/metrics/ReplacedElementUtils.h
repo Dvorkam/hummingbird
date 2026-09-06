@@ -115,6 +115,18 @@ inline float resolve_dimension(const DOM::Element& element, const Css::ComputedS
 inline LayoutSize compute_layout_size(const DOM::Element& element, const Css::ComputedStyle* style,
                                       const SizeOptions& options) {
     Metrics::Insets insets = Metrics::compute_insets(style);
+    // A replaced element's padding counts towards its outer size like anyone
+    // else's, and a percentage one resolves against the same containing-block
+    // width the percentage DIMENSIONS below use. Without this an image with
+    // `padding-left: 50%` was its bare content width, and the bitmap was drawn
+    // at the border edge rather than inside the padding.
+    if (style && style->has_percent_padding && options.containing_block_width) {
+        const auto used = style->used_padding(*options.containing_block_width);
+        insets.left += used.left - style->padding.left;
+        insets.right += used.right - style->padding.right;
+        insets.top += used.top - style->padding.top;
+        insets.bottom += used.bottom - style->padding.bottom;
+    }
     using LV = Css::ComputedStyle::LengthValue;
     // Percentages resolve against the containing block: horizontal dimensions
     // (width, min/max-width) against its content width, vertical against its
