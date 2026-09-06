@@ -41,6 +41,35 @@ inline Insets compute_insets(const Css::ComputedStyle* style) {
             padding_bottom + border_bottom};
 }
 
+// What a percentage padding adds across the INLINE axis, against a basis.
+//
+// An intrinsic measurement resolves percentage padding to zero -- correctly, it
+// has no containing block -- so any shrink-to-fit computation built on one has
+// to add it back before the result is used as a width. `max-content` plus this
+// is the width the box actually wants.
+inline float percent_padding_inline(const Css::ComputedStyle* style, float basis) {
+    if (!style || !style->has_percent_padding) {
+        return 0.0f;
+    }
+    return (style->padding_percent.left + style->padding_percent.right) * 0.01f * basis;
+}
+
+// Insets for a style whose box has not been laid out yet, against a basis the
+// caller supplies. Flex sizes its items and a replaced element sizes itself
+// before either has a rect to read a used value from, and both still have to
+// count a percentage padding.
+inline Insets compute_insets(const Css::ComputedStyle* style, float percent_basis) {
+    Insets insets = compute_insets(style);
+    if (style && style->has_percent_padding) {
+        const auto used = style->used_padding(percent_basis);
+        insets.left += used.left - style->padding.left;
+        insets.right += used.right - style->padding.right;
+        insets.top += used.top - style->padding.top;
+        insets.bottom += used.bottom - style->padding.bottom;
+    }
+    return insets;
+}
+
 // A box's own insets, with its percentage padding already resolved against the
 // containing block it was laid out in.
 //

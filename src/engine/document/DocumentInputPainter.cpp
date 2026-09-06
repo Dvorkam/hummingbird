@@ -113,7 +113,7 @@ bool low_contrast(Color foreground, Color background) {
 std::optional<InputPaintData> build_input_paint_data(const DOM::Element& element, const Layout::RenderObject& node,
                                                      const Layout::Rect& absolute, IGraphicsContext& graphics) {
     const auto* style = node.get_computed_style();
-    Layout::Metrics::Insets insets = Layout::Metrics::compute_insets(style);
+    Layout::Metrics::Insets insets = Layout::Metrics::compute_insets(node);
     Layout::Rect content = {absolute.x + insets.left, absolute.y + insets.top,
                             absolute.width - insets.left - insets.right, absolute.height - insets.top - insets.bottom};
     if (content.width <= 0.0f || content.height <= 0.0f) {

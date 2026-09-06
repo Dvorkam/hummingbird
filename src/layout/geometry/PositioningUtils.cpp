@@ -18,8 +18,12 @@ float resolve_inset(const Css::ComputedStyle::LengthValue& value, float referenc
     return value.resolve(reference);
 }
 
-std::optional<float> resolve_horizontal_offset(const Css::ComputedStyle* style, float container_width,
-                                               float box_width) {
+// `margins` are USED values: an out-of-flow box's percentage margin resolves
+// against its containing block's WIDTH, on the vertical sides too, so both
+// resolvers are handed the answer rather than reading `style->margin` -- which
+// is only the px half and made `position: absolute; margin-left: 25%` a no-op.
+std::optional<float> resolve_horizontal_offset(const Css::ComputedStyle* style, const Css::EdgeSizes& margins,
+                                               float container_width, float box_width) {
     if (!style) {
         return 0.0f;
     }
@@ -35,18 +39,18 @@ std::optional<float> resolve_horizontal_offset(const Css::ComputedStyle* style, 
     // search button uses `right:2px; margin-right:-3px` to sit flush against
     // the form border. Auto margins on a single-inset axis resolve to 0.
     if (style->left.has_value()) {
-        float margin_left = style->margin_left_auto ? 0.0f : style->margin.left;
+        float margin_left = style->margin_left_auto ? 0.0f : margins.left;
         return resolve_inset(*style->left, container_width) + margin_left;
     }
     if (style->right.has_value()) {
-        float margin_right = style->margin_right_auto ? 0.0f : style->margin.right;
+        float margin_right = style->margin_right_auto ? 0.0f : margins.right;
         return container_width - resolve_inset(*style->right, container_width) - margin_right - box_width;
     }
     return std::nullopt;
 }
 
-std::optional<float> resolve_vertical_offset(const Css::ComputedStyle* style, float container_height,
-                                             float box_height) {
+std::optional<float> resolve_vertical_offset(const Css::ComputedStyle* style, const Css::EdgeSizes& margins,
+                                             float container_height, float box_height) {
     if (!style) {
         return 0.0f;
     }
@@ -58,11 +62,11 @@ std::optional<float> resolve_vertical_offset(const Css::ComputedStyle* style, fl
         return top + std::max(0.0f, free) / 2.0f;
     }
     if (style->top.has_value()) {
-        float margin_top = style->margin_top_auto ? 0.0f : style->margin.top;
+        float margin_top = style->margin_top_auto ? 0.0f : margins.top;
         return resolve_inset(*style->top, container_height) + margin_top;
     }
     if (style->bottom.has_value()) {
-        float margin_bottom = style->margin_bottom_auto ? 0.0f : style->margin.bottom;
+        float margin_bottom = style->margin_bottom_auto ? 0.0f : margins.bottom;
         return container_height - resolve_inset(*style->bottom, container_height) - margin_bottom - box_height;
     }
     return std::nullopt;
@@ -82,7 +86,7 @@ float sole_item_alignment(Css::ComputedStyle::JustifyContent justify) {
     }
 }
 
-Point resolve_static_position(const RenderObject& node) {
+Point resolve_static_position(const RenderObject& node, const Css::EdgeSizes& margins) {
     const auto* style = node.get_computed_style();
     Point anchor = node.static_position();
     const auto* parent = node.get_parent();
@@ -107,18 +111,18 @@ Point resolve_static_position(const RenderObject& node) {
                                                                                     : 0.0f;
             if (parent_style->flex_wrap == Style::FlexWrap::WrapReverse) cross = 1.0f - cross;
             const auto& size = node.get_rect();
-            const float free_x = parent->get_rect().width - insets.left - insets.right - size.width -
-                                 style->margin.left - style->margin.right;
-            const float free_y = parent->get_rect().height - insets.top - insets.bottom - size.height -
-                                 style->margin.top - style->margin.bottom;
+            const float free_x =
+                parent->get_rect().width - insets.left - insets.right - size.width - margins.left - margins.right;
+            const float free_y =
+                parent->get_rect().height - insets.top - insets.bottom - size.height - margins.top - margins.bottom;
             anchor.x += free_x * (row ? main : cross);
             anchor.y += free_y * (row ? cross : main);
         }
     }
     // Static position describes the margin edge. Auto margins are zero when
     // the corresponding insets are auto; explicit negative margins still move it.
-    anchor.x += style->margin_left_auto ? 0.0f : style->margin.left;
-    anchor.y += style->margin_top_auto ? 0.0f : style->margin.top;
+    anchor.x += style->margin_left_auto ? 0.0f : margins.left;
+    anchor.y += style->margin_top_auto ? 0.0f : margins.top;
     return anchor;
 }
 
@@ -161,8 +165,13 @@ bool apply_positioning_recursive(RenderObject& node, IGraphicsContext& context, 
         // is the whole viewport. super.cz's full-screen overlay `<img
         // style="position:fixed; width:100%; height:100%">` laid out 1024x1536
         // in a 768px viewport, twice the screen, covering the article.
+        // An out-of-flow box's containing block is `base` -- the viewport for
+        // `fixed`, the nearest positioned ancestor's padding box for `absolute`
+        // -- so that is what its percentages resolve against. Left unstated,
+        // `position: absolute; padding-left: 50%` lost its padding entirely.
+        const Css::EdgeSizes used_margins = style->used_margin(base.width);
         Rect layout_bounds{0.0f, 0.0f, base.width, base.height};
-        node.layout(context, layout_bounds);
+        node.layout(context, {layout_bounds, SizeConstraint::Definite, base.width});
         rect = node.get_rect();
 
         // `width: auto` with only ONE inset on an axis is SHRINK-TO-FIT, not
@@ -177,10 +186,11 @@ bool apply_positioning_recursive(RenderObject& node, IGraphicsContext& context, 
         // a sentinel width and a threshold to detect it.
         const bool both_horizontal_insets = style->left.has_value() && style->right.has_value();
         if (!style->width.has_value() && !both_horizontal_insets) {
-            const float preferred = Metrics::max_content_width(node);
+            const float preferred =
+                Metrics::max_content_width(node) + Metrics::percent_padding_inline(style, base.width);
             const float fitted = std::max(0.0f, std::min(preferred, base.width));
             if (fitted < rect.width) {
-                node.layout(context, LayoutInput{Rect{0.0f, 0.0f, fitted, 0.0f}, SizeConstraint::Definite});
+                node.layout(context, LayoutInput{Rect{0.0f, 0.0f, fitted, 0.0f}, SizeConstraint::Definite, base.width});
                 rect = node.get_rect();
             }
         }
@@ -195,8 +205,8 @@ bool apply_positioning_recursive(RenderObject& node, IGraphicsContext& context, 
         if (style->top.has_value() && style->bottom.has_value() && !style->height.has_value()) {
             float top = resolve_inset(*style->top, base.height);
             float bottom = resolve_inset(*style->bottom, base.height);
-            float mt = style->margin_top_auto ? 0.0f : style->margin.top;
-            float mb = style->margin_bottom_auto ? 0.0f : style->margin.bottom;
+            float mt = style->margin_top_auto ? 0.0f : used_margins.top;
+            float mb = style->margin_bottom_auto ? 0.0f : used_margins.bottom;
             float stretched = base.height - top - bottom - mt - mb;
             if (style->min_height.has_value()) {
                 stretched = std::max(stretched, resolve_inset(*style->min_height, base.height));
@@ -209,8 +219,8 @@ bool apply_positioning_recursive(RenderObject& node, IGraphicsContext& context, 
         if (style->left.has_value() && style->right.has_value() && !style->width.has_value()) {
             float left = resolve_inset(*style->left, base.width);
             float right = resolve_inset(*style->right, base.width);
-            float ml = style->margin_left_auto ? 0.0f : style->margin.left;
-            float mr = style->margin_right_auto ? 0.0f : style->margin.right;
+            float ml = style->margin_left_auto ? 0.0f : used_margins.left;
+            float mr = style->margin_right_auto ? 0.0f : used_margins.right;
             float stretched = base.width - left - right - ml - mr;
             if (style->min_width.has_value()) {
                 stretched = std::max(stretched, resolve_inset(*style->min_width, base.width));
@@ -240,7 +250,7 @@ bool apply_positioning_recursive(RenderObject& node, IGraphicsContext& context, 
         // too, and this is the line to change.
         if (stretched_width.has_value()) {
             node.layout(context, LayoutInput{Rect{0.0f, 0.0f, *stretched_width, stretched_height.value_or(0.0f)},
-                                             SizeConstraint::Definite});
+                                             SizeConstraint::Definite, base.width});
             rect = node.get_rect();
         }
         if (stretched_height.has_value()) {
@@ -250,9 +260,9 @@ bool apply_positioning_recursive(RenderObject& node, IGraphicsContext& context, 
             node.set_rect(rect);
         }
 
-        const Point static_position = resolve_static_position(node);
-        const auto horizontal = resolve_horizontal_offset(style, base.width, rect.width);
-        const auto vertical = resolve_vertical_offset(style, base.height, rect.height);
+        const Point static_position = resolve_static_position(node, used_margins);
+        const auto horizontal = resolve_horizontal_offset(style, used_margins, base.width, rect.width);
+        const auto vertical = resolve_vertical_offset(style, used_margins, base.height, rect.height);
         float x = horizontal ? base.x + *horizontal : parent_abs.x + static_position.x;
         float y = vertical ? base.y + *vertical : parent_abs.y + static_position.y;
         rect.x = x - parent_abs.x;

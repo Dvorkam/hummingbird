@@ -139,7 +139,9 @@ float RenderTableCell::measure_min_intrinsic_width(IGraphicsContext& context) {
     // One value meaning both "no limit" and "no wrapping" is a real trap; filed
     // as T-LAYOUT-WRAP-WIDTH-SENTINEL-1.
     constexpr float kMinContentMeasureWidth = 1.0f;
-    BlockBox::layout_impl(context, {{0.0f, 0.0f, kMinContentMeasureWidth, 0.0f}, SizeConstraint::MinContent});
+    const LayoutInput measure{{0.0f, 0.0f, kMinContentMeasureWidth, 0.0f}, SizeConstraint::MinContent};
+    begin_direct_layout_pass(measure);
+    BlockBox::layout_impl(context, measure);
 
     const auto* style = get_computed_style();
     const float padding_left = style ? style->padding.left : 0.0f;
@@ -190,7 +192,9 @@ float RenderTableCell::measure_min_intrinsic_width(IGraphicsContext& context) {
 }
 
 float RenderTableCell::measure_intrinsic_width(IGraphicsContext& context) {
-    BlockBox::layout_impl(context, {{0.0f, 0.0f, kTableMeasureWidth, 0.0f}, SizeConstraint::MaxContent});
+    const LayoutInput measure{{0.0f, 0.0f, kTableMeasureWidth, 0.0f}, SizeConstraint::MaxContent};
+    begin_direct_layout_pass(measure);
+    BlockBox::layout_impl(context, measure);
 
     const auto* style = get_computed_style();
     float padding_left = style ? style->padding.left : 0.0f;

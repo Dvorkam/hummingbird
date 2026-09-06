@@ -10,6 +10,7 @@
 #include "layout/geometry/Geometry.h"
 #include "layout/geometry/PositionPredicates.h"
 #include "layout/geometry/metrics/IntrinsicProbe.h"
+#include "layout/geometry/metrics/LayoutMetricsUtils.h"
 
 namespace Hummingbird {
 class IGraphicsContext;
@@ -176,13 +177,7 @@ AtomicInlineSize measure_atomic_inline(IGraphicsContext& context, RenderObject& 
         // padding now has a number and the box is that much wider: an
         // `inline-block` with `padding-left: 50%` in a 400px block is 200px of
         // padding plus whatever its content came to.
-        float percent_padding = 0.0f;
-        if (percent_basis) {
-            const auto* style = box.get_computed_style();
-            if (style && style->has_percent_padding) {
-                percent_padding = (style->padding_percent.left + style->padding_percent.right) * 0.01f * *percent_basis;
-            }
-        }
+        const float percent_padding = percent_basis ? Metrics::percent_padding_inline(box_style, *percent_basis) : 0.0f;
         box.layout(context, {Rect{0.0f, 0.0f, probe.width + percent_padding, 0.0f}, SizeConstraint::Definite,
                              percent_basis.value_or(0.0f)});
         // Read the size AFTER the definite pass, not from the probe. They

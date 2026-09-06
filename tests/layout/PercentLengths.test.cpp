@@ -69,7 +69,7 @@ protected:
         engine.apply(sheet, dom.get());
         TreeBuilder builder;
         root = builder.build(dom.get());
-        root->layout(context, viewport);
+        root->layout(context, {viewport, SizeConstraint::Definite, viewport.width});
         Positioning::apply_positioning(*root, context, viewport);
     }
 
@@ -133,7 +133,7 @@ TEST_F(PercentLengthTest, TheReservedHeightFollowsTheContainingBlockAcrossAReflo
     ASSERT_FLOAT_EQ(rect("frame").height, 200.0f) << "half of the column";
 
     viewport.width = 400;
-    root->layout(context, viewport);
+    root->layout(context, {viewport, SizeConstraint::Definite, viewport.width});
     Positioning::apply_positioning(*root, context, viewport);
     ASSERT_FLOAT_EQ(rect("column").width, 200.0f) << "the containing block must have halved for this to test anything";
     EXPECT_FLOAT_EQ(rect("frame").height, 100.0f)
@@ -148,7 +148,7 @@ TEST_F(PercentLengthTest, APercentageMarginFollowsTheContainingBlockAcrossAReflo
     ASSERT_FLOAT_EQ(rect("box").x, 100.0f);
 
     viewport.width = 400;
-    root->layout(context, viewport);
+    root->layout(context, {viewport, SizeConstraint::Definite, viewport.width});
     Positioning::apply_positioning(*root, context, viewport);
     ASSERT_FLOAT_EQ(rect("column").width, 200.0f) << "the containing block must have halved for this to test anything";
     EXPECT_FLOAT_EQ(rect("box").x, 50.0f) << "the offset is " << rect("box").x << "; 100 means it never re-resolved";
@@ -228,6 +228,23 @@ TEST_F(PercentLengthTest, AFlexItemResolvesAgainstTheFlexContainersContentBox) {
         << "the item's padding came to " << rect("kid").x << "; a few px means it resolved against its own flexed size";
 }
 
+// ...and the item's own SIZE has to include that padding, or the geometry is
+// merely self-consistent inside the item and wrong outside it.
+//
+// The first cut placed the child correctly and then `force_rect_main` pinned
+// the item back to the ~8px it had been flex-sized to, because flex sizing
+// measured its insets with the percentage at zero. The next item was laid out
+// after those 8px and sat on top of 200px of padding, which no assertion on the
+// child's position could see.
+TEST_F(PercentLengthTest, AFlexItemsOwnWidthIncludesItsPercentagePaddingSoTheNextItemClearsIt) {
+    build("<div id='column'><div id='a'>x</div><div id='b'>y</div></div>",
+          "#column { display:flex; width:400px; } #a { padding-left:50%; }");
+    EXPECT_FLOAT_EQ(rect("a").width, 208.0f)
+        << "the item is " << rect("a").width << "px wide; 8 means its own size left the padding out";
+    EXPECT_FLOAT_EQ(rect("b").x, 208.0f) << "the next item starts at " << rect("b").x
+                                         << ", overlapping the padding of the one before it";
+}
+
 // A grid item's basis is its grid AREA, so the cell width -- not the cell less
 // this item's margins.
 TEST_F(PercentLengthTest, AGridItemResolvesAgainstItsGridAreaNotTheCellLessItsMargins) {
@@ -277,4 +294,90 @@ TEST_F(PercentLengthTest, ATableCellResolvesAgainstItsColumnWidth) {
     build("<div id='column'><table><tr><td id='cell'><div id='kid'>x</div></td></tr></table></div>",
           "#column { width:400px; } table { width:400px; } #cell { width:400px; padding-left:50%; }");
     EXPECT_GT(rect("kid").x, 100.0f) << "the cell's percentage padding came to " << rect("kid").x;
+}
+
+// A percentage REPLACES the pixels under it rather than adding to them.
+//
+// The px and the percentage are stored apart, so a percentage that does not
+// clear the px half leaves the two to add up. The cascade cannot show this --
+// it resolves to a single winning declaration per property, so only one
+// applier call ever runs -- but the user-agent sheet is written straight onto
+// the style before any author rule, and `<ul>` carries a 20px list indent.
+// Without the clear, `padding-left: 10%` on a list is 20 + 40 = 60px.
+TEST_F(PercentLengthTest, APercentageReplacesAUserAgentPixelPaddingRatherThanAddingToIt) {
+    build("<div id='column'><ul id='list'><li id='item'>x</li></ul></div>",
+          "#column { width:400px; } #list { padding-left:10%; margin:0; } #item { list-style-type:none; }");
+    EXPECT_FLOAT_EQ(rect("item").x, 40.0f)
+        << "the list indent is " << rect("item").x
+        << "px; 60 means the user-agent's 20px survived underneath the percentage that replaced it";
+}
+
+// The shorthand carries a percentage to all four sides.
+TEST_F(PercentLengthTest, TheShorthandCarriesAPercentageToEverySide) {
+    build("<div id='column'><div id='box'><div id='inner'></div></div></div>",
+          "#column { width:400px; } #box { padding:10%; }");
+    EXPECT_FLOAT_EQ(rect("inner").x, 40.0f) << "left";
+    EXPECT_FLOAT_EQ(rect("inner").y, 40.0f) << "top";
+    EXPECT_FLOAT_EQ(rect("inner").width, 320.0f) << "right: 400 - 40 - 40";
+    EXPECT_FLOAT_EQ(rect("box").height, 80.0f) << "top + bottom";
+}
+
+// --- out of flow, and the passes that bypass `layout()` ---------------------
+
+// An out-of-flow box's containing block is `base` -- the viewport for `fixed`,
+// the nearest positioned ancestor's padding box for `absolute` -- and the
+// positioning path laid every one of them out without saying so. With the
+// unstated basis now zero, that lost the padding outright.
+TEST_F(PercentLengthTest, AnAbsoluteBoxResolvesAgainstItsContainingBlock) {
+    build("<div id='column'><div id='abs'><div id='kid'>x</div></div></div>",
+          "#column { width:400px; position:relative; } #abs { position:absolute; padding-left:50%; }");
+    EXPECT_FLOAT_EQ(rect("kid").x, 200.0f)
+        << "the absolute box's padding came to " << rect("kid").x << "; 0 means nothing resolved it";
+    EXPECT_FLOAT_EQ(rect("abs").width, 208.0f)
+        << "shrink-to-fit must count the padding it is about to resolve, or the content overflows the box";
+}
+
+// The same path read margins from the pixel fields only, so a percentage margin
+// on an out-of-flow box was a no-op rather than an offset.
+TEST_F(PercentLengthTest, AnAbsoluteBoxResolvesItsPercentageMargin) {
+    build("<div id='column'><div id='abs'>x</div></div>",
+          "#column { width:400px; position:relative; } #abs { position:absolute; margin-left:25%; }");
+    EXPECT_FLOAT_EQ(rect("abs").x, 100.0f)
+        << "the absolute box sits at " << rect("abs").x << "; 0 means its percentage margin was never read";
+}
+
+// An inline replaced element is measured by the line it sits on and never
+// passes through `layout()`, so nothing recorded its used padding and painting
+// -- which reads exactly that -- drew the bitmap from the border edge straight
+// across it. The outer size was right the whole time, which is why a width
+// assertion alone could not see it.
+TEST_F(PercentLengthTest, AnInlineImageRecordsItsUsedPaddingForPainting) {
+    build("<div id='column'><span><img id='img' width='40' height='20'></span></div>",
+          "#column { width:400px; } #img { padding-left:50%; }");
+    auto* img = find_by_id(root.get(), "img");
+    ASSERT_NE(img, nullptr);
+    EXPECT_FLOAT_EQ(rect("img").width, 240.0f) << "200 of padding plus the 40px image";
+    // `paint_self` positions the bitmap from this, so a zero here is a picture
+    // drawn across its own padding.
+    EXPECT_FLOAT_EQ(img->used_padding().left, 200.0f)
+        << "the used padding painting will read is " << img->used_padding().left;
+}
+
+// A table cell re-measures itself by calling `layout_impl` directly, which does
+// not pass through `layout()` and so used to inherit whatever padding the last
+// DEFINITE pass had resolved. That fed straight into the column width, so the
+// table grew on every reflow rather than merely being wrong once: measured at
+// 34px, then 51, 59.5, 63.8, converging on a number nobody asked for.
+TEST_F(PercentLengthTest, ATablesIntrinsicPassDoesNotInheritTheDefinitePassesPadding) {
+    build("<div id='column'><table id='t'><tr><td id='cell'>xxxx</td></tr></table></div>",
+          "#column { width:400px; } #cell { padding-left:50%; }");
+    const float first = rect("t").width;
+    ASSERT_GT(first, 0.0f);
+    for (int pass = 0; pass < 3; ++pass) {
+        root->layout(context, {viewport, SizeConstraint::Definite, viewport.width});
+        Positioning::apply_positioning(*root, context, viewport);
+        EXPECT_FLOAT_EQ(rect("t").width, first)
+            << "reflow " << pass << " widened the table to " << rect("t").width << " from " << first
+            << "; laying the same tree out twice must give the same answer";
+    }
 }

@@ -157,6 +157,10 @@ void RenderImage::reset_inline_layout() {
 }
 
 void RenderImage::measure_inline(IGraphicsContext& context, const InlineMeasureContext& measure) {
+    // This path sizes the box without going through `layout()`, so nothing else
+    // records the used padding and `paint_self` below drew the bitmap from the
+    // border edge across it.
+    record_used_padding(measure.percent_basis);
     auto* element = static_cast<const DOM::Element*>(get_dom_node());
     const auto* style = get_computed_style();
     ReplacedSizing::IntrinsicSize intrinsic;

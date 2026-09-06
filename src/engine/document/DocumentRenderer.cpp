@@ -138,7 +138,10 @@ void DocumentRenderer::relayout(IGraphicsContext& graphics, const Layout::Rect& 
 
     const auto layout_start = Core::Clock::now();
     Layout::RenderObject::reset_layout_call_count();
-    render_tree->layout(graphics, viewport);
+    // The viewport IS the root's containing block, so it is also what a
+    // percentage on the root element resolves against. Unstated, `padding: 5%`
+    // on `<body>` came to nothing.
+    render_tree->layout(graphics, {viewport, Layout::SizeConstraint::Definite, viewport.width});
     Layout::Positioning::apply_positioning(*render_tree, graphics, viewport);
     const auto layout_end = Core::Clock::now();
     content_height_ = compute_content_height(*render_tree);

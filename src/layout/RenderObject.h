@@ -145,6 +145,32 @@ public:
     // called too deep to be handed the constraint directly.
     SizeConstraint size_constraint() const { return m_size_constraint; }
 
+protected:
+    // For a box that re-enters `layout_impl` DIRECTLY rather than through
+    // `layout()` -- a table cell re-measuring itself for the column algorithm.
+    // Without this the measurement inherits the used padding the previous
+    // DEFINITE pass resolved, and since that padding then feeds the column
+    // width the table grew on every reflow: 34px, 51, 59.5, 63.8, converging on
+    // a number nobody asked for.
+    void begin_direct_layout_pass(const LayoutInput& input) {
+        m_size_constraint = input.constraint;
+        resolve_used_padding(input);
+    }
+
+    // For a box sized WITHOUT going through `layout()` -- an inline replaced
+    // element is measured by the line it sits on, not laid out -- so painting
+    // and hit-testing still see a resolved padding rather than the zero a
+    // never-set cache holds.
+    void record_used_padding(std::optional<float> basis) {
+        const auto* style = get_computed_style();
+        if (!style) {
+            m_used_padding = {};
+            return;
+        }
+        m_used_padding = basis ? style->used_padding(*basis) : style->padding;
+    }
+
+public:
     // This box's padding as a USED value: the px part plus whatever its
     // percentages came to against the containing block it was last laid out in.
     // The computed style keeps the percentage, so the next layout at another

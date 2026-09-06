@@ -201,6 +201,19 @@ struct ComputedStyle {
     // a percentage is a real value, so it clears the auto beside it.
     EdgeSizes margin_percent;
     bool has_percent_margin = false;
+    // The used margin against a containing block `basis` px wide. `auto` is a
+    // third state and stays in the flags above -- this answers only "what is
+    // the number", which is what an out-of-flow box's offsets need.
+    EdgeSizes used_margin(float basis) const {
+        EdgeSizes used = margin;
+        if (has_percent_margin) {
+            used.left += margin_percent.left * 0.01f * basis;
+            used.right += margin_percent.right * 0.01f * basis;
+            used.top += margin_percent.top * 0.01f * basis;
+            used.bottom += margin_percent.bottom * 0.01f * basis;
+        }
+        return used;
+    }
     EdgeSizes padding;
     // The PERCENTAGE part of each padding side, in percent units, kept beside
     // the px part above rather than folded into it. A percentage padding has no

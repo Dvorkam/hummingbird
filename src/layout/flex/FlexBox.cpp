@@ -295,7 +295,12 @@ void FlexBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
     // Pass 1: hypothetical (base) main sizes from basis -> explicit size -> content.
     for (auto& item : items) {
         const auto* child_style = item.box->get_computed_style();
-        const Metrics::Insets child_insets = Metrics::compute_insets(child_style);
+        // Against the CONTAINER's content box: the item's own flexed size is not
+        // known yet, and would be the wrong basis anyway. Without this the item
+        // was sized as if its percentage padding were zero, `force_rect_main`
+        // then pinned it back to that size after the child had resolved 200px of
+        // padding inside itself, and the next item was placed over the overlap.
+        const Metrics::Insets child_insets = Metrics::compute_insets(child_style, metrics.content_width);
 
         std::optional<float> basis;
         if (child_style && child_style->flex_basis.has_value()) {
@@ -345,7 +350,8 @@ void FlexBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
                     // again below, so everything measured under it is scratch.
                     Metrics::ProvisionalGeometryScope provisional(true);
                     Metrics::probe_max_content(context, *item.box);
-                    basis = Metrics::max_content_width(*item.box);
+                    basis = Metrics::max_content_width(*item.box) +
+                            Metrics::percent_padding_inline(child_style, metrics.content_width);
                 }
             } else {
                 float available = std::max(0.0f, metrics.content_width - item.margins.left - item.margins.right);
