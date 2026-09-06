@@ -46,6 +46,7 @@ private:
     SelectorPart parse_simple_selector(bool& valid, int depth = 0);
     bool parse_functional_pseudo(const std::string& name, SelectorPart& part, int depth);
     bool parse_not_argument(std::vector<SelectorPart>& out, int depth);
+    bool parse_has_argument(std::vector<SelectorPart>& out, std::vector<SelectorCombinator>& combinators, int depth);
     std::string read_parenthesized_text();
     std::vector<Selector> parse_selectors();
     Property parse_property();
@@ -74,6 +75,7 @@ private:
     // Reports selector syntax the engine cannot evaluate (deduped).
     void note_unsupported_selector(std::string_view text);
     static std::string describe_selector_context(const SelectorPart& part, std::string_view pseudo);
+    std::string source_between(size_t from, size_t to) const;
     std::string read_one_grid_track();
     // Steps over a balanced (...) group the cursor is sitting on.
     void skip_parenthesized_group();
@@ -90,6 +92,10 @@ private:
     // Kept as one member so the two cannot be separated by accident.
     TokenStream m_stream;
     size_t m_pos = 0;
+    // Set while a `:has()` argument is being parsed: `:has()` may not nest
+    // (Selectors 4 §4.5), at any depth of the argument — `:has(:not(:has()))`
+    // is as invalid as `:has(:has())` — and the whole selector is dropped.
+    bool m_inside_has = false;
     Core::Utils::WarnOnce m_unknown_properties;
     Core::Utils::WarnOnce m_unsupported_selectors;
 };

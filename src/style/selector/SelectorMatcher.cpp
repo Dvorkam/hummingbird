@@ -12,6 +12,7 @@
 #include "core/utils/StringUtils.h"
 #include "html/HtmlAttributeNames.h"
 #include "html/HtmlTagNames.h"
+#include "style/compute/StyleDefaults.h"
 #include "style/compute/Stylesheet.h"
 
 namespace Hummingbird::Css {
@@ -19,8 +20,26 @@ namespace Hummingbird::Css {
 // Declared ahead of the helpers because `:not()` matches a compound selector
 // against the same element, so the matcher is mutually recursive with itself.
 bool matches_simple_selector(const DOM::Node* node, const SelectorPart& selector);
+bool has_relative_match(const DOM::Element& subject, const SelectorPart& argument, SelectorCombinator combinator);
 
 namespace {
+// `:checked` (Selectors 4 §14.3.4) is defined for a checked checkbox or radio
+// and a selected option — nothing else, so `<div checked>` and a text input
+// carrying a stray `checked` do not match. The attribute IS the state here:
+// the input painter reads it and the script host writes it, so a `checked`
+// property set from JavaScript and a `checked` attribute in the markup are
+// the same thing to this selector, which is what a page expects.
+bool is_checked_control(const DOM::Element& element) {
+    const auto& tag = element.get_tag_name();
+    if (tag == Hummingbird::Html::TagNames::Input) {
+        return StyleDefaults::input_type_is_toggle(element) && element.find_attribute("checked") != nullptr;
+    }
+    if (tag == Hummingbird::Html::TagNames::Option) {
+        return element.find_attribute("selected") != nullptr;
+    }
+    return false;
+}
+
 bool has_id(const DOM::Element& element, const std::string& expected) {
     const auto* value = element.find_attribute(Hummingbird::Html::AttributeNames::Id);
     return value && *value == expected;
@@ -168,6 +187,69 @@ bool matches_structural(const DOM::Element& element, const SelectorPart::Pseudo&
 
 }  // namespace
 
+// Does anything in the relationship named by `combinator` match `argument`?
+//
+// The descendant case is the expensive one and the reason `:has()` has a
+// reputation: it walks the subtree of every element the rule is tested against.
+// What keeps that affordable here is the rule index — a selector's key is its
+// rightmost compound, so `.panel:has(> input:checked)` is only ever tested
+// against elements carrying `.panel`. A rule whose key is universal
+// (`:has(.x) { … }` on its own) has no such protection and walks every subtree
+// in the document; that is a property of the selector the author wrote, and the
+// same is true in every engine.
+bool has_relative_match(const DOM::Element& subject, const SelectorPart& argument, SelectorCombinator combinator) {
+    switch (combinator) {
+        case SelectorCombinator::Child:
+            for (const auto& child : subject.get_children()) {
+                if (matches_simple_selector(child.get(), argument)) {
+                    return true;
+                }
+            }
+            return false;
+        case SelectorCombinator::NextSibling:
+        case SelectorCombinator::SubsequentSibling: {
+            const auto* parent = subject.get_parent();
+            if (!parent) {
+                return false;
+            }
+            bool after_subject = false;
+            for (const auto& sibling : parent->get_children()) {
+                if (sibling.get() == &subject) {
+                    after_subject = true;
+                    continue;
+                }
+                if (!after_subject || !sibling || !sibling->is_element()) {
+                    continue;
+                }
+                if (matches_simple_selector(sibling.get(), argument)) {
+                    return true;
+                }
+                // `+` is the IMMEDIATELY following element and stops here
+                // whether or not it matched; `~` keeps looking.
+                if (combinator == SelectorCombinator::NextSibling) {
+                    return false;
+                }
+            }
+            return false;
+        }
+        case SelectorCombinator::Descendant:
+        default:
+            for (const auto& child : subject.get_children()) {
+                if (!child) {
+                    continue;
+                }
+                if (matches_simple_selector(child.get(), argument)) {
+                    return true;
+                }
+                if (child->is_element() &&
+                    has_relative_match(static_cast<const DOM::Element&>(*child), argument, combinator)) {
+                    return true;
+                }
+            }
+            return false;
+    }
+}
+
 bool matches_simple_selector(const DOM::Node* node, const SelectorPart& selector) {
     // `is_element()` then a static_cast, not a dynamic_cast. This is the hottest
     // line in style application - once per (element, candidate) pair plus once
@@ -222,6 +304,24 @@ bool matches_simple_selector(const DOM::Node* node, const SelectorPart& selector
             case SelectorPart::PseudoClass::OnlyOfType:
                 matches = matches_structural(*element, pseudo);
                 break;
+            case SelectorPart::PseudoClass::Checked:
+                matches = is_checked_control(*element);
+                break;
+            case SelectorPart::PseudoClass::Has: {
+                // A selector LIST is an OR: `:has(.a, .b)` matches an element
+                // containing either.
+                matches = false;
+                for (size_t i = 0; i < pseudo.arguments.size(); ++i) {
+                    const SelectorCombinator combinator = i < pseudo.argument_combinators.size()
+                                                              ? pseudo.argument_combinators[i]
+                                                              : SelectorCombinator::Descendant;
+                    if (has_relative_match(*element, pseudo.arguments[i], combinator)) {
+                        matches = true;
+                        break;
+                    }
+                }
+                break;
+            }
             case SelectorPart::PseudoClass::Not:
                 // The complement of the argument LIST: `:not(.a, .b)` matches
                 // an element that is neither. Note this asks about the same

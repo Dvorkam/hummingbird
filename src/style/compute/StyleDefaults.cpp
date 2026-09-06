@@ -48,12 +48,6 @@ long textarea_rows(const DOM::Element& element) {
     return std::clamp(*parsed, 1L, kTextareaMaxRows);
 }
 
-bool input_type_is_toggle(const DOM::Element& element) {
-    const auto* type = element.find_attribute(Hummingbird::Html::AttributeNames::Type);
-    return type &&
-           (Core::Utils::equals_ignore_case(*type, "checkbox") || Core::Utils::equals_ignore_case(*type, "radio"));
-}
-
 bool input_type_is_hidden(const DOM::Element& element) {
     const auto* type = element.find_attribute(Hummingbird::Html::AttributeNames::Type);
     return type && Core::Utils::equals_ignore_case(*type, "hidden");
@@ -381,6 +375,12 @@ void apply_legacy_attributes(const DOM::Element& element, ComputedStyle& style, 
             }
         }
     }
+}
+
+bool input_type_is_toggle(const DOM::Element& element) {
+    const auto* type = element.find_attribute(Hummingbird::Html::AttributeNames::Type);
+    return type &&
+           (Core::Utils::equals_ignore_case(*type, "checkbox") || Core::Utils::equals_ignore_case(*type, "radio"));
 }
 
 }  // namespace Hummingbird::Css::StyleDefaults

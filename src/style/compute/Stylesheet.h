@@ -138,6 +138,19 @@ struct Value {
     }
 };
 
+// How one compound selector relates to the one before it.
+//
+// Hoisted out of `Selector` (which still names it, so every existing use reads
+// the same) because `:has()` needs it too: its argument is a RELATIVE selector,
+// and `:has(> .x)` differs from `:has(.x)` by exactly this. One enum rather than
+// a second copy inside `SelectorPart`.
+enum class SelectorCombinator {
+    Descendant,
+    Child,
+    NextSibling,        // '+'
+    SubsequentSibling,  // '~'
+};
+
 struct SelectorPart {
     enum class PseudoClass {
         Hover,
@@ -181,6 +194,27 @@ struct SelectorPart {
         // a list (`:not(.a, .b)`, Selectors 4) because a single-argument list
         // is the same code with one entry.
         Not,
+
+        // The RELATIONAL pseudo-class: matches an element that contains (or is
+        // followed by) something matching its argument.
+        //
+        // Different in kind from everything above it, and that is the whole
+        // difficulty: every other pseudo-class asks about the element itself or
+        // its position among siblings, so an element's style depends only on it
+        // and its ancestors. `:has()` makes an ancestor's style depend on its
+        // DESCENDANTS. That is sound here only because a restyle re-applies the
+        // whole sheet over the whole document; the day anything restyles a
+        // subtree in isolation, this is the rule that breaks it
+        // (T-CSS-HAS-SELECTOR-1).
+        Has,
+
+        // A checked checkbox or radio. Modelled on the `checked` ATTRIBUTE,
+        // which is where this engine already keeps the state: the input painter
+        // reads it, and the script host sets and clears it. `:checked` is what
+        // makes `:has()` useful rather than decorative — the CSS-only
+        // disclosure that motivated the relational selector is
+        // `.panel:has(> input:checked)`, and half of it is no help.
+        Checked,
     };
 
     // A pseudo-class plus whatever parameterizes it. Before the structural
@@ -190,9 +224,15 @@ struct SelectorPart {
         PseudoClass type = PseudoClass::Hover;
         // Meaningful for the four Nth* forms only.
         NthPattern nth;
-        // `:not()`'s argument list. Each entry is a compound selector, so
-        // `:not(a.external)` is one entry with both a tag and a class.
+        // The argument list of `:not()` or `:has()`. Each entry is a compound
+        // selector, so `:not(a.external)` is one entry with both a tag and a
+        // class, and a list is an OR (`:has(.a, .b)` matches either).
         std::vector<SelectorPart> arguments;
+        // For `:has()`, how each argument relates to the subject: `:has(> .x)`
+        // is a child, `:has(.x)` a descendant. Parallel to `arguments` and
+        // empty for every other pseudo-class, which has no relationship to
+        // describe.
+        std::vector<SelectorCombinator> argument_combinators;
     };
 
     std::string tag;
@@ -205,11 +245,12 @@ struct SelectorPart {
         if (!id.empty()) spec += 100;
         spec += static_cast<int>(classes.size()) * 10;
         for (const auto& pseudo : pseudo_classes) {
-            // `:not()` contributes the specificity of its ARGUMENT and none of
-            // its own (Selectors 3 §9), so `:not(#a)` weighs as much as `#a`
-            // while `:not(p)` weighs almost nothing. Treating it as a plain
-            // pseudo-class would let `li:not(p)` outrank `li#x`.
-            if (pseudo.type == PseudoClass::Not) {
+            // `:not()` and `:has()` both contribute the specificity of their
+            // most specific ARGUMENT and none of their own (Selectors 4 §17), so
+            // `:not(#a)` weighs as much as `#a` while `:not(p)` weighs almost
+            // nothing. Treating either as a plain pseudo-class would let
+            // `li:not(p)` outrank `li#x`.
+            if (pseudo.type == PseudoClass::Not || pseudo.type == PseudoClass::Has) {
                 int widest = 0;
                 for (const auto& argument : pseudo.arguments) {
                     widest = std::max(widest, argument.specificity());
@@ -225,12 +266,8 @@ struct SelectorPart {
 };
 
 struct Selector {
-    enum class Combinator {
-        Descendant,
-        Child,
-        NextSibling,        // '+'
-        SubsequentSibling,  // '~'
-    };
+    // Named here as well, so every `Selector::Combinator` still reads.
+    using Combinator = SelectorCombinator;
 
     std::vector<SelectorPart> parts;
     std::vector<Combinator> combinators;
