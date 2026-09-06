@@ -541,7 +541,10 @@ DocumentPipeline::InputEditResult DocumentPipeline::handle_key_down(const InputE
         // An editing key (backspace/delete) changed the value: fire `input`.
         mutated |= dispatch_element_event(const_cast<DOM::Element*>(focused), "input", true, false).mutated;
     }
-    return {result.handled || mutated, result.needs_repaint || mutated, mutated, std::move(result.submitted_form)};
+    // A listener that changed the DOM has not CLAIMED the key — only
+    // `preventDefault()` does that (returned above). A page that mirrors every
+    // keystroke into a status line must not thereby stop PageDown scrolling.
+    return {result.handled, result.needs_repaint || mutated, mutated, std::move(result.submitted_form)};
 }
 
 DocumentPipeline::InputEditResult DocumentPipeline::handle_key_up(const InputEvent& event) {

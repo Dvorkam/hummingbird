@@ -527,6 +527,54 @@ TEST(DocumentPipelineTest, KeydownAndKeyupRouteToDocumentWithKeyFields) {
     EXPECT_TRUE(painted_has("up:a"));
 }
 
+// `handled` means the document CLAIMED the key, and only `preventDefault()`
+// (or a focused field's own editing) does that. A listener that mirrors every
+// keystroke into a status line mutates the DOM on every key, and folding that
+// into `handled` stopped PageDown scrolling on any such page; review finding.
+TEST(DocumentPipelineTest, AKeydownMutationDoesNotClaimTheKeyButPreventDefaultDoes) {
+    const std::string html = R"HTML(
+<!doctype html>
+<html>
+  <body>
+    <p id="status">idle</p>
+    <script>
+      document.addEventListener('keydown', function(e) {
+        document.getElementById('status').textContent = 'saw:' + e.key;
+        if (e.key === 'PageUp') { e.preventDefault(); }
+      });
+    </script>
+  </body>
+</html>
+)HTML";
+
+    ResourceStore store;
+    auto provider = Hummingbird::create_resource_provider();
+    ASSERT_NE(provider, nullptr);
+    auto engine = Hummingbird::create_script_engine();
+    ASSERT_NE(engine, nullptr);
+
+    DocumentPipeline pipeline(&store, provider.get(), nullptr, std::move(engine));
+    RecordingGraphicsContext graphics;
+    Rect viewport{0, 0, 200, 200};
+    ASSERT_TRUE(pipeline.parse_html(html));
+    pipeline.apply_styles_and_layout(graphics, viewport, "https://example.dev");
+    pipeline.run_scripts();
+
+    Hummingbird::InputEvent page_down{};
+    page_down.type = Hummingbird::EventType::KeyDown;
+    page_down.key.key = Hummingbird::Key::PageDown;
+    auto mirrored = pipeline.handle_key_down(page_down, "https://example.dev");
+    EXPECT_TRUE(mirrored.mutated) << "the listener wrote the key into the status line";
+    EXPECT_FALSE(mirrored.handled) << "a mutation is not a claim: the default scroll must still follow";
+
+    Hummingbird::InputEvent page_up{};
+    page_up.type = Hummingbird::EventType::KeyDown;
+    page_up.key.key = Hummingbird::Key::PageUp;
+    auto cancelled = pipeline.handle_key_down(page_up, "https://example.dev");
+    EXPECT_TRUE(cancelled.mutated);
+    EXPECT_TRUE(cancelled.handled) << "preventDefault() is the claim";
+}
+
 TEST(DocumentPipelineTest, KeydownCarriesKeyCodeForDigitsSpaceAndPunctuation) {
     // Digits, space, and punctuation carry real key/code values, not key: ""
     // (T-KEY-FIELDS-COVERAGE-1, 7.7.4). `key` is the unshifted character; `code`

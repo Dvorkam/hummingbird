@@ -814,14 +814,25 @@
           on purpose. <kbd>End</kbd> should land on this card, <kbd>Home</kbd> on the title,
           and <kbd>PageDown</kbd> / <kbd>PageUp</kbd> should move one screen less a strip, so
           the last line you read is still in view.</p>
-        <p class="note">Click into the URL bar first and the same keys must move the
-          <strong>caret</strong> instead &mdash; the page must not jump while something is
+        <p class="note">Click into the URL bar first and <kbd>Home</kbd> / <kbd>End</kbd> must move
+          the <strong>caret</strong> instead &mdash; the page must not jump while something is
           editing. The same holds for a field on the page:
           <input id="kbd-field" type="text" value="click here, then press Home" size="28">
           &mdash; with the caret in there, <kbd>Home</kbd> goes to the start of the text and
-          the page stays where it is. The window is also resizable now, so a comparison
-          against another browser can be made at the same width, which is where three earlier
-          &ldquo;bugs&rdquo; turned out to be two layout modes side by side.</p>
+          the page stays where it is. (<kbd>PageUp</kbd> / <kbd>PageDown</kbd> belong to no caret
+          and scroll the page either way, as they do in every browser.)</p>
+        <p class="note">This page also listens to every keydown and writes the key here:
+          <strong id="kbd-last">none yet</strong>. A listener that changes the page has not
+          <em>claimed</em> the key &mdash; only <code>preventDefault()</code> does &mdash; so the
+          readout must update <em>and</em> the page must still scroll. The window is also
+          resizable now, so a comparison against another browser can be made at the same width,
+          which is where three earlier &ldquo;bugs&rdquo; turned out to be two layout modes
+          side by side.</p>
+        <script>
+          document.addEventListener('keydown', function (e) {
+            document.getElementById('kbd-last').textContent = e.key;
+          });
+        </script>
       </div>
 
       <p class="note"><a href="https://example.dev/">&laquo; Back to the stub web</a></p>
