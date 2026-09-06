@@ -50,13 +50,13 @@ public:
 
     void append_child(std::unique_ptr<RenderObject> child) {
         child->m_parent = this;
-        if (child->has_percent_padding_in_subtree()) {
-            mark_subtree_percent_padding();
+        if (child->has_percent_length_in_subtree()) {
+            mark_subtree_percent_length();
         }
         m_children.push_back(std::move(child));
     }
 
-    // Does this box, or anything under it, carry a percentage padding?
+    // Does this box, or anything under it, carry a percentage padding or margin?
     //
     // Answered at BUILD time rather than by walking the subtree when asked: the
     // question comes up inside `measure_atomic_inline`, which runs once per
@@ -65,9 +65,9 @@ public:
     // flag propagates upward as children are appended, so it costs one walk to
     // the root per box that actually has such a padding -- which on a typical
     // page is none.
-    bool has_percent_padding_in_subtree() const {
+    bool has_percent_length_in_subtree() const {
         const auto* style = get_computed_style();
-        return m_subtree_has_percent_padding || (style && style->has_percent_padding);
+        return m_subtree_has_percent_length || (style && (style->has_percent_padding || style->has_percent_margin));
     }
 
     const std::vector<std::unique_ptr<RenderObject>>& get_children() const { return m_children; }
@@ -353,15 +353,15 @@ protected:
         m_used_padding = style->used_padding(input.percent_basis);
     }
 
-    void mark_subtree_percent_padding() {
-        for (RenderObject* box = this; box && !box->m_subtree_has_percent_padding; box = box->m_parent) {
-            box->m_subtree_has_percent_padding = true;
+    void mark_subtree_percent_length() {
+        for (RenderObject* box = this; box && !box->m_subtree_has_percent_length; box = box->m_parent) {
+            box->m_subtree_has_percent_length = true;
         }
     }
 
     Rect m_rect;
     Point m_static_position{};
-    bool m_subtree_has_percent_padding = false;
+    bool m_subtree_has_percent_length = false;
     Css::EdgeSizes m_used_padding{};
     // Defaults to the border box; update_visual_overflow unions the descendants
     // in. Kept in this box's own coordinates so it survives the box moving.

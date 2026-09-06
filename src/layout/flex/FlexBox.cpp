@@ -580,7 +580,7 @@ void FlexBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
                 item.cross = item.box->get_rect().height;
                 // First-line baseline, measured from the item's border-box top
                 // (approximated from the item's own font metrics).
-                const Metrics::Insets child_insets = Metrics::compute_insets(child_style);
+                const Metrics::Insets child_insets = Metrics::compute_insets(*item.box);
                 item.baseline_ascent = std::min(
                     item.cross, child_insets.top + InlineBaselineUtils::estimate_text_ascent(context, child_style));
             } else {

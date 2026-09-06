@@ -440,3 +440,65 @@ TEST_F(PercentLengthTest, AnAbsoluteChildOfAPercentagePaddedFlexContainerAnchors
     EXPECT_FLOAT_EQ(rect("abs").x, 200.0f)
         << "the child sits at " << rect("abs").x << "; 0 means it anchored on the border rather than the padding";
 }
+
+// --- the right-hand side, margins under inlines, and a basis of zero --------
+
+// The same inline-block, padded on the RIGHT. The left-side fixture passes for
+// a reason that does not generalise: its child's 200px x pins the width, so a
+// later shrink-wrap cannot take it away. Nothing pins it here, and
+// `apply_atomic_inline_sizing` recomputed the insets from the style -- where
+// percentages are zero -- after the definite pass had resolved them, wrapping a
+// 208px box back to its 8px content with the next inline laid over the padding.
+TEST_F(PercentLengthTest, AnInlineBlockPaddedOnTheRightKeepsTheWidthItResolved) {
+    build("<div id='column'><span id='ib'>x</span><span id='next'>n</span></div>",
+          "#column { width:400px; } #ib { display:inline-block; padding-right:50%; }");
+    EXPECT_FLOAT_EQ(rect("ib").width, 208.0f)
+        << "the inline-block is " << rect("ib").width << "px; 8 means it was shrink-wrapped back to its content";
+    EXPECT_FLOAT_EQ(rect("next").x, 208.0f)
+        << "the next inline starts at " << rect("next").x << ", on top of the padding before it";
+}
+
+// A percentage MARGIN on a child of an inline resolves against the block, like
+// its padding does. Two separate defects met here: the margin was resolved
+// against the inline's own content width -- the width of its text -- and the
+// definite pass that would resolve it at all only ran when a percentage PADDING
+// was somewhere in the subtree, never a margin.
+TEST_F(PercentLengthTest, APercentageMarginUnderAnInlineResolvesAgainstTheBlock) {
+    build("<div id='column'><span id='outer'><span id='inner'>x</span></span></div>",
+          "#column { width:400px; } #outer { padding-left:10px; } #inner { margin-left:25%; }");
+    EXPECT_FLOAT_EQ(rect("inner").x, 110.0f)
+        << "the inner span is at " << rect("inner").x
+        << "; 10 means the margin vanished, and a couple of px means it resolved against the outer span's text";
+    EXPECT_FLOAT_EQ(rect("outer").width, 118.0f) << "the outer span grows around the margin";
+}
+
+// `align-items: baseline` lines items up by their first text baseline, measured
+// from the border-box top -- so it has to clear whatever padding is above the
+// text. Read from the style, a percentage top padding was zero and the
+// neighbour sat that far too high.
+TEST_F(PercentLengthTest, AFlexBaselineClearsAPercentageTopPadding) {
+    build("<div id='column'><div id='a'>x</div><div id='b'>y</div></div>",
+          "#column { display:flex; align-items:baseline; width:400px; } #a { padding-top:25%; }");
+    ASSERT_FLOAT_EQ(rect("a").height, 116.0f) << "100 of padding above a 16px line";
+    EXPECT_FLOAT_EQ(rect("b").y, 100.0f) << "the neighbour sits at " << rect("b").y
+                                         << "; 0 means the baseline ignored the padding above the text";
+}
+
+// Zero is a REAL containing-block width, and a percentage of it is nothing.
+//
+// It is not the same question as the one the dimensions ask: a collapsed
+// container is deliberately read as indefinite for `max-width: 100%`, because
+// clamping to zero makes the image disappear on exactly the broken pages where
+// that compounds (InlineImageIgnoresAZeroWidthContainingBlock). Padding has no
+// such failure mode, so the two now take separate bases -- and substituting the
+// available bounds for a zero basis resolved against the wrong box entirely.
+// The negative margin is what makes the two numbers differ: it leaves 50px of
+// bounds inside a container that is 0px wide.
+TEST_F(PercentLengthTest, AZeroWidthContainingBlockGivesZeroPercentagePadding) {
+    build("<div id='column'><div id='zero'><img id='img' width='40' height='20'></div></div>",
+          "#column { width:400px; } #zero { width:0px; } "
+          "#img { display:block; margin-left:-50px; padding-left:50%; }");
+    EXPECT_FLOAT_EQ(rect("img").width, 40.0f)
+        << "the image is " << rect("img").width
+        << "px; 65 means the padding resolved against the 50px of bounds the negative margin opened up";
+}

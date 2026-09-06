@@ -7,7 +7,8 @@ namespace Hummingbird::Layout::ReplacedSizing {
 ReplacedElementUtils::LayoutSize compute_layout_size(const DOM::Element& element, const Css::ComputedStyle* style,
                                                      float default_width, float default_height,
                                                      const IntrinsicSize& intrinsic, std::optional<float> cb_width,
-                                                     std::optional<float> cb_height) {
+                                                     std::optional<float> cb_height,
+                                                     std::optional<float> padding_basis) {
     ReplacedElementUtils::SizeOptions options;
     options.default_width = default_width;
     options.default_height = default_height;
@@ -19,6 +20,7 @@ ReplacedElementUtils::LayoutSize compute_layout_size(const DOM::Element& element
     }
     options.containing_block_width = cb_width;
     options.containing_block_height = cb_height;
+    options.percent_padding_basis = padding_basis;
     return ReplacedElementUtils::compute_layout_size(element, style, options);
 }
 

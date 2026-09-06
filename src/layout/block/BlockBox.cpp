@@ -246,7 +246,7 @@ void apply_atomic_inline_sizing(RenderObject& box, const LayoutInput& input) {
             }
         }
     }
-    Metrics::Insets insets = Metrics::compute_insets(style);
+    Metrics::Insets insets = Metrics::compute_insets(box);
     // An author width is authoritative and skips shrink-to-fit — but only when
     // it actually RESOLVED to something definite. A percentage width has no
     // basis during an intrinsic pass, so it did not resolve; the box fell back

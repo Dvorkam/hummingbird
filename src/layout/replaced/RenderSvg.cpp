@@ -50,13 +50,19 @@ void RenderSvg::layout_impl(IGraphicsContext& /*context*/, const LayoutInput& in
     const bool definite = !is_intrinsic_measurement(constraint);
     // The containing block, not `bounds.width` -- that is the space left for
     // this box once its own margins came out, and sizing against it disagreed
-    // with the padding this same box records and paints.
-    const float basis = input.percent_basis > 0.0f ? input.percent_basis : bounds.width;
-    const std::optional<float> cb_w = definite && basis > 0.0f ? std::optional<float>(basis) : std::nullopt;
+    // with the padding this same box records and paints. Taken as given rather
+    // than second-guessed when it is zero: a zero-width containing block is a
+    // real one, a percentage of it really is nothing, and substituting whatever
+    // bounds were available resolved against the wrong box entirely.
+    // A collapsed containing block is INDEFINITE for the dimensions -- see
+    // `SizeOptions::percent_padding_basis` for why the padding does not agree.
+    const std::optional<float> cb_w =
+        definite && input.percent_basis > 0.0f ? std::optional<float>(input.percent_basis) : std::nullopt;
+    const std::optional<float> padding_basis = definite ? std::optional<float>(input.percent_basis) : std::nullopt;
     const std::optional<float> cb_h =
         definite && bounds.height > 0.0f ? std::optional<float>(bounds.height) : std::nullopt;
     ReplacedElementUtils::LayoutSize size = ReplacedSizing::compute_layout_size(
-        *element, style, kDefaultSvgWidth, kDefaultSvgHeight, intrinsic, cb_w, cb_h);
+        *element, style, kDefaultSvgWidth, kDefaultSvgHeight, intrinsic, cb_w, cb_h, padding_basis);
 
     m_rect.x = bounds.x;
     m_rect.y = bounds.y;
@@ -126,7 +132,7 @@ void RenderSvg::measure_inline(IGraphicsContext& /*context*/, const InlineMeasur
     // for why measuring without one made `display` change an image's size.
     ReplacedElementUtils::LayoutSize size =
         ReplacedSizing::compute_layout_size(*element, style, kDefaultSvgWidth, kDefaultSvgHeight, intrinsic,
-                                            measure.percent_basis, /*cb_height=*/std::nullopt);
+                                            measure.percent_basis, /*cb_height=*/std::nullopt, measure.percent_basis);
     m_inline_measured_width = size.width;
     m_inline_measured_height = size.height;
 }

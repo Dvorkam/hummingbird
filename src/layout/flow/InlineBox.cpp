@@ -209,7 +209,7 @@ void InlineBox::layout_impl(IGraphicsContext& context, const LayoutInput& input)
         }
         const auto* child_style = child->get_computed_style();
         FlowLayout::ChildMargins margins =
-            FlowLayout::compute_child_margins(child_style, false, metrics.content_width, constraint);
+            FlowLayout::compute_child_margins(child_style, false, input.percent_basis, constraint);
 
         float child_x = cursor_x + margins.left;
         float child_y = cursor_y + margins.top;

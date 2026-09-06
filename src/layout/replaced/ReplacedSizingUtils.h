@@ -30,6 +30,7 @@ ReplacedElementUtils::LayoutSize compute_layout_size(const DOM::Element& element
                                                      float default_width, float default_height,
                                                      const IntrinsicSize& intrinsic,
                                                      std::optional<float> cb_width = std::nullopt,
-                                                     std::optional<float> cb_height = std::nullopt);
+                                                     std::optional<float> cb_height = std::nullopt,
+                                                     std::optional<float> padding_basis = std::nullopt);
 
 }  // namespace Hummingbird::Layout::ReplacedSizing

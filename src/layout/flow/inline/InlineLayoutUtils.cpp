@@ -154,7 +154,7 @@ AtomicInlineSize measure_atomic_inline(IGraphicsContext& context, RenderObject& 
     // padding are rare, so this widens the exponential case above by very
     // little, and the pass is still skipped when an ancestor promises to redo it.
     const auto* box_style = box.get_computed_style();
-    const bool needs_percent_padding = percent_basis.has_value() && box.has_percent_padding_in_subtree();
+    const bool needs_percent_padding = percent_basis.has_value() && box.has_percent_length_in_subtree();
     const bool definite_pass_follows =
         (has_block_child || needs_percent_padding) && !Metrics::geometry_is_provisional();
 
