@@ -81,7 +81,11 @@ void GridBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
         }
         GridItem item;
         item.box = child.get();
-        item.margins = FlowLayout::compute_child_margins(child_style, false, metrics.content_width, constraint);
+        // Percentages here are provisional: a grid item's containing block is
+        // its GRID AREA, and neither placement nor track sizing has run yet, so
+        // there is no area to measure against. Re-resolved below the moment
+        // there is. The px half is right immediately and is all most items have.
+        item.margins = FlowLayout::compute_child_margins(child_style, false, 0.0f, constraint);
         if (child_style) {
             item.has_width = child_style->width.has_value();
             item.has_height = child_style->height.has_value();
@@ -218,6 +222,19 @@ void GridBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
         }
         return w + column_gap * static_cast<float>(cspan - 1);
     };
+
+    // --- Percentage margins, now that each item has an area to measure. ---
+    //
+    // The container's content width is the wrong basis and not merely an
+    // approximation of the right one: in a `100px 300px` grid a
+    // `margin-left: 50%` item in the first track took half of the container's
+    // 400 and was pushed clean out of its own 100px cell, on top of the item
+    // beside it. A spanning item's area is its tracks AND the gaps it covers,
+    // which is what `span_width` already returns.
+    for (auto& item : items) {
+        item.margins = FlowLayout::compute_child_margins(item.box->get_computed_style(), false,
+                                                         span_width(item.col, item.col_span), constraint);
+    }
 
     // --- Lay each item out at its cell width to learn its natural height. ---
     for (auto& item : items) {

@@ -528,3 +528,32 @@ TEST_F(PercentLengthTest, AnAtomicInlinesHeightConstraintsCountItsPercentagePadd
           "#column { width:400px; } #ib { display:inline-block; height:30px; padding-top:50%; }");
     EXPECT_FLOAT_EQ(rect("ib").height, 230.0f) << "200 of padding plus the 30px height";
 }
+
+// A grid item's containing block is its GRID AREA, not the grid container.
+//
+// The existing grid fixture cannot tell the two apart -- it has a single 400px
+// column, so the area and the container are the same number. Two unequal tracks
+// separate them: half of the first track is 50px, half of the container is 200,
+// and the wrong one pushes the item clean out of its own cell and on top of its
+// neighbour. The margins are resolved after placement and track sizing for the
+// simple reason that until both have run there is no area to measure.
+TEST_F(PercentLengthTest, AGridItemsPercentageMarginResolvesAgainstItsTrackNotTheContainer) {
+    build("<div id='column'><div id='a'>x</div><div id='b'>y</div></div>",
+          "#column { display:grid; grid-template-columns:100px 300px; width:400px; } #a { margin-left:50%; }");
+    EXPECT_FLOAT_EQ(rect("a").x, 50.0f) << "the item is at " << rect("a").x
+                                        << "; 200 is half the container and puts it outside its own 100px track";
+    ASSERT_FLOAT_EQ(rect("b").x, 100.0f) << "the second track starts here, so anything past it is an overlap";
+    EXPECT_LT(rect("a").x, rect("b").x) << "the item was pushed on top of its neighbour";
+}
+
+// A spanning item's area is the tracks it covers AND the gaps between them.
+// Sized so the container and the span disagree: the span is 100+20+300 = 420
+// inside a 520px container, so half of each is 210 against 260.
+TEST_F(PercentLengthTest, ASpanningGridItemsAreaIncludesTheGapsItCovers) {
+    build("<div id='column'><div id='s'>x</div></div>",
+          "#column { display:grid; grid-template-columns:100px 300px; column-gap:20px; width:520px; } "
+          "#s { grid-column: 1 / span 2; margin-left:50%; }");
+    EXPECT_FLOAT_EQ(rect("s").x, 210.0f)
+        << "the spanning item is at " << rect("s").x
+        << "; 260 is half the container, and 200 is the two tracks without the gap between them";
+}
