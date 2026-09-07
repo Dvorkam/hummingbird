@@ -394,12 +394,14 @@
           definite, which is what makes the usual <code>html, body, #app { height: 100% }</code>
           ladder work at all.</p>
         <p class="note">That ladder starts one rung above anything this page can show. Its first
-          percentage is against the <em>viewport</em>, and the box that has to say so is the render
-          root &mdash; which is not an element and has no height of its own to state. It reported
-          &ldquo;no height&rdquo;, so the chain never started and every rung came out
-          <strong>zero</strong>: a blank page rather than a mis-sized one. Demonstrating it here
-          would mean making this document exactly one screen tall, so it is pinned by a fixture
-          (<code>TheFullHeightLadderResolvesFromTheViewportDown</code>) instead of by a card.</p>
+          percentage is against the <em>viewport</em>, and the box that has to say so is the
+          document container the parser puts around <code>&lt;html&gt;</code> &mdash; not a CSS box,
+          so it states no height and establishes no containing block of its own. It answered
+          &ldquo;no height&rdquo; instead of passing the viewport on, so the chain never started and
+          every rung came out <strong>zero</strong>: a blank page rather than a mis-sized one.
+          Demonstrating it here would mean making this document exactly one screen tall, so it is
+          pinned by a fixture (<code>TheFullHeightLadderResolvesFromTheViewportDown</code>) instead
+          of by a card.</p>
 
         <div class="ph-auto">
           <div class="ph-auto-child">height: 50% of nothing in particular</div>

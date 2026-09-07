@@ -257,24 +257,39 @@ struct ComputedStyle {
     std::optional<LengthValue> right;
     std::optional<LengthValue> bottom;
     std::optional<LengthValue> left;
-    // Does this box carry a vertical size that only a definite containing-block
-    // height can resolve?
+    // Can this box's size change if a definite containing-block HEIGHT arrives
+    // that was not there the first time it was laid out?
     //
-    // Asked whenever a caller has to decide whether laying a subtree out AGAIN
-    // at a newly-known height can change the answer: the atomic-inline
-    // shrink-to-fit pass, and each of the four stretches that impose a height
-    // on a box after its children were laid out (story 10.4.2).
+    // That is the whole question behind every stretch retry (story 10.4.2). A
+    // box is grown to a height its parent decided -- a table row, a grid track,
+    // a flex line, a pair of opposing insets -- after its children were laid
+    // out, and re-laying the subtree out is only worth its cost if some
+    // percentage in it would come out differently. This says whether one would.
     //
-    // Percentage grid ROW tracks count, and are easy to forget because they do
-    // not look like a size on this box -- but they are one, and they are the
-    // only one here that is not a `LengthValue`. A `grid-template-rows: 25% 75%`
-    // grid stretched to a definite height by its parent has to re-run its track
-    // sizing or it keeps the content-sized rows it computed while it still had
-    // no height. Percentage COLUMNS need no such gate: a width is always
-    // definite, so they resolve on the first pass.
-    bool has_percent_vertical_size() const {
+    // Three of the four kinds do not look like a size on this box, which is why
+    // this has now been under-stated twice:
+    //
+    //   - a percentage grid ROW track. It is a size, and it is the only one here
+    //     that is not a `LengthValue`. A `grid-template-rows: 25% 75%` grid
+    //     stretched to a definite height keeps content-sized rows without it.
+    //   - a percentage `flex-basis`, which is vertical exactly when the PARENT
+    //     is a column -- something this box cannot know, since the axis belongs
+    //     to whoever lays it out. So it counts unconditionally, and a row
+    //     container pays one extra layout for an item it stretches. That is the
+    //     right side to be wrong on: the alternative is a column of
+    //     `flex-basis: 50%` items that stay at their content size forever.
+    //   - `min-height`/`max-height`, which clamp rather than set, and so were
+    //     easy to read as "not a size".
+    //
+    // Percentage COLUMN tracks, widths and horizontal flex bases need no gate at
+    // all: a width is always definite, so they resolved on the first pass.
+    //
+    // **If you add a property that resolves against a containing-block height,
+    // add it here in the same change.** Nothing else will notice; the symptom is
+    // a correct fix that silently does not run.
+    bool has_percent_size_needing_a_definite_height() const {
         const auto percent = [](const std::optional<LengthValue>& value) { return value && value->has_percent; };
-        if (percent(height) || percent(min_height) || percent(max_height)) {
+        if (percent(height) || percent(min_height) || percent(max_height) || percent(flex_basis)) {
             return true;
         }
         if (grid_auto_rows.kind == GridTrack::Kind::Percent) {

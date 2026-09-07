@@ -165,15 +165,28 @@ lays out identically at either height, and an unconditional second pass per
 stretched item is the multiply-per-nesting-level cost that
 `T-PERF-LAYOUT-CALL-MULTIPLIER-1` is about.
 
-That predicate is the fragile part, because it decides whether a correct fix
-runs at all. It has to name **every** vertical length a definite height can
-resolve, and one of them does not look like a length: a percentage
-`grid-template-rows` track. An auto-height grid stretched to 200px by its parent
-keeps content-sized tracks unless the predicate says its rows are worth
-re-running. Percentage *columns* need no such gate — a width is always definite,
-so they resolve on the first pass. If you add a property that resolves against a
-containing-block height, add it to `ComputedStyle::has_percent_vertical_size`
-in the same change.
+**That predicate is the fragile part**, because it decides whether a correct fix
+runs at all — and it has now been under-stated twice, by the same mistake both
+times: it has to name every percentage a definite height can resolve, and
+several of them do not look like a size on the box that carries them.
+
+* a percentage **`grid-template-rows` / `grid-auto-rows`** track. It is a size,
+  and the only one here that is not a `LengthValue`. An auto-height grid
+  stretched to 200px keeps content-sized tracks without it.
+* a percentage **`flex-basis`**, whose axis belongs to the box's *parent*: it is
+  vertical exactly when the parent is a column, which the box cannot know. So it
+  counts unconditionally, and a row container pays one extra layout for an item
+  it stretches — the right side to be wrong on, since the alternative is a
+  column of `flex-basis: 50%` items frozen at their content size.
+* **`min-height`/`max-height`**, which clamp rather than set.
+
+Percentage *columns*, *widths* and horizontal flex bases need no gate at all: a
+width is always definite, so they resolved on the first pass.
+
+**If you add a property that resolves against a containing-block height, add it
+to `ComputedStyle::has_percent_size_needing_a_definite_height` in the same
+change.** Nothing else will notice. The symptom is a correct fix that silently
+does not run, which is the hardest kind of gap to see in a green suite.
 
 ## The nine
 

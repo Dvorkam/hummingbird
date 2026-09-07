@@ -69,20 +69,24 @@ public:
     bool has_percent_length_in_subtree() const {
         const auto* style = get_computed_style();
         return m_subtree_has_percent_length || (style && (style->has_percent_padding || style->has_percent_margin ||
-                                                          style->has_percent_vertical_size()));
+                                                          style->has_percent_size_needing_a_definite_height()));
     }
 
-    // The box `TreeBuilder` synthesises when the DOM root is not itself visual
-    // -- the Document. It is not a CSS box: it stands in for the INITIAL
-    // CONTAINING BLOCK, so it states no size of its own and establishes no
-    // containing block, and it hands `<html>` the viewport it was given.
+    // The box for the DOCUMENT CONTAINER -- normally the synthetic `<root>`
+    // element the parser wraps `<html>` in, or the stand-in `TreeBuilder` makes
+    // when the DOM root produces no box of its own.
     //
-    // Marked rather than guessed. The Document node carries a computed style
-    // like everything else, so "has no style" does not identify it, and the
-    // question is not "is this the root" either: a test or a fragment can be
-    // rooted at a real `<body>` element, and THAT box is a CSS box whose auto
-    // height must stop a percentage exactly as any other auto height does.
-    // Only the site that had to invent a box knows it invented one.
+    // It is not a CSS box. It stands in for the INITIAL CONTAINING BLOCK: it
+    // states no size, establishes no containing block, and hands `<html>` the
+    // viewport it was given.
+    //
+    // Marked rather than guessed, and both obvious guesses are wrong. "Has no
+    // computed style" does not identify it -- `<root>` is an element and carries
+    // one like any other, which is exactly how the first attempt at this failed
+    // silently. "Is the tree root" does not either: a test or a fragment can be
+    // rooted at a real `<body>`, and THAT box is a CSS box whose auto height
+    // must stop a percentage like any other. Only the site that builds the tree
+    // knows which box is the container.
     void mark_as_initial_containing_block() { m_is_initial_containing_block = true; }
     bool is_initial_containing_block() const { return m_is_initial_containing_block; }
 

@@ -271,10 +271,13 @@ TEST_F(PercentHeightTest, AStretchedFlexItemCarriesItsHeightToItsChildren) {
 // easy half: someone stated a number in pixels. Here nothing is stated in
 // pixels at all -- each rung is a percentage of the one above it, so if the
 // first does not resolve none of them do. `<html>`'s containing block is the
-// viewport (CSS 2.1 10.1), and the box that has to say so is the render root,
-// which stands in for the initial containing block and has no style of its own.
-// It reported "indefinite" and the whole ladder came out ZERO -- a blank page,
-// not a mis-sized one, and no fixture rooted under a pixel height could see it.
+// viewport (CSS 2.1 10.1), and the box that has to say so is the document
+// container the parser wraps it in: a synthetic `<root>` element that carries a
+// computed style like any other element but is NOT a CSS box -- it stands in for
+// the initial containing block, states no height, and establishes no containing
+// block of its own. It answered "indefinite" rather than passing the viewport
+// on, and the whole ladder came out ZERO -- a blank page, not a mis-sized one,
+// and no fixture rooted under a pixel height could see it.
 TEST_F(PercentHeightTest, TheFullHeightLadderResolvesFromTheViewportDown) {
     build("<div id='app'><div id='inner'></div></div>", "html, body, #app { height:100%; } #inner { height:50%; }");
     EXPECT_FLOAT_EQ(rect("app").height, 600.0f)
@@ -313,4 +316,21 @@ TEST_F(PercentHeightTest, AZeroHeightContainingBlockIsDefiniteAndGivesZero) {
         << "the child is " << rect("inner").height
         << "px; 30 is its own content height, which is what an INDEFINITE basis would have given -- a real zero is a "
            "containing block like any other";
+}
+
+// A percentage `flex-basis` is the third size that does not look like one, and
+// the second to be missed: its axis belongs to the PARENT, so in a column
+// container it is a fraction of the container's HEIGHT. The column states no
+// height of its own; the outer row makes it 200px after its items were already
+// sized against nothing, and without the retry they stay at their content size.
+TEST_F(PercentHeightTest, PercentageFlexBasesAreResizedWhenTheColumnIsStretchedToAHeight) {
+    build("<div id='row'><div id='tall'></div><div id='col'><div id='a'></div><div id='b'></div></div></div>",
+          "#row { display:flex; width:400px; } #tall { height:200px; width:100px; } "
+          "#col { display:flex; flex-direction:column; width:100px; } #a, #b { flex-basis:50%; }");
+    ASSERT_FLOAT_EQ(rect("col").height, 200.0f) << "the column must already stretch to its neighbour";
+    EXPECT_FLOAT_EQ(rect("a").height, 100.0f)
+        << "the first item is " << rect("a").height
+        << "px; 0 means the basis kept the content size it took while the column still had no height";
+    EXPECT_FLOAT_EQ(rect("b").height, 100.0f) << "50% of the 200px the stretch supplied";
+    EXPECT_FLOAT_EQ(rect("b").y, 100.0f) << "the second item starts where the first ends";
 }

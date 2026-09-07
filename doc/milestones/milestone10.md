@@ -1851,6 +1851,17 @@ Canonical scopes: [m10_public_release.md](m10_public_release.md). Each ticket is
       `height: 0` containing block is DEFINITE and gives zero, which is the
       whole reason the basis is an optional rather than a float, and nothing had
       exercised it.
+      **A third round found the same gap once more**, which is the finding worth
+      keeping: percentage `flex-basis` was also missing from that predicate, so a
+      column stretched to a definite height left its `flex-basis: 50%` items at
+      their content size. Three under-statements of one list is a design signal,
+      not three mistakes — every one of them is a percentage whose axis or
+      spelling hides it (a grid ROW track is not a `LengthValue`; a `flex-basis`
+      is vertical only when its PARENT is a column, which the box cannot know, so
+      it now counts unconditionally). The predicate is renamed
+      `has_percent_size_needing_a_definite_height`, states the rule at its
+      definition, and `width_resolution.md` says to extend it in the same change
+      as any new height-resolving property.
 - [ ] 10.4.3: Percentage Sizing For Inline Replaced Elements *(may fold into 10.4.1)*
 - [ ] 10.6.1: Flex Alignment Surface
 - [ ] 10.6.2: Full Grid — Template Areas + Auto-Placement
