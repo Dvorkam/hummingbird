@@ -26,6 +26,10 @@ struct InlineFragment;
 // one thing a probe must never be mistaken for.
 struct InlineMeasureContext {
     std::optional<float> percent_basis;
+    // The containing block's content HEIGHT, when it has a definite one. Absent
+    // means indefinite -- the usual answer, since a block's height normally
+    // comes from its content (story 10.4.2).
+    std::optional<float> percent_height_basis;
 };
 
 class IInlineParticipant {

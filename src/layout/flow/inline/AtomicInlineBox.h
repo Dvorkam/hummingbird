@@ -60,7 +60,8 @@ protected:
     // against itself.
     void measure_inline(IGraphicsContext& context, const InlineMeasureContext& measure) override {
         m_inline_atomic = true;
-        const auto measured = InlineLayout::measure_atomic_inline(context, *this, measure.percent_basis);
+        const auto measured =
+            InlineLayout::measure_atomic_inline(context, *this, measure.percent_basis, measure.percent_height_basis);
         m_inline_measured_width = measured.width;
         m_inline_measured_height = measured.height;
     }

@@ -8,6 +8,7 @@
 #include "core/ArenaAllocator.h"
 #include "core/dom/Element.h"
 #include "core/dom/Text.h"
+#include "html/HtmlTagNames.h"
 #include "layout/RenderFactory.h"
 #include "layout/TagRenderMap.h"
 #include "layout/flow/InlineBox.h"
@@ -230,6 +231,23 @@ std::unique_ptr<RenderObject> TreeBuilder::build_impl(const DOM::Node* dom_root)
     auto render_root = create_render_object(dom_root);
     if (!render_root) {
         render_root = RenderFactory::create_block_box(dom_root);
+    }
+
+    // The document CONTAINER, whichever of the two shapes it arrives in: the
+    // parser's synthetic `<root>` element, whose child is the real root element
+    // (`SelectorMatcher` identifies `:root` by exactly this test), or a DOM root
+    // that produced no box of its own and got the stand-in above.
+    //
+    // Either way it is not a CSS box. It stands in for the INITIAL CONTAINING
+    // BLOCK, so it states no size and establishes no containing block: it hands
+    // `<html>` the viewport it was given, which is the first rung of
+    // `html, body, #app { height: 100% }` and therefore all of them
+    // (story 10.4.2). Marked here because this is the only place that knows
+    // which box that is; a tree rooted at a real `<body>` -- as several tests
+    // are -- gets no mark and behaves as the CSS box it is, auto height and all.
+    const auto* root_element = dynamic_cast<const DOM::Element*>(dom_root);
+    if (!root_element || root_element->get_tag_name() == Hummingbird::Html::TagNames::Root) {
+        render_root->mark_as_initial_containing_block();
     }
 
     for (const auto& child_dom : dom_root->get_children()) {

@@ -1,5 +1,7 @@
 #pragma once
 
+#include <optional>
+
 #include "layout/geometry/Geometry.h"
 
 namespace Hummingbird::Layout {
@@ -43,12 +45,12 @@ constexpr bool is_intrinsic_measurement(SizeConstraint constraint) {
 // signatures re-typed, carrying no logic. `layout` is a 15-way virtual, so
 // anything passed positionally is paid for fifteen times.
 //
-// M10 alone still has to thread three more: the viewport (a fixed element's
-// containing block is the viewport, story 10.1.1), the static position of an
-// absolutely-positioned box (10.1.2), and a definite block size for percentage
-// heights (10.4.2 — which would otherwise encode "indefinite" as 0.0f, the very
-// sentinel idiom 10.4.1 existed to delete). Each of those is now one field here
-// plus the sites that read it.
+// M10 threaded three more through it exactly as predicted: the viewport (a fixed
+// element's containing block is the viewport, story 10.1.1), the static position
+// of an absolutely-positioned box (10.1.2), and a definite block size for
+// percentage heights (10.4.2 — which would otherwise have encoded "indefinite"
+// as 0.0f, the very sentinel idiom 10.4.1 existed to delete). Each was one field
+// here plus the sites that read it.
 //
 // The converting constructor is IMPLICIT on purpose. Roughly 195 call sites pass
 // a bare Rect and mean "lay this out for real"; they should keep compiling and
@@ -69,11 +71,49 @@ struct LayoutInput {
     // unstated basis makes a percentage vanish, and a missing padding is
     // something a fixture and an eye can both catch.
     float percent_basis = 0.0f;
+    // What a percentage HEIGHT resolves against: the containing block's content
+    // height, when there is one. Absent means INDEFINITE, and a percentage of an
+    // indefinite height does not resolve at all -- it falls back to `auto`
+    // (CSS 2.1 10.5), which is the content height.
+    //
+    // Optional rather than a float, and emphatically not `bounds.height`. Every
+    // consumer of a containing-block height used to read `bounds.height` and
+    // treat `<= 0` as "indefinite", which is the sentinel idiom that
+    // `SizeConstraint` was introduced to delete from the width axis -- and it is
+    // wrong in the same way, because a container that really is 0px tall is
+    // definite and a percentage of it is 0, not "as tall as the content". The
+    // distinction is unaskable with a float and free with an optional.
+    //
+    // The DEFINITENESS is a property of the chain, not of one box: a percentage
+    // height is definite only when what IT resolved against was, which is why
+    // this is threaded down the recursion rather than recomputed per box. Same
+    // rule `PositioningUtils::height_is_definite` applies to percentage offsets.
+    std::optional<float> percent_height_basis;
+    // A BORDER-BOX height the caller has already decided for this box, because
+    // the caller — not the box — is what determines it: a table cell stretched
+    // to its row, an out-of-flow box stretched between opposing insets. Absent
+    // means "size yourself", which is the normal case.
+    //
+    // It exists because the width axis already had this channel and the height
+    // axis did not. A block fills the width it is handed, so "lay this out again
+    // at the size I decided" is spelled `bounds.width`; a block's height comes
+    // from its CONTENT, so there was no way to say it, and both sites said it by
+    // overwriting the rect afterwards instead — which resizes the box and leaves
+    // everything inside laid out for the old size. That is the same defect as
+    // T-POSITION-STRETCH-RELAYOUT-1 and T-LAYOUT-INLINE-BLOCK-STALE-DESCENDANTS-1,
+    // and it stayed invisible only because nothing downstream READ a height
+    // until percentage heights started resolving (story 10.4.2).
+    //
+    // An imposed height is definite by construction, so it is also what this
+    // box offers its own children as a containing block.
+    std::optional<float> imposed_height;
 
     LayoutInput(const Rect& rect) : bounds(rect) {}  // NOLINT(google-explicit-constructor)
     LayoutInput(const Rect& rect, SizeConstraint size_constraint) : bounds(rect), constraint(size_constraint) {}
     LayoutInput(const Rect& rect, SizeConstraint size_constraint, float basis)
         : bounds(rect), constraint(size_constraint), percent_basis(basis) {}
+    LayoutInput(const Rect& rect, SizeConstraint size_constraint, float basis, std::optional<float> height_basis)
+        : bounds(rect), constraint(size_constraint), percent_basis(basis), percent_height_basis(height_basis) {}
 };
 
 }  // namespace Hummingbird::Layout

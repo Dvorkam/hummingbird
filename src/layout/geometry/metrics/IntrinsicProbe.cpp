@@ -29,6 +29,7 @@ struct ProbeCache {
     std::unordered_map<const RenderObject*, float> minimums;
     int depth = 0;
     bool provisional = false;
+    bool stretch_deferred = false;
 };
 
 ProbeCache& cache() {
@@ -47,6 +48,18 @@ ProvisionalGeometryScope::ProvisionalGeometryScope(bool provisional) : m_previou
 
 ProvisionalGeometryScope::~ProvisionalGeometryScope() {
     cache().provisional = m_previous;
+}
+
+bool stretch_retry_is_deferred() {
+    return cache().stretch_deferred;
+}
+
+DeferredStretchScope::DeferredStretchScope(bool deferred) : m_previous(cache().stretch_deferred) {
+    cache().stretch_deferred = m_previous || deferred;
+}
+
+DeferredStretchScope::~DeferredStretchScope() {
+    cache().stretch_deferred = m_previous;
 }
 
 ProbePassScope::ProbePassScope() {

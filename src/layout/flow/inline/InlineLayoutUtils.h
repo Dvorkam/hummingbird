@@ -51,8 +51,12 @@ struct AtomicInlineSize {
 // `percent_basis` is the CONTAINING BLOCK's content width, for the definite pass
 // at the end. An atomic inline shrink-to-fits, but its percentage padding is
 // still a fraction of the block it sits in -- not of the width it shrank to.
+// `percent_height_basis` is the same for the vertical axis: an atomic inline
+// with `height: 50%` needs the block's height, and the probe pass cannot supply
+// one.
 AtomicInlineSize measure_atomic_inline(IGraphicsContext& context, RenderObject& box,
-                                       std::optional<float> percent_basis = std::nullopt);
+                                       std::optional<float> percent_basis = std::nullopt,
+                                       std::optional<float> percent_height_basis = std::nullopt);
 
 struct InlineLayoutResult {
     std::vector<InlineFragment> fragments;

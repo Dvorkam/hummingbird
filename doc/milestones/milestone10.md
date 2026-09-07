@@ -1805,16 +1805,104 @@ Canonical scopes: [m10_public_release.md](m10_public_release.md). Each ticket is
       through the same helper fixed a second bug underneath it: it had resolved through
       `value_to_length` and dropped `auto`, so `margin: 0 auto` never set the centring flags.
       `InlineBox`'s private duplicate of `ChildMargins` and of the helper are both gone.
-- [ ] 10.4.2: Propagate Definite Containing-Block Heights — **two known
-      stale-height sites become live defects the moment this lands**, both found
-      by the grep `doc/dev_guide/width_resolution.md` now recommends, both
-      currently benign because a height does not feed back into flow layout:
-      `RenderTable`'s row pass stretches each cell to the row height after the
-      cell's children were laid out (`cell->set_rect(stretched)`), and
-      `PositioningUtils`' opposing-inset stretch deliberately re-enters layout
-      for the WIDTH only. Fix both here rather than rediscovering them —
-      10.11.1/10.11.2 established the pattern (re-enter layout at the decided
-      size) and the positioning site is commented with the line to change.
+- [x] 10.4.2: Propagate Definite Containing-Block Heights — **DONE 2026-09-07**
+      on `phase/definite-heights`. `height: 50%` inside `height: 200px` is 100px,
+      and the icon the ticket was filed from — a 44x100 image asked to be
+      `width:100%; height:100%` in a 44x44 slot — is 44x44 instead of 44x100.
+      The containing block's height is now an `optional<float>` on `LayoutInput`
+      rather than `bounds.height` with `<= 0` meaning indefinite: that is the
+      sentinel idiom `SizeConstraint` exists to delete, and it is wrong in the
+      same way, because a container that really is 0px tall is DEFINITE and a
+      percentage of it is 0. Definiteness is threaded down the chain — a
+      percentage height that resolved is definite in its turn, which is what
+      makes the `html, body, #app { height: 100% }` ladder work — and a height
+      that came from CONTENT is never offered, which is what keeps this from
+      becoming `T-LAYOUT-WIKIPEDIA-CONTAINER-1` from the sizing direction.
+      **The stale-height sites were the larger half, and there were FOUR, not
+      two.** The ticket named `RenderTable`'s row stretch and `PositioningUtils`'
+      opposing-inset stretch; asking the same question of the other two
+      formatting contexts found `GridBox`'s track stretch and — the common one,
+      since it is the default — `FlexBox`'s `align-items: stretch`. All four
+      resized a box after its children had been laid out for a different height;
+      all four now re-enter layout at the decided size (`LayoutInput::imposed_height`,
+      the channel the width axis already had as `bounds.width`), and each does so
+      only when the subtree actually contains a percentage length, so a page
+      without one still costs exactly one layout per box. Two things rode along
+      because they were the same missing number: a percentage GRID ROW track now
+      resolves against a definite grid height (its "the grid does not have one
+      here" comment was true until this story), and `resolve_definite_content_height`
+      stopped being FlexBox's private copy of the shared rule. 14 fixtures plus a
+      demo-page regression test, every one fault-injected; `doc/dev_guide/width_resolution.md`
+      gains a height-axis section, and m10.html a card that states each number it
+      claims.
+      **A review round found two more, both real and both fixed before merge**,
+      and they share a lesson worth keeping: *every fixture started beneath an
+      explicit pixel height, so neither could be seen.* (1) The viewport reached
+      the render root and stopped there — the parser's synthetic `<root>`
+      element is not a CSS box, states no height, and answered "indefinite", so
+      the advertised `html, body, #app { height: 100% }` ladder came out ZERO
+      rather than merely unresolved. `TreeBuilder` now marks that box
+      (`is_initial_containing_block`), because it is the only place that knows
+      which box it is; a tree rooted at a real `<body>`, as several tests are,
+      gets no mark. (2) A percentage `grid-template-rows` track was missing from
+      the predicate that gates the stretch retries — it is a vertical size but
+      not a `LengthValue`, so an auto-height grid stretched to a definite height
+      kept its content-sized rows. Also pinned on the review's third point: a
+      `height: 0` containing block is DEFINITE and gives zero, which is the
+      whole reason the basis is an optional rather than a float, and nothing had
+      exercised it.
+      **A third round found the same gap once more**, which is the finding worth
+      keeping: percentage `flex-basis` was also missing from that predicate, so a
+      column stretched to a definite height left its `flex-basis: 50%` items at
+      their content size. Three under-statements of one list is a design signal,
+      not three mistakes — every one of them is a percentage whose axis or
+      spelling hides it (a grid ROW track is not a `LengthValue`; a `flex-basis`
+      is vertical only when its PARENT is a column, which the box cannot know, so
+      it now counts unconditionally). The predicate is renamed
+      `has_percent_size_needing_a_definite_height`, states the rule at its
+      definition, and `width_resolution.md` says to extend it in the same change
+      as any new height-resolving property.
+      **A fourth round found the cost of that same predicate, and it was the
+      most valuable finding of the four.** ONE subtree flag was answering two
+      questions — "does an intrinsic pass need a real WIDTH" (percentage padding
+      and margins) and "can a late HEIGHT change this" — so a page using nothing
+      but percentage padding armed a whole-subtree re-layout at every stretch:
+      **30,715 layout calls against 74** on twelve nested stretching flex rows.
+      Split into `subtree_needs_definite_width` and
+      `subtree_needs_definite_height`, with `flex-basis` attributed through the
+      PARENT (it is a height only under a column), the two are now
+      indistinguishable from a plain pixel height.
+      Measuring that also exposed a real exponent underneath it, which no
+      existing cost fixture could reach because none contained a percentage:
+      nested stretching rows with a genuine `height: 50%` cost **25 / 115 / 475 /
+      1915 / 7675** calls at depths 2 to 10 — 2^depth, the third time this engine
+      has produced that curve. `Metrics::DeferredStretchScope` fixes it: a
+      container that WILL re-lay an item out once its line's cross size is known
+      says so before laying it out, and the retries underneath defer to that
+      promise rather than each running their own and being thrown away. Narrower
+      than `ProvisionalGeometryScope` on purpose — the pass that ends in a
+      stretch needs real heights, and deferring a retry changes no box's size,
+      only the inside of one. Now **42 / 135 / 282 / 483** at depths 3, 6, 9, 12:
+      polynomial, and pinned as such by
+      `StretchRetriesDoNotMultiplyWithNestingDepth`, which is the one cost test
+      in that file that does NOT claim bounded-per-box. The residual quadratic is
+      inherent without caching a layout result and is filed as
+      `T-PERF-NESTED-STRETCH-RETRY-1` against M13's incremental layout.
+      **A fifth round caught that only FLEX established the promise** — grid and
+      table merely consumed the flag, which defers nothing, so nested grids kept
+      the original recurrence at **37 / 317 / 2557** calls for depths 3, 6, 9.
+      All four sites now promise before their first child layout; grid measures
+      **26 / 77 / 155**. Proving the same for tables meant measuring the baseline
+      on `milestone/10`, and that turned up something unrelated and worse:
+      **nested tables were already exponential before this branch existed** —
+      67 / 1822 / **49,207** layout calls at depths 3 / 6 / 9, identical with a
+      percentage leaf and a pixel one, so it is the column algorithm
+      re-measuring nested tables and not percentage resolution at all. Filed as
+      `T-PERF-NESTED-TABLE-MEASUREMENT-1` [M11 P1] rather than fixed here, since
+      this branch has no business carrying a table-algorithm change; the table's
+      cost test therefore pins what this story owns (the retry adds 3.9x, and
+      12.4x without the promise) rather than claiming a baseline it did not
+      create.
 - [ ] 10.4.3: Percentage Sizing For Inline Replaced Elements *(may fold into 10.4.1)*
 - [ ] 10.6.1: Flex Alignment Surface
 - [ ] 10.6.2: Full Grid — Template Areas + Auto-Placement

@@ -121,6 +121,9 @@ void RenderListItem::layout_impl(IGraphicsContext& context, const LayoutInput& i
     float marker_offset = marker.show ? (marker.width + kListMarkerGapPx) : 0.0f;
     Metrics::BoxMetrics metrics = Metrics::compute_box_metrics(
         *this, bounds, m_rect, Metrics::BoxWidthPolicy::WidthOnly, marker_offset, constraint);
+    // Same rule as BlockBox: what this box offers its children as a
+    // containing-block height, decided before any of them are laid out.
+    const std::optional<float> child_height_basis = Metrics::offered_content_height(*this, input, metrics.insets);
     FlowLayout::LineCursor cursor{metrics.insets.left + marker_offset, metrics.insets.top, 0.0f};
     float marker_y = metrics.insets.top;
     bool marker_y_set = false;
@@ -142,7 +145,8 @@ void RenderListItem::layout_impl(IGraphicsContext& context, const LayoutInput& i
         if (float_type != Css::ComputedStyle::Float::None) {
             FlowLayout::layout_float_child(context, *child, margins, cursor, float_type, floats, max_float_bottom,
                                            metrics.insets.left + marker_offset,
-                                           metrics.insets.left + marker_offset + metrics.content_width, constraint);
+                                           metrics.insets.left + marker_offset + metrics.content_width, constraint,
+                                           child_height_basis);
             update_marker_for_block(marker_y_set, marker_y, metrics.insets.top);
             ++i;
             continue;
@@ -178,7 +182,8 @@ void RenderListItem::layout_impl(IGraphicsContext& context, const LayoutInput& i
                 content_left = band.left;
                 content_width = band.right - band.left;
             }
-            FlowLayout::layout_block_child(context, *child, margins, cursor, content_left, content_width, constraint);
+            FlowLayout::layout_block_child(context, *child, margins, cursor, content_left, content_width, constraint,
+                                           child_height_basis);
             update_marker_for_block(marker_y_set, marker_y, metrics.insets.top);
             ++i;
             continue;
@@ -204,7 +209,8 @@ void RenderListItem::layout_impl(IGraphicsContext& context, const LayoutInput& i
         bool text_overflow_ellipsis = style && style->text_overflow == Css::ComputedStyle::TextOverflow::Ellipsis;
         cursor.x = std::max(cursor.x, band.left);
         // Same basis rule as BlockBox — this loop is the list item's copy of it.
-        const InlineMeasureContext measure{FlowLayout::resolve_inline_percent_basis(metrics.content_width, constraint)};
+        const InlineMeasureContext measure{FlowLayout::resolve_inline_percent_basis(metrics.content_width, constraint),
+                                           child_height_basis};
         InlineLayout::InlineLayoutResult inline_layout =
             FlowLayout::layout_inline_group(context, m_children, i, cursor, band.left, band.right - band.left, align,
                                             wrap_width, no_wrap, text_overflow_ellipsis, true, measure);

@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstdlib>
 #include <string>
+#include <vector>
 
 #include "core/dom/Element.h"
 #include "core/utils/Log.h"
@@ -83,6 +84,14 @@ void RenderTableRow::layout_row(IGraphicsContext& context, const Rect& bounds, c
     float cursor_x = 0.0f;
     float row_height = 0.0f;
     size_t col = 0;
+    struct LaidOutCell {
+        RenderTableCell* cell;
+        Rect bounds;
+        float percent_basis;
+        bool restretch_promised;
+    };
+    std::vector<LaidOutCell> laid_out;
+    laid_out.reserve(m_children.size());
 
     for (const auto& child : m_children) {
         auto* cell = dynamic_cast<RenderTableCell*>(child.get());
@@ -99,7 +108,30 @@ void RenderTableRow::layout_row(IGraphicsContext& context, const Rect& bounds, c
             cell_width += column_widths[i];
         }
         Rect cell_bounds{cursor_x, 0.0f, cell_width, 0.0f};
-        cell->layout(context, {cell_bounds, constraint, cell_width});
+        // Will this cell be laid out again once the row's height is known? Only
+        // then may the stretch retries inside it be deferred to that pass -- and
+        // this pass is the one the retry discards, so deferring is the whole
+        // difference between polynomial and exponential. Nested tables measured
+        // 149 / 9557 / 611669 layout calls at depths 3, 6 and 9 without it, the
+        // worst of the four sites because a table already measures its columns
+        // and the retry multiplied against that too.
+        //
+        // Made on the only thing knowable before the row exists -- whether
+        // anything under the cell could read a height -- and honoured
+        // unconditionally below, even when the cell turns out to be the tallest
+        // and is not stretched at all. A promise that is not kept has silently
+        // discarded every retry it suppressed.
+        const bool promised = cell->subtree_needs_definite_height() && !Metrics::stretch_retry_is_deferred();
+        {
+            Metrics::DeferredStretchScope deferred(promised);
+            cell->layout(context, {cell_bounds, constraint, cell_width});
+        }
+        // The bounds are kept so the stretch below can re-enter layout with the
+        // SAME containing block the cell was first laid out in. Re-deriving it
+        // from the rect would substitute the cell's used width for its column's
+        // width, which are not the same number and would move the percentages
+        // under it.
+        laid_out.push_back({cell, cell_bounds, cell_width, promised});
         row_height = std::max(row_height, cell->get_rect().height);
         cursor_x += cell->get_rect().width;
         col += span;
@@ -111,12 +143,32 @@ void RenderTableRow::layout_row(IGraphicsContext& context, const Rect& bounds, c
     // from that box (a background, a border) stops part-way up the line. On
     // Hacker News that showed as a line struck through the nav links, appearing
     // only once a taller cell in the same row forced the row to grow.
-    for (const auto& child : m_children) {
-        if (auto* cell = dynamic_cast<RenderTableCell*>(child.get())) {
-            Rect stretched = cell->get_rect();
-            stretched.height = row_height;
-            cell->set_rect(stretched);
+    //
+    // This was `set_rect` alone, which resizes the BOX and leaves everything
+    // inside it laid out for the height the cell had before — the stale-height
+    // shape that `doc/dev_guide/width_resolution.md` names, and benign only for
+    // as long as nothing inside a cell reads a containing-block height. Story
+    // 10.4.2 made something read it: `height: 100%` on a cell's child resolved
+    // against a cell that had not been stretched yet, so it came out zero.
+    //
+    // Re-entering layout at the decided size is the pattern 10.11.1/10.11.2
+    // established, and it is only paid for where it can change an answer: a
+    // subtree with no percentage length in it produces the same geometry at
+    // either height, and a table is the last place to add a second layout of
+    // every cell.
+    for (const auto& entry : laid_out) {
+        if (entry.restretch_promised) {
+            LayoutInput restretch{entry.bounds, constraint, entry.percent_basis};
+            restretch.imposed_height = row_height;
+            entry.cell->layout(context, restretch);
+            continue;
         }
+        Rect stretched = entry.cell->get_rect();
+        if (stretched.height == row_height) {
+            continue;
+        }
+        stretched.height = row_height;
+        entry.cell->set_rect(stretched);
     }
 
     m_rect.width = cursor_x;

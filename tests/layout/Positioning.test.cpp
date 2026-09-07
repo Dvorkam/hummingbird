@@ -784,6 +784,52 @@ TEST(PositioningLayoutTest, ShippedDemoImagesReserveSpaceFromTheirAttributes) {
 // The last of those is the one that matters most. A "fix" that made every
 // unrecognised display inline would satisfy the first two and be exactly as
 // wrong as the bug — so the card carries both paragraphs and so does this test.
+// Card: "A percentage height needs a height to be a percentage of". Every
+// number the card's prose states is checked here, so the page cannot go on
+// claiming them after the code stops producing them (story 10.4.2).
+TEST(PositioningLayoutTest, ShippedDemoPercentageHeightsResolveAsTheCardClaims) {
+    ShippedDemoPage page;
+    ASSERT_TRUE(page.load("m10.html")) << "could not load the shipped m10 demo page";
+
+    // "the blue box is 100px and the pink box inside it is 50px" -- and the
+    // second step is the load-bearing one: a percentage height that resolved has
+    // to be definite in its turn.
+    auto* half = page.by_class("ph-half");
+    auto* quarter = page.by_class("ph-quarter");
+    ASSERT_NE(half, nullptr) << "the percentage-height card is gone from the demo page";
+    ASSERT_NE(quarter, nullptr);
+    EXPECT_FLOAT_EQ(half->get_rect().height, 100.0f) << "50% of the frame's 200px content height";
+    EXPECT_FLOAT_EQ(quarter->get_rect().height, 50.0f) << "50% of the blue box, which itself resolved";
+
+    // "The grey box must stay exactly as tall as its own line of text": against
+    // a container with no stated height the percentage does not resolve at all.
+    // The two answers it must not give are far outside this range -- 0 if an
+    // absent basis were read as zero, and half the card's own height if a
+    // content height were treated as definite.
+    auto* auto_child = page.by_class("ph-auto-child");
+    ASSERT_NE(auto_child, nullptr);
+    EXPECT_GT(auto_child->get_rect().height, 0.0f) << "an unresolved percentage height collapsed the box";
+    EXPECT_LT(auto_child->get_rect().height, 40.0f)
+        << "the grey box is " << auto_child->get_rect().height << "px, so a content height was treated as definite";
+
+    // "this square used to render 100px tall": the image's own shape is 44x100
+    // and the slot is 44x44.
+    auto* icon = page.by_class("ph-icon");
+    ASSERT_NE(icon, nullptr);
+    EXPECT_FLOAT_EQ(icon->get_rect().width, 44.0f);
+    EXPECT_FLOAT_EQ(icon->get_rect().height, 44.0f)
+        << "the icon is " << icon->get_rect().height << "px tall; 100 is its intrinsic ratio deciding instead";
+
+    // "The blue box asking for height: 100% has to be the full 90px" -- the
+    // stretched flex item's height reaching what is inside it.
+    auto* fill = page.by_class("ph-fill");
+    ASSERT_NE(fill, nullptr);
+    EXPECT_FLOAT_EQ(fill->get_rect().height, 90.0f)
+        << "the fill is " << fill->get_rect().height
+        << "px; anything short of 90 means the stretch never reached what was inside the item, leaving the box at "
+           "its own content height";
+}
+
 TEST(PositioningLayoutTest, ShippedDemoInlineFlexBadgeStaysOnTheLine) {
     ShippedDemoPage page;
     ASSERT_TRUE(page.load("m10.html")) << "could not load the shipped m10 demo page";

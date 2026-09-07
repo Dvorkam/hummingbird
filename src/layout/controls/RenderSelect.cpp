@@ -136,8 +136,11 @@ void RenderSelect::layout_impl(IGraphicsContext& context, const LayoutInput& inp
     }
 
     float height = insets.top + insets.bottom;
-    if (style && style->height.has_value()) {
-        height = style->height->resolve(bounds.height) + insets.top + insets.bottom;
+    const auto authored_height = style && style->height.has_value()
+                                     ? Metrics::resolve_percent_axis(*style->height, input.percent_height_basis)
+                                     : std::nullopt;
+    if (authored_height.has_value()) {
+        height = *authored_height + insets.top + insets.bottom;
     } else if (style) {
         // Measured, not guessed. `font_size * 1.3` is a plausible-looking
         // constant that is simply wrong for most fonts: at 16px the label came

@@ -74,6 +74,7 @@ add_executable(HummingbirdTests
     layout/TableColumnLayout.test.cpp
     layout/Positioning.test.cpp
     layout/PercentLengths.test.cpp
+    layout/PercentHeights.test.cpp
     layout/StackingContext.test.cpp
     layout/FixedAndSticky.test.cpp
     # Both of these existed with tests in them and were never compiled: the

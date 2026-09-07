@@ -112,8 +112,8 @@ void append_static_position_run(RenderObject& box, std::vector<InlineRun>& runs)
     runs.push_back(std::move(run));
 }
 
-AtomicInlineSize measure_atomic_inline(IGraphicsContext& context, RenderObject& box,
-                                       std::optional<float> percent_basis) {
+AtomicInlineSize measure_atomic_inline(IGraphicsContext& context, RenderObject& box, std::optional<float> percent_basis,
+                                       std::optional<float> percent_height_basis) {
     // Shrink-to-fit measures at an oversized probe and then lays the subtree out
     // again at the width it chose, so the descendants agree with the box they
     // are inside.
@@ -153,10 +153,17 @@ AtomicInlineSize measure_atomic_inline(IGraphicsContext& context, RenderObject& 
     // up with no padding at all, which is what shipped. Boxes with a percentage
     // padding are rare, so this widens the exponential case above by very
     // little, and the pass is still skipped when an ancestor promises to redo it.
+    //
+    // A percentage HEIGHT is in the same position and reaches this the same way:
+    // the probe has no containing block, so `height: 50%` on an `inline-block`
+    // resolves to nothing unless a definite pass follows (story 10.4.2). Either
+    // basis being available is enough to make the pass worth running, because
+    // the flag says only that SOMETHING under here needs a real containing block.
     const auto* box_style = box.get_computed_style();
-    const bool needs_percent_padding = percent_basis.has_value() && box.has_percent_length_in_subtree();
+    const bool needs_containing_block = (percent_basis.has_value() && box.subtree_needs_definite_width()) ||
+                                        (percent_height_basis.has_value() && box.subtree_needs_definite_height());
     const bool definite_pass_follows =
-        (has_block_child || needs_percent_padding) && !Metrics::geometry_is_provisional();
+        (has_block_child || needs_containing_block) && !Metrics::geometry_is_provisional();
 
     Metrics::ProbeResult probe;
     {
@@ -179,7 +186,7 @@ AtomicInlineSize measure_atomic_inline(IGraphicsContext& context, RenderObject& 
         // padding plus whatever its content came to.
         const float percent_padding = percent_basis ? Metrics::percent_padding_inline(box_style, *percent_basis) : 0.0f;
         box.layout(context, {Rect{0.0f, 0.0f, probe.width + percent_padding, 0.0f}, SizeConstraint::Definite,
-                             percent_basis.value_or(0.0f)});
+                             percent_basis.value_or(0.0f), percent_height_basis});
         // Read the size AFTER the definite pass, not from the probe. They
         // normally agree - the used width IS the max-content width, so nothing
         // re-wraps - but if they ever disagree the definite pass is the one that

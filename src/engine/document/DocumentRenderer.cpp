@@ -141,7 +141,12 @@ void DocumentRenderer::relayout(IGraphicsContext& graphics, const Layout::Rect& 
     // The viewport IS the root's containing block, so it is also what a
     // percentage on the root element resolves against. Unstated, `padding: 5%`
     // on `<body>` came to nothing.
-    render_tree->layout(graphics, {viewport, Layout::SizeConstraint::Definite, viewport.width});
+    // The initial containing block is the viewport, and it is definite on BOTH
+    // axes — which is why `html { height: 100% }` means the window. Stated
+    // explicitly: a percentage height resolves only against a basis someone
+    // supplied, and the root is the one box whose basis has no parent to come
+    // from (story 10.4.2).
+    render_tree->layout(graphics, {viewport, Layout::SizeConstraint::Definite, viewport.width, viewport.height});
     Layout::Positioning::apply_positioning(*render_tree, graphics, viewport);
     const auto layout_end = Core::Clock::now();
     content_height_ = compute_content_height(*render_tree);

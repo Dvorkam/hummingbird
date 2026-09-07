@@ -69,8 +69,13 @@ void RenderImage::layout_impl(IGraphicsContext& context, const LayoutInput& inpu
     const std::optional<float> cb_w =
         definite && input.percent_basis > 0.0f ? std::optional<float>(input.percent_basis) : std::nullopt;
     const std::optional<float> padding_basis = definite ? std::optional<float>(input.percent_basis) : std::nullopt;
-    const std::optional<float> cb_h =
-        definite && bounds.height > 0.0f ? std::optional<float>(bounds.height) : std::nullopt;
+    // The containing block's HEIGHT, which only the caller can state: it is not
+    // in `bounds`, which carries the space this box was handed rather than the
+    // block it sits in (story 10.4.2). Absent means indefinite, and an
+    // indefinite height on a replaced element means `auto` -- the intrinsic
+    // ratio derives it from the used width, which is how a 44x100 icon asked to
+    // be `height: 100%` in a 44px slot came out 100px tall.
+    const std::optional<float> cb_h = definite ? input.percent_height_basis : std::nullopt;
     remember_intrinsic(intrinsic.has_width && intrinsic.has_height, intrinsic.width, intrinsic.height);
     ReplacedElementUtils::LayoutSize size = ReplacedSizing::compute_layout_size(
         *element, style, kDefaultImageWidth, kDefaultImageHeight, intrinsic, cb_w, cb_h, padding_basis);
@@ -185,13 +190,15 @@ void RenderImage::measure_inline(IGraphicsContext& context, const InlineMeasureC
     // The inline path used to pass no containing block at all while `layout_impl`
     // above passed one, so the same image measured differently depending on its
     // `display` — `max-width: 100%` clamped an inline image to a literal 100px.
-    // A percentage HEIGHT still has no basis here: the line box's height is being
-    // computed from this measurement, so there is nothing definite to resolve
-    // against, and `compute_layout_size` treats that as auto.
+    // The HEIGHT basis is the block this image sits in, NOT the line box being
+    // built around it: the two are unrelated, and the block's height -- when it
+    // has a definite one -- is settled before any line is laid out (story
+    // 10.4.2). Absent, as it usually is, `compute_layout_size` treats the
+    // percentage as auto.
     remember_intrinsic(intrinsic.has_width && intrinsic.has_height, intrinsic.width, intrinsic.height);
     ReplacedElementUtils::LayoutSize size =
         ReplacedSizing::compute_layout_size(*element, style, kDefaultImageWidth, kDefaultImageHeight, intrinsic,
-                                            measure.percent_basis, /*cb_height=*/std::nullopt, measure.percent_basis);
+                                            measure.percent_basis, measure.percent_height_basis, measure.percent_basis);
     m_inline_measured_width = size.width;
     m_inline_measured_height = size.height;
 }

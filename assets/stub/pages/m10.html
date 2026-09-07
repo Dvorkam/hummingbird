@@ -84,6 +84,26 @@
       /* T-CSS-PERCENT-MARGIN-1 — the same rule, the other property. */
       .pm-box { background-color: #1b5fbf; color: #ffffff; margin: 10% 0 5% 25%; padding: 4px 6px; }
 
+      /* T-CSS-PERCENT-HEIGHT-PROPAGATE-1. The other axis, and the harder one: a
+         percentage WIDTH always resolves because the containing block's width is
+         the space the box is laid out into, while its HEIGHT is known only when
+         an ancestor stated one. Every box in this block states a height so its
+         children's percentages have something real to be a fraction of. */
+      .ph-frame { border: 1px dashed #cfd8ea; height: 200px; padding: 8px; width: 320px; }
+      .ph-half { background-color: #1b5fbf; color: #ffffff; height: 50%; }
+      .ph-quarter { background-color: #b4315f; box-sizing: border-box; color: #ffffff; height: 50%;
+                    padding: 2px 4px; }
+      .ph-auto { border: 1px dashed #cfd8ea; padding: 8px; width: 320px; }
+      .ph-auto-child { background-color: #566174; color: #ffffff; height: 50%; padding: 2px 4px; }
+      .ph-slot { border: 1px solid #cfd8ea; height: 44px; width: 44px; }
+      .ph-icon { display: block; height: 100%; width: 100%; }
+      .ph-row { display: flex; width: 320px; }
+      .ph-tall { background-color: #eef1f8; box-sizing: border-box; height: 90px; padding: 2px 4px;
+                 width: 150px; }
+      .ph-short { width: 150px; }
+      .ph-fill { background-color: #1b5fbf; box-sizing: border-box; color: #ffffff; height: 100%;
+                 padding: 2px 4px; }
+
       /* T-CSS-STRUCTURAL-PSEUDO-1 — every rule in this block is a structural
          pseudo-class, so if they stop matching the whole card goes flat grey
          rather than degrading quietly. */
@@ -353,6 +373,65 @@
         <p class="note">A margin also has an <code>auto</code> state that padding does not, and a
           percentage is a real value, so it wins &mdash; a box like this one is offset by its
           percentage rather than centred by any <code>auto</code> underneath it.</p>
+      </div>
+
+      <div class="card">
+        <h2>A percentage height needs a height to be a percentage of</h2>
+        <p class="card-lead">A percentage <em>width</em> always resolves, because the containing
+          block&rsquo;s width is the space a box is handed. Its <em>height</em> is not: a block is
+          normally as tall as whatever is inside it, and a fraction of that would grow with its own
+          content. So <code>height: 50%</code> resolves only when an ancestor actually stated a
+          height, and this engine never carried that number down &mdash; every block child was laid
+          out against a containing-block height of zero.</p>
+        <div class="ph-frame">
+          <div class="ph-half">height: 50% of the 200px frame
+            <div class="ph-quarter">and 50% of that</div>
+          </div>
+        </div>
+        <p class="note">The dashed frame is <strong>200px</strong> tall inside its padding, so the
+          blue box is <strong>100px</strong> and the pink box inside it is <strong>50px</strong>.
+          The second step is the interesting one: a percentage height that resolved is itself
+          definite, which is what makes the usual <code>html, body, #app { height: 100% }</code>
+          ladder work at all.</p>
+        <p class="note">That ladder starts one rung above anything this page can show. Its first
+          percentage is against the <em>viewport</em>, and the box that has to say so is the
+          document container the parser puts around <code>&lt;html&gt;</code> &mdash; not a CSS box,
+          so it states no height and establishes no containing block of its own. It answered
+          &ldquo;no height&rdquo; instead of passing the viewport on, so the chain never started and
+          every rung came out <strong>zero</strong>: a blank page rather than a mis-sized one.
+          Demonstrating it here would mean making this document exactly one screen tall, so it is
+          pinned by a fixture (<code>TheFullHeightLadderResolvesFromTheViewportDown</code>) instead
+          of by a card.</p>
+
+        <div class="ph-auto">
+          <div class="ph-auto-child">height: 50% of nothing in particular</div>
+        </div>
+        <p class="note">The same declaration against a container with <em>no</em> stated height. The
+          grey box must stay exactly as tall as its own line of text: a height that came from content
+          is not something a percentage may be taken of, and taking it anyway is how a box ends up
+          scaling with the page &mdash; the shape that put Wikipedia&rsquo;s page container 11,994px
+          above the top of the document.</p>
+
+        <div class="ph-slot"><img class="ph-icon" src="assets/icons/not-a-real-file.png" width="44" height="100"
+             alt="a 44&times;100 icon in a 44&times;44 slot"></div>
+        <p class="note">A 44&times;44 slot holding an image whose own shape is 44&times;100, asked to
+          be <code>width: 100%; height: 100%</code>. On a box an unresolved percentage height is
+          invisible &mdash; it falls back to the content height and there is no content &mdash; but
+          on an image <code>auto</code> means &ldquo;take the height from the width through the
+          intrinsic ratio&rdquo;, so this square used to render <strong>100px tall</strong> and shove
+          everything below it down. It is the report this work was filed from.</p>
+
+        <div class="ph-row">
+          <div class="ph-tall">90px tall, and nothing else is</div>
+          <div class="ph-short"><div class="ph-fill">height: 100%</div></div>
+        </div>
+        <p class="note">The right-hand item states no height at all: <code>align-items: stretch</code>
+          grows it to match its neighbour, which happens <em>after</em> its children were laid out.
+          The blue box asking for <code>height: 100%</code> has to be the full
+          <strong>90px</strong> &mdash; a stretched item is definite because the line supplied the
+          number, and the item is now laid out again knowing it rather than being quietly resized
+          around stale contents. Table cells stretched to their row and grid items stretched to their
+          track had the same gap, and are fixed the same way.</p>
       </div>
 
       <div class="card">

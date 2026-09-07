@@ -98,6 +98,198 @@ found by asking questions the map's own structure poses.
    is later replaced is a stale answer
    (`T-LAYOUT-INLINE-BLOCK-STALE-DESCENDANTS-1`).
 
+## The height axis (story 10.4.2)
+
+Everything above is about width, because width is the axis that always has an
+answer: the containing block's width is the space a box is laid out into. The
+height axis is the same map with two differences, and they are the reason it was
+broken for so long without anyone noticing.
+
+**A containing block's height is usually absent, and "absent" is not "zero".**
+It is definite only when someone stated it: an authored length, a percentage
+whose own basis was definite, or a size an ancestor IMPOSED (a stretch). A
+height that came from content is not a containing block — it is a consequence of
+one — so a percentage against it does not resolve and the declaration falls back
+to `auto` (CSS 2.1 §10.5). Every consumer used to read `bounds.height` and treat
+`<= 0` as indefinite, which is the sentinel idiom `SizeConstraint` was introduced
+to delete from the width axis; it is now `LayoutInput::percent_height_basis`, an
+`optional<float>` that no caller can accidentally leave meaningful.
+
+| Box | Basis for its percentage height |
+|---|---|
+| Block, inline-block, list item | the parent's definite content height, or nothing |
+| Float | the same — a float's containing block is the block's content box |
+| Flex item | the flex container's content height |
+| Grid item | its grid AREA's height — the tracks it covers plus the gaps, and only when every one of those tracks is definite |
+| Table cell child | the cell's height, after the row's stretch |
+| Out-of-flow | the viewport (`fixed`) or the nearest positioned ancestor's padding box — always definite |
+| Root | the viewport, stated at the one call site that has no parent to state it |
+
+**The root needs two things, not one.** `DocumentRenderer::relayout` states the
+viewport on both axes, and the box that receives it has to pass it on. That box
+is the parser's synthetic `<root>` element (or the stand-in `TreeBuilder` makes
+for a non-visual DOM root) — it is not a CSS box, it states no height, and
+answering "indefinite" for it made the whole
+`html, body, #app { height: 100% }` ladder come out ZERO, because every rung of
+that ladder is a percentage and the first one has to resolve or none of them do.
+`RenderObject::is_initial_containing_block()` marks it, set by `TreeBuilder`
+because that is the only place that knows which box it is. A tree rooted at a
+real `<body>` — several tests are — gets no mark, and its auto height stops a
+percentage like any other.
+
+**And a height is far more often decided by the PARENT than a width is.** That is
+question 6 above, and asking it on the height axis found four sites of the same
+shape, three of them live:
+
+* `RenderTable` stretched each cell to its row's height with `set_rect`, after
+  the cell's children were laid out.
+* `GridBox` stretched each item to its track the same way.
+* `FlexBox` stretched each item to its line the same way — the common one, since
+  `align-items: stretch` is the default.
+* `PositioningUtils` stretched a box between opposing insets the same way, and
+  its own comment said so, naming this story as the point at which it would
+  matter.
+
+All four are fixed by re-entering layout at the decided size rather than
+resizing the box afterwards — the pattern 10.11.1/10.11.2 established for width.
+The channel is `LayoutInput::imposed_height`, which exists because the width axis
+already had one and the height axis did not: a block fills the width it is
+handed, so "lay this out again at the size I decided" is spelled `bounds.width`,
+while a block's height comes from its content and there was no way to say it.
+An imposed height is definite by construction, so it is also what the box offers
+its own children.
+
+Each of the four re-enters layout **only when the subtree needs a definite
+height** (`RenderObject::subtree_needs_definite_height`). A subtree without one
+lays out identically at either height, and an unconditional second pass per
+stretched item is the multiply-per-nesting-level cost that
+`T-PERF-LAYOUT-CALL-MULTIPLIER-1` is about.
+
+### A retry inside a construct that nests is an exponent
+
+Gating is not enough on its own, and this is the part that had to be measured
+rather than reasoned about. Nested flex rows that stretch at every level, with a
+percentage height at the leaf, cost **25 / 115 / 475 / 1915 / 7675** layout calls
+at depths 2 to 10 — 2^depth, the third time this engine has produced that curve.
+The cause is structural: the pass that discovers the line's cross size is thrown
+away by the retry that follows it, and every retry inside that discarded pass is
+thrown away with it.
+
+`Metrics::DeferredStretchScope` is the answer. A flex container that *will* lay
+an item out again once the line's cross size is known says so before laying it
+out, and the retries underneath defer to that promise instead of each running
+their own. Two rules make it sound:
+
+1. **The promise is unconditional.** The redo happens even when the stretch turns
+   out to be a no-op — otherwise the deferred retries below were discarded for
+   nothing.
+2. **It is narrower than `geometry_is_provisional`.** "Provisional" means the
+   rects are scratch, which is too strong here: the pass that ends in a stretch
+   needs each item's *real* height at its real width, or the line's cross size —
+   and the height it then imposes — is wrong. Deferring a retry changes no box's
+   size (the cheap `set_rect` branch reaches the same height); it only leaves the
+   *inside* of a stretched box laid out for the height it had before, which is
+   exactly what the promised redo repairs.
+
+**All four sites must establish the promise, not merely consume it.** The first
+version of this put `DeferredStretchScope` in `FlexBox` alone; grid and table
+only *read* the flag, so nested grids and nested tables kept the original
+recurrence. That is not a detail of the mechanism, it is the mechanism: a site
+that consumes without promising defers nothing, because nothing above it ever
+said a redo was coming.
+
+| construct | before the retry existed | with the retry, no promise | with the promise |
+|---|---|---|---|
+| flex rows, depths 2-10 | flat | 25 / 115 / 475 / 1915 / **7675** | 42 / 135 / 282 / **483** (depths 3-12) |
+| grids, depths 3/6/9 | 11 / 20 / 29 | 37 / 317 / **2557** | 26 / 77 / **155** |
+| tables, depths 3/6/9 | 67 / 1822 / **49207** | 149 / 9557 / **611669** | 128 / 5285 / **191909** |
+
+The table row is the one to read carefully, and it is why its test asks a
+different question from the other two. **Nested tables were already exponential
+before any of this** — that 67 / 1822 / 49207 was measured on `milestone/10`,
+and it is the same with a percentage height at the leaf as with a pixel one,
+because nothing on that branch resolved a percentage height at all. It is the
+column algorithm re-measuring nested tables, filed as
+`T-PERF-NESTED-TABLE-MEASUREMENT-1`. So `TableStretchRetriesAddNoExponentOfTheir-
+Own` pins the part this story owns: a percentage leaf costs 3.9x a pixel leaf at
+depth 9, and 12.4x without the promise. Asserting polynomial growth there would
+be asserting somebody else's bug fixed.
+
+For flex and grid the growth is polynomial rather than exponential: doubling the
+depth multiplies the cost by ~3.6x instead of ~64x, and tripling it by ~6x
+instead of ~69x. It is **not** bounded per box, unlike every other cost test in
+that file, and that is stated in the tests rather than quietly weakened: two
+passes per stretching level is inherent without caching a layout *result*
+against its inputs. The residual is `T-PERF-NESTED-STRETCH-RETRY-1`, and it
+belongs with M13's incremental layout.
+
+### One flag cannot answer two questions
+
+The gate is **two** signals, `RenderObject::subtree_needs_definite_width` and
+`subtree_needs_definite_height`, and merging them is not a simplification.
+
+* **width** — does anything here need a real containing-block *width*, i.e. a
+  percentage padding or margin? Asked by `measure_atomic_inline`, to decide
+  whether the shrink-to-fit probe needs a second, definite pass.
+* **height** — can a definite height arriving late change anything here? Asked
+  by the four stretch sites, to decide whether to lay a whole subtree out again.
+
+They were one flag for exactly one review round. A percentage padding is a
+fraction of a *width*, so a late height cannot change it — and answering both
+with one flag armed a whole-subtree re-layout on every page that merely used
+percentage padding. Measured on twelve nested stretching flex rows: **30,715
+layout calls against 74** for the same page with a pixel height instead
+(`AWidthOnlyPercentageDoesNotArmTheHeightRetry`).
+
+**That predicate is the fragile part**, because it decides whether a correct fix
+runs at all — and it has now been under-stated twice, by the same mistake both
+times: it has to name every percentage a definite height can resolve, and
+several of them do not look like a size on the box that carries them.
+
+* a percentage **`grid-template-rows` / `grid-auto-rows`** track. It is a size,
+  and the only one here that is not a `LengthValue`. An auto-height grid
+  stretched to 200px keeps content-sized tracks without it.
+* a percentage **`flex-basis`**, whose axis belongs to the box's *parent*: it is
+  vertical exactly when the parent is a column, which the box cannot know. So it
+  counts unconditionally, and a row container pays one extra layout for an item
+  it stretches — the right side to be wrong on, since the alternative is a
+  column of `flex-basis: 50%` items frozen at their content size.
+* **`min-height`/`max-height`**, which clamp rather than set.
+
+Percentage *columns*, *widths* and horizontal flex bases need no gate at all: a
+width is always definite, so they resolved on the first pass.
+
+**If you add a property that resolves against a containing-block height, add it
+to `ComputedStyle::has_percent_size_needing_a_definite_height` in the same
+change.** Nothing else will notice. The symptom is a correct fix that silently
+does not run, which is the hardest kind of gap to see in a green suite.
+
+So that the next reader can check exhaustively rather than trust prose, here is
+**every percentage carrier in `ComputedStyle`** and what it resolves against.
+The list was walked property by property after the third miss; anything added to
+the struct belongs in it.
+
+| Carrier | Basis | In the predicate? |
+|---|---|---|
+| `width`, `min_width`, `max_width` | containing block WIDTH | not needed — a width is always definite |
+| `left`, `right` | WIDTH | not needed |
+| `grid_template_columns` | WIDTH | not needed |
+| `padding_percent`, `margin_percent` | WIDTH, on **every** side (CSS 2.1 §8.3/§8.4) | yes, via their own flags — for the atomic-inline probe, not for height |
+| `height`, `min_height`, `max_height` | containing block HEIGHT | **yes** |
+| `grid_template_rows`, `grid_auto_rows` | the grid's content HEIGHT | **yes** |
+| `flex_basis` | the PARENT's main axis — height iff the parent is a column | **yes**, unconditionally; the box cannot know its parent's axis |
+| `top`, `bottom` | containing block HEIGHT | **no, and deliberately** — these are resolved by `apply_positioning`, which runs after the whole layout pass and reads final heights, so a stretch cannot leave them stale |
+| `border_radius` (`CornerRadius::percent`) | the box's own border box | **no** — resolved at PAINT time, when the geometry is already final |
+| `background_position` (`offset_*_is_percent`) | the box's own positioning area | **no** — paint time |
+| `background_size` (`*_is_percent`) | the box's own positioning area | **no** — paint time |
+
+The last three are the reason this table says "carrier" rather than "length":
+they are percentages that never pass through layout at all, and the first
+version of this list forgot them precisely because they are not sizes anything
+resolves against a *containing block*. They resolve against the box's own final
+geometry, at paint. Recording them is what makes the claim of completeness
+checkable rather than a claim about whatever came to mind.
+
 ## The nine
 
 For anyone wondering whether this is over-documented for one property:

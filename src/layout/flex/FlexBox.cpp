@@ -34,6 +34,11 @@ struct FlexItem {
     float shrink = 1.0f;
     int order = 0;
     bool has_explicit_cross = false;
+    // This item will be laid out AGAIN once the line's cross size is known, so
+    // stretch retries inside it can be deferred to that pass. Set before the
+    // item is laid out, and honoured unconditionally afterwards -- a promise
+    // that is not kept has silently thrown away every retry underneath it.
+    bool restretch_promised = false;
     // The width this item CURRENTLY holds geometry from, or negative if the
     // geometry is not a layout at any known width. Not merely "the width the
     // basis pass used": anything that lays the item out again invalidates it,
@@ -79,19 +84,6 @@ float cross_margins(const FlexItem& item, bool row) {
 // `RenderObject::is_inline_level` now answers for painting order.
 bool participates_in_inline_layout(RenderObject& box) {
     return static_cast<bool>(box.Inline());
-}
-
-std::optional<float> resolve_definite_content_height(const ComputedStyle* style, const Rect& bounds,
-                                                     const Metrics::Insets& insets) {
-    if (!style || !style->height.has_value()) {
-        return std::nullopt;
-    }
-    if (style->height->has_percent && bounds.height <= 0.0f) {
-        return std::nullopt;
-    }
-    float resolved = Metrics::resolve_axis_length(*style->height, bounds.height);
-    float border_box = Metrics::resolve_border_box_height(style, resolved, insets);
-    return std::max(0.0f, border_box - insets.top - insets.bottom);
 }
 
 // The floor `flex-shrink` may not squeeze an item below (CSS Flexbox §4.5,
@@ -268,7 +260,13 @@ void FlexBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
         return count > 1 ? gap * static_cast<float>(count - 1) : 0.0f;
     };
 
-    const std::optional<float> definite_content_height = resolve_definite_content_height(style, bounds, insets);
+    // The container's own content height, when it has a definite one -- both the
+    // cross extent items stretch into and the containing-block height they
+    // resolve their percentages against. Shared with every other formatting
+    // context rather than computed here: this was a private copy of the same
+    // rule, and it read `bounds.height`, which no caller ever filled in
+    // (story 10.4.2).
+    const std::optional<float> definite_content_height = Metrics::offered_content_height(*this, input, insets);
 
     // Collect flex items. Out-of-flow boxes are not items: they reserve no
     // space and the line lays out as though they were not there.
@@ -343,8 +341,10 @@ void FlexBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
         if (!basis) {
             if (row) {
                 if (participates_in_inline_layout(*item.box)) {
-                    item.box->layout(context,
-                                     {{0.0f, 0.0f, metrics.content_width, 0.0f}, constraint, metrics.content_width});
+                    item.box->layout(context, {{0.0f, 0.0f, metrics.content_width, 0.0f},
+                                               constraint,
+                                               metrics.content_width,
+                                               definite_content_height});
                     basis = item.box->get_rect().width;
                 } else {
                     // A display:block item stretches to fill this oversized probe
@@ -365,7 +365,9 @@ void FlexBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
                 }
             } else {
                 float available = std::max(0.0f, metrics.content_width - item.margins.left - item.margins.right);
-                item.box->layout(context, {{0.0f, 0.0f, available, 0.0f}, constraint, metrics.content_width});
+                item.box->layout(
+                    context,
+                    {{0.0f, 0.0f, available, 0.0f}, constraint, metrics.content_width, definite_content_height});
                 item.measured_at_width = available;
                 basis = item.box->get_rect().height;
             }
@@ -569,9 +571,28 @@ void FlexBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
                 // shipped — a skip is a promise that some other pass will redo
                 // the work, and the promise has to be re-checked whenever
                 // anything touches the box in between.
+                // Will this item be laid out again once the line's cross size is
+                // known? Only then can the stretch retries inside it be
+                // deferred, and only then is deferring them free rather than
+                // wrong. `align-items: stretch` is the default, so this is the
+                // ordinary case rather than an exotic one.
+                //
+                // NOT promised while a retry is already deferred above: inside
+                // such a region every pass is going to be redone anyway, so
+                // promising again would reintroduce the second pass at every
+                // level, which is the exponent this exists to remove.
+                item.restretch_promised = align == ComputedStyle::AlignItems::Stretch && !item.has_explicit_cross &&
+                                          item.box->subtree_needs_definite_height() &&
+                                          !Metrics::stretch_retry_is_deferred();
                 if (item.measured_for_minimum || !items_are_provisional || !Metrics::has_probe_geometry(*item.box)) {
-                    item.box->layout(context,
-                                     {{0.0f, 0.0f, item.target_main, 0.0f}, constraint, metrics.content_width});
+                    // A flex item's containing block is the flex container's
+                    // CONTENT box, so that is the height its percentages resolve
+                    // against -- not the item's own flexed main size.
+                    Metrics::DeferredStretchScope deferred(item.restretch_promised);
+                    item.box->layout(context, {{0.0f, 0.0f, item.target_main, 0.0f},
+                                               constraint,
+                                               metrics.content_width,
+                                               definite_content_height});
                 } else {
                     item.box->note_skipped_pass(RenderObject::SkippedPass::FlexRowFinal);
                 }
@@ -607,7 +628,9 @@ void FlexBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
                 // `force_rect_main` and `apply_explicit_height` below still run
                 // either way - they act on the rect, not on the subtree.
                 if (layout_width != item.measured_at_width) {
-                    item.box->layout(context, {{0.0f, 0.0f, layout_width, 0.0f}, constraint, metrics.content_width});
+                    item.box->layout(
+                        context,
+                        {{0.0f, 0.0f, layout_width, 0.0f}, constraint, metrics.content_width, definite_content_height});
                 } else {
                     item.box->note_skipped_pass(RenderObject::SkippedPass::FlexColumnFinal);
                 }
@@ -722,9 +745,38 @@ void FlexBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
                     cross_offset += std::max(0.0f, line.cross - item_cross_extent);
                     break;
                 case ComputedStyle::AlignItems::Stretch:
-                    if (row && !item.has_explicit_cross) {
+                    if (row && !item.has_explicit_cross && item.restretch_promised) {
+                        // The promised redo, and it runs whether or not the item
+                        // actually grew: the pass that produced this geometry
+                        // deferred every stretch retry underneath it on the
+                        // strength of this call, so skipping it because the
+                        // stretch turned out to be a no-op would leave those
+                        // subtrees laid out for a height nobody ever confirmed.
+                        const float stretched = line.cross - cross_margin_start - cross_margin_end;
+                        LayoutInput restretch{Rect{0.0f, 0.0f, item.target_main, 0.0f}, constraint,
+                                              metrics.content_width, definite_content_height};
+                        if (stretched > item.box->get_rect().height) {
+                            restretch.imposed_height = stretched;
+                        }
+                        item.box->layout(context, restretch);
+                        force_rect_main(*item.box, row, item.target_main);
+                        item.cross = item.box->get_rect().height;
+                    } else if (row && !item.has_explicit_cross) {
+                        // Nothing under here reads a height -- or a retry is
+                        // already promised further up and will cover this one --
+                        // so growing the rect IS the whole operation. This is
+                        // the common case and it stays one pass.
+                        //
+                        // A stretched item has a definite cross size even though
+                        // it never states one, the line supplied it; when
+                        // something inside cares, the promised branch above lays
+                        // the subtree out again knowing it. Growing the rect
+                        // alone in THAT case is the stale-height shape the table
+                        // row's stretch and the grid's had, and the one that
+                        // shows on real pages: a `height: 100%` child of a
+                        // stretched flex item came out zero.
                         Rect rect = item.box->get_rect();
-                        float stretched = line.cross - cross_margin_start - cross_margin_end;
+                        const float stretched = line.cross - cross_margin_start - cross_margin_end;
                         if (stretched > rect.height) {
                             rect.height = stretched;
                             item.box->set_rect(rect);
@@ -774,11 +826,11 @@ void FlexBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
     // Honor min/max height like other boxes.
     if (style) {
         auto resolve_height = [&](const ComputedStyle::LengthValue& value) -> std::optional<float> {
-            if (value.has_percent && bounds.height <= 0.0f) {
+            const auto resolved = Metrics::resolve_percent_axis(value, input.percent_height_basis);
+            if (!resolved.has_value()) {
                 return std::nullopt;
             }
-            float resolved = value.resolve(bounds.height);
-            return Metrics::resolve_border_box_height(style, resolved, insets);
+            return Metrics::resolve_border_box_height(style, *resolved, insets);
         };
         if (style->min_height.has_value()) {
             if (auto target = resolve_height(*style->min_height)) {
