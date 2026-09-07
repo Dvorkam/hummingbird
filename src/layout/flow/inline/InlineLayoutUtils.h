@@ -48,7 +48,11 @@ struct AtomicInlineSize {
 // 99969px on old.reddit.com — the probe minus 31px of ancestor insets. It
 // survived a long time because the atomic's OWN width was always correct, which
 // is what a test or an inspector usually looks at.
-AtomicInlineSize measure_atomic_inline(IGraphicsContext& context, RenderObject& box);
+// `percent_basis` is the CONTAINING BLOCK's content width, for the definite pass
+// at the end. An atomic inline shrink-to-fits, but its percentage padding is
+// still a fraction of the block it sits in -- not of the width it shrank to.
+AtomicInlineSize measure_atomic_inline(IGraphicsContext& context, RenderObject& box,
+                                       std::optional<float> percent_basis = std::nullopt);
 
 struct InlineLayoutResult {
     std::vector<InlineFragment> fragments;

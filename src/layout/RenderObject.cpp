@@ -128,7 +128,7 @@ void RenderObject::update_visual_overflow() {
 
 Scroll::ScrollRange RenderObject::scroll_range() const {
     const auto* style = get_computed_style();
-    const Metrics::Insets insets = Metrics::compute_insets(style);
+    const Metrics::Insets insets = Metrics::compute_insets(*this);
     // The viewport's visible size is the window, not its own box — see
     // set_visible_size_override. Every other container sees its own content box.
     const float content_width = m_visible_size_override ? m_visible_size_override->width

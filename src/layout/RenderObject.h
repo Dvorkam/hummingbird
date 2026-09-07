@@ -50,7 +50,24 @@ public:
 
     void append_child(std::unique_ptr<RenderObject> child) {
         child->m_parent = this;
+        if (child->has_percent_length_in_subtree()) {
+            mark_subtree_percent_length();
+        }
         m_children.push_back(std::move(child));
+    }
+
+    // Does this box, or anything under it, carry a percentage padding or margin?
+    //
+    // Answered at BUILD time rather than by walking the subtree when asked: the
+    // question comes up inside `measure_atomic_inline`, which runs once per
+    // atomic inline per pass, and a subtree walk there is exactly the
+    // multiply-per-nesting-level cost that function's comments are about. The
+    // flag propagates upward as children are appended, so it costs one walk to
+    // the root per box that actually has such a padding -- which on a typical
+    // page is none.
+    bool has_percent_length_in_subtree() const {
+        const auto* style = get_computed_style();
+        return m_subtree_has_percent_length || (style && (style->has_percent_padding || style->has_percent_margin));
     }
 
     const std::vector<std::unique_ptr<RenderObject>>& get_children() const { return m_children; }
@@ -132,6 +149,7 @@ public:
         ++s_layout_calls;
         ++m_layout_calls;
         m_size_constraint = input.constraint;
+        resolve_used_padding(input);
         // Actually laid out, so no skip is outstanding on this box any more.
         m_skipped_pass = SkippedPass::None;
         layout_impl(context, input);
@@ -143,6 +161,39 @@ public:
     // The pass this box was last laid out in. Read by sizing helpers that are
     // called too deep to be handed the constraint directly.
     SizeConstraint size_constraint() const { return m_size_constraint; }
+
+protected:
+    // For a box that re-enters `layout_impl` DIRECTLY rather than through
+    // `layout()` -- a table cell re-measuring itself for the column algorithm.
+    // Without this the measurement inherits the used padding the previous
+    // DEFINITE pass resolved, and since that padding then feeds the column
+    // width the table grew on every reflow: 34px, 51, 59.5, 63.8, converging on
+    // a number nobody asked for.
+    void begin_direct_layout_pass(const LayoutInput& input) {
+        m_size_constraint = input.constraint;
+        resolve_used_padding(input);
+    }
+
+    // For a box sized WITHOUT going through `layout()` -- an inline replaced
+    // element is measured by the line it sits on, not laid out -- so painting
+    // and hit-testing still see a resolved padding rather than the zero a
+    // never-set cache holds.
+    void record_used_padding(std::optional<float> basis) {
+        const auto* style = get_computed_style();
+        if (!style) {
+            m_used_padding = {};
+            return;
+        }
+        m_used_padding = basis ? style->used_padding(*basis) : style->padding;
+    }
+
+public:
+    // This box's padding as a USED value: the px part plus whatever its
+    // percentages came to against the containing block it was last laid out in.
+    // The computed style keeps the percentage, so the next layout at another
+    // width resolves it afresh; this is the resolved answer everything after
+    // layout -- painting, hit-testing, the inspector -- should be reading.
+    const Css::EdgeSizes& used_padding() const { return m_used_padding; }
 
     // --- scroll containers (story 10.2.1.0) ---------------------------------
     // True when this box scrolls or clips its own content rather than letting it
@@ -278,8 +329,40 @@ protected:
     const DOM::Node* m_dom_node;  // Non-owning pointer
     RenderObject* m_parent = nullptr;
     std::vector<std::unique_ptr<RenderObject>> m_children;
+    // Resolves this box's percentage padding against the containing block it is
+    // being laid out in. Every side resolves against the containing block's
+    // WIDTH -- top and bottom too (CSS 2.1 8.4), which is what lets
+    // `padding-top: 56.25%` reserve a 16:9 box that holds no content.
+    //
+    // A percentage contributes NOTHING during an intrinsic pass. The probe hands
+    // down a 100000px sentinel width, so resolving against it would turn
+    // `padding-top: 56.25%` into 56250px of intrinsic height -- the balloon this
+    // engine has met from three other directions already. It is also the right
+    // answer rather than merely the safe one: a percentage of an indefinite
+    // width is itself indefinite, and CSS 2.1 8.4 leaves it to the used value.
+    void resolve_used_padding(const LayoutInput& input) {
+        const auto* style = get_computed_style();
+        if (!style) {
+            m_used_padding = {};
+            return;
+        }
+        if (!style->has_percent_padding || input.constraint != SizeConstraint::Definite) {
+            m_used_padding = style->padding;
+            return;
+        }
+        m_used_padding = style->used_padding(input.percent_basis);
+    }
+
+    void mark_subtree_percent_length() {
+        for (RenderObject* box = this; box && !box->m_subtree_has_percent_length; box = box->m_parent) {
+            box->m_subtree_has_percent_length = true;
+        }
+    }
+
     Rect m_rect;
     Point m_static_position{};
+    bool m_subtree_has_percent_length = false;
+    Css::EdgeSizes m_used_padding{};
     // Defaults to the border box; update_visual_overflow unions the descendants
     // in. Kept in this box's own coordinates so it survives the box moving.
     Rect m_visual_overflow{};

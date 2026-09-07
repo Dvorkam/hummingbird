@@ -45,7 +45,7 @@ void RenderTable::layout_impl(IGraphicsContext& context, const LayoutInput& inpu
     const Rect& bounds = input.bounds;
     const SizeConstraint constraint = input.constraint;
     const auto* style = get_computed_style();
-    Metrics::Insets insets = Metrics::compute_insets(style);
+    Metrics::Insets insets = Metrics::compute_insets(*this);
     float available_width = Metrics::compute_available_width(bounds, insets);
     auto plan = compute_table_column_layout(*this, context, available_width, constraint);
 
@@ -99,7 +99,7 @@ void RenderTableRow::layout_row(IGraphicsContext& context, const Rect& bounds, c
             cell_width += column_widths[i];
         }
         Rect cell_bounds{cursor_x, 0.0f, cell_width, 0.0f};
-        cell->layout(context, {cell_bounds, constraint});
+        cell->layout(context, {cell_bounds, constraint, cell_width});
         row_height = std::max(row_height, cell->get_rect().height);
         cursor_x += cell->get_rect().width;
         col += span;
@@ -139,7 +139,9 @@ float RenderTableCell::measure_min_intrinsic_width(IGraphicsContext& context) {
     // One value meaning both "no limit" and "no wrapping" is a real trap; filed
     // as T-LAYOUT-WRAP-WIDTH-SENTINEL-1.
     constexpr float kMinContentMeasureWidth = 1.0f;
-    BlockBox::layout_impl(context, {{0.0f, 0.0f, kMinContentMeasureWidth, 0.0f}, SizeConstraint::MinContent});
+    const LayoutInput measure{{0.0f, 0.0f, kMinContentMeasureWidth, 0.0f}, SizeConstraint::MinContent};
+    begin_direct_layout_pass(measure);
+    BlockBox::layout_impl(context, measure);
 
     const auto* style = get_computed_style();
     const float padding_left = style ? style->padding.left : 0.0f;
@@ -190,7 +192,9 @@ float RenderTableCell::measure_min_intrinsic_width(IGraphicsContext& context) {
 }
 
 float RenderTableCell::measure_intrinsic_width(IGraphicsContext& context) {
-    BlockBox::layout_impl(context, {{0.0f, 0.0f, kTableMeasureWidth, 0.0f}, SizeConstraint::MaxContent});
+    const LayoutInput measure{{0.0f, 0.0f, kTableMeasureWidth, 0.0f}, SizeConstraint::MaxContent};
+    begin_direct_layout_pass(measure);
+    BlockBox::layout_impl(context, measure);
 
     const auto* style = get_computed_style();
     float padding_left = style ? style->padding.left : 0.0f;
@@ -233,7 +237,7 @@ void RenderTableCell::layout_impl(IGraphicsContext& context, const LayoutInput& 
         return;
     }
 
-    Metrics::Insets insets = Metrics::compute_insets(style);
+    Metrics::Insets insets = Metrics::compute_insets(*this);
     float content_width = m_rect.width - insets.left - insets.right;
     if (content_width <= 0.0f) {
         return;

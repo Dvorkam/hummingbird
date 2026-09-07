@@ -14,15 +14,26 @@ bool record_static_position(RenderObject& child, const Point& anchor) {
     return true;
 }
 
-ChildMargins compute_child_margins(const Css::ComputedStyle* style, bool allow_auto) {
+ChildMargins compute_child_margins(const Css::ComputedStyle* style, bool allow_auto, float percent_basis,
+                                   SizeConstraint constraint) {
     ChildMargins margins;
     if (!style) {
         return margins;
     }
-    margins.left = style->margin.left;
-    margins.right = style->margin.right;
-    margins.top = style->margin.top;
-    margins.bottom = style->margin.bottom;
+    // Every side against the containing block's WIDTH, top and bottom included
+    // -- the same rule percentage padding follows, and the arithmetic for it
+    // lives on `ComputedStyle` beside the two halves it adds together rather
+    // than a second time here.
+    //
+    // What belongs to this function is the pair of rules around it: a
+    // percentage contributes nothing to an intrinsic pass, and `auto` is a
+    // third state that lives in the flags rather than the numbers.
+    const bool resolve_percentages = style->has_percent_margin && constraint == SizeConstraint::Definite;
+    const Css::EdgeSizes used = resolve_percentages ? style->used_margin(percent_basis) : style->margin;
+    margins.left = used.left;
+    margins.right = used.right;
+    margins.top = used.top;
+    margins.bottom = used.bottom;
     if (allow_auto) {
         margins.left_auto = style->margin_left_auto;
         margins.right_auto = style->margin_right_auto;
@@ -71,7 +82,9 @@ void layout_block_child(IGraphicsContext& context, RenderObject& child, const Ch
         available_width = 0.0f;
     }
     Rect child_bounds = {child_x, child_y, available_width, 0.0f};
-    child.layout(context, {child_bounds, constraint});
+    // The percentage basis is the containing block's content width, BEFORE this
+    // child's margins came out of it -- `available_width` is not that number.
+    child.layout(context, {child_bounds, constraint, content_width});
     if (margins.left_auto || margins.right_auto) {
         float remaining = content_width - child.get_rect().width - (margins.left_auto ? 0.0f : margins.left) -
                           (margins.right_auto ? 0.0f : margins.right);
@@ -104,7 +117,9 @@ void layout_float_child(IGraphicsContext& context, RenderObject& child, const Ch
         available_width = 0.0f;
     }
     Rect child_bounds = {content_left, cursor.y, available_width, 0.0f};
-    child.layout(context, {child_bounds, constraint});
+    // `available_width` already has this float's margins out of it; a percentage
+    // is a fraction of the containing block, so the basis is the full content box.
+    child.layout(context, {child_bounds, constraint, content_right - content_left});
 
     FloatLayout::FloatPlacement placement =
         FloatLayout::place_float(floats, float_type, cursor.y, child.get_rect().width, child.get_rect().height,

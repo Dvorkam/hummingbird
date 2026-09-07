@@ -30,6 +30,17 @@ struct SizeOptions {
     // width (see resolve_length), and NOT AT ALL for min/max (resolve_constraint).
     std::optional<float> containing_block_width;
     std::optional<float> containing_block_height;
+    // The basis for percentage PADDING, which is a different question from the
+    // one above and gets a different answer at zero.
+    //
+    // `containing_block_width` deliberately reads a collapsed container as
+    // INDEFINITE, because `max-width: 100%` against a zero basis clamps the
+    // image to nothing and it disappears -- and a collapsed container is what a
+    // broken page is made of, so that turns one layout bug into a page with no
+    // images (InlineImageIgnoresAZeroWidthContainingBlock). A percentage
+    // PADDING has no such failure mode: a percentage of zero is zero, and
+    // substituting some other width for it resolves against the wrong box.
+    std::optional<float> percent_padding_basis;
 };
 
 inline std::optional<float> find_attribute_dimension(const DOM::Element& element, std::string_view name) {
@@ -114,7 +125,13 @@ inline float resolve_dimension(const DOM::Element& element, const Css::ComputedS
 
 inline LayoutSize compute_layout_size(const DOM::Element& element, const Css::ComputedStyle* style,
                                       const SizeOptions& options) {
-    Metrics::Insets insets = Metrics::compute_insets(style);
+    // A replaced element's padding counts towards its outer size like anyone
+    // else's, and a percentage one resolves against the same containing-block
+    // width the percentage DIMENSIONS below use. Without this an image with
+    // `padding-left: 50%` was its bare content width.
+    Metrics::Insets insets = options.percent_padding_basis
+                                 ? Metrics::compute_insets(style, *options.percent_padding_basis)
+                                 : Metrics::compute_insets(style);
     using LV = Css::ComputedStyle::LengthValue;
     // Percentages resolve against the containing block: horizontal dimensions
     // (width, min/max-width) against its content width, vertical against its

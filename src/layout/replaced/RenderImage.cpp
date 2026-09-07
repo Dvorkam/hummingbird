@@ -58,13 +58,22 @@ void RenderImage::layout_impl(IGraphicsContext& context, const LayoutInput& inpu
     // block, so there is no basis to resolve a percentage against — say so
     // rather than handing down a number downstream has to second-guess.
     const bool definite = !is_intrinsic_measurement(constraint);
+    // The containing block, not `bounds.width` -- that is the space left for
+    // this box once its own margins came out, and sizing against it disagreed
+    // with the padding this same box records and paints. Taken as given rather
+    // than second-guessed when it is zero: a zero-width containing block is a
+    // real one, a percentage of it really is nothing, and substituting whatever
+    // bounds were available resolved against the wrong box entirely.
+    // A collapsed containing block is INDEFINITE for the dimensions -- see
+    // `SizeOptions::percent_padding_basis` for why the padding does not agree.
     const std::optional<float> cb_w =
-        definite && bounds.width > 0.0f ? std::optional<float>(bounds.width) : std::nullopt;
+        definite && input.percent_basis > 0.0f ? std::optional<float>(input.percent_basis) : std::nullopt;
+    const std::optional<float> padding_basis = definite ? std::optional<float>(input.percent_basis) : std::nullopt;
     const std::optional<float> cb_h =
         definite && bounds.height > 0.0f ? std::optional<float>(bounds.height) : std::nullopt;
     remember_intrinsic(intrinsic.has_width && intrinsic.has_height, intrinsic.width, intrinsic.height);
     ReplacedElementUtils::LayoutSize size = ReplacedSizing::compute_layout_size(
-        *element, style, kDefaultImageWidth, kDefaultImageHeight, intrinsic, cb_w, cb_h);
+        *element, style, kDefaultImageWidth, kDefaultImageHeight, intrinsic, cb_w, cb_h, padding_basis);
 
     m_rect.x = bounds.x;
     m_rect.y = bounds.y;
@@ -77,7 +86,7 @@ void RenderImage::paint_self(IGraphicsContext& context, const Point& offset) con
 
     auto* element = static_cast<const DOM::Element*>(get_dom_node());
     const auto* style = get_computed_style();
-    Metrics::Insets insets = Metrics::compute_insets(style);
+    Metrics::Insets insets = Metrics::compute_insets(*this);
 
     Rect content{offset.x + m_rect.x + insets.left, offset.y + m_rect.y + insets.top,
                  m_rect.width - insets.left - insets.right, m_rect.height - insets.top - insets.bottom};
@@ -157,6 +166,10 @@ void RenderImage::reset_inline_layout() {
 }
 
 void RenderImage::measure_inline(IGraphicsContext& context, const InlineMeasureContext& measure) {
+    // This path sizes the box without going through `layout()`, so nothing else
+    // records the used padding and `paint_self` below drew the bitmap from the
+    // border edge across it.
+    record_used_padding(measure.percent_basis);
     auto* element = static_cast<const DOM::Element*>(get_dom_node());
     const auto* style = get_computed_style();
     ReplacedSizing::IntrinsicSize intrinsic;
@@ -178,7 +191,7 @@ void RenderImage::measure_inline(IGraphicsContext& context, const InlineMeasureC
     remember_intrinsic(intrinsic.has_width && intrinsic.has_height, intrinsic.width, intrinsic.height);
     ReplacedElementUtils::LayoutSize size =
         ReplacedSizing::compute_layout_size(*element, style, kDefaultImageWidth, kDefaultImageHeight, intrinsic,
-                                            measure.percent_basis, /*cb_height=*/std::nullopt);
+                                            measure.percent_basis, /*cb_height=*/std::nullopt, measure.percent_basis);
     m_inline_measured_width = size.width;
     m_inline_measured_height = size.height;
 }

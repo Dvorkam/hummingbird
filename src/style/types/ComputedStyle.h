@@ -195,7 +195,53 @@ struct ComputedStyle {
     bool margin_right_auto = false;
     bool margin_top_auto = false;
     bool margin_bottom_auto = false;
+    // The PERCENTAGE part of each margin side, exactly as `padding_percent`
+    // below, and resolved by the same rule: against the containing block's
+    // WIDTH on every side. `auto` is a third state and stays in the flags --
+    // a percentage is a real value, so it clears the auto beside it.
+    EdgeSizes margin_percent;
+    bool has_percent_margin = false;
+    // The used margin against a containing block `basis` px wide. `auto` is a
+    // third state and stays in the flags above -- this answers only "what is
+    // the number", which is what an out-of-flow box's offsets need.
+    EdgeSizes used_margin(float basis) const {
+        EdgeSizes used = margin;
+        if (has_percent_margin) {
+            used.left += margin_percent.left * 0.01f * basis;
+            used.right += margin_percent.right * 0.01f * basis;
+            used.top += margin_percent.top * 0.01f * basis;
+            used.bottom += margin_percent.bottom * 0.01f * basis;
+        }
+        return used;
+    }
     EdgeSizes padding;
+    // The PERCENTAGE part of each padding side, in percent units, kept beside
+    // the px part above rather than folded into it. A percentage padding has no
+    // number until the containing block does, and it must keep its percentage
+    // afterwards so the next layout at another width can resolve it again --
+    // folding the used value back into `padding` would be a one-way door.
+    //
+    // Both parts are live at once because `calc(10px + 5%)` is one value.
+    // Resolution is `px + percent% x the containing block's WIDTH`, on the TOP
+    // and BOTTOM sides as well as left and right (CSS 2.1 8.4) -- that is the
+    // whole mechanism behind the aspect-ratio box, and the part that is easy to
+    // implement wrongly.
+    EdgeSizes padding_percent;
+    bool has_percent_padding = false;
+    // The used padding against a containing block `basis` px wide. Lives here,
+    // beside the two halves it adds together, because three places need it --
+    // a box resolving its own, a replaced element sizing itself, and anything
+    // measuring one -- and a rule written three times gets fixed in one.
+    EdgeSizes used_padding(float basis) const {
+        EdgeSizes used = padding;
+        if (has_percent_padding) {
+            used.left += padding_percent.left * 0.01f * basis;
+            used.right += padding_percent.right * 0.01f * basis;
+            used.top += padding_percent.top * 0.01f * basis;
+            used.bottom += padding_percent.bottom * 0.01f * basis;
+        }
+        return used;
+    }
     enum class BoxSizing { ContentBox, BorderBox };
     BoxSizing box_sizing = BoxSizing::ContentBox;
     bool transform_has_translate = false;

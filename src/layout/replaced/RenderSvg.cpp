@@ -48,12 +48,21 @@ void RenderSvg::layout_impl(IGraphicsContext& /*context*/, const LayoutInput& in
     // block, so there is no basis to resolve a percentage against — say so
     // rather than handing down a number downstream has to second-guess.
     const bool definite = !is_intrinsic_measurement(constraint);
+    // The containing block, not `bounds.width` -- that is the space left for
+    // this box once its own margins came out, and sizing against it disagreed
+    // with the padding this same box records and paints. Taken as given rather
+    // than second-guessed when it is zero: a zero-width containing block is a
+    // real one, a percentage of it really is nothing, and substituting whatever
+    // bounds were available resolved against the wrong box entirely.
+    // A collapsed containing block is INDEFINITE for the dimensions -- see
+    // `SizeOptions::percent_padding_basis` for why the padding does not agree.
     const std::optional<float> cb_w =
-        definite && bounds.width > 0.0f ? std::optional<float>(bounds.width) : std::nullopt;
+        definite && input.percent_basis > 0.0f ? std::optional<float>(input.percent_basis) : std::nullopt;
+    const std::optional<float> padding_basis = definite ? std::optional<float>(input.percent_basis) : std::nullopt;
     const std::optional<float> cb_h =
         definite && bounds.height > 0.0f ? std::optional<float>(bounds.height) : std::nullopt;
     ReplacedElementUtils::LayoutSize size = ReplacedSizing::compute_layout_size(
-        *element, style, kDefaultSvgWidth, kDefaultSvgHeight, intrinsic, cb_w, cb_h);
+        *element, style, kDefaultSvgWidth, kDefaultSvgHeight, intrinsic, cb_w, cb_h, padding_basis);
 
     m_rect.x = bounds.x;
     m_rect.y = bounds.y;
@@ -65,7 +74,7 @@ void RenderSvg::paint_self(IGraphicsContext& context, const Point& offset) const
     RenderObject::paint_self(context, offset);
 
     const auto* style = get_computed_style();
-    Metrics::Insets insets = Metrics::compute_insets(style);
+    Metrics::Insets insets = Metrics::compute_insets(*this);
     Rect content{offset.x + m_rect.x + insets.left, offset.y + m_rect.y + insets.top,
                  m_rect.width - insets.left - insets.right, m_rect.height - insets.top - insets.bottom};
 
@@ -107,6 +116,7 @@ void RenderSvg::reset_inline_layout() {
 }
 
 void RenderSvg::measure_inline(IGraphicsContext& /*context*/, const InlineMeasureContext& measure) {
+    record_used_padding(measure.percent_basis);
     auto* element = static_cast<const DOM::Element*>(get_dom_node());
     const auto* style = get_computed_style();
     ReplacedSizing::IntrinsicSize intrinsic;
@@ -122,7 +132,7 @@ void RenderSvg::measure_inline(IGraphicsContext& /*context*/, const InlineMeasur
     // for why measuring without one made `display` change an image's size.
     ReplacedElementUtils::LayoutSize size =
         ReplacedSizing::compute_layout_size(*element, style, kDefaultSvgWidth, kDefaultSvgHeight, intrinsic,
-                                            measure.percent_basis, /*cb_height=*/std::nullopt);
+                                            measure.percent_basis, /*cb_height=*/std::nullopt, measure.percent_basis);
     m_inline_measured_width = size.width;
     m_inline_measured_height = size.height;
 }

@@ -148,7 +148,13 @@ float automatic_minimum_main_size(IGraphicsContext& context, FlexItem& item, boo
     // that measures it — and re-measuring each time is what made this cost grow
     // with nesting depth rather than staying bounded.
     bool laid_out = false;
-    const float content_minimum = Metrics::probe_min_content(context, *item.box, &laid_out);
+    // The probe measures min-content under an intrinsic pass, where a percentage
+    // padding is correctly zero -- so it has to be added back before the result
+    // is used as a border-box floor, exactly as the shrink-to-fit widths do.
+    // Without it the floor came in under the padding it exists to protect, and
+    // `force_rect_main` collapsed a 300px item to 114px in a 200px row.
+    const float content_minimum = Metrics::probe_min_content(context, *item.box, &laid_out) +
+                                  Metrics::percent_padding_inline(child_style, container_content_width);
     if (laid_out) {
         // Scratch geometry: the item is now laid out at 1px and the final pass
         // has to run, whatever else it would have concluded. A cache hit
@@ -178,7 +184,11 @@ float automatic_minimum_main_size(IGraphicsContext& context, FlexItem& item, boo
     // returned above, so the container width this resolves against is a real
     // one.
     if (child_style && child_style->width.has_value()) {
-        const Metrics::Insets width_insets = Metrics::compute_insets(child_style);
+        // With the percentage left out, the floor could come in UNDER the
+        // padding it was supposed to protect, and `force_rect_main` then
+        // collapsed the item below its own content: a 300px item with
+        // `padding-left: 50%` shrank to 114px in a 200px row.
+        const Metrics::Insets width_insets = Metrics::compute_insets(child_style, container_content_width);
         const float resolved = Metrics::resolve_axis_length(*child_style->width, container_content_width);
         const float specified = Metrics::resolve_border_box_width(child_style, resolved, width_insets);
         return std::max(0.0f, std::min(content_minimum, specified));
@@ -227,7 +237,7 @@ void FlexBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
     const Rect& bounds = input.bounds;
     const auto* style = get_computed_style();
     Metrics::BoxMetrics metrics =
-        Metrics::compute_box_metrics(style, bounds, m_rect, Metrics::BoxWidthPolicy::WidthAndMax, 0.0f, constraint);
+        Metrics::compute_box_metrics(*this, bounds, m_rect, Metrics::BoxWidthPolicy::WidthAndMax, 0.0f, constraint);
     const Metrics::Insets insets = metrics.insets;
 
     const bool row = !style || style->flex_direction == ComputedStyle::FlexDirection::Row ||
@@ -277,7 +287,7 @@ void FlexBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
         }
         FlexItem item;
         item.box = child.get();
-        item.margins = FlowLayout::compute_child_margins(child_style, false);
+        item.margins = FlowLayout::compute_child_margins(child_style, false, metrics.content_width, constraint);
         if (child_style) {
             item.grow = child_style->flex_grow;
             item.shrink = child_style->flex_shrink;
@@ -295,7 +305,12 @@ void FlexBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
     // Pass 1: hypothetical (base) main sizes from basis -> explicit size -> content.
     for (auto& item : items) {
         const auto* child_style = item.box->get_computed_style();
-        const Metrics::Insets child_insets = Metrics::compute_insets(child_style);
+        // Against the CONTAINER's content box: the item's own flexed size is not
+        // known yet, and would be the wrong basis anyway. Without this the item
+        // was sized as if its percentage padding were zero, `force_rect_main`
+        // then pinned it back to that size after the child had resolved 200px of
+        // padding inside itself, and the next item was placed over the overlap.
+        const Metrics::Insets child_insets = Metrics::compute_insets(child_style, metrics.content_width);
 
         std::optional<float> basis;
         if (child_style && child_style->flex_basis.has_value()) {
@@ -328,7 +343,8 @@ void FlexBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
         if (!basis) {
             if (row) {
                 if (participates_in_inline_layout(*item.box)) {
-                    item.box->layout(context, {{0.0f, 0.0f, metrics.content_width, 0.0f}, constraint});
+                    item.box->layout(context,
+                                     {{0.0f, 0.0f, metrics.content_width, 0.0f}, constraint, metrics.content_width});
                     basis = item.box->get_rect().width;
                 } else {
                     // A display:block item stretches to fill this oversized probe
@@ -344,11 +360,12 @@ void FlexBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
                     // again below, so everything measured under it is scratch.
                     Metrics::ProvisionalGeometryScope provisional(true);
                     Metrics::probe_max_content(context, *item.box);
-                    basis = Metrics::max_content_width(*item.box);
+                    basis = Metrics::max_content_width(*item.box) +
+                            Metrics::percent_padding_inline(child_style, metrics.content_width);
                 }
             } else {
                 float available = std::max(0.0f, metrics.content_width - item.margins.left - item.margins.right);
-                item.box->layout(context, {{0.0f, 0.0f, available, 0.0f}, constraint});
+                item.box->layout(context, {{0.0f, 0.0f, available, 0.0f}, constraint, metrics.content_width});
                 item.measured_at_width = available;
                 basis = item.box->get_rect().height;
             }
@@ -553,7 +570,8 @@ void FlexBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
                 // the work, and the promise has to be re-checked whenever
                 // anything touches the box in between.
                 if (item.measured_for_minimum || !items_are_provisional || !Metrics::has_probe_geometry(*item.box)) {
-                    item.box->layout(context, {{0.0f, 0.0f, item.target_main, 0.0f}, constraint});
+                    item.box->layout(context,
+                                     {{0.0f, 0.0f, item.target_main, 0.0f}, constraint, metrics.content_width});
                 } else {
                     item.box->note_skipped_pass(RenderObject::SkippedPass::FlexRowFinal);
                 }
@@ -562,7 +580,7 @@ void FlexBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
                 item.cross = item.box->get_rect().height;
                 // First-line baseline, measured from the item's border-box top
                 // (approximated from the item's own font metrics).
-                const Metrics::Insets child_insets = Metrics::compute_insets(child_style);
+                const Metrics::Insets child_insets = Metrics::compute_insets(*item.box);
                 item.baseline_ascent = std::min(
                     item.cross, child_insets.top + InlineBaselineUtils::estimate_text_ascent(context, child_style));
             } else {
@@ -589,7 +607,7 @@ void FlexBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
                 // `force_rect_main` and `apply_explicit_height` below still run
                 // either way - they act on the rect, not on the subtree.
                 if (layout_width != item.measured_at_width) {
-                    item.box->layout(context, {{0.0f, 0.0f, layout_width, 0.0f}, constraint});
+                    item.box->layout(context, {{0.0f, 0.0f, layout_width, 0.0f}, constraint, metrics.content_width});
                 } else {
                     item.box->note_skipped_pass(RenderObject::SkippedPass::FlexColumnFinal);
                 }

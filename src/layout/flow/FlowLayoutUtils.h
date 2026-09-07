@@ -132,7 +132,15 @@ struct ChildMargins {
     bool right_auto = false;
 };
 
-ChildMargins compute_child_margins(const Css::ComputedStyle* style, bool allow_auto);
+// `percent_basis` is the containing block's content width, which a percentage
+// margin resolves against on EVERY side (CSS 2.1 8.3).
+//
+// `constraint` is here so the intrinsic rule lives in ONE place rather than in a
+// ternary at each of the five call sites: during a min/max-content pass the
+// basis is the 100000px probe, which is not a containing block, and a percentage
+// of an indefinite width contributes nothing.
+ChildMargins compute_child_margins(const Css::ComputedStyle* style, bool allow_auto, float percent_basis = 0.0f,
+                                   SizeConstraint constraint = SizeConstraint::Definite);
 Css::ComputedStyle::Float resolve_float_type(RenderObject& child, bool ignore_absolute);
 void flush_line(LineCursor& cursor, float cursor_left);
 

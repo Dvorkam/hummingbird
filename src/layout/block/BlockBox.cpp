@@ -81,7 +81,7 @@ void BlockBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) 
     const SizeConstraint constraint = input.constraint;
     const auto* style = get_computed_style();
     Metrics::BoxMetrics metrics =
-        Metrics::compute_box_metrics(style, bounds, m_rect, box_width_policy(), 0.0f, constraint);
+        Metrics::compute_box_metrics(*this, bounds, m_rect, box_width_policy(), 0.0f, constraint);
     FlowLayout::LineCursor cursor{metrics.insets.left, metrics.insets.top, 0.0f};
     std::vector<FloatLayout::FloatBox> floats;
     float max_float_bottom = cursor.y;
@@ -94,7 +94,8 @@ void BlockBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) 
             ++i;
             continue;
         }
-        FlowLayout::ChildMargins margins = FlowLayout::compute_child_margins(child_style, true);
+        FlowLayout::ChildMargins margins =
+            FlowLayout::compute_child_margins(child_style, true, metrics.content_width, constraint);
 
         // `clear` drops this child below the bottom edge of earlier floats on
         // the relevant side(s). Applied as a delta so any pending inline line
@@ -220,8 +221,15 @@ void apply_atomic_inline_sizing(RenderObject& box, const LayoutInput& input) {
     const SizeConstraint constraint = input.constraint;
     Rect rect = box.get_rect();
     const auto* style = box.get_computed_style();
+    // The box has been laid out by the time this runs, so this is its resolved
+    // padding -- including a percentage one, which the style alone cannot say.
+    // Read once for all four uses below: when only the width read was migrated,
+    // `max-height` went on resolving with zero padding and clamped a 210px
+    // inline-block back to the 10px its `max-height` named, leaving its line box
+    // over 200px of used padding. `max-height` was the only one to show it,
+    // being the only constraint here that clamps DOWN.
+    const Metrics::Insets insets = Metrics::compute_insets(box);
     if (style && style->height.has_value()) {
-        Metrics::Insets insets = Metrics::compute_insets(style);
         if (auto target_height = resolve_height_constraint(style, *style->height, bounds.height, insets)) {
             if (rect.height < *target_height) {
                 rect.height = *target_height;
@@ -229,7 +237,6 @@ void apply_atomic_inline_sizing(RenderObject& box, const LayoutInput& input) {
         }
     }
     if (style) {
-        Metrics::Insets insets = Metrics::compute_insets(style);
         if (style->min_height.has_value()) {
             if (auto target_height = resolve_height_constraint(style, *style->min_height, bounds.height, insets)) {
                 if (rect.height < *target_height) {
@@ -245,7 +252,6 @@ void apply_atomic_inline_sizing(RenderObject& box, const LayoutInput& input) {
             }
         }
     }
-    Metrics::Insets insets = Metrics::compute_insets(style);
     // An author width is authoritative and skips shrink-to-fit — but only when
     // it actually RESOLVED to something definite. A percentage width has no
     // basis during an intrinsic pass, so it did not resolve; the box fell back

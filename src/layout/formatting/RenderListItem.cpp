@@ -120,7 +120,7 @@ void RenderListItem::layout_impl(IGraphicsContext& context, const LayoutInput& i
     MarkerLayout marker = compute_marker_layout(context, get_dom_node(), style);
     float marker_offset = marker.show ? (marker.width + kListMarkerGapPx) : 0.0f;
     Metrics::BoxMetrics metrics = Metrics::compute_box_metrics(
-        style, bounds, m_rect, Metrics::BoxWidthPolicy::WidthOnly, marker_offset, constraint);
+        *this, bounds, m_rect, Metrics::BoxWidthPolicy::WidthOnly, marker_offset, constraint);
     FlowLayout::LineCursor cursor{metrics.insets.left + marker_offset, metrics.insets.top, 0.0f};
     float marker_y = metrics.insets.top;
     bool marker_y_set = false;
@@ -135,7 +135,8 @@ void RenderListItem::layout_impl(IGraphicsContext& context, const LayoutInput& i
             ++i;
             continue;
         }
-        FlowLayout::ChildMargins margins = FlowLayout::compute_child_margins(child_style, false);
+        FlowLayout::ChildMargins margins =
+            FlowLayout::compute_child_margins(child_style, false, metrics.content_width, constraint);
 
         Css::ComputedStyle::Float float_type = FlowLayout::resolve_float_type(*child, false);
         if (float_type != Css::ComputedStyle::Float::None) {

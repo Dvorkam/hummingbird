@@ -17,22 +17,19 @@
 namespace Hummingbird::Layout {
 
 namespace {
-struct ChildMargins {
-    float left;
-    float right;
-    float top;
-    float bottom;
-};
-
 bool has_insets(const Css::ComputedStyle* style) {
     Metrics::Insets insets = Metrics::compute_insets(style);
-    return insets.left > 0.0f || insets.right > 0.0f || insets.top > 0.0f || insets.bottom > 0.0f;
+    if (insets.left > 0.0f || insets.right > 0.0f || insets.top > 0.0f || insets.bottom > 0.0f) {
+        return true;
+    }
+    // A percentage padding is an inset too, and `compute_insets(style)` can only
+    // see the px half -- a style on its own has no containing block to resolve
+    // the other against. Without this a `<span style="padding-left: 25%">` was
+    // not atomic, so nothing ever measured its padding and it laid out as bare
+    // text hard against the word before it.
+    return style && style->has_percent_padding;
 }
 
-ChildMargins compute_child_margins(const Css::ComputedStyle* style) {
-    return {style ? style->margin.left : 0.0f, style ? style->margin.right : 0.0f, style ? style->margin.top : 0.0f,
-            style ? style->margin.bottom : 0.0f};
-}
 }  // namespace
 
 void InlineBox::reset_inline_layout() {
@@ -56,7 +53,7 @@ void InlineBox::measure_inline(IGraphicsContext& context, const InlineMeasureCon
         // subtree that is inline by construction, and the alternative is two
         // spellings of the same operation, which is how the alignment rule came
         // to be fixed in one of them and not the other.
-        const auto measured = InlineLayout::measure_atomic_inline(context, *this);
+        const auto measured = InlineLayout::measure_atomic_inline(context, *this, measure.percent_basis);
         m_inline_measured_width = measured.width;
         m_inline_measured_height = measured.height;
         return;
@@ -80,7 +77,7 @@ void InlineBox::measure_inline(IGraphicsContext& context, const InlineMeasureCon
 void InlineBox::collect_inline_runs(IGraphicsContext& context, std::vector<InlineRun>& runs) {
     if (m_inline_atomic) {
         const auto* style = get_computed_style();
-        Metrics::Insets insets = Metrics::compute_insets(style);
+        Metrics::Insets insets = Metrics::compute_insets(*this);
         InlineRun run;
         run.owner = this;
         run.local_index = 0;
@@ -201,7 +198,7 @@ void InlineBox::layout_impl(IGraphicsContext& context, const LayoutInput& input)
     const SizeConstraint constraint = input.constraint;
     const Rect& bounds = input.bounds;
     const auto* style = get_computed_style();
-    Metrics::BoxMetrics metrics = Metrics::compute_box_metrics(style, bounds, m_rect, Metrics::BoxWidthPolicy::Ignore);
+    Metrics::BoxMetrics metrics = Metrics::compute_box_metrics(*this, bounds, m_rect, Metrics::BoxWidthPolicy::Ignore);
     float cursor_x = metrics.insets.left;
     float cursor_y = metrics.insets.top;
     float line_height = 0.0f;
@@ -211,13 +208,19 @@ void InlineBox::layout_impl(IGraphicsContext& context, const LayoutInput& input)
             continue;
         }
         const auto* child_style = child->get_computed_style();
-        ChildMargins margins = compute_child_margins(child_style);
+        FlowLayout::ChildMargins margins =
+            FlowLayout::compute_child_margins(child_style, false, input.percent_basis, constraint);
 
         float child_x = cursor_x + margins.left;
         float child_y = cursor_y + margins.top;
         float available_width = metrics.content_width - (child_x - metrics.insets.left);
         Rect child_bounds{child_x, child_y, available_width, 0.0f};
-        child->layout(context, {child_bounds, constraint});
+        // An inline box establishes no containing block, whatever `m_inline_atomic`
+        // says -- that flag means "measured as one unit", not "is a block
+        // container" -- so its children resolve against the same block it does.
+        // Passing nothing dropped a percentage padding on any span nested inside
+        // an inset-bearing one.
+        child->layout(context, {child_bounds, constraint, input.percent_basis});
 
         float child_height = child->get_rect().height + margins.top + margins.bottom;
         line_height = std::max(line_height, child_height);
