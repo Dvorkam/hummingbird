@@ -59,6 +59,10 @@ void GridBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
         Metrics::compute_box_metrics(*this, bounds, m_rect, Metrics::BoxWidthPolicy::WidthAndMax, 0.0f, constraint);
     const Metrics::Insets insets = metrics.insets;
     const float content_width = metrics.content_width;
+    // What this grid offers as a containing-block height: its own content
+    // height when it has a definite one. Percentage ROW tracks and the items'
+    // own percentage heights both resolve against it.
+    const std::optional<float> container_content_height = Metrics::offered_content_height(style, input, insets);
 
     const std::vector<GridTrack> empty_tracks;
     const std::vector<GridTrack>& col_tracks = style ? style->grid_template_columns : empty_tracks;
@@ -253,9 +257,16 @@ void GridBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
         if (track.kind == GridTrack::Kind::Fixed) {
             row_height[r] = std::max(0.0f, track.value);
             row_fixed[r] = 1;
-        } else if (track.kind == GridTrack::Kind::Percent) {
-            // Percentage rows need a definite container height, which the grid
-            // does not have here; treat as content-sized.
+        } else if (track.kind == GridTrack::Kind::Percent && container_content_height.has_value()) {
+            // A percentage ROW needs a definite container height. The grid used
+            // to have no way of knowing one -- the comment here said so -- and
+            // fell back to content sizing. Story 10.4.2 supplies it, so
+            // `grid-template-rows: 50%` on a `height: 400px` grid is 200px, the
+            // same way a percentage COLUMN has always resolved against the
+            // container's width a few lines above. Without a definite height it
+            // still falls through to content sizing, which is what CSS asks for.
+            row_height[r] = std::max(0.0f, track.value * 0.01f * *container_content_height);
+            row_fixed[r] = 1;
         }
     }
     for (const auto& item : items) {
@@ -292,6 +303,18 @@ void GridBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
         }
         return h + row_gap * static_cast<float>(rspan - 1);
     };
+    // Is the height of this item's grid AREA definite? Only if every track it
+    // covers is: a track sized from its content is not a containing block, it is
+    // a consequence of one, and resolving a percentage against it is how a box
+    // ends up scaling with whatever is inside it.
+    auto area_height_is_definite = [&](const GridItem& item) {
+        for (int r = item.row; r < item.row + item.row_span && r < num_rows; ++r) {
+            if (!row_fixed[r]) {
+                return false;
+            }
+        }
+        return true;
+    };
 
     // --- Position + stretch each item into its cell. ---
     for (auto& item : items) {
@@ -302,14 +325,32 @@ void GridBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
         const float inner_w = std::max(0.0f, cell_w - horizontal_margins(item));
         const float inner_h = std::max(0.0f, cell_h - vertical_margins(item));
 
-        // No second layout here. The measuring pass above ran at THIS width —
-        // `inner_w` is computed the same way in both loops and nothing between
-        // them can change it — so laying the item out again reproduces the rect
-        // it already has, at the cost of its whole subtree. That is an
-        // unconditional doubling per nesting level, and nested grids multiply
-        // it (T-PERF-LAYOUT-CALL-MULTIPLIER-1). The stretch below is applied to
-        // the rect, exactly as it was before.
+        // No second layout here, in the ordinary case. The measuring pass above
+        // ran at THIS width — `inner_w` is computed the same way in both loops
+        // and nothing between them can change it — so laying the item out again
+        // reproduces the rect it already has, at the cost of its whole subtree.
+        // That is an unconditional doubling per nesting level, and nested grids
+        // multiply it (T-PERF-LAYOUT-CALL-MULTIPLIER-1).
         Rect rect = item.box->get_rect();
+        const bool stretches_vertically = !item.has_height && inner_h > rect.height;
+        // The HEIGHT is the exception, and only when something under the item
+        // can notice. An item's containing block is its grid AREA, and until the
+        // tracks were sized there was no area to state — so the measuring pass
+        // above ran with no containing-block height at all, and the stretch that
+        // follows was applied to the rect after its contents were laid out for a
+        // different one. Same stale-height shape as the table row's stretch;
+        // same fix, gated the same way, so a subtree with no percentage length
+        // in it still costs exactly one layout.
+        const bool area_height_definite = area_height_is_definite(item);
+        if ((area_height_definite || stretches_vertically) && item.box->has_percent_length_in_subtree()) {
+            LayoutInput restretch{Rect{0.0f, 0.0f, inner_w, 0.0f}, constraint, cell_w,
+                                  area_height_definite ? std::optional<float>(cell_h) : std::nullopt};
+            if (stretches_vertically) {
+                restretch.imposed_height = inner_h;
+            }
+            item.box->layout(context, restretch);
+            rect = item.box->get_rect();
+        }
         rect.x = cell_x + item.margins.left;
         rect.y = cell_y + item.margins.top;
         if (!item.has_width) {
@@ -330,11 +371,11 @@ void GridBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
 
     if (style) {
         auto resolve_height = [&](const ComputedStyle::LengthValue& value) -> std::optional<float> {
-            if (value.has_percent && bounds.height <= 0.0f) {
+            const auto resolved = Metrics::resolve_percent_axis(value, input.percent_height_basis);
+            if (!resolved.has_value()) {
                 return std::nullopt;
             }
-            float resolved = value.resolve(bounds.height);
-            return Metrics::resolve_border_box_height(style, resolved, insets);
+            return Metrics::resolve_border_box_height(style, *resolved, insets);
         };
         if (style->height.has_value()) {
             if (auto target = resolve_height(*style->height)) {

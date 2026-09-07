@@ -53,7 +53,8 @@ void InlineBox::measure_inline(IGraphicsContext& context, const InlineMeasureCon
         // subtree that is inline by construction, and the alternative is two
         // spellings of the same operation, which is how the alignment rule came
         // to be fixed in one of them and not the other.
-        const auto measured = InlineLayout::measure_atomic_inline(context, *this, measure.percent_basis);
+        const auto measured =
+            InlineLayout::measure_atomic_inline(context, *this, measure.percent_basis, measure.percent_height_basis);
         m_inline_measured_width = measured.width;
         m_inline_measured_height = measured.height;
         return;
@@ -220,7 +221,7 @@ void InlineBox::layout_impl(IGraphicsContext& context, const LayoutInput& input)
         // container" -- so its children resolve against the same block it does.
         // Passing nothing dropped a percentage padding on any span nested inside
         // an inset-bearing one.
-        child->layout(context, {child_bounds, constraint, input.percent_basis});
+        child->layout(context, {child_bounds, constraint, input.percent_basis, input.percent_height_basis});
 
         float child_height = child->get_rect().height + margins.top + margins.bottom;
         line_height = std::max(line_height, child_height);

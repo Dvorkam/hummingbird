@@ -174,7 +174,12 @@ bool apply_positioning_recursive(RenderObject& node, IGraphicsContext& context, 
         // `position: absolute; padding-left: 50%` lost its padding entirely.
         const Css::EdgeSizes used_margins = style->used_margin(base.width);
         Rect layout_bounds{0.0f, 0.0f, base.width, base.height};
-        node.layout(context, {layout_bounds, SizeConstraint::Definite, base.width});
+        // The containing block's HEIGHT, stated rather than left in the bounds
+        // for someone to infer. An out-of-flow box's containing block is always
+        // definite -- the viewport for `fixed`, the nearest positioned
+        // ancestor's padding box for `absolute` -- so a percentage height under
+        // it always resolves, and so does one on the box itself.
+        node.layout(context, {layout_bounds, SizeConstraint::Definite, base.width, base.height});
         rect = node.get_rect();
 
         // `width: auto` with only ONE inset on an axis is SHRINK-TO-FIT, not
@@ -193,7 +198,8 @@ bool apply_positioning_recursive(RenderObject& node, IGraphicsContext& context, 
                 Metrics::max_content_width(node) + Metrics::percent_padding_inline(style, base.width);
             const float fitted = std::max(0.0f, std::min(preferred, base.width));
             if (fitted < rect.width) {
-                node.layout(context, LayoutInput{Rect{0.0f, 0.0f, fitted, 0.0f}, SizeConstraint::Definite, base.width});
+                node.layout(context, LayoutInput{Rect{0.0f, 0.0f, fitted, 0.0f}, SizeConstraint::Definite, base.width,
+                                                 base.height});
                 rect = node.get_rect();
             }
         }
@@ -245,21 +251,31 @@ bool apply_positioning_recursive(RenderObject& node, IGraphicsContext& context, 
         // shrink-to-fit branch above already did this; the stretch branch was
         // the copy that did not.
         //
-        // Only the WIDTH re-enters layout: height does not feed back into this
-        // engine's flow yet, so a second pass for it would be cost with no
-        // effect. The stretched height is still passed as the bounds height so
-        // that the basis is right the moment 10.4.2 propagates definite heights
-        // — at which point the `stretched_height` case will need a re-layout
-        // too, and this is the line to change.
-        if (stretched_width.has_value()) {
-            node.layout(context, LayoutInput{Rect{0.0f, 0.0f, *stretched_width, stretched_height.value_or(0.0f)},
-                                             SizeConstraint::Definite, base.width});
+        // BOTH axes now re-enter layout. This used to re-enter for the width
+        // alone, on the reasoning that a height does not feed back into flow so
+        // a second pass would be cost with no effect — and it left a note saying
+        // this is the line to change once 10.4.2 propagates definite heights.
+        // This is that change: a box stretched between opposing insets has a
+        // DEFINITE height even though it never states one, the insets supplied
+        // it, and `height: 50%` on a child of it now reads that height. Setting
+        // it on the rect afterwards would leave every such child sized against
+        // the height the box had before it was stretched.
+        // The HEIGHT re-enters only when something under here can notice, the
+        // same gate the table, grid and flex stretches use: a subtree with no
+        // percentage length in it lays out identically at either height, and
+        // `top: 0; bottom: 0` is common enough that an unconditional second pass
+        // would be real cost for no answer. A width stretch re-enters either
+        // way — it always changes where the content wraps.
+        const bool height_reaches_children = stretched_height.has_value() && node.has_percent_length_in_subtree();
+        if (stretched_width.has_value() || height_reaches_children) {
+            LayoutInput stretch{Rect{0.0f, 0.0f, stretched_width.value_or(rect.width), 0.0f}, SizeConstraint::Definite,
+                                base.width, base.height};
+            stretch.imposed_height = stretched_height;
+            node.layout(context, stretch);
             rect = node.get_rect();
-        }
-        if (stretched_height.has_value()) {
+            node.set_rect(rect);
+        } else if (stretched_height.has_value()) {
             rect.height = *stretched_height;
-        }
-        if (stretched_width.has_value() || stretched_height.has_value()) {
             node.set_rect(rect);
         }
 

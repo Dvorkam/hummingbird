@@ -56,7 +56,8 @@ public:
         m_children.push_back(std::move(child));
     }
 
-    // Does this box, or anything under it, carry a percentage padding or margin?
+    // Does this box, or anything under it, carry a percentage length that only a
+    // real containing block can resolve -- a padding, a margin, or a height?
     //
     // Answered at BUILD time rather than by walking the subtree when asked: the
     // question comes up inside `measure_atomic_inline`, which runs once per
@@ -67,7 +68,8 @@ public:
     // page is none.
     bool has_percent_length_in_subtree() const {
         const auto* style = get_computed_style();
-        return m_subtree_has_percent_length || (style && (style->has_percent_padding || style->has_percent_margin));
+        return m_subtree_has_percent_length || (style && (style->has_percent_padding || style->has_percent_margin ||
+                                                          style->has_percent_vertical_size()));
     }
 
     const std::vector<std::unique_ptr<RenderObject>>& get_children() const { return m_children; }
@@ -153,6 +155,15 @@ public:
         // Actually laid out, so no skip is outstanding on this box any more.
         m_skipped_pass = SkippedPass::None;
         layout_impl(context, input);
+        // A height the caller decided outranks whatever the box computed for
+        // itself: the caller is the formatting context that owns the decision
+        // (a table row's height, a stretch between opposing insets), and the box
+        // has just been laid out KNOWING that height, so its contents already
+        // agree with it. Applied here rather than in each layout_impl so a box
+        // kind that has never been stretched cannot be the one that forgets.
+        if (input.imposed_height.has_value()) {
+            m_rect.height = *input.imposed_height;
+        }
         // Children are final by now, so this box can union their extents in O(1)
         // — bottom-up over the whole tree is O(N), where each box asking its own
         // subtree would have been O(N * depth). See update_visual_overflow.

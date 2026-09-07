@@ -98,6 +98,61 @@ found by asking questions the map's own structure poses.
    is later replaced is a stale answer
    (`T-LAYOUT-INLINE-BLOCK-STALE-DESCENDANTS-1`).
 
+## The height axis (story 10.4.2)
+
+Everything above is about width, because width is the axis that always has an
+answer: the containing block's width is the space a box is laid out into. The
+height axis is the same map with two differences, and they are the reason it was
+broken for so long without anyone noticing.
+
+**A containing block's height is usually absent, and "absent" is not "zero".**
+It is definite only when someone stated it: an authored length, a percentage
+whose own basis was definite, or a size an ancestor IMPOSED (a stretch). A
+height that came from content is not a containing block — it is a consequence of
+one — so a percentage against it does not resolve and the declaration falls back
+to `auto` (CSS 2.1 §10.5). Every consumer used to read `bounds.height` and treat
+`<= 0` as indefinite, which is the sentinel idiom `SizeConstraint` was introduced
+to delete from the width axis; it is now `LayoutInput::percent_height_basis`, an
+`optional<float>` that no caller can accidentally leave meaningful.
+
+| Box | Basis for its percentage height |
+|---|---|
+| Block, inline-block, list item | the parent's definite content height, or nothing |
+| Float | the same — a float's containing block is the block's content box |
+| Flex item | the flex container's content height |
+| Grid item | its grid AREA's height — the tracks it covers plus the gaps, and only when every one of those tracks is definite |
+| Table cell child | the cell's height, after the row's stretch |
+| Out-of-flow | the viewport (`fixed`) or the nearest positioned ancestor's padding box — always definite |
+| Root | the viewport, stated at the one call site that has no parent to state it |
+
+**And a height is far more often decided by the PARENT than a width is.** That is
+question 6 above, and asking it on the height axis found four sites of the same
+shape, three of them live:
+
+* `RenderTable` stretched each cell to its row's height with `set_rect`, after
+  the cell's children were laid out.
+* `GridBox` stretched each item to its track the same way.
+* `FlexBox` stretched each item to its line the same way — the common one, since
+  `align-items: stretch` is the default.
+* `PositioningUtils` stretched a box between opposing insets the same way, and
+  its own comment said so, naming this story as the point at which it would
+  matter.
+
+All four are fixed by re-entering layout at the decided size rather than
+resizing the box afterwards — the pattern 10.11.1/10.11.2 established for width.
+The channel is `LayoutInput::imposed_height`, which exists because the width axis
+already had one and the height axis did not: a block fills the width it is
+handed, so "lay this out again at the size I decided" is spelled `bounds.width`,
+while a block's height comes from its content and there was no way to say it.
+An imposed height is definite by construction, so it is also what the box offers
+its own children.
+
+Each of the four re-enters layout **only when the subtree contains a percentage
+length** (`RenderObject::has_percent_length_in_subtree`). A subtree without one
+lays out identically at either height, and an unconditional second pass per
+stretched item is the multiply-per-nesting-level cost that
+`T-PERF-LAYOUT-CALL-MULTIPLIER-1` is about.
+
 ## The nine
 
 For anyone wondering whether this is over-documented for one property:

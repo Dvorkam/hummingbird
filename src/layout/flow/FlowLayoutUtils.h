@@ -149,11 +149,17 @@ void flush_line(LineCursor& cursor, float cursor_left);
 // inside it the same way. Losing it here is what let a percentage width inside a
 // measured table resolve against the 100000px probe (regression from story
 // 10.4.1, fixed in 10.2.1.2's follow-up).
+//
+// `height_basis` is the containing block's content HEIGHT, when it has a
+// definite one -- what a percentage height on the child resolves against. Absent
+// is the common case and means indefinite; see LayoutInput::percent_height_basis.
 void layout_block_child(IGraphicsContext& context, RenderObject& child, const ChildMargins& margins, LineCursor& cursor,
-                        float content_left, float content_width, SizeConstraint constraint);
+                        float content_left, float content_width, SizeConstraint constraint,
+                        std::optional<float> height_basis = std::nullopt);
 void layout_float_child(IGraphicsContext& context, RenderObject& child, const ChildMargins& margins, LineCursor& cursor,
                         Css::ComputedStyle::Float float_type, std::vector<FloatLayout::FloatBox>& floats,
-                        float& max_float_bottom, float content_left, float content_right, SizeConstraint constraint);
+                        float& max_float_bottom, float content_left, float content_right, SizeConstraint constraint,
+                        std::optional<float> height_basis = std::nullopt);
 
 // `measure` carries the containing block down to participants that size
 // themselves during measurement (replaced elements). It is deliberately separate

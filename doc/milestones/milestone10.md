@@ -1805,16 +1805,36 @@ Canonical scopes: [m10_public_release.md](m10_public_release.md). Each ticket is
       through the same helper fixed a second bug underneath it: it had resolved through
       `value_to_length` and dropped `auto`, so `margin: 0 auto` never set the centring flags.
       `InlineBox`'s private duplicate of `ChildMargins` and of the helper are both gone.
-- [ ] 10.4.2: Propagate Definite Containing-Block Heights — **two known
-      stale-height sites become live defects the moment this lands**, both found
-      by the grep `doc/dev_guide/width_resolution.md` now recommends, both
-      currently benign because a height does not feed back into flow layout:
-      `RenderTable`'s row pass stretches each cell to the row height after the
-      cell's children were laid out (`cell->set_rect(stretched)`), and
-      `PositioningUtils`' opposing-inset stretch deliberately re-enters layout
-      for the WIDTH only. Fix both here rather than rediscovering them —
-      10.11.1/10.11.2 established the pattern (re-enter layout at the decided
-      size) and the positioning site is commented with the line to change.
+- [x] 10.4.2: Propagate Definite Containing-Block Heights — **DONE 2026-09-07**
+      on `phase/definite-heights`. `height: 50%` inside `height: 200px` is 100px,
+      and the icon the ticket was filed from — a 44x100 image asked to be
+      `width:100%; height:100%` in a 44x44 slot — is 44x44 instead of 44x100.
+      The containing block's height is now an `optional<float>` on `LayoutInput`
+      rather than `bounds.height` with `<= 0` meaning indefinite: that is the
+      sentinel idiom `SizeConstraint` exists to delete, and it is wrong in the
+      same way, because a container that really is 0px tall is DEFINITE and a
+      percentage of it is 0. Definiteness is threaded down the chain — a
+      percentage height that resolved is definite in its turn, which is what
+      makes the `html, body, #app { height: 100% }` ladder work — and a height
+      that came from CONTENT is never offered, which is what keeps this from
+      becoming `T-LAYOUT-WIKIPEDIA-CONTAINER-1` from the sizing direction.
+      **The stale-height sites were the larger half, and there were FOUR, not
+      two.** The ticket named `RenderTable`'s row stretch and `PositioningUtils`'
+      opposing-inset stretch; asking the same question of the other two
+      formatting contexts found `GridBox`'s track stretch and — the common one,
+      since it is the default — `FlexBox`'s `align-items: stretch`. All four
+      resized a box after its children had been laid out for a different height;
+      all four now re-enter layout at the decided size (`LayoutInput::imposed_height`,
+      the channel the width axis already had as `bounds.width`), and each does so
+      only when the subtree actually contains a percentage length, so a page
+      without one still costs exactly one layout per box. Two things rode along
+      because they were the same missing number: a percentage GRID ROW track now
+      resolves against a definite grid height (its "the grid does not have one
+      here" comment was true until this story), and `resolve_definite_content_height`
+      stopped being FlexBox's private copy of the shared rule. 14 fixtures plus a
+      demo-page regression test, every one fault-injected; `doc/dev_guide/width_resolution.md`
+      gains a height-axis section, and m10.html a card that states each number it
+      claims.
 - [ ] 10.4.3: Percentage Sizing For Inline Replaced Elements *(may fold into 10.4.1)*
 - [ ] 10.6.1: Flex Alignment Surface
 - [ ] 10.6.2: Full Grid — Template Areas + Auto-Placement

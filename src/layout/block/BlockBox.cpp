@@ -33,14 +33,22 @@ constexpr float kMinInputContentHeight = 12.0f;
 // A checkbox is a small fixed square (MVP: not resizable via CSS yet, 7.2.6).
 constexpr float kCheckboxSize = 16.0f;
 
+// A vertical constraint resolved to a BORDER-BOX height, or nothing when the
+// percentage had no definite basis to resolve against.
+//
+// The basis is `LayoutInput::percent_height_basis` -- the containing block's
+// content height -- and NOT `bounds.height`, which is the space this box was
+// handed and is zero at almost every call site in the engine. Reading the
+// bounds is what made `height: 50%` inside `height: 200px` resolve to nothing
+// (story 10.4.2): the number was never in the bounds to begin with.
 std::optional<float> resolve_height_constraint(const Css::ComputedStyle* style,
-                                               const Css::ComputedStyle::LengthValue& value, float reference_height,
+                                               const Css::ComputedStyle::LengthValue& value, std::optional<float> basis,
                                                const Metrics::Insets& insets) {
-    if (value.has_percent && reference_height <= 0.0f) {
+    const auto resolved = Metrics::resolve_percent_axis(value, basis);
+    if (!resolved.has_value()) {
         return std::nullopt;
     }
-    float resolved = value.resolve(reference_height);
-    return Metrics::resolve_border_box_height(style, resolved, insets);
+    return Metrics::resolve_border_box_height(style, *resolved, insets);
 }
 
 bool is_text_control(const RenderObject& node) {
@@ -82,6 +90,11 @@ void BlockBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) 
     const auto* style = get_computed_style();
     Metrics::BoxMetrics metrics =
         Metrics::compute_box_metrics(*this, bounds, m_rect, box_width_policy(), 0.0f, constraint);
+    // What this block offers its children as a containing-block height, decided
+    // BEFORE they are laid out because that is when they need it. Absent unless
+    // this box's own height is definite -- a content height is not a containing
+    // block for a percentage, it is a consequence of one.
+    const std::optional<float> child_height_basis = Metrics::offered_content_height(style, input, metrics.insets);
     FlowLayout::LineCursor cursor{metrics.insets.left, metrics.insets.top, 0.0f};
     std::vector<FloatLayout::FloatBox> floats;
     float max_float_bottom = cursor.y;
@@ -109,8 +122,8 @@ void BlockBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) 
         Css::ComputedStyle::Float float_type = FlowLayout::resolve_float_type(*child, true);
         if (float_type != Css::ComputedStyle::Float::None) {
             FlowLayout::layout_float_child(context, *child, margins, cursor, float_type, floats, max_float_bottom,
-                                           metrics.insets.left, metrics.insets.left + metrics.content_width,
-                                           constraint);
+                                           metrics.insets.left, metrics.insets.left + metrics.content_width, constraint,
+                                           child_height_basis);
             ++i;
             continue;
         }
@@ -143,7 +156,8 @@ void BlockBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) 
                 content_left = band.left;
                 content_width = band.right - band.left;
             }
-            FlowLayout::layout_block_child(context, *child, margins, cursor, content_left, content_width, constraint);
+            FlowLayout::layout_block_child(context, *child, margins, cursor, content_left, content_width, constraint,
+                                           child_height_basis);
             ++i;
             continue;
         }
@@ -171,7 +185,8 @@ void BlockBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) 
         cursor.x = std::max(cursor.x, band.left);
         // The percentage basis is THIS block, not the float band and not the
         // probe: `img { max-width: 100% }` means the block.
-        const InlineMeasureContext measure{FlowLayout::resolve_inline_percent_basis(metrics.content_width, constraint)};
+        const InlineMeasureContext measure{FlowLayout::resolve_inline_percent_basis(metrics.content_width, constraint),
+                                           child_height_basis};
         FlowLayout::layout_inline_group(context, m_children, i, cursor, band.left, band.right - band.left, align,
                                         wrap_width, no_wrap, text_overflow_ellipsis, false, measure);
     }
@@ -182,21 +197,24 @@ void BlockBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) 
 
     // Explicit height wins over content height (content may overflow, per CSS).
     if (style && style->height.has_value()) {
-        if (auto target = resolve_height_constraint(style, *style->height, bounds.height, metrics.insets)) {
+        if (auto target =
+                resolve_height_constraint(style, *style->height, input.percent_height_basis, metrics.insets)) {
             m_rect.height = *target;
         }
     }
 
     if (style) {
         if (style->min_height.has_value()) {
-            if (auto target = resolve_height_constraint(style, *style->min_height, bounds.height, metrics.insets)) {
+            if (auto target =
+                    resolve_height_constraint(style, *style->min_height, input.percent_height_basis, metrics.insets)) {
                 if (m_rect.height < *target) {
                     m_rect.height = *target;
                 }
             }
         }
         if (style->max_height.has_value()) {
-            if (auto target = resolve_height_constraint(style, *style->max_height, bounds.height, metrics.insets)) {
+            if (auto target =
+                    resolve_height_constraint(style, *style->max_height, input.percent_height_basis, metrics.insets)) {
                 if (m_rect.height > *target) {
                     m_rect.height = *target;
                 }
@@ -230,7 +248,7 @@ void apply_atomic_inline_sizing(RenderObject& box, const LayoutInput& input) {
     // being the only constraint here that clamps DOWN.
     const Metrics::Insets insets = Metrics::compute_insets(box);
     if (style && style->height.has_value()) {
-        if (auto target_height = resolve_height_constraint(style, *style->height, bounds.height, insets)) {
+        if (auto target_height = resolve_height_constraint(style, *style->height, input.percent_height_basis, insets)) {
             if (rect.height < *target_height) {
                 rect.height = *target_height;
             }
@@ -238,14 +256,16 @@ void apply_atomic_inline_sizing(RenderObject& box, const LayoutInput& input) {
     }
     if (style) {
         if (style->min_height.has_value()) {
-            if (auto target_height = resolve_height_constraint(style, *style->min_height, bounds.height, insets)) {
+            if (auto target_height =
+                    resolve_height_constraint(style, *style->min_height, input.percent_height_basis, insets)) {
                 if (rect.height < *target_height) {
                     rect.height = *target_height;
                 }
             }
         }
         if (style->max_height.has_value()) {
-            if (auto target_height = resolve_height_constraint(style, *style->max_height, bounds.height, insets)) {
+            if (auto target_height =
+                    resolve_height_constraint(style, *style->max_height, input.percent_height_basis, insets)) {
                 if (rect.height > *target_height) {
                     rect.height = *target_height;
                 }

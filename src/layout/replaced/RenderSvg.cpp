@@ -59,8 +59,13 @@ void RenderSvg::layout_impl(IGraphicsContext& /*context*/, const LayoutInput& in
     const std::optional<float> cb_w =
         definite && input.percent_basis > 0.0f ? std::optional<float>(input.percent_basis) : std::nullopt;
     const std::optional<float> padding_basis = definite ? std::optional<float>(input.percent_basis) : std::nullopt;
-    const std::optional<float> cb_h =
-        definite && bounds.height > 0.0f ? std::optional<float>(bounds.height) : std::nullopt;
+    // The containing block's HEIGHT, which only the caller can state: it is not
+    // in `bounds`, which carries the space this box was handed rather than the
+    // block it sits in (story 10.4.2). Absent means indefinite, and an
+    // indefinite height on a replaced element means `auto` -- the intrinsic
+    // ratio derives it from the used width, which is how a 44x100 icon asked to
+    // be `height: 100%` in a 44px slot came out 100px tall.
+    const std::optional<float> cb_h = definite ? input.percent_height_basis : std::nullopt;
     ReplacedElementUtils::LayoutSize size = ReplacedSizing::compute_layout_size(
         *element, style, kDefaultSvgWidth, kDefaultSvgHeight, intrinsic, cb_w, cb_h, padding_basis);
 
@@ -132,7 +137,7 @@ void RenderSvg::measure_inline(IGraphicsContext& /*context*/, const InlineMeasur
     // for why measuring without one made `display` change an image's size.
     ReplacedElementUtils::LayoutSize size =
         ReplacedSizing::compute_layout_size(*element, style, kDefaultSvgWidth, kDefaultSvgHeight, intrinsic,
-                                            measure.percent_basis, /*cb_height=*/std::nullopt, measure.percent_basis);
+                                            measure.percent_basis, measure.percent_height_basis, measure.percent_basis);
     m_inline_measured_width = size.width;
     m_inline_measured_height = size.height;
 }

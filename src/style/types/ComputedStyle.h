@@ -257,6 +257,17 @@ struct ComputedStyle {
     std::optional<LengthValue> right;
     std::optional<LengthValue> bottom;
     std::optional<LengthValue> left;
+    // Does any of the three vertical sizing declarations carry a percentage?
+    //
+    // Asked at layout time by the atomic-inline path, which has to decide
+    // whether a second, DEFINITE pass is worth running: the shrink-to-fit probe
+    // has no containing block, so a percentage height measured under it comes
+    // out as nothing at all (story 10.4.2).
+    bool has_percent_vertical_size() const {
+        const auto percent = [](const std::optional<LengthValue>& value) { return value && value->has_percent; };
+        return percent(height) || percent(min_height) || percent(max_height);
+    }
+
     std::optional<int> z_index;
     float opacity = 1.0f;
     Color color{0, 0, 0, 255};

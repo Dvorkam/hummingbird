@@ -69,7 +69,8 @@ void flush_line(LineCursor& cursor, float cursor_left) {
 }
 
 void layout_block_child(IGraphicsContext& context, RenderObject& child, const ChildMargins& margins, LineCursor& cursor,
-                        float content_left, float content_width, SizeConstraint constraint) {
+                        float content_left, float content_width, SizeConstraint constraint,
+                        std::optional<float> height_basis) {
     if (margins.top > 0.0f) {
         cursor.y += margins.top;
     }
@@ -84,7 +85,13 @@ void layout_block_child(IGraphicsContext& context, RenderObject& child, const Ch
     Rect child_bounds = {child_x, child_y, available_width, 0.0f};
     // The percentage basis is the containing block's content width, BEFORE this
     // child's margins came out of it -- `available_width` is not that number.
-    child.layout(context, {child_bounds, constraint, content_width});
+    //
+    // The bounds height stays zero and means nothing: it is the space reserved
+    // for the child, which in normal flow is decided by the child. The
+    // containing block's height is a separate, usually absent, signal
+    // (story 10.4.2) -- conflating the two is what left `bounds.height` reading
+    // as "indefinite" at every call site in the engine.
+    child.layout(context, {child_bounds, constraint, content_width, height_basis});
     if (margins.left_auto || margins.right_auto) {
         float remaining = content_width - child.get_rect().width - (margins.left_auto ? 0.0f : margins.left) -
                           (margins.right_auto ? 0.0f : margins.right);
@@ -109,7 +116,8 @@ void layout_block_child(IGraphicsContext& context, RenderObject& child, const Ch
 
 void layout_float_child(IGraphicsContext& context, RenderObject& child, const ChildMargins& margins, LineCursor& cursor,
                         Css::ComputedStyle::Float float_type, std::vector<FloatLayout::FloatBox>& floats,
-                        float& max_float_bottom, float content_left, float content_right, SizeConstraint constraint) {
+                        float& max_float_bottom, float content_left, float content_right, SizeConstraint constraint,
+                        std::optional<float> height_basis) {
     flush_line(cursor, content_left);
 
     float available_width = content_right - content_left - margins.left - margins.right;
@@ -119,7 +127,9 @@ void layout_float_child(IGraphicsContext& context, RenderObject& child, const Ch
     Rect child_bounds = {content_left, cursor.y, available_width, 0.0f};
     // `available_width` already has this float's margins out of it; a percentage
     // is a fraction of the containing block, so the basis is the full content box.
-    child.layout(context, {child_bounds, constraint, content_right - content_left});
+    // A float's containing block is the block's content box, so its percentage
+    // height resolves against the same basis a block child's does.
+    child.layout(context, {child_bounds, constraint, content_right - content_left, height_basis});
 
     FloatLayout::FloatPlacement placement =
         FloatLayout::place_float(floats, float_type, cursor.y, child.get_rect().width, child.get_rect().height,

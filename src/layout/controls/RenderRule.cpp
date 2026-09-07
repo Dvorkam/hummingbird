@@ -5,6 +5,7 @@
 
 #include "core/platform_api/IGraphicsContext.h"
 #include "layout/geometry/Geometry.h"
+#include "layout/geometry/metrics/LayoutMetricsUtils.h"
 #include "style/types/ComputedStyle.h"
 
 namespace Hummingbird::Layout {
@@ -37,8 +38,15 @@ void RenderRule::layout_impl(IGraphicsContext& /*context*/, const LayoutInput& i
     }
 
     float h = kDefaultRuleHeight;
+    // The containing block's height, not the bounds: `bounds.height` is the
+    // space handed to this box and is zero everywhere in normal flow, so a
+    // percentage read from it silently became nothing (story 10.4.2). Absent
+    // means indefinite, and the default height stands.
+    const std::optional<float> height_basis = input.percent_height_basis;
     if (style && style->height.has_value()) {
-        h = resolve_axis(*style->height, bounds.height);
+        if (const auto resolved = Metrics::resolve_percent_axis(*style->height, height_basis)) {
+            h = *resolved;
+        }
         // Any style that DRAWS, not just `solid`. This asked for Solid alone
         // until 2026-08-17, so an `<hr style="border: 2px dashed">` fell past
         // it to the legacy dark fill and ignored the declared size and colour
@@ -53,12 +61,14 @@ void RenderRule::layout_impl(IGraphicsContext& /*context*/, const LayoutInput& i
         }
     }
     if (style && style->min_height.has_value()) {
-        float min_height = resolve_axis(*style->min_height, bounds.height);
-        h = std::max(h, min_height);
+        if (const auto min_height = Metrics::resolve_percent_axis(*style->min_height, height_basis)) {
+            h = std::max(h, *min_height);
+        }
     }
     if (style && style->max_height.has_value()) {
-        float max_height = resolve_axis(*style->max_height, bounds.height);
-        h = std::min(h, max_height);
+        if (const auto max_height = Metrics::resolve_percent_axis(*style->max_height, height_basis)) {
+            h = std::min(h, *max_height);
+        }
     }
     if (h < 0.0f) {
         h = 0.0f;

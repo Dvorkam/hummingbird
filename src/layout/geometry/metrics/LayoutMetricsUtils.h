@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <optional>
 
 #include "layout/RenderObject.h"
 #include "layout/geometry/Geometry.h"
@@ -156,6 +157,75 @@ inline float resolve_border_box_height(const Css::ComputedStyle* style, float he
         return height;
     }
     return height + insets.top + insets.bottom;
+}
+
+// A vertical length resolved against the containing block's height, or nothing.
+//
+// The height axis has no equivalent of `bounds.width`: a containing block's
+// height is only known when something stated it, so `basis` is absent far more
+// often than it is present, and an absent basis means the percentage does not
+// resolve AT ALL. It is not zero -- CSS 2.1 10.5 says the declaration computes
+// to `auto`, i.e. the box keeps its content height. Returning 0 instead
+// collapses every `height: 100%` on a page whose ancestors never stated one.
+inline std::optional<float> resolve_percent_axis(const Css::ComputedStyle::LengthValue& length,
+                                                 std::optional<float> basis) {
+    if (length.has_percent && !basis.has_value()) {
+        return std::nullopt;
+    }
+    return length.resolve(basis.value_or(0.0f));
+}
+
+// What a box offers its own children as a containing-block height: its content
+// height, when that height is DEFINITE (story 10.4.2).
+//
+// Definite means "stated, and resolvable" -- an authored length, or a
+// percentage whose own basis was definite. A height that came from CONTENT is
+// not definite, and offering it anyway is the failure this engine has already
+// met from the offset direction: resolving a percentage against a laid-out
+// height put Wikipedia's `.mw-page-container` at y = -11994, because the taller
+// the content grew the further the answer moved (T-LAYOUT-WIKIPEDIA-CONTAINER-1).
+//
+// `min-height`/`max-height` clamp the answer only when there is an answer to
+// clamp: they constrain a used height, they do not make an auto one definite.
+inline std::optional<float> definite_content_height(const Css::ComputedStyle* style, std::optional<float> basis,
+                                                    const Insets& insets) {
+    if (!style || !style->height.has_value()) {
+        return std::nullopt;
+    }
+    const auto to_content = [&](float value) {
+        return std::max(0.0f, resolve_border_box_height(style, value, insets) - insets.top - insets.bottom);
+    };
+    const auto resolved = resolve_percent_axis(*style->height, basis);
+    if (!resolved.has_value()) {
+        return std::nullopt;
+    }
+    float content = to_content(*resolved);
+    if (style->min_height.has_value()) {
+        if (const auto floor = resolve_percent_axis(*style->min_height, basis)) {
+            content = std::max(content, to_content(*floor));
+        }
+    }
+    if (style->max_height.has_value()) {
+        if (const auto ceiling = resolve_percent_axis(*style->max_height, basis)) {
+            content = std::min(content, to_content(*ceiling));
+        }
+    }
+    return content;
+}
+
+// What a box offers its children as a containing-block height, taking an imposed
+// height into account.
+//
+// An imposed height was decided by the box's PARENT formatting context -- a
+// table cell stretched to its row, a box stretched between opposing insets --
+// and is therefore definite whatever the box's own style says. Every formatting
+// context asks this one question, so it is asked in one place.
+inline std::optional<float> offered_content_height(const Css::ComputedStyle* style, const LayoutInput& input,
+                                                   const Insets& insets) {
+    if (input.imposed_height.has_value()) {
+        return std::max(0.0f, *input.imposed_height - insets.top - insets.bottom);
+    }
+    return definite_content_height(style, input.percent_height_basis, insets);
 }
 
 // Which intrinsic size is being asked for. Both share one traversal because they

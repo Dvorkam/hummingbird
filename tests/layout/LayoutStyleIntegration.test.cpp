@@ -367,7 +367,12 @@ TEST(LayoutStyleIntegrationTest, ResolvesPercentMaxHeightAgainstDefiniteContaini
 
     Hummingbird::Test::TestGraphicsContext context;
     Rect viewport{0, 0, 800, 600};
-    render_root->layout(context, viewport);
+    // The viewport is the initial containing block, and it is definite on both
+    // axes -- which is the whole reason a percentage maximum resolves here at
+    // all. Stated rather than inferred from the bounds: since story 10.4.2 a
+    // percentage height resolves only against a basis a caller supplied, and the
+    // root is the one box with no parent to supply it.
+    render_root->layout(context, {viewport, SizeConstraint::Definite, viewport.width, viewport.height});
 
     EXPECT_FLOAT_EQ(render_root->get_rect().height, 300.0f);
 }
