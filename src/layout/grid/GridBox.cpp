@@ -342,7 +342,8 @@ void GridBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
         // same fix, gated the same way, so a subtree with no percentage length
         // in it still costs exactly one layout.
         const bool area_height_definite = area_height_is_definite(item);
-        if ((area_height_definite || stretches_vertically) && item.box->has_percent_length_in_subtree()) {
+        if ((area_height_definite || stretches_vertically) && item.box->subtree_needs_definite_height() &&
+            !Metrics::stretch_retry_is_deferred()) {
             LayoutInput restretch{Rect{0.0f, 0.0f, inner_w, 0.0f}, constraint, cell_w,
                                   area_height_definite ? std::optional<float>(cell_h) : std::nullopt};
             if (stretches_vertically) {

@@ -266,7 +266,8 @@ bool apply_positioning_recursive(RenderObject& node, IGraphicsContext& context, 
         // `top: 0; bottom: 0` is common enough that an unconditional second pass
         // would be real cost for no answer. A width stretch re-enters either
         // way — it always changes where the content wraps.
-        const bool height_reaches_children = stretched_height.has_value() && node.has_percent_length_in_subtree();
+        const bool height_reaches_children = stretched_height.has_value() && node.subtree_needs_definite_height() &&
+                                             !Metrics::stretch_retry_is_deferred();
         if (stretched_width.has_value() || height_reaches_children) {
             LayoutInput stretch{Rect{0.0f, 0.0f, stretched_width.value_or(rect.width), 0.0f}, SizeConstraint::Definite,
                                 base.width, base.height};

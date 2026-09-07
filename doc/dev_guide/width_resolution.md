@@ -159,11 +159,63 @@ while a block's height comes from its content and there was no way to say it.
 An imposed height is definite by construction, so it is also what the box offers
 its own children.
 
-Each of the four re-enters layout **only when the subtree contains a percentage
-length** (`RenderObject::has_percent_length_in_subtree`). A subtree without one
+Each of the four re-enters layout **only when the subtree needs a definite
+height** (`RenderObject::subtree_needs_definite_height`). A subtree without one
 lays out identically at either height, and an unconditional second pass per
 stretched item is the multiply-per-nesting-level cost that
 `T-PERF-LAYOUT-CALL-MULTIPLIER-1` is about.
+
+### A retry inside a construct that nests is an exponent
+
+Gating is not enough on its own, and this is the part that had to be measured
+rather than reasoned about. Nested flex rows that stretch at every level, with a
+percentage height at the leaf, cost **25 / 115 / 475 / 1915 / 7675** layout calls
+at depths 2 to 10 — 2^depth, the third time this engine has produced that curve.
+The cause is structural: the pass that discovers the line's cross size is thrown
+away by the retry that follows it, and every retry inside that discarded pass is
+thrown away with it.
+
+`Metrics::DeferredStretchScope` is the answer. A flex container that *will* lay
+an item out again once the line's cross size is known says so before laying it
+out, and the retries underneath defer to that promise instead of each running
+their own. Two rules make it sound:
+
+1. **The promise is unconditional.** The redo happens even when the stretch turns
+   out to be a no-op — otherwise the deferred retries below were discarded for
+   nothing.
+2. **It is narrower than `geometry_is_provisional`.** "Provisional" means the
+   rects are scratch, which is too strong here: the pass that ends in a stretch
+   needs each item's *real* height at its real width, or the line's cross size —
+   and the height it then imposes — is wrong. Deferring a retry changes no box's
+   size (the cheap `set_rect` branch reaches the same height); it only leaves the
+   *inside* of a stretched box laid out for the height it had before, which is
+   exactly what the promised redo repairs.
+
+Growth is now polynomial rather than exponential: doubling the depth multiplies
+the cost by ~3.6x instead of ~64x
+(`StretchRetriesDoNotMultiplyWithNestingDepth`). It is **not** bounded per box,
+unlike every other cost test in that file, and that is stated rather than
+quietly weakened: two passes per stretching level is inherent without caching a
+layout *result* against its inputs. The residual is
+`T-PERF-NESTED-STRETCH-RETRY-1`, and it belongs with M13's incremental layout.
+
+### One flag cannot answer two questions
+
+The gate is **two** signals, `RenderObject::subtree_needs_definite_width` and
+`subtree_needs_definite_height`, and merging them is not a simplification.
+
+* **width** — does anything here need a real containing-block *width*, i.e. a
+  percentage padding or margin? Asked by `measure_atomic_inline`, to decide
+  whether the shrink-to-fit probe needs a second, definite pass.
+* **height** — can a definite height arriving late change anything here? Asked
+  by the four stretch sites, to decide whether to lay a whole subtree out again.
+
+They were one flag for exactly one review round. A percentage padding is a
+fraction of a *width*, so a late height cannot change it — and answering both
+with one flag armed a whole-subtree re-layout on every page that merely used
+percentage padding. Measured on twelve nested stretching flex rows: **30,715
+layout calls against 74** for the same page with a pixel height instead
+(`AWidthOnlyPercentageDoesNotArmTheHeightRetry`).
 
 **That predicate is the fragile part**, because it decides whether a correct fix
 runs at all — and it has now been under-stated twice, by the same mistake both
@@ -203,6 +255,16 @@ the struct belongs in it.
 | `grid_template_rows`, `grid_auto_rows` | the grid's content HEIGHT | **yes** |
 | `flex_basis` | the PARENT's main axis — height iff the parent is a column | **yes**, unconditionally; the box cannot know its parent's axis |
 | `top`, `bottom` | containing block HEIGHT | **no, and deliberately** — these are resolved by `apply_positioning`, which runs after the whole layout pass and reads final heights, so a stretch cannot leave them stale |
+| `border_radius` (`CornerRadius::percent`) | the box's own border box | **no** — resolved at PAINT time, when the geometry is already final |
+| `background_position` (`offset_*_is_percent`) | the box's own positioning area | **no** — paint time |
+| `background_size` (`*_is_percent`) | the box's own positioning area | **no** — paint time |
+
+The last three are the reason this table says "carrier" rather than "length":
+they are percentages that never pass through layout at all, and the first
+version of this list forgot them precisely because they are not sizes anything
+resolves against a *containing block*. They resolve against the box's own final
+geometry, at paint. Recording them is what makes the claim of completeness
+checkable rather than a claim about whatever came to mind.
 
 ## The nine
 

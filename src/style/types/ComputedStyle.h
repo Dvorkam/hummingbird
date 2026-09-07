@@ -260,36 +260,45 @@ struct ComputedStyle {
     // Can this box's size change if a definite containing-block HEIGHT arrives
     // that was not there the first time it was laid out?
     //
-    // That is the whole question behind every stretch retry (story 10.4.2). A
-    // box is grown to a height its parent decided -- a table row, a grid track,
-    // a flex line, a pair of opposing insets -- after its children were laid
-    // out, and re-laying the subtree out is only worth its cost if some
-    // percentage in it would come out differently. This says whether one would.
+    // That is the question behind every stretch retry (story 10.4.2). A box is
+    // grown to a height its parent decided -- a table row, a grid track, a flex
+    // line, a pair of opposing insets -- after its children were laid out, and
+    // re-laying the subtree out is only worth its cost if some percentage in it
+    // would come out differently.
     //
-    // Three of the four kinds do not look like a size on this box, which is why
-    // this has now been under-stated twice:
+    // It is deliberately NOT the same question as "does an intrinsic pass need a
+    // real WIDTH", which is what percentage padding and margins ask: those
+    // resolve against the containing block's width on every side, so a definite
+    // height changes nothing about them. Answering both with one flag armed the
+    // height retry for every box on a page that merely used percentage padding,
+    // and a retry re-lays out a whole subtree.
     //
-    //   - a percentage grid ROW track. It is a size, and it is the only one here
-    //     that is not a `LengthValue`. A `grid-template-rows: 25% 75%` grid
-    //     stretched to a definite height keeps content-sized rows without it.
-    //   - a percentage `flex-basis`, which is vertical exactly when the PARENT
-    //     is a column -- something this box cannot know, since the axis belongs
-    //     to whoever lays it out. So it counts unconditionally, and a row
-    //     container pays one extra layout for an item it stretches. That is the
-    //     right side to be wrong on: the alternative is a column of
-    //     `flex-basis: 50%` items that stay at their content size forever.
-    //   - `min-height`/`max-height`, which clamp rather than set, and so were
-    //     easy to read as "not a size".
+    // Two of the three kinds here do not look like a size on this box, which is
+    // why this list has been under-stated twice:
     //
-    // Percentage COLUMN tracks, widths and horizontal flex bases need no gate at
-    // all: a width is always definite, so they resolved on the first pass.
+    //   - a percentage grid ROW track. It is a size, and the only one here that
+    //     is not a `LengthValue`. A `grid-template-rows: 25% 75%` grid stretched
+    //     to a definite height keeps content-sized rows without it.
+    //   - `min-height`/`max-height`, which clamp rather than set.
+    //
+    // `flex-basis` is the third, and it is NOT here: its axis belongs to the
+    // box's PARENT, so it is a height only under a column flex container. That
+    // is a question about context rather than about this style, and
+    // `RenderObject::subtree_needs_definite_height` asks it where the parent is
+    // known -- counting it here instead would arm the retry for every
+    // `flex-basis: 50%` item in a row, where the basis resolved against the
+    // width and was right the first time.
+    //
+    // Percentage COLUMN tracks and widths need no gate at all: a width is always
+    // definite, so they resolved on the first pass.
     //
     // **If you add a property that resolves against a containing-block height,
-    // add it here in the same change.** Nothing else will notice; the symptom is
-    // a correct fix that silently does not run.
+    // add it here in the same change** (or, if its axis depends on the parent,
+    // beside `flex-basis`). Nothing else will notice; the symptom is a correct
+    // fix that silently does not run.
     bool has_percent_size_needing_a_definite_height() const {
         const auto percent = [](const std::optional<LengthValue>& value) { return value && value->has_percent; };
-        if (percent(height) || percent(min_height) || percent(max_height) || percent(flex_basis)) {
+        if (percent(height) || percent(min_height) || percent(max_height)) {
             return true;
         }
         if (grid_auto_rows.kind == GridTrack::Kind::Percent) {
@@ -302,6 +311,22 @@ struct ComputedStyle {
         }
         return false;
     }
+
+    // A percentage padding or margin: resolved against the containing block's
+    // WIDTH on every side, and the reason the atomic-inline probe needs a second,
+    // definite pass. Nothing to do with heights.
+    bool has_percent_size_needing_a_definite_width() const { return has_percent_padding || has_percent_margin; }
+
+    // Does this box lay its children out along the BLOCK axis, so that a
+    // percentage `flex-basis` on one of them is a fraction of a height?
+    bool is_column_flex_container() const {
+        if (display != Display::Flex && display != Display::InlineFlex) {
+            return false;
+        }
+        return flex_direction == FlexDirection::Column || flex_direction == FlexDirection::ColumnReverse;
+    }
+
+    bool has_percent_flex_basis() const { return flex_basis && flex_basis->has_percent; }
 
     std::optional<int> z_index;
     float opacity = 1.0f;

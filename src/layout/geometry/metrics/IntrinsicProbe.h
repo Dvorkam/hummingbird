@@ -57,6 +57,49 @@ private:
     bool m_previous;
 };
 
+// Is a STRETCH RETRY already promised further up, so that one down here would be
+// redone and thrown away?
+//
+// Narrower than `geometry_is_provisional`, and deliberately a separate signal.
+// "Provisional" means the rects in here are scratch -- callers may skip work
+// that would only tidy them, and `probe_max_content` geometry is allowed to
+// stand in. That is too strong for this: the pass that ends in a stretch needs
+// each item's REAL height at its real width, or the line's cross size comes out
+// wrong and the height it then imposes is wrong with it.
+//
+// Skipping a stretch retry changes no box's SIZE -- the cheap `set_rect` branch
+// arrives at the same height -- it only leaves the INSIDE of a stretched box
+// laid out for the height it had before. That is exactly what the promised redo
+// repairs, and it is why deferring is sound here while declaring the geometry
+// provisional would not be.
+//
+// This exists because story 10.4.2 made four sites re-enter layout after a
+// stretch, and re-entering inside a construct that nests is how this engine has
+// produced exponential layout twice before. Measured on nested flex rows that
+// stretch at every level: 25 / 115 / 475 / 1915 / 7675 calls at depths 2 to 10,
+// which is 2^depth.
+bool stretch_retry_is_deferred();
+
+// Declares that the box laid out while this is alive WILL be laid out again
+// after its parent has decided a height for it. Sticky in the true direction,
+// like the scope above: once an ancestor has promised the redo, a descendant's
+// own retry is redundant whatever it thinks.
+//
+// The promise has to be unconditional. A site that opens this and then decides
+// not to redo after all has silently discarded every retry underneath it, so
+// the deferral is only sound where the redo happens even when the stretch turns
+// out to be a no-op.
+class DeferredStretchScope {
+public:
+    explicit DeferredStretchScope(bool deferred);
+    ~DeferredStretchScope();
+    DeferredStretchScope(const DeferredStretchScope&) = delete;
+    DeferredStretchScope& operator=(const DeferredStretchScope&) = delete;
+
+private:
+    bool m_previous;
+};
+
 // Lays `box` out at the probe under MaxContent and reports the size it chose —
 // AT MOST ONCE PER BOX PER LAYOUT PASS.
 //

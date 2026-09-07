@@ -49,27 +49,70 @@ public:
     }
 
     void append_child(std::unique_ptr<RenderObject> child) {
+        // Set FIRST: `subtree_needs_definite_height` asks a question about the
+        // PARENT -- a percentage `flex-basis` is a height only under a column --
+        // and the answer has to be taken with this box already in place.
         child->m_parent = this;
-        if (child->has_percent_length_in_subtree()) {
-            mark_subtree_percent_length();
+        if (child->subtree_needs_definite_width()) {
+            mark_subtree_needs_definite_width();
+        }
+        if (child->subtree_needs_definite_height()) {
+            mark_subtree_needs_definite_height();
         }
         m_children.push_back(std::move(child));
     }
 
-    // Does this box, or anything under it, carry a percentage length that only a
-    // real containing block can resolve -- a padding, a margin, or a height?
+    // TWO questions, deliberately kept apart, because they arm different and
+    // differently-priced machinery.
     //
-    // Answered at BUILD time rather than by walking the subtree when asked: the
-    // question comes up inside `measure_atomic_inline`, which runs once per
-    // atomic inline per pass, and a subtree walk there is exactly the
-    // multiply-per-nesting-level cost that function's comments are about. The
-    // flag propagates upward as children are appended, so it costs one walk to
-    // the root per box that actually has such a padding -- which on a typical
-    // page is none.
-    bool has_percent_length_in_subtree() const {
+    //   WIDTH  -- does anything here need a real containing-block width, i.e. a
+    //             percentage padding or margin? Asked by `measure_atomic_inline`
+    //             to decide whether a second, DEFINITE pass is worth running
+    //             after the shrink-to-fit probe.
+    //   HEIGHT -- can a definite height arriving late change anything here?
+    //             Asked by the four stretch sites (a table row, a grid track, a
+    //             flex line, a pair of opposing insets) to decide whether to lay
+    //             a subtree out AGAIN at the height the parent just decided.
+    //
+    // One flag answered both until it was measured. A percentage padding is a
+    // fraction of a WIDTH -- a late height cannot change it -- so conflating the
+    // two armed a whole-subtree re-layout on every page that merely uses
+    // percentage padding, and a re-layout inside a construct that NESTS is how
+    // this engine has produced exponential layout twice before.
+    //
+    // Both are answered at BUILD time rather than by walking the subtree when
+    // asked: the width question comes up once per atomic inline per pass, and a
+    // subtree walk there is exactly the multiply-per-nesting-level cost that
+    // `measure_atomic_inline`'s comments are about. The flags propagate upward
+    // as children are appended, so each costs one walk to the root per box that
+    // actually carries such a length -- on a typical page, none.
+    bool subtree_needs_definite_width() const {
         const auto* style = get_computed_style();
-        return m_subtree_has_percent_length || (style && (style->has_percent_padding || style->has_percent_margin ||
-                                                          style->has_percent_size_needing_a_definite_height()));
+        return m_subtree_needs_definite_width || (style && style->has_percent_size_needing_a_definite_width());
+    }
+
+    bool subtree_needs_definite_height() const {
+        if (m_subtree_needs_definite_height) {
+            return true;
+        }
+        const auto* style = get_computed_style();
+        if (!style) {
+            return false;
+        }
+        if (style->has_percent_size_needing_a_definite_height()) {
+            return true;
+        }
+        // A percentage `flex-basis` is a fraction of the PARENT's main axis, so
+        // it is a height exactly when the parent is a column. A box cannot
+        // answer that from its own style, which is why it is asked here rather
+        // than in `ComputedStyle`: counting it unconditionally armed the retry
+        // for every `flex-basis: 50%` item in a ROW, where the basis resolved
+        // against the width and was already right the first time.
+        if (!style->has_percent_flex_basis()) {
+            return false;
+        }
+        const auto* parent_style = m_parent ? m_parent->get_computed_style() : nullptr;
+        return parent_style && parent_style->is_column_flex_container();
     }
 
     // The box for the DOCUMENT CONTAINER -- normally the synthetic `<root>`
@@ -382,15 +425,22 @@ protected:
         m_used_padding = style->used_padding(input.percent_basis);
     }
 
-    void mark_subtree_percent_length() {
-        for (RenderObject* box = this; box && !box->m_subtree_has_percent_length; box = box->m_parent) {
-            box->m_subtree_has_percent_length = true;
+    void mark_subtree_needs_definite_width() {
+        for (RenderObject* box = this; box && !box->m_subtree_needs_definite_width; box = box->m_parent) {
+            box->m_subtree_needs_definite_width = true;
+        }
+    }
+
+    void mark_subtree_needs_definite_height() {
+        for (RenderObject* box = this; box && !box->m_subtree_needs_definite_height; box = box->m_parent) {
+            box->m_subtree_needs_definite_height = true;
         }
     }
 
     Rect m_rect;
     Point m_static_position{};
-    bool m_subtree_has_percent_length = false;
+    bool m_subtree_needs_definite_width = false;
+    bool m_subtree_needs_definite_height = false;
     bool m_is_initial_containing_block = false;
     Css::EdgeSizes m_used_padding{};
     // Defaults to the border box; update_visual_overflow unions the descendants

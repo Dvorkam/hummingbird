@@ -142,7 +142,7 @@ void RenderTableRow::layout_row(IGraphicsContext& context, const Rect& bounds, c
         if (stretched.height == row_height) {
             continue;
         }
-        if (entry.cell->has_percent_length_in_subtree()) {
+        if (entry.cell->subtree_needs_definite_height() && !Metrics::stretch_retry_is_deferred()) {
             LayoutInput restretch{entry.bounds, constraint, entry.percent_basis};
             restretch.imposed_height = row_height;
             entry.cell->layout(context, restretch);

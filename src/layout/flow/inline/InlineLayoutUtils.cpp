@@ -160,8 +160,8 @@ AtomicInlineSize measure_atomic_inline(IGraphicsContext& context, RenderObject& 
     // basis being available is enough to make the pass worth running, because
     // the flag says only that SOMETHING under here needs a real containing block.
     const auto* box_style = box.get_computed_style();
-    const bool needs_containing_block =
-        (percent_basis.has_value() || percent_height_basis.has_value()) && box.has_percent_length_in_subtree();
+    const bool needs_containing_block = (percent_basis.has_value() && box.subtree_needs_definite_width()) ||
+                                        (percent_height_basis.has_value() && box.subtree_needs_definite_height());
     const bool definite_pass_follows =
         (has_block_child || needs_containing_block) && !Metrics::geometry_is_provisional();
 

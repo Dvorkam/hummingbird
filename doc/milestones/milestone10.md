@@ -1862,6 +1862,32 @@ Canonical scopes: [m10_public_release.md](m10_public_release.md). Each ticket is
       `has_percent_size_needing_a_definite_height`, states the rule at its
       definition, and `width_resolution.md` says to extend it in the same change
       as any new height-resolving property.
+      **A fourth round found the cost of that same predicate, and it was the
+      most valuable finding of the four.** ONE subtree flag was answering two
+      questions — "does an intrinsic pass need a real WIDTH" (percentage padding
+      and margins) and "can a late HEIGHT change this" — so a page using nothing
+      but percentage padding armed a whole-subtree re-layout at every stretch:
+      **30,715 layout calls against 74** on twelve nested stretching flex rows.
+      Split into `subtree_needs_definite_width` and
+      `subtree_needs_definite_height`, with `flex-basis` attributed through the
+      PARENT (it is a height only under a column), the two are now
+      indistinguishable from a plain pixel height.
+      Measuring that also exposed a real exponent underneath it, which no
+      existing cost fixture could reach because none contained a percentage:
+      nested stretching rows with a genuine `height: 50%` cost **25 / 115 / 475 /
+      1915 / 7675** calls at depths 2 to 10 — 2^depth, the third time this engine
+      has produced that curve. `Metrics::DeferredStretchScope` fixes it: a
+      container that WILL re-lay an item out once its line's cross size is known
+      says so before laying it out, and the retries underneath defer to that
+      promise rather than each running their own and being thrown away. Narrower
+      than `ProvisionalGeometryScope` on purpose — the pass that ends in a
+      stretch needs real heights, and deferring a retry changes no box's size,
+      only the inside of one. Now **42 / 135 / 282 / 483** at depths 3, 6, 9, 12:
+      polynomial, and pinned as such by
+      `StretchRetriesDoNotMultiplyWithNestingDepth`, which is the one cost test
+      in that file that does NOT claim bounded-per-box. The residual quadratic is
+      inherent without caching a layout result and is filed as
+      `T-PERF-NESTED-STRETCH-RETRY-1` against M13's incremental layout.
 - [ ] 10.4.3: Percentage Sizing For Inline Replaced Elements *(may fold into 10.4.1)*
 - [ ] 10.6.1: Flex Alignment Surface
 - [ ] 10.6.2: Full Grid — Template Areas + Auto-Placement
