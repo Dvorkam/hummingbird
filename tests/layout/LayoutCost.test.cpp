@@ -195,6 +195,73 @@ Cost measure_stretching_row_nesting(int depth, const std::string& leaf_css) {
                             leaf_css + " }");
 }
 
+// The same shape as `nested_stretching_rows`, in a grid: two columns, the first
+// holding a box tall enough to size the row and the second an item with no
+// height of its own, which `align-self: stretch` then grows to the track.
+Hummingbird::Core::ArenaPtr<Element> nested_stretching_grids(Hummingbird::Core::ArenaAllocator& arena, int depth) {
+    auto innermost = DomFactory::create_element(arena, "div");
+    innermost->set_attribute("class", "leaf");
+    innermost->append_child(DomFactory::create_text(arena, "leaf"));
+    Hummingbird::Core::ArenaPtr<Element> current = std::move(innermost);
+    for (int i = 0; i < depth; ++i) {
+        auto grid = DomFactory::create_element(arena, "div");
+        grid->set_attribute("class", "gr");
+        auto tall = DomFactory::create_element(arena, "div");
+        tall->set_attribute("class", "tall");
+        tall->set_attribute("style", "height:" + std::to_string(40 + 10 * (i + 1)) + "px");
+        auto item = DomFactory::create_element(arena, "div");
+        item->set_attribute("class", "item");
+        item->append_child(std::move(current));
+        grid->append_child(std::move(tall));
+        grid->append_child(std::move(item));
+        current = std::move(grid);
+    }
+    return current;
+}
+
+Cost measure_stretching_grid_nesting(int depth, const std::string& leaf_css) {
+    Hummingbird::Core::ArenaAllocator arena(1 << 20);
+    auto body = DomFactory::create_element(arena, "body");
+    body->append_child(nested_stretching_grids(arena, depth));
+    return measure_page(body.get(),
+                        "body, div { margin: 0; padding: 0; } .gr { display: grid; grid-template-columns: 20px 200px; }"
+                        " .item { width: 200px; } .leaf { " +
+                            leaf_css + " }");
+}
+
+// And in a table: a row is as tall as its tallest cell, and the others are
+// stretched to match after their children were laid out.
+Hummingbird::Core::ArenaPtr<Element> nested_stretching_tables(Hummingbird::Core::ArenaAllocator& arena, int depth) {
+    auto innermost = DomFactory::create_element(arena, "div");
+    innermost->set_attribute("class", "leaf");
+    innermost->append_child(DomFactory::create_text(arena, "leaf"));
+    Hummingbird::Core::ArenaPtr<Element> current = std::move(innermost);
+    for (int i = 0; i < depth; ++i) {
+        auto table = DomFactory::create_element(arena, "table");
+        auto row = DomFactory::create_element(arena, "tr");
+        auto tall = DomFactory::create_element(arena, "td");
+        tall->set_attribute("class", "tall");
+        tall->set_attribute("style", "height:" + std::to_string(40 + 10 * (i + 1)) + "px");
+        auto item = DomFactory::create_element(arena, "td");
+        item->set_attribute("class", "item");
+        item->append_child(std::move(current));
+        row->append_child(std::move(tall));
+        row->append_child(std::move(item));
+        table->append_child(std::move(row));
+        current = std::move(table);
+    }
+    return current;
+}
+
+Cost measure_stretching_table_nesting(int depth, const std::string& leaf_css) {
+    Hummingbird::Core::ArenaAllocator arena(1 << 20);
+    auto body = DomFactory::create_element(arena, "body");
+    body->append_child(nested_stretching_tables(arena, depth));
+    return measure_page(
+        body.get(),
+        "body, div, table, tr, td { margin: 0; padding: 0; } .tall { width: 20px; } .leaf { " + leaf_css + " }");
+}
+
 }  // namespace
 
 // The property is "bounded by a constant", never a specific number. A box may
@@ -422,4 +489,55 @@ TEST(LayoutCostTest, StretchRetriesDoNotMultiplyWithNestingDepth) {
         << "doubling the depth multiplied the cost by " << (static_cast<double>(deep.calls) / shallow.calls)
         << "x: " << shallow.boxes << " boxes / " << shallow.calls << " calls at depth 6, versus " << deep.boxes
         << " boxes / " << deep.calls << " calls at depth 12. A doubling near 64x is the exponent coming back";
+}
+
+// The grid's own version of the same exponent, and the reason the promise had
+// to be established at every site rather than only where it was first measured.
+// A grid item is laid out to learn its natural height, the tracks are sized from
+// those heights, and the item is then re-laid out into its area -- so the first
+// pass is discarded exactly as a flex line's is, and every retry inside it with
+// it. Nested stretching grids measured 37 / 317 / 2557 calls at depths 3, 6 and
+// 9 before `DeferredStretchScope` reached `GridBox`.
+//
+// The bound is the same shape as the flex one: TRIPLING the depth must not
+// multiply the cost the way an exponent would. It measures ~6x; the exponential
+// it replaced measures ~69x.
+TEST(LayoutCostTest, GridStretchRetriesDoNotMultiplyWithNestingDepth) {
+    const Cost shallow = measure_stretching_grid_nesting(3, "height: 50%;");
+    const Cost deep = measure_stretching_grid_nesting(9, "height: 50%;");
+
+    ASSERT_GT(shallow.calls, 0u);
+    EXPECT_LT(deep.calls, shallow.calls * 15)
+        << "tripling the depth multiplied the cost by " << (static_cast<double>(deep.calls) / shallow.calls)
+        << "x: " << shallow.boxes << " boxes / " << shallow.calls << " calls at depth 3, versus " << deep.boxes
+        << " boxes / " << deep.calls << " calls at depth 9";
+}
+
+// The table is measured DIFFERENTLY, and deliberately so, because it is the one
+// site whose baseline is not flat.
+//
+// Nested tables are already exponential without any percentage anywhere:
+// measured on `milestone/10`, before this branch existed, at 67 / 1822 / 49207
+// layout calls for depths 3 / 6 / 9 -- and identically for a percentage leaf and
+// a pixel one, because nothing on that branch resolved a percentage height at
+// all. That cost belongs to the table column algorithm re-measuring nested
+// tables, it is filed as T-PERF-NESTED-TABLE-MEASUREMENT-1, and asserting
+// polynomial growth here would be asserting someone else's bug is fixed.
+//
+// So this pins the part that IS this story's: the stretch retry must not add an
+// exponent of its own on top. A percentage leaf costs ~3.9x a pixel leaf at
+// depth 9 with the promise in place, and 12.4x without it -- and that ratio
+// grows with depth in the second case, which is what "another exponent" looks
+// like from the outside.
+TEST(LayoutCostTest, TableStretchRetriesAddNoExponentOfTheirOwn) {
+    const Cost with_percent = measure_stretching_table_nesting(9, "height: 50%;");
+    const Cost without = measure_stretching_table_nesting(9, "height: 12px;");
+
+    ASSERT_GT(without.calls, 0u);
+    EXPECT_LT(with_percent.calls, without.calls * 8)
+        << "a percentage height multiplied the cost of a nested table by "
+        << (static_cast<double>(with_percent.calls) / without.calls) << "x: " << with_percent.calls << " calls against "
+        << without.calls
+        << " for the same page with a pixel height. The retry is compounding "
+           "with the table's own nesting cost instead of riding on top of it";
 }

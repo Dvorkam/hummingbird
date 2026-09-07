@@ -179,7 +179,20 @@ bool apply_positioning_recursive(RenderObject& node, IGraphicsContext& context, 
         // definite -- the viewport for `fixed`, the nearest positioned
         // ancestor's padding box for `absolute` -- so a percentage height under
         // it always resolves, and so does one on the box itself.
-        node.layout(context, {layout_bounds, SizeConstraint::Definite, base.width, base.height});
+        //
+        // A box between opposing insets is stretched to the gap AFTER this
+        // layout, so this pass is the one that stretch discards -- the same
+        // promise the flex line, the grid track and the table row make, for the
+        // same reason. Made on what is knowable now (two insets, no authored
+        // height, and something under here able to read one) and honoured
+        // unconditionally below.
+        const bool stretch_promised = style->top.has_value() && style->bottom.has_value() &&
+                                      !style->height.has_value() && node.subtree_needs_definite_height() &&
+                                      !Metrics::stretch_retry_is_deferred();
+        {
+            Metrics::DeferredStretchScope deferred(stretch_promised);
+            node.layout(context, {layout_bounds, SizeConstraint::Definite, base.width, base.height});
+        }
         rect = node.get_rect();
 
         // `width: auto` with only ONE inset on an axis is SHRINK-TO-FIT, not
@@ -260,15 +273,13 @@ bool apply_positioning_recursive(RenderObject& node, IGraphicsContext& context, 
         // it, and `height: 50%` on a child of it now reads that height. Setting
         // it on the rect afterwards would leave every such child sized against
         // the height the box had before it was stretched.
-        // The HEIGHT re-enters only when something under here can notice, the
-        // same gate the table, grid and flex stretches use: a subtree with no
-        // percentage length in it lays out identically at either height, and
-        // `top: 0; bottom: 0` is common enough that an unconditional second pass
-        // would be real cost for no answer. A width stretch re-enters either
-        // way — it always changes where the content wraps.
-        const bool height_reaches_children = stretched_height.has_value() && node.subtree_needs_definite_height() &&
-                                             !Metrics::stretch_retry_is_deferred();
-        if (stretched_width.has_value() || height_reaches_children) {
+        // The HEIGHT re-enters when the redo was promised above -- which already
+        // required something under here able to notice one, so a subtree with no
+        // percentage length in it still costs a single layout and
+        // `top: 0; bottom: 0` stays free on the pages that use it for framing
+        // alone. A width stretch re-enters either way: it always changes where
+        // the content wraps.
+        if (stretched_width.has_value() || stretch_promised) {
             LayoutInput stretch{Rect{0.0f, 0.0f, stretched_width.value_or(rect.width), 0.0f}, SizeConstraint::Definite,
                                 base.width, base.height};
             stretch.imposed_height = stretched_height;

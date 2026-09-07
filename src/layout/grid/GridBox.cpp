@@ -29,6 +29,10 @@ struct GridItem {
     int row_span = 1;
     bool has_width = false;
     bool has_height = false;
+    // This item will be laid out again once the tracks are sized, so stretch
+    // retries inside it can be deferred to that pass. Honoured unconditionally:
+    // a promise that is not kept has thrown away the retries it suppressed.
+    bool restretch_promised = false;
     float natural_height = 0.0f;
 };
 
@@ -244,6 +248,22 @@ void GridBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
     for (auto& item : items) {
         const float cell_w = span_width(item.col, item.col_span);
         const float inner_w = std::max(0.0f, cell_w - horizontal_margins(item));
+        // Will this item be laid out again once the tracks are sized? Only then
+        // may the stretch retries inside it be deferred to that pass -- and this
+        // pass is precisely the one whose results the retry discards, so
+        // deferring is the difference between polynomial and exponential.
+        // Nested stretching grids measured 37 / 317 / 2557 calls at depths 3, 6
+        // and 9 without it.
+        //
+        // Conservative on purpose: neither "this area's height is definite" nor
+        // "this item stretches" is knowable until the tracks exist, so the
+        // promise is made on the only thing that IS knowable here -- whether
+        // anything under the item could read a height at all -- and honoured
+        // unconditionally below. An item that turns out to need neither pays one
+        // extra layout; the alternative is a promise that is not kept, which
+        // silently discards every retry underneath it.
+        item.restretch_promised = item.box->subtree_needs_definite_height() && !Metrics::stretch_retry_is_deferred();
+        Metrics::DeferredStretchScope deferred(item.restretch_promised);
         item.box->layout(context, {{0.0f, 0.0f, inner_w, 0.0f}, constraint, cell_w});
         item.natural_height = item.box->get_rect().height;
     }
@@ -342,8 +362,11 @@ void GridBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
         // same fix, gated the same way, so a subtree with no percentage length
         // in it still costs exactly one layout.
         const bool area_height_definite = area_height_is_definite(item);
-        if ((area_height_definite || stretches_vertically) && item.box->subtree_needs_definite_height() &&
-            !Metrics::stretch_retry_is_deferred()) {
+        if (item.restretch_promised) {
+            // The promised redo, run whether or not the area turned out to be
+            // definite and whether or not the item grew: the pass above deferred
+            // every stretch retry underneath this item on the strength of this
+            // call.
             LayoutInput restretch{Rect{0.0f, 0.0f, inner_w, 0.0f}, constraint, cell_w,
                                   area_height_definite ? std::optional<float>(cell_h) : std::nullopt};
             if (stretches_vertically) {

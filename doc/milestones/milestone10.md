@@ -1888,6 +1888,21 @@ Canonical scopes: [m10_public_release.md](m10_public_release.md). Each ticket is
       in that file that does NOT claim bounded-per-box. The residual quadratic is
       inherent without caching a layout result and is filed as
       `T-PERF-NESTED-STRETCH-RETRY-1` against M13's incremental layout.
+      **A fifth round caught that only FLEX established the promise** — grid and
+      table merely consumed the flag, which defers nothing, so nested grids kept
+      the original recurrence at **37 / 317 / 2557** calls for depths 3, 6, 9.
+      All four sites now promise before their first child layout; grid measures
+      **26 / 77 / 155**. Proving the same for tables meant measuring the baseline
+      on `milestone/10`, and that turned up something unrelated and worse:
+      **nested tables were already exponential before this branch existed** —
+      67 / 1822 / **49,207** layout calls at depths 3 / 6 / 9, identical with a
+      percentage leaf and a pixel one, so it is the column algorithm
+      re-measuring nested tables and not percentage resolution at all. Filed as
+      `T-PERF-NESTED-TABLE-MEASUREMENT-1` [M11 P1] rather than fixed here, since
+      this branch has no business carrying a table-algorithm change; the table's
+      cost test therefore pins what this story owns (the retry adds 3.9x, and
+      12.4x without the promise) rather than claiming a baseline it did not
+      create.
 - [ ] 10.4.3: Percentage Sizing For Inline Replaced Elements *(may fold into 10.4.1)*
 - [ ] 10.6.1: Flex Alignment Surface
 - [ ] 10.6.2: Full Grid — Template Areas + Auto-Placement

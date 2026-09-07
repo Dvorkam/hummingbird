@@ -191,13 +191,37 @@ their own. Two rules make it sound:
    *inside* of a stretched box laid out for the height it had before, which is
    exactly what the promised redo repairs.
 
-Growth is now polynomial rather than exponential: doubling the depth multiplies
-the cost by ~3.6x instead of ~64x
-(`StretchRetriesDoNotMultiplyWithNestingDepth`). It is **not** bounded per box,
-unlike every other cost test in that file, and that is stated rather than
-quietly weakened: two passes per stretching level is inherent without caching a
-layout *result* against its inputs. The residual is
-`T-PERF-NESTED-STRETCH-RETRY-1`, and it belongs with M13's incremental layout.
+**All four sites must establish the promise, not merely consume it.** The first
+version of this put `DeferredStretchScope` in `FlexBox` alone; grid and table
+only *read* the flag, so nested grids and nested tables kept the original
+recurrence. That is not a detail of the mechanism, it is the mechanism: a site
+that consumes without promising defers nothing, because nothing above it ever
+said a redo was coming.
+
+| construct | before the retry existed | with the retry, no promise | with the promise |
+|---|---|---|---|
+| flex rows, depths 2-10 | flat | 25 / 115 / 475 / 1915 / **7675** | 42 / 135 / 282 / **483** (depths 3-12) |
+| grids, depths 3/6/9 | 11 / 20 / 29 | 37 / 317 / **2557** | 26 / 77 / **155** |
+| tables, depths 3/6/9 | 67 / 1822 / **49207** | 149 / 9557 / **611669** | 128 / 5285 / **191909** |
+
+The table row is the one to read carefully, and it is why its test asks a
+different question from the other two. **Nested tables were already exponential
+before any of this** — that 67 / 1822 / 49207 was measured on `milestone/10`,
+and it is the same with a percentage height at the leaf as with a pixel one,
+because nothing on that branch resolved a percentage height at all. It is the
+column algorithm re-measuring nested tables, filed as
+`T-PERF-NESTED-TABLE-MEASUREMENT-1`. So `TableStretchRetriesAddNoExponentOfTheir-
+Own` pins the part this story owns: a percentage leaf costs 3.9x a pixel leaf at
+depth 9, and 12.4x without the promise. Asserting polynomial growth there would
+be asserting somebody else's bug fixed.
+
+For flex and grid the growth is polynomial rather than exponential: doubling the
+depth multiplies the cost by ~3.6x instead of ~64x, and tripling it by ~6x
+instead of ~69x. It is **not** bounded per box, unlike every other cost test in
+that file, and that is stated in the tests rather than quietly weakened: two
+passes per stretching level is inherent without caching a layout *result*
+against its inputs. The residual is `T-PERF-NESTED-STRETCH-RETRY-1`, and it
+belongs with M13's incremental layout.
 
 ### One flag cannot answer two questions
 
