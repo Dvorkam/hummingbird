@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <utility>
@@ -13,6 +14,7 @@
 #include "core/dom/Text.h"
 #include "layout/RenderObject.h"
 #include "layout/TreeBuilder.h"
+#include "layout/geometry/metrics/LayoutMetricsUtils.h"
 #include "style/compute/StyleEngine.h"
 #include "style/parser/CssParser.h"
 #include "test_utils/TestGraphicsContext.h"
@@ -540,4 +542,30 @@ TEST(LayoutCostTest, TableStretchRetriesAddNoExponentOfTheirOwn) {
         << without.calls
         << " for the same page with a pixel height. The retry is compounding "
            "with the table's own nesting cost instead of riding on top of it";
+}
+
+// A table lays each cell's subtree out THREE times -- once for its min-content
+// width, once for its max-content width, once for real -- so a table inside a
+// cell was laid out three times over, and one inside that nine. The per-box
+// chain read 1 -> 3 -> 9 -> 27 straight down the nesting, and nine levels cost
+// **49,207 layout calls over 39 boxes** (T-PERF-NESTED-TABLE-MEASUREMENT-1).
+//
+// Memoizing the two measurements per pass collapses that to 35 / 122 / 263 / 458
+// at depths 3, 6, 9 and 12 -- 263 against 49,207 at depth nine. Tripling the
+// depth now costs ~7.5x where the exponent cost ~734x.
+//
+// Growth is polynomial, not bounded per box, and the test says so rather than
+// claiming the stronger property its neighbours claim: the three passes differ
+// in the WIDTH the subtree is laid out at, so they are genuinely different
+// layouts and only caching a layout RESULT against its inputs removes them.
+// Same wall as the stretch retries, same ticket: T-PERF-NESTED-STRETCH-RETRY-1.
+TEST(LayoutCostTest, NestedTablesDoNotMultiplyWithDepth) {
+    const Cost shallow = measure_stretching_table_nesting(3, "height: 12px;");
+    const Cost deep = measure_stretching_table_nesting(9, "height: 12px;");
+
+    ASSERT_GT(shallow.calls, 0u);
+    EXPECT_LT(deep.calls, shallow.calls * 20)
+        << "tripling the depth multiplied the cost by " << (static_cast<double>(deep.calls) / shallow.calls)
+        << "x: " << shallow.boxes << " boxes / " << shallow.calls << " calls at depth 3, versus " << deep.boxes
+        << " boxes / " << deep.calls << " calls at depth 9. A three-level step near 27x is 3^depth coming back";
 }
