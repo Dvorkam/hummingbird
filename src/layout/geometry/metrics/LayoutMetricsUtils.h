@@ -220,12 +220,25 @@ inline std::optional<float> definite_content_height(const Css::ComputedStyle* st
 // table cell stretched to its row, a box stretched between opposing insets --
 // and is therefore definite whatever the box's own style says. Every formatting
 // context asks this one question, so it is asked in one place.
-inline std::optional<float> offered_content_height(const Css::ComputedStyle* style, const LayoutInput& input,
+inline std::optional<float> offered_content_height(const RenderObject& box, const LayoutInput& input,
                                                    const Insets& insets) {
     if (input.imposed_height.has_value()) {
         return std::max(0.0f, *input.imposed_height - insets.top - insets.bottom);
     }
-    return definite_content_height(style, input.percent_height_basis, insets);
+    // The stand-in for the initial containing block states no height of its own
+    // and establishes no containing block: it hands `<html>` the viewport it was
+    // given, instead of answering "indefinite" and stopping the chain at its
+    // very first step.
+    //
+    // That step is the whole `html, body, #app { height: 100% }` ladder. Every
+    // rung is a percentage, so if the first does not resolve none of them do,
+    // and `<html>`'s containing block IS the viewport (CSS 2.1 10.1). Swallowed
+    // here, the ladder came out ZERO -- a blank page rather than a mis-sized
+    // one, and invisible to any fixture that starts beneath a pixel height.
+    if (box.is_initial_containing_block()) {
+        return input.percent_height_basis;
+    }
+    return definite_content_height(box.get_computed_style(), input.percent_height_basis, insets);
 }
 
 // Which intrinsic size is being asked for. Both share one traversal because they

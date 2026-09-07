@@ -257,15 +257,35 @@ struct ComputedStyle {
     std::optional<LengthValue> right;
     std::optional<LengthValue> bottom;
     std::optional<LengthValue> left;
-    // Does any of the three vertical sizing declarations carry a percentage?
+    // Does this box carry a vertical size that only a definite containing-block
+    // height can resolve?
     //
-    // Asked at layout time by the atomic-inline path, which has to decide
-    // whether a second, DEFINITE pass is worth running: the shrink-to-fit probe
-    // has no containing block, so a percentage height measured under it comes
-    // out as nothing at all (story 10.4.2).
+    // Asked whenever a caller has to decide whether laying a subtree out AGAIN
+    // at a newly-known height can change the answer: the atomic-inline
+    // shrink-to-fit pass, and each of the four stretches that impose a height
+    // on a box after its children were laid out (story 10.4.2).
+    //
+    // Percentage grid ROW tracks count, and are easy to forget because they do
+    // not look like a size on this box -- but they are one, and they are the
+    // only one here that is not a `LengthValue`. A `grid-template-rows: 25% 75%`
+    // grid stretched to a definite height by its parent has to re-run its track
+    // sizing or it keeps the content-sized rows it computed while it still had
+    // no height. Percentage COLUMNS need no such gate: a width is always
+    // definite, so they resolve on the first pass.
     bool has_percent_vertical_size() const {
         const auto percent = [](const std::optional<LengthValue>& value) { return value && value->has_percent; };
-        return percent(height) || percent(min_height) || percent(max_height);
+        if (percent(height) || percent(min_height) || percent(max_height)) {
+            return true;
+        }
+        if (grid_auto_rows.kind == GridTrack::Kind::Percent) {
+            return true;
+        }
+        for (const auto& track : grid_template_rows) {
+            if (track.kind == GridTrack::Kind::Percent) {
+                return true;
+            }
+        }
+        return false;
     }
 
     std::optional<int> z_index;

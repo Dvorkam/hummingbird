@@ -125,6 +125,18 @@ to delete from the width axis; it is now `LayoutInput::percent_height_basis`, an
 | Out-of-flow | the viewport (`fixed`) or the nearest positioned ancestor's padding box — always definite |
 | Root | the viewport, stated at the one call site that has no parent to state it |
 
+**The root needs two things, not one.** `DocumentRenderer::relayout` states the
+viewport on both axes, and the box that receives it has to pass it on. That box
+is the parser's synthetic `<root>` element (or the stand-in `TreeBuilder` makes
+for a non-visual DOM root) — it is not a CSS box, it states no height, and
+answering "indefinite" for it made the whole
+`html, body, #app { height: 100% }` ladder come out ZERO, because every rung of
+that ladder is a percentage and the first one has to resolve or none of them do.
+`RenderObject::is_initial_containing_block()` marks it, set by `TreeBuilder`
+because that is the only place that knows which box it is. A tree rooted at a
+real `<body>` — several tests are — gets no mark, and its auto height stops a
+percentage like any other.
+
 **And a height is far more often decided by the PARENT than a width is.** That is
 question 6 above, and asking it on the height axis found four sites of the same
 shape, three of them live:
@@ -152,6 +164,16 @@ length** (`RenderObject::has_percent_length_in_subtree`). A subtree without one
 lays out identically at either height, and an unconditional second pass per
 stretched item is the multiply-per-nesting-level cost that
 `T-PERF-LAYOUT-CALL-MULTIPLIER-1` is about.
+
+That predicate is the fragile part, because it decides whether a correct fix
+runs at all. It has to name **every** vertical length a definite height can
+resolve, and one of them does not look like a length: a percentage
+`grid-template-rows` track. An auto-height grid stretched to 200px by its parent
+keeps content-sized tracks unless the predicate says its rows are worth
+re-running. Percentage *columns* need no such gate — a width is always definite,
+so they resolve on the first pass. If you add a property that resolves against a
+containing-block height, add it to `ComputedStyle::has_percent_vertical_size`
+in the same change.
 
 ## The nine
 

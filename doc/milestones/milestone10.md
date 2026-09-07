@@ -1835,6 +1835,22 @@ Canonical scopes: [m10_public_release.md](m10_public_release.md). Each ticket is
       demo-page regression test, every one fault-injected; `doc/dev_guide/width_resolution.md`
       gains a height-axis section, and m10.html a card that states each number it
       claims.
+      **A review round found two more, both real and both fixed before merge**,
+      and they share a lesson worth keeping: *every fixture started beneath an
+      explicit pixel height, so neither could be seen.* (1) The viewport reached
+      the render root and stopped there — the parser's synthetic `<root>`
+      element is not a CSS box, states no height, and answered "indefinite", so
+      the advertised `html, body, #app { height: 100% }` ladder came out ZERO
+      rather than merely unresolved. `TreeBuilder` now marks that box
+      (`is_initial_containing_block`), because it is the only place that knows
+      which box it is; a tree rooted at a real `<body>`, as several tests are,
+      gets no mark. (2) A percentage `grid-template-rows` track was missing from
+      the predicate that gates the stretch retries — it is a vertical size but
+      not a `LengthValue`, so an auto-height grid stretched to a definite height
+      kept its content-sized rows. Also pinned on the review's third point: a
+      `height: 0` containing block is DEFINITE and gives zero, which is the
+      whole reason the basis is an optional rather than a float, and nothing had
+      exercised it.
 - [ ] 10.4.3: Percentage Sizing For Inline Replaced Elements *(may fold into 10.4.1)*
 - [ ] 10.6.1: Flex Alignment Surface
 - [ ] 10.6.2: Full Grid — Template Areas + Auto-Placement

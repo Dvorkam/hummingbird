@@ -62,7 +62,7 @@ void GridBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
     // What this grid offers as a containing-block height: its own content
     // height when it has a definite one. Percentage ROW tracks and the items'
     // own percentage heights both resolve against it.
-    const std::optional<float> container_content_height = Metrics::offered_content_height(style, input, insets);
+    const std::optional<float> container_content_height = Metrics::offered_content_height(*this, input, insets);
 
     const std::vector<GridTrack> empty_tracks;
     const std::vector<GridTrack>& col_tracks = style ? style->grid_template_columns : empty_tracks;

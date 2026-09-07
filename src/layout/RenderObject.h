@@ -72,6 +72,20 @@ public:
                                                           style->has_percent_vertical_size()));
     }
 
+    // The box `TreeBuilder` synthesises when the DOM root is not itself visual
+    // -- the Document. It is not a CSS box: it stands in for the INITIAL
+    // CONTAINING BLOCK, so it states no size of its own and establishes no
+    // containing block, and it hands `<html>` the viewport it was given.
+    //
+    // Marked rather than guessed. The Document node carries a computed style
+    // like everything else, so "has no style" does not identify it, and the
+    // question is not "is this the root" either: a test or a fragment can be
+    // rooted at a real `<body>` element, and THAT box is a CSS box whose auto
+    // height must stop a percentage exactly as any other auto height does.
+    // Only the site that had to invent a box knows it invented one.
+    void mark_as_initial_containing_block() { m_is_initial_containing_block = true; }
+    bool is_initial_containing_block() const { return m_is_initial_containing_block; }
+
     const std::vector<std::unique_ptr<RenderObject>>& get_children() const { return m_children; }
     RenderObject* get_parent() { return m_parent; }
     const RenderObject* get_parent() const { return m_parent; }
@@ -373,6 +387,7 @@ protected:
     Rect m_rect;
     Point m_static_position{};
     bool m_subtree_has_percent_length = false;
+    bool m_is_initial_containing_block = false;
     Css::EdgeSizes m_used_padding{};
     // Defaults to the border box; update_visual_overflow unions the descendants
     // in. Kept in this box's own coordinates so it survives the box moving.

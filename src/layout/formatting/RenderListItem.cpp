@@ -123,7 +123,7 @@ void RenderListItem::layout_impl(IGraphicsContext& context, const LayoutInput& i
         *this, bounds, m_rect, Metrics::BoxWidthPolicy::WidthOnly, marker_offset, constraint);
     // Same rule as BlockBox: what this box offers its children as a
     // containing-block height, decided before any of them are laid out.
-    const std::optional<float> child_height_basis = Metrics::offered_content_height(style, input, metrics.insets);
+    const std::optional<float> child_height_basis = Metrics::offered_content_height(*this, input, metrics.insets);
     FlowLayout::LineCursor cursor{metrics.insets.left + marker_offset, metrics.insets.top, 0.0f};
     float marker_y = metrics.insets.top;
     bool marker_y_set = false;

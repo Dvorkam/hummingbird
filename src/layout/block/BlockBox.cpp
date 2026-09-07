@@ -94,7 +94,7 @@ void BlockBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) 
     // BEFORE they are laid out because that is when they need it. Absent unless
     // this box's own height is definite -- a content height is not a containing
     // block for a percentage, it is a consequence of one.
-    const std::optional<float> child_height_basis = Metrics::offered_content_height(style, input, metrics.insets);
+    const std::optional<float> child_height_basis = Metrics::offered_content_height(*this, input, metrics.insets);
     FlowLayout::LineCursor cursor{metrics.insets.left, metrics.insets.top, 0.0f};
     std::vector<FloatLayout::FloatBox> floats;
     float max_float_bottom = cursor.y;

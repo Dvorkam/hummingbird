@@ -71,7 +71,12 @@ protected:
         engine.apply(sheet, dom.get());
         TreeBuilder builder;
         root = builder.build(dom.get());
-        root->layout(context, {viewport, SizeConstraint::Definite, viewport.width});
+        // The viewport is the initial containing block and is definite on BOTH
+        // axes, which is exactly how `DocumentRenderer::relayout` states it. The
+        // harness has to match: a percentage height resolves only against a
+        // basis someone supplied, and the root is the one box with no parent to
+        // supply it.
+        root->layout(context, {viewport, SizeConstraint::Definite, viewport.width, viewport.height});
         Positioning::apply_positioning(*root, context, viewport);
     }
 
@@ -258,4 +263,54 @@ TEST_F(PercentHeightTest, AStretchedFlexItemCarriesItsHeightToItsChildren) {
     ASSERT_FLOAT_EQ(rect("item").height, 200.0f) << "the item stretches to the container's definite height";
     EXPECT_FLOAT_EQ(rect("fill").height, 100.0f)
         << "the child is " << rect("fill").height << "px; half of 200 is the whole point of the stretch being definite";
+}
+
+// The ladder every layout on the web is built on, from its FIRST rung.
+//
+// Every fixture above starts beneath an explicit `height: 200px`, which is the
+// easy half: someone stated a number in pixels. Here nothing is stated in
+// pixels at all -- each rung is a percentage of the one above it, so if the
+// first does not resolve none of them do. `<html>`'s containing block is the
+// viewport (CSS 2.1 10.1), and the box that has to say so is the render root,
+// which stands in for the initial containing block and has no style of its own.
+// It reported "indefinite" and the whole ladder came out ZERO -- a blank page,
+// not a mis-sized one, and no fixture rooted under a pixel height could see it.
+TEST_F(PercentHeightTest, TheFullHeightLadderResolvesFromTheViewportDown) {
+    build("<div id='app'><div id='inner'></div></div>", "html, body, #app { height:100%; } #inner { height:50%; }");
+    EXPECT_FLOAT_EQ(rect("app").height, 600.0f)
+        << "#app is " << rect("app").height << "px; 0 means the chain never started at the root";
+    EXPECT_FLOAT_EQ(rect("inner").height, 300.0f) << "half the viewport, four percentages deep";
+}
+
+// A percentage ROW TRACK is a vertical size this box cannot resolve without a
+// definite height -- but it is not a `LengthValue` on the box, so it was missing
+// from the predicate that decides whether a stretched subtree is worth laying
+// out again. The grid states no height; the flex line makes it 200px tall after
+// its tracks were already sized against nothing.
+TEST_F(PercentHeightTest, PercentageRowTracksAreResizedWhenTheGridIsStretchedToAHeight) {
+    build("<div id='flex'><div id='tall'></div><div id='grid'><div id='a'></div><div id='b'></div></div></div>",
+          "#flex { display:flex; width:400px; } #tall { height:200px; width:100px; } "
+          "#grid { display:grid; grid-template-rows:25% 75%; width:100px; }");
+    ASSERT_FLOAT_EQ(rect("grid").height, 200.0f) << "the grid must already stretch to its neighbour";
+    EXPECT_FLOAT_EQ(rect("a").height, 50.0f)
+        << "the first row is " << rect("a").height
+        << "px; 0 means the tracks kept the content-sized geometry they had before the grid had a height";
+    EXPECT_FLOAT_EQ(rect("b").height, 150.0f) << "75% of the 200px the stretch supplied";
+}
+
+// Zero is a DEFINITE height, and a percentage of it is nothing.
+//
+// This is the distinction the optional exists for, and the reason the basis is
+// not a float: every consumer used to read `bounds.height` and treat `<= 0` as
+// "indefinite", which conflates a container that really is 0px tall with one
+// that never stated a height at all. The two answers differ by the whole content
+// height, and only a fixture can stop a future `> 0` guard from quietly putting
+// the sentinel back.
+TEST_F(PercentHeightTest, AZeroHeightContainingBlockIsDefiniteAndGivesZero) {
+    build("<div id='outer'><div id='inner'><div id='content'></div></div></div>",
+          "#outer { height:0px; } #inner { height:50%; } #content { height:30px; }");
+    EXPECT_FLOAT_EQ(rect("inner").height, 0.0f)
+        << "the child is " << rect("inner").height
+        << "px; 30 is its own content height, which is what an INDEFINITE basis would have given -- a real zero is a "
+           "containing block like any other";
 }
