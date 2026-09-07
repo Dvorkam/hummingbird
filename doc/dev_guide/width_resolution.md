@@ -188,6 +188,22 @@ to `ComputedStyle::has_percent_size_needing_a_definite_height` in the same
 change.** Nothing else will notice. The symptom is a correct fix that silently
 does not run, which is the hardest kind of gap to see in a green suite.
 
+So that the next reader can check exhaustively rather than trust prose, here is
+**every percentage carrier in `ComputedStyle`** and what it resolves against.
+The list was walked property by property after the third miss; anything added to
+the struct belongs in it.
+
+| Carrier | Basis | In the predicate? |
+|---|---|---|
+| `width`, `min_width`, `max_width` | containing block WIDTH | not needed — a width is always definite |
+| `left`, `right` | WIDTH | not needed |
+| `grid_template_columns` | WIDTH | not needed |
+| `padding_percent`, `margin_percent` | WIDTH, on **every** side (CSS 2.1 §8.3/§8.4) | yes, via their own flags — for the atomic-inline probe, not for height |
+| `height`, `min_height`, `max_height` | containing block HEIGHT | **yes** |
+| `grid_template_rows`, `grid_auto_rows` | the grid's content HEIGHT | **yes** |
+| `flex_basis` | the PARENT's main axis — height iff the parent is a column | **yes**, unconditionally; the box cannot know its parent's axis |
+| `top`, `bottom` | containing block HEIGHT | **no, and deliberately** — these are resolved by `apply_positioning`, which runs after the whole layout pass and reads final heights, so a stretch cannot leave them stale |
+
 ## The nine
 
 For anyone wondering whether this is over-documented for one property:
