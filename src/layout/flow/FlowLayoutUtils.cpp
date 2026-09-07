@@ -20,18 +20,20 @@ ChildMargins compute_child_margins(const Css::ComputedStyle* style, bool allow_a
     if (!style) {
         return margins;
     }
-    margins.left = style->margin.left;
-    margins.right = style->margin.right;
-    margins.top = style->margin.top;
-    margins.bottom = style->margin.bottom;
-    if (style->has_percent_margin && constraint == SizeConstraint::Definite) {
-        // Every side against the containing block's WIDTH, top and bottom
-        // included -- the same rule percentage padding follows.
-        margins.left += style->margin_percent.left * 0.01f * percent_basis;
-        margins.right += style->margin_percent.right * 0.01f * percent_basis;
-        margins.top += style->margin_percent.top * 0.01f * percent_basis;
-        margins.bottom += style->margin_percent.bottom * 0.01f * percent_basis;
-    }
+    // Every side against the containing block's WIDTH, top and bottom included
+    // -- the same rule percentage padding follows, and the arithmetic for it
+    // lives on `ComputedStyle` beside the two halves it adds together rather
+    // than a second time here.
+    //
+    // What belongs to this function is the pair of rules around it: a
+    // percentage contributes nothing to an intrinsic pass, and `auto` is a
+    // third state that lives in the flags rather than the numbers.
+    const bool resolve_percentages = style->has_percent_margin && constraint == SizeConstraint::Definite;
+    const Css::EdgeSizes used = resolve_percentages ? style->used_margin(percent_basis) : style->margin;
+    margins.left = used.left;
+    margins.right = used.right;
+    margins.top = used.top;
+    margins.bottom = used.bottom;
     if (allow_auto) {
         margins.left_auto = style->margin_left_auto;
         margins.right_auto = style->margin_right_auto;

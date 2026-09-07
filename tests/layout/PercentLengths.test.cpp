@@ -502,3 +502,29 @@ TEST_F(PercentLengthTest, AZeroWidthContainingBlockGivesZeroPercentagePadding) {
         << "the image is " << rect("img").width
         << "px; 65 means the padding resolved against the 50px of bounds the negative margin opened up";
 }
+
+// The vertical analogue of the right-padding bug, and the last of the three
+// inset reads in `apply_atomic_inline_sizing` to be migrated.
+//
+// `max-height` is the only one of the three that clamps DOWN, which is why it
+// was the only one to show the defect: `height` and `min-height` only ever
+// raise the box, so a target computed with the padding missing was too small to
+// bind and the right answer survived by luck. All three are asserted here so
+// the next person to touch one has the other two pinned.
+TEST_F(PercentLengthTest, AnAtomicInlinesHeightConstraintsCountItsPercentagePadding) {
+    build("<div id='column'><span id='ib'>x</span></div>",
+          "#column { width:400px; } #ib { display:inline-block; max-height:10px; padding-top:50%; }");
+    EXPECT_FLOAT_EQ(rect("ib").height, 210.0f)
+        << "the inline-block is " << rect("ib").height
+        << "px tall; 10 means `max-height` was resolved with no padding and clamped the box back onto it";
+    EXPECT_GT(rect("column").height, 200.0f)
+        << "the line box is " << rect("column").height << "px, sitting over the padding rather than around it";
+
+    build("<div id='column'><span id='ib'>x</span></div>",
+          "#column { width:400px; } #ib { display:inline-block; min-height:300px; padding-top:50%; }");
+    EXPECT_FLOAT_EQ(rect("ib").height, 500.0f) << "200 of padding plus the 300px minimum";
+
+    build("<div id='column'><span id='ib'>x</span></div>",
+          "#column { width:400px; } #ib { display:inline-block; height:30px; padding-top:50%; }");
+    EXPECT_FLOAT_EQ(rect("ib").height, 230.0f) << "200 of padding plus the 30px height";
+}
