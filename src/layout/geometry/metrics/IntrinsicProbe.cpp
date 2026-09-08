@@ -27,6 +27,12 @@ struct ProbeCache {
     // max-content entries above; separate because they answer a different
     // question and a box may be asked for one without the other.
     std::unordered_map<const RenderObject*, float> minimums;
+    // Table cell intrinsics, one map per question. Separate from `minimums`
+    // above, which answers a different one: that is a box's content-based
+    // minimum as flex measures it, this is a cell's min-content width with its
+    // own insets folded in the way the column algorithm wants them.
+    std::unordered_map<const RenderObject*, float> cell_min_widths;
+    std::unordered_map<const RenderObject*, float> cell_max_widths;
     int depth = 0;
     bool provisional = false;
     bool stretch_deferred = false;
@@ -50,6 +56,19 @@ ProvisionalGeometryScope::~ProvisionalGeometryScope() {
     cache().provisional = m_previous;
 }
 
+std::optional<float> cached_cell_intrinsic_width(const RenderObject& cell, bool min_content) {
+    const auto& map = min_content ? cache().cell_min_widths : cache().cell_max_widths;
+    if (const auto found = map.find(&cell); found != map.end()) {
+        return found->second;
+    }
+    return std::nullopt;
+}
+
+void cache_cell_intrinsic_width(const RenderObject& cell, bool min_content, float width) {
+    auto& map = min_content ? cache().cell_min_widths : cache().cell_max_widths;
+    map[&cell] = width;
+}
+
 bool stretch_retry_is_deferred() {
     return cache().stretch_deferred;
 }
@@ -70,6 +89,8 @@ ProbePassScope::~ProbePassScope() {
     if (--cache().depth == 0) {
         cache().entries.clear();
         cache().minimums.clear();
+        cache().cell_min_widths.clear();
+        cache().cell_max_widths.clear();
         cache().provisional = false;
     }
 }

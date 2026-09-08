@@ -1,5 +1,7 @@
 #pragma once
 
+#include <optional>
+
 namespace Hummingbird {
 class IGraphicsContext;
 namespace Layout {
@@ -150,6 +152,30 @@ bool has_probe_geometry(const RenderObject& box);
 // leaves the subtree holding measuring geometry the caller must overwrite. A
 // cache hit touches nothing.
 float probe_min_content(IGraphicsContext& context, RenderObject& box, bool* laid_out = nullptr);
+
+// A TABLE CELL's intrinsic widths, memoized for the pass — min and max, because
+// a table's column algorithm needs both and they are separate measurements at
+// separate probe widths.
+//
+// Kept here rather than in `RenderTableCell` so they share the `ProbePassScope`
+// that already bounds every other intrinsic to one layout pass; sound for the
+// same reason as the two probes above, since an intrinsic width is a pure
+// function of the subtree.
+//
+// The saving is per NESTING LEVEL, and it is the whole reason this exists. A
+// table lays each cell's subtree out three times — once for min-content, once
+// for max-content, once for real — so a table inside a cell is laid out three
+// times, and one inside that nine, and the cost is 3^depth. Measured before
+// this: nine levels of nested tables cost 49,207 layout calls over 39 boxes
+// (T-PERF-NESTED-TABLE-MEASUREMENT-1). Memoizing collapses the two measuring
+// passes to one apiece per pass, whoever asks.
+//
+// A cache HIT lays nothing out, so it also leaves the cell's subtree holding
+// whatever geometry it already had. That is safe here and nowhere else by
+// accident: `layout_table_children` lays every cell out again at its used width
+// immediately afterwards, and nothing between the two reads a cell's rect.
+std::optional<float> cached_cell_intrinsic_width(const RenderObject& cell, bool min_content);
+void cache_cell_intrinsic_width(const RenderObject& cell, bool min_content, float width);
 
 // Bounds the lifetime of the cache to a single layout pass, so a stale
 // intrinsic size cannot outlive the tree it was measured from. Opened by the

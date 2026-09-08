@@ -191,6 +191,15 @@ float RenderTableCell::measure_min_intrinsic_width(IGraphicsContext& context) {
     // One value meaning both "no limit" and "no wrapping" is a real trap; filed
     // as T-LAYOUT-WRAP-WIDTH-SENTINEL-1.
     constexpr float kMinContentMeasureWidth = 1.0f;
+    // Memoized for the pass. A table lays each cell's subtree out three times --
+    // min-content, max-content, and once for real -- so a table inside a cell is
+    // laid out three times over, and one inside THAT nine: 3^depth, measured at
+    // 49,207 layout calls over 39 boxes at nine levels
+    // (T-PERF-NESTED-TABLE-MEASUREMENT-1). The per-box chain showed it exactly,
+    // 1 -> 3 -> 9 -> 27 down the nesting.
+    if (const auto cached = Metrics::cached_cell_intrinsic_width(*this, /*min_content=*/true)) {
+        return *cached;
+    }
     const LayoutInput measure{{0.0f, 0.0f, kMinContentMeasureWidth, 0.0f}, SizeConstraint::MinContent};
     begin_direct_layout_pass(measure);
     BlockBox::layout_impl(context, measure);
@@ -207,6 +216,7 @@ float RenderTableCell::measure_min_intrinsic_width(IGraphicsContext& context) {
     const float content_right =
         Metrics::intrinsic_content_right(*this, measure_insets, Metrics::IntrinsicSize::MinContent);
     const float result = std::max(content_right + inset_right, inset_left + inset_right);
+    Metrics::cache_cell_intrinsic_width(*this, /*min_content=*/true, result);
 
     // Per-CELL tracing under the same flag as the column plan
     // (HB_DEBUG_TABLE_COLUMNS). The column plan names the column whose minimum
@@ -244,6 +254,14 @@ float RenderTableCell::measure_min_intrinsic_width(IGraphicsContext& context) {
 }
 
 float RenderTableCell::measure_intrinsic_width(IGraphicsContext& context) {
+    // Memoized for the pass; see `measure_min_intrinsic_width` for why. The
+    // rect width is still written on a hit: this function has always left it
+    // behind as well as returning it, and a cache is not the place to change
+    // what a function does.
+    if (const auto cached = Metrics::cached_cell_intrinsic_width(*this, /*min_content=*/false)) {
+        m_rect.width = *cached;
+        return *cached;
+    }
     const LayoutInput measure{{0.0f, 0.0f, kTableMeasureWidth, 0.0f}, SizeConstraint::MaxContent};
     begin_direct_layout_pass(measure);
     BlockBox::layout_impl(context, measure);
@@ -276,6 +294,7 @@ float RenderTableCell::measure_intrinsic_width(IGraphicsContext& context) {
     }
 
     m_rect.width = required_width;
+    Metrics::cache_cell_intrinsic_width(*this, /*min_content=*/false, required_width);
     return required_width;
 }
 
