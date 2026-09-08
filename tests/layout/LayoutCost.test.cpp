@@ -555,10 +555,18 @@ TEST(LayoutCostTest, TableStretchRetriesAddNoExponentOfTheirOwn) {
 // depth now costs ~7.5x where the exponent cost ~734x.
 //
 // Growth is polynomial, not bounded per box, and the test says so rather than
-// claiming the stronger property its neighbours claim: the three passes differ
-// in the WIDTH the subtree is laid out at, so they are genuinely different
-// layouts and only caching a layout RESULT against its inputs removes them.
-// Same wall as the stretch retries, same ticket: T-PERF-NESTED-STRETCH-RETRY-1.
+// claiming the stronger property its neighbours claim: 35 / 122 / 263 / 458
+// calls over 15 / 27 / 39 / 51 boxes is 2.3 rising to 9.0 per box. The three
+// passes differ in the WIDTH the subtree is laid out at, so they are genuinely
+// different layouts, and removing them needs a layout RESULT cached against the
+// inputs that produced it -- incremental layout's central mechanism.
+//
+// That residue has its own ticket, T-PERF-NESTED-TABLE-INTRINSIC-RESIDUAL-1,
+// which is where this assertion gets tightened to the bounded-per-box one its
+// neighbours make. NOT T-PERF-NESTED-STRETCH-RETRY-1, which this cited first
+// and which is a different call site -- height-stretch retries, measured on a
+// flex fixture. The two share a fix and nothing else, and citing one for the
+// other is how a residue goes missing.
 TEST(LayoutCostTest, NestedTablesDoNotMultiplyWithDepth) {
     const Cost shallow = measure_stretching_table_nesting(3, "height: 12px;");
     const Cost deep = measure_stretching_table_nesting(9, "height: 12px;");
