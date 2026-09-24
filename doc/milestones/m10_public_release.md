@@ -6,6 +6,46 @@ flows and usable browser chrome as well as the layout stories. Phase 3 remains
 committed. This document is the current scope decision; older dated decisions
 remain as history, not competing instructions.
 
+## Current handoff — 2026-09-24
+
+Reviewed against `milestone/10` at `42f0f30`. **Phase 3 is in progress;
+0.10.0 is not at release-candidate signoff.** The September 6 scope still applies.
+The [execution checklist](milestone10.md#execution-order-checklist) records story
+completion; this document owns release assignments and the evidence needed to ship.
+
+- **Recently landed:** absolute static position (10.1.2), percentage padding and
+  margins (10.4.5), definite containing-block heights (10.4.2), and nested-table
+  intrinsic memoization (`T-PERF-NESTED-TABLE-MEASUREMENT-1`). The last fix removes
+  exponential growth: its recorded depth-nine fixture fell from 49,207 to 263
+  layout calls. It does not claim constant cost per box; the remaining polynomial
+  cost stays with M13's layout-result caching work.
+- **Next recommended unit:** investigate `T-LAYOUT-NONDETERMINISTIC-FLEX-SHRINK-1`
+  before extending sizing. It is already an open M10 P1 in `../TODOs.md`, but was
+  absent from this release table. One green suite does not settle an intermittent
+  wrong-layout report. The suspected probe-cache mechanism remains unproven.
+- **Then resume Phase 3:** revalidate 10.4.3's remaining replaced-sizing work,
+  followed by flex/grid completion, inline margins/whitespace, the inline-SVG
+  investigation and legacy presentational tags. The original 10.4.3 inline
+  containing-block plumbing already exists; implement its remaining defects,
+  not the August description again.
+- **Public-use work is still required:** selectors and generated content,
+  scrolling correctness and scrollbar interaction, bounded DOM depth, chrome,
+  password masking/paste, measured load responsiveness, and named-flow signoff.
+  These are the September 6 commitments below, not new scope from this review.
+
+This is meaningful progress toward the layout proof targets: the recent changes
+fix geometry and remove measured pathological work. The release risk is allowing
+every newly observed compatibility gap to extend M10. Keep Phase 4 optional and
+later-milestone work deferred unless a chosen release flow supplies evidence for
+promotion. Run named-flow checks during the remaining implementation as well as
+at close-out, so the first full interaction check is not the release attempt.
+
+**Local verification for this review:** `scripts/build.ps1` passed on Windows
+Release; `scripts/test.ps1` reported 1,526 passing tests and one skipped GUI smoke
+test (1,527 registered, zero failures). Log: `build/m10-readiness-tests.log`
+(local build artifact). No live-site certification, ASan run or remote CI check
+was performed in this review; this is not release signoff.
+
 ## What a named site promises
 
 The announcement names a **flow**, with its limitations beside it. A successful
@@ -36,8 +76,9 @@ and fault-injection checks for regressions where practical.
 
 | Work | M10 decision and acceptance |
 |---|---|
-| **10.1.2 `T-CSS-ABS-STATIC-1`** | **Next implementation.** Preserve the position an absolute box would occupy in flow when both insets on an axis are auto. Pin the DDG logo shape, explicit opposite-inset precedence, margins, nesting and reflow. |
+| **10.1.2 `T-CSS-ABS-STATIC-1`** | **Done 2026-09-06.** Static anchors, independent inset axes, margins, flex alignment and the DDG logo regression are recorded in the milestone execution checklist. Keep them green through Phase 3. |
 | **Phase 3, 10.4.2/.3/.5, 10.6.1/.2, 10.7.1/.3, 10.8.1** | Keep the August 17 commitment. Revalidate completed portions before coding; don't reimplement inline SVG simply because the investigation checkbox remains open. |
+| `T-LAYOUT-NONDETERMINISTIC-FLEX-SHRINK-1` | **Existing M10 P1; next recommended investigation.** Name and fix the mechanism behind the recorded 50px/70px divergence. Retain the ticket's direct regression and 200 consecutive full-suite-run acceptance; isolated CTest cases or one green run do not exercise the reported cross-test context sufficiently. |
 | `T-CSS-ATTRIBUTE-SELECTORS-1` | **M11 → M10 P1.** All attribute operators and case flags, specificity, conservative recovery and indexing. Cover `:not([hidden])` and `:has(> input[type=checkbox]:checked)`. The old singular ID `T-CSS-ATTRIBUTE-SELECTOR-1` is an alias, not a second story. |
 | `T-CSS-RELATIONAL-SELECTOR-COMPLEX-1` | **New M10 P1.** Extend the existing relational representation/matcher to complex `:has()` arguments and complex arguments of `:not()`; add `:is()`/`:where()` with their actual specificity and list-validity rules. Preserve the nested-`:has()` rejection. Acceptance includes the two logged `.atm-expander-icon + .atm-expander-label` orders; attribute selectors alone cannot fix these. |
 | `T-CSS-GENERATED-CONTENT-1` | **Consolidated M10 P1 baseline.** Actual generated boxes, string/empty-string `content`, originating-element inheritance, layout and paint for `::before`/`::after`; Wikipedia's hlist separator is the regression. Counters, quotes and image/`attr()` content remain a separate M12 extension. Never accept the selector while dropping its content. |
@@ -100,9 +141,35 @@ and fault-injection checks for regressions where practical.
 - The old baseline-sweep checkbox is historical: August sweeps exist. Keep a fresh
   **release-candidate matrix** as the outstanding validation task, not a request to
   recreate an early-August baseline.
-- Next: commit this triage on `phase/m10-public-release-triage`, then implement
-  **10.1.2** on a separate `phase/absolute-static-position` branch. Land one
-  reviewable unit at a time. Follow with Phase 3 and the public-use requirements
-  above, then fresh site validation and release documentation.
+- The original September 6 next step (triage, then **10.1.2**) is complete.
+  Continue from the current handoff above on separate `phase/*` branches, one
+  reviewable unit at a time. Use the execution checklist for landed work and
+  this table for release ownership.
 - A release announcement, release publication, or comment submission is not
   authorized by this planning document. Prepare reviewable artifacts first.
+
+## Release-candidate evidence checklist
+
+Use this alongside the story checklist; completed implementation does not certify
+a live flow. Keep the final evidence tied to one candidate commit, and recheck
+affected flows if that candidate changes.
+
+- [ ] Committed Phase 3 and public-use requirements above are complete, with
+  demos and regression coverage. Any changed scope has an explicit dated decision.
+- [ ] Candidate commit, build configuration, platform, date, viewport and identity
+  mode are recorded with each named-flow result. Include exact URLs, steps,
+  observed results, screenshots and log paths; link local regression fixtures.
+  Mark unrun or blocked steps explicitly rather than treating them as passes.
+- [ ] Wikipedia and old.reddit proof flows pass. DDG/HN announcement claims match
+  fresh evidence; secondary sites remain previews unless their chosen flows pass.
+  A historical HN session proof is not certification of the current candidate.
+- [ ] Load timings and relayout/restyle counts are refreshed for the performance
+  requirements; August timings explain prior work but do not measure today's tree.
+- [ ] Windows build/tests and the candidate's Ubuntu/clang CI checks pass;
+  lifetime changes have the required ASan evidence. The intermittent flex ticket
+  has its own acceptance evidence, separate from the ordinary suite result.
+- [ ] README and release notes state tested flows and known limitations. Prepare
+  the version change from the current `CMakeLists.txt` value (`0.9.0`) to `0.10.0`
+  during release preparation, and verify the packaged executable's version.
+- [ ] Release-workflow prerequisites pass, including generated data checks and
+  the public-suffix upstream-current gate. Publication remains a separate action.

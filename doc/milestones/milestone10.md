@@ -12,6 +12,11 @@
 
 **M10 is the first wider public announcement.** [Public-release triage](m10_public_release.md) owns the current named-site matrix, promotions/deferrals and acceptance changes. It supersedes older dated decisions where they differ; Phase 3 remains in. Read it before selecting work.
 
+**Current handoff (2026-09-24):** Phase 3 is in progress; 10.1.2, 10.4.5 and
+10.4.2 have landed, followed by the nested-table exponential-cost fix. See the
+[current handoff and release evidence checklist](m10_public_release.md#current-handoff--2026-09-24)
+before choosing the next unit; the older dated sequencing below is history.
+
 ## Milestone 10 North Star Deliverable
 
 **Before (after Milestone 9):**
@@ -1903,7 +1908,15 @@ Canonical scopes: [m10_public_release.md](m10_public_release.md). Each ticket is
       cost test therefore pins what this story owns (the retry adds 3.9x, and
       12.4x without the promise) rather than claiming a baseline it did not
       create.
-- [ ] 10.4.3: Percentage Sizing For Inline Replaced Elements *(may fold into 10.4.1)*
+- [~] 10.4.3: Percentage Sizing For Inline Replaced Elements — **containing-block
+      plumbing delivered with `T-LAYOUT-REPLACED-MINMAX-1`, 2026-08-19; revalidated
+      2026-09-24.** `RenderImage` and `RenderSvg::measure_inline` receive the basis
+      through `InlineMeasureContext`. `InlineImageIsSizedLikeTheSameImageAsABlock`
+      pins `max-width:100%` at 400px, and
+      `InlineImagePercentWidthResolvesAgainstItsContainingBlock` pins 50% at 200px.
+      Do not reimplement the original scope. The release triage keeps
+      `T-LAYOUT-REPLACED-PERCENT-WIDTH-INDEFINITE-1` and
+      `T-LAYOUT-REPLACED-CONTENT-MINIMUM-1` alongside this story; both remain open.
 - [ ] 10.6.1: Flex Alignment Surface
 - [ ] 10.6.2: Full Grid — Template Areas + Auto-Placement
 - [ ] 10.7.1: Inline Horizontal Margins + Whitespace
@@ -1932,9 +1945,10 @@ Canonical scopes: [m10_public_release.md](m10_public_release.md). Each ticket is
       story 10.11.3**, as invariants rather than golden numbers. A numbers
       snapshot would not have caught any of the ten width defects; each
       violates a property, and properties catch the case nobody predicted.
-- [ ] Second sweep over the validation set; file (do not fix) what it turns up
-      *(the 2026-08-16 sweep was the first real one — it produced 10.11.1, .4, .5
-      and the M12 multicol/grid classification)*
+- [ ] Fresh release-candidate named-flow validation and release documentation,
+      using the [release evidence checklist](m10_public_release.md#release-candidate-evidence-checklist).
+      August sweeps are historical baselines. File new findings; promote fixes
+      only against the current release scope and the selected flow's acceptance.
 - [x] Re-triage `doc/TODOs.md` into `milestone11.md` at the M10 close — **DONE
       2026-08-17**, early rather than at close, because the backlog had grown to
       thirteen open M10 tickets and it was no longer obvious which ones the
@@ -2032,5 +2046,3 @@ anyone actually wanted, which is worth knowing when writing M11's.*
 * **Every Scope line dated *Verified 2026-08-02* was checked against the tree that
   day.** Anything not so marked is inherited from the 2026-07-26 draft — check it
   before you trust it.
-</content>
-</invoke>
