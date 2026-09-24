@@ -5,9 +5,23 @@
 > shape of the milestone, and leaves the long tail to be filled in from the log.
 > Revalidate everything at kickoff.
 
-## September 6 ownership update
+## September 24 ownership update
 
-See [M10 public-announcement triage](m10_public_release.md). Container queries, real `getComputedStyle`, document-writing semantics and generated-content extensions belong here. M10 owns baseline attribute/relational selectors and string pseudo-element content. The combined JS diagnosis was superseded: `getComputedStyle` already has a callable empty-value stub; capture the failed expression before selecting implementation work.
+See the accepted [M10 release cut](m10_public_release.md). M12 owns
+`T-CSS-ATTRIBUTE-SELECTORS-1`, `T-CSS-RELATIONAL-SELECTOR-COMPLEX-1`, the
+`T-CSS-GENERATED-CONTENT-1` baseline and its extensions,
+`T-JS-SEZNAM-INLINE-DIAG-1`, and `T-DIAG-SELECTOR-SOURCE-1`.
+Detailed selector/content scopes remain in `../TODOs.md`; a captured M10 gate
+failure can promote a bounded attribute-selector or generated-content slice.
+Complex relational selectors include complex :has/:not and :is/:where.
+The source diagnostic preserves original selector spans through tokenization
+and escape decoding. The seznam investigation must capture the actual failed
+expressions before selecting API work; a callable empty-value getComputedStyle
+stub is not evidence that an adjacent TypeError came from that call.
+
+Container queries, real `getComputedStyle` and document-writing semantics remain
+here. No broader M12 compatibility work blocks M10 solely because a preview
+site uses it.
 
 ## Milestone 12 North Star Deliverable
 

@@ -8,14 +8,20 @@
 > pre-written scopes that no longer matched the tree; this one found four, listed
 > under "What the 2026-08-02 revalidation changed".
 
-## Current release scope — public announcement, 2026-09-06
+## Current release scope — accepted cut, 2026-09-24
 
-**M10 is the first wider public announcement.** [Public-release triage](m10_public_release.md) owns the current named-site matrix, promotions/deferrals and acceptance changes. It supersedes older dated decisions where they differ; Phase 3 remains in. Read it before selecting work.
+**M10 closes on reliable gate flows and correctness of its delivered features.**
+[Release triage](m10_public_release.md) owns the required fixes, evidence gates,
+deferrals and final acceptance. It supersedes the August 17 blanket Phase 3
+commitment and September 6 expansion. Full flex/grid completion is M11; broader
+selectors/generated content are M12 unless a captured gate failure promotes a fix.
 
 **Current handoff (2026-09-24):** Phase 3 is in progress; 10.1.2, 10.4.5 and
 10.4.2 have landed, followed by the nested-table exponential-cost fix. See the
 [current handoff and release evidence checklist](m10_public_release.md#current-handoff--2026-09-24)
 before choosing the next unit; the older dated sequencing below is history.
+While the user is away, prioritize automated implementation/review and leave
+live browsing certification pending. A reviewed phase merge does not close M10.
 
 ## Milestone 10 North Star Deliverable
 
@@ -1437,13 +1443,14 @@ is a scripting story sitting in a layout milestone, and M10 has been open since
 
 ## Public-release additions — 10.12
 
-Canonical scopes: [m10_public_release.md](m10_public_release.md). Each ticket is a separate reviewable unit.
+Current ownership: [m10_public_release.md](m10_public_release.md). These September 6
+groupings are historical; individual tickets remain separate reviewable units.
 
-- [ ] 10.12.1: Attribute and complex relational selectors.
-- [ ] 10.12.2: Generated-content string baseline.
+- [ ] 10.12.1: **Deferred M12** — attribute and complex relational selectors; only a captured gate failure can promote an attribute-selector slice.
+- [ ] 10.12.2: **Deferred M12** — generated-content baseline; evidence-gated for essential M10 content.
 - [ ] 10.12.3: Scroll review findings, latching/reclamping and interactive scrollbars.
 - [ ] 10.12.4: Public chrome, depth-crash handling, password masking and paste (formerly 11.1.1/.2).
-- [ ] 10.12.5: Exact selector diagnostics, bounded seznam JS diagnosis, named-flow certification and release documentation.
+- [ ] 10.12.5: **M10 close-out:** named-flow certification and release documentation. Exact selector diagnostics and seznam JS diagnosis move to M12.
 
 ## Execution Order Checklist
 
@@ -1777,8 +1784,8 @@ Canonical scopes: [m10_public_release.md](m10_public_release.md). Each ticket is
       is not gated on a style, so it draws solid rather than vanishing).
       `T-CSS-PER-EDGE-BORDER-STYLE-1` filed alongside as a modelling gap with no
       user-visible symptom today.
-- [ ] 10.11.5: Unsupported-CSS notices to DEBUG *(P3, release hygiene — do during
-      release prep, not before)*
+- [ ] 10.11.5: **Deferred M11** — Unsupported-CSS notices to DEBUG (diagnostic
+      hygiene, not an M10 correctness gate; decision 2026-09-24).
 
 **Phase 2.6 — pulled into M10 2026-08-19**
 - [ ] `T-PERF-RELAYOUT-ON-LOAD-1`: **PARTLY DELIVERED** (image-arrival skip landed; remaining work needs fresh timings). A page load runs 10-30 whole-document
@@ -1788,12 +1795,10 @@ Canonical scopes: [m10_public_release.md](m10_public_release.md). Each ticket is
       no single pass over 86ms)*
 - [x] `T-LAYOUT-TABLE-PROBE-WIDTH-1`: **DONE 2026-08-19**. Per-cell tracing found a block child inflating an inline intrinsic width; fixed and fault-injected. Evidence in `doc/TODOs.md`.
 
-**Phase 3 — layout model + CSS correctness**
-> **Triage 2026-08-17: none of Phase 3 is a "Milestone 10 Done When" item, and it
-> ships in `v0.10.0` anyway — decided, see the end of this checklist.** Run Phase
-> 2.5 first, and specifically land **10.11.3's invariant helper before starting
-> here**: eight layout stories against a suite that can detect a balloon is a
-> different risk profile from eight without one.
+**Phase 3 — layout model + CSS correctness (re-triaged 2026-09-24)**
+> Landed work stays delivered. The blanket commitment is superseded by the
+> [accepted release cut](m10_public_release.md): retain the replaced-sizing
+> defects; defer full flex/grid and promote other slices only from gate evidence.
 - [x] 10.4.5: Percentage padding (the aspect-ratio box) — **DONE 2026-09-06, padding and margins both.**
       A percentage padding now resolves against the containing block's WIDTH on every side, top and
       bottom included, so `padding-top: 56.25%` reserves a 16:9 box that holds no content. The
@@ -1917,13 +1922,15 @@ Canonical scopes: [m10_public_release.md](m10_public_release.md). Each ticket is
       Do not reimplement the original scope. The release triage keeps
       `T-LAYOUT-REPLACED-PERCENT-WIDTH-INDEFINITE-1` and
       `T-LAYOUT-REPLACED-CONTENT-MINIMUM-1` alongside this story; both remain open.
-- [ ] 10.6.1: Flex Alignment Surface
-- [ ] 10.6.2: Full Grid — Template Areas + Auto-Placement
-- [ ] 10.7.1: Inline Horizontal Margins + Whitespace
-- [ ] 10.8.1: Inline SVG investigation *(after 10.0.2)*
-- [ ] 10.7.3: Legacy presentational tags
+- [ ] 10.6.1: **Deferred M11** — Flex Alignment Surface
+- [ ] 10.6.2: **Deferred M11** — Full Grid — Template Areas + Auto-Placement
+- [ ] 10.7.1: **Evidence gate; remainder M11** — Inline Horizontal Margins + Whitespace
+- [ ] 10.8.1: **Evidence gate; remainder M11** — Inline SVG investigation; caching M14 unless measured sooner
+- [ ] 10.7.3: **Evidence gate; broad sweep M11** — Legacy presentational tags
 
-**Phase 4 — if schedule allows**
+**Phase 4 — deferred 2026-09-24 (not M10 blockers)**
+Visual/layout stories below belong to M11. 10.5.3 and unfinished 10.10.x refactors
+belong at their owning subsystem's next natural touch point; retain stable IDs.
 - [ ] 10.4.4: `aspect-ratio`
 - [ ] 10.4.6: `object-position`
 - [ ] 10.6.3: Column-Direction Flex Wrap
@@ -1956,7 +1963,10 @@ Canonical scopes: [m10_public_release.md](m10_public_release.md). Each ticket is
 
 ---
 
-### The release decision: Phase 3 — DECIDED 2026-08-17, Phase 3 is IN
+### Historical release decision: 2026-08-17 — superseded 2026-09-24
+
+The following records the earlier decision, not current execution instructions.
+The accepted cut at the top of this document now owns scope.
 
 **`v0.10.0` ships the milestone as scoped, not the Done-When contract alone.**
 Phase 3 stays in the release; Phase 4 remains "if schedule allows" as originally
