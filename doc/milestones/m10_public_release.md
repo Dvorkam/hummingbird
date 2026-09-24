@@ -1,108 +1,120 @@
-# M10 public announcement triage — 2026-09-06
+# M10 release cut — 2026-09-24
 
-M10 is the first release intended for a wider public announcement. This changes
-the August 17 triage criterion: a release needs usable, repeatable named-site
-flows and usable browser chrome as well as the layout stories. Phase 3 remains
-committed. This document is the current scope decision; older dated decisions
-remain as history, not competing instructions.
+**Accepted scope decision.** This replaces the August 17 blanket Phase 3
+commitment and the September 6 public-announcement expansion. Historical story
+bodies remain useful evidence, but their old release assignments do not override
+this cut.
 
-## What a named site promises
+**0.10.0 delivers:** Wikipedia and old.reddit are reliably readable and navigable;
+M10 positioning, scrolling and stacking work correctly; existing DDG HTML and
+Hacker News flows remain usable. Broad modern-site compatibility is not a gate.
 
-The announcement names a **flow**, with its limitations beside it. A successful
-load, a missing-API count of zero, or a screenshot is insufficient on its own.
-The initial proposed matrix is below. No row is certified on the current release
-candidate yet; all need a fresh validation record before publication.
+## Current handoff — 2026-09-24
 
-| Site | Proposed announcement claim | Required manual proof | Boundary |
-|---|---|---|---|
-| DuckDuckGo HTML | Search and follow results | Type and paste a query, submit, follow a result, Back, resize | HTML endpoint; no claim about the main JS application |
-| Hacker News | Read threads, collapse comments; login/comment/session flow | Front page to thread and Back; collapse/expand; masked password and paste; session restart | Publishing a comment requires explicit user authorization; record the actual identity mode used |
-| Wikipedia desktop | Read articles and navigate their contents | Browser_engine and Los_Angeles: header/ToC, anchors, infobox/navbox, images, scrolling, Back/Forward, resize | Reading; editing/login not claimed |
-| old.reddit | Browse front page and comment threads | Front page to thread and Back/Forward; nesting, links, scroll and layering | Modern Reddit and login excluded |
-| seznam.cz, novinky.cz, lemonde.fr, MDN | Compatibility previews pending validation | Record a concrete URL, readable main content, images, navigation, scrolling, and broken controls | Do not list as supported flows until the corresponding checks pass |
+Implementation baseline: `milestone/10` at `42f0f30`. Static position (10.1.2),
+percentage padding/margins (10.4.5), definite heights (10.4.2), and removal of
+exponential nested-table measurement have landed. 10.4.3's inline containing-block
+plumbing also exists; only its remaining sizing defects below need implementation.
 
-The preview rows are an initial scope assumption, not a decision to abandon
-these sites. A preview can become an announced target when its concrete flow is
-chosen and the blocking tickets below are promoted explicitly. Never describe a
-dead primary control as supported merely because the surrounding page renders.
+Local baseline: Windows Release build passed; 1,526 tests passed, one GUI smoke
+test skipped. See local `build/m10-readiness-tests.log`. This was not ASan,
+remote CI or live-site certification.
 
-## Release requirements and backlog ownership
+**Current execution constraint:** prioritize tasks provable with automated tests;
+the user is away from the PC. Implement one coherent unit on a `phase/*` branch,
+then have a separate agent review it. Merge that unit into `milestone/10` only
+after required checks and review pass. Live/visual acceptance remains pending;
+merging a unit is not declaring the milestone complete or publishing a release.
 
-Each row below is a schedulable unit, not one large implementation branch. Existing
-ticket scopes remain in `../TODOs.md` where linked by ID; this table owns their
-release assignment. Revalidate the implementation before working from an old
-ticket. Add demos for visible behavior, fixtures from actual computed styles,
-and fault-injection checks for regressions where practical.
+## Required implementation before M10 closes
 
-| Work | M10 decision and acceptance |
+Existing detailed ticket bodies live in `../TODOs.md`, the
+[milestone stories](milestone10.md), or [scroll review](m10_review_p2.md).
+Revalidate the implementation before changing it. Each row may contain multiple
+separate reviewable units, not one implementation branch.
+
+| Work | Required result | Automated evidence |
+|---|---|---|
+| `T-LAYOUT-NONDETERMINISTIC-FLEX-SHRINK-1` | **First investigation.** Name and fix the recorded 50px/70px divergence; the cache hypothesis is not a diagnosis. | Direct regression plus the existing 200 consecutive full-suite-run acceptance. Exercise tests together in one process; isolated CTest cases miss the reported cross-test context. |
+| `T-STACK-DEPTH-LIMIT-1` | Bound parser and script-created/reparented depth; budget failure preserves a valid document through teardown. | Parser, DOM mutation and teardown stress tests; ASan where lifetime is involved. |
+| `T-M10-REVIEW-VIEWPORT-X-1` | Consistent two-axis page scrolling, paint and hit-test coordinates. | Geometry, scroll API and paint/hit-test integration tests. |
+| `T-M10-REVIEW-VIEWPORT-SCROLL-TARGET-1` | Correct Document-to-Window event path and propagation. | Target, phase, listener order and propagation-stop tests. |
+| `T-M10-REVIEW-SCROLLING-ELEMENT-1` | Correct DOM identity and viewport routing, with an explicit quirks-mode decision. | Binding/engine tests, both axes and rebuild persistence. |
+| `T-M10-REVIEW-SCHEDULED-SCROLL-1` | Timer/rAF scroll changes paint in the same tick without duplicate events. | Scheduling, paint invalidation and per-frame event-count tests. |
+| `T-SCROLL-LATCH-TARGET-1`, `T-SCROLL-OFFSET-RECLAMP-1` | Preserve the actual gesture target; clamp after definite reflow, never during probes. | Nested/sibling panes, rebuild, resize and intrinsic-probe tests. |
+| `T-SCROLLBAR-INTERACTIVE-1` / 10.2.3 | Thumb drag and track click work. Overlay is an acceptable bounded choice; reserved gutters are not required. | Synthetic pointer/input tests and recorded paint geometry; live interaction signoff at close. |
+| `T-LAYOUT-REPLACED-CONTENT-MINIMUM-1`, `T-LAYOUT-REPLACED-PERCENT-WIDTH-INDEFINITE-1` / 10.4.3 | Preserve replaced content minima and distinguish intrinsic min/max measurement from a definite percentage basis. | Exact reported geometry, min/max-content and inline/block regressions. |
+| `T-STACKING-FLEX-GRID-Z-1` | Honor z-index on existing flex/grid items without requiring positioning. Independent of full grid completion. | Paint-order and hit-test tests for both parent modes. |
+| `T-CHROME-TEXT-OVERFLOW-1` | URL caret remains reachable and chrome text stays inside its widget. | Text-edit, clipping and recorded paint tests; visual signoff later. |
+| `T-FORM-INPUT-PASTE-1`, `T-FORM-PASSWORD-MASK-1` (11.1.1/.2, owned by M10) | Paste at caret; mask painted text and caret metrics while submitting the original value. | Input, recorded paint and submission tests. Full selection/textarea work remains M11. |
+
+Demo entries remain required for user-visible changes. A deterministic geometry
+or recorded-paint test can validate implementation while manual certification waits.
+
+## Evidence gates — investigate before promoting implementation
+
+These are **not unconditional feature-completion blockers**. Record fresh evidence
+and a disposition before closing M10. A failed gate flow promotes a bounded,
+proper fix; a warning count or cosmetic difference alone does not.
+
+| Work | M10 decision | Default owner of remaining implementation |
+|---|---|---|
+| `T-PERF-RELAYOUT-ON-LOAD-1`, `T-PERF-STYLESHEET-REBUILD-STORM-1` | Refresh load timings/pass counts. Fix remaining freezes or materially unusable gate loads; do not require an optimal pass count. Preserve script order, dynamic CSS and relational invalidation. | M13 for remaining load coalescing/incremental work |
+| 10.7.1 inline margins/whitespace | Keep a bounded fix if gate links/text run together. | M11 |
+| 10.8.1 inline SVG | Identify essential missing gate icons/content; either fix the captured cause or record a named renderer limitation. Existing serialization is not an unimplemented feature. | M11 correctness; M14 caching unless measured sooner |
+| `T-CSS-ATTRIBUTE-SELECTORS-1`, `T-CSS-GENERATED-CONTENT-1` | Promote only for a captured broken control or unreadable gate content. Cosmetic hlist separators/dropped-rule counts do not suffice. Unsupported syntax must stay honestly rejected. | M12 |
+| `T-LAYOUT-GRID-INTRINSIC-WIDTH-1` | Promote if it causes captured gate collapse/overflow; do not couple it to full grid. | M11 |
+| 10.7.3 legacy tags | Retain only a demonstrated reading regression; no broad tag sweep. | M11 |
+
+Live browsing and fresh named-site performance measurements are pending while the
+user is away. Automated work above can proceed independently.
+
+## Deferred ownership
+
+| Work | Destination and boundary |
 |---|---|
-| **10.1.2 `T-CSS-ABS-STATIC-1`** | **Next implementation.** Preserve the position an absolute box would occupy in flow when both insets on an axis are auto. Pin the DDG logo shape, explicit opposite-inset precedence, margins, nesting and reflow. |
-| **Phase 3, 10.4.2/.3/.5, 10.6.1/.2, 10.7.1/.3, 10.8.1** | Keep the August 17 commitment. Revalidate completed portions before coding; don't reimplement inline SVG simply because the investigation checkbox remains open. |
-| `T-CSS-ATTRIBUTE-SELECTORS-1` | **M11 → M10 P1.** All attribute operators and case flags, specificity, conservative recovery and indexing. Cover `:not([hidden])` and `:has(> input[type=checkbox]:checked)`. The old singular ID `T-CSS-ATTRIBUTE-SELECTOR-1` is an alias, not a second story. |
-| `T-CSS-RELATIONAL-SELECTOR-COMPLEX-1` | **New M10 P1.** Extend the existing relational representation/matcher to complex `:has()` arguments and complex arguments of `:not()`; add `:is()`/`:where()` with their actual specificity and list-validity rules. Preserve the nested-`:has()` rejection. Acceptance includes the two logged `.atm-expander-icon + .atm-expander-label` orders; attribute selectors alone cannot fix these. |
-| `T-CSS-GENERATED-CONTENT-1` | **Consolidated M10 P1 baseline.** Actual generated boxes, string/empty-string `content`, originating-element inheritance, layout and paint for `::before`/`::after`; Wikipedia's hlist separator is the regression. Counters, quotes and image/`attr()` content remain a separate M12 extension. Never accept the selector while dropping its content. |
-| `T-CSS-FLEX-ALIGNMENT-PROPERTIES-1`, `T-LAYOUT-GRID-INTRINSIC-WIDTH-1`, `T-CSS-GRID-AREA-SHORTHAND-1` | Fold into **10.6.1 / 10.6.2**, retaining IDs for their regressions. Named `grid-area` and intrinsic tracks ship with grid completion; flex/grid properties retain their distinct applicability. |
-| `T-LAYOUT-REPLACED-CONTENT-MINIMUM-1`, `T-LAYOUT-REPLACED-PERCENT-WIDTH-INDEFINITE-1` | Keep/promote to **M10 P1/P2**, alongside **10.4.3**. An authored image size must not erase its content minimum, and an indefinite percentage must not become a pixel number. |
-| `T-STACKING-FLEX-GRID-Z-1` | **M11 → M10 P2**, with flex/grid completion. Layering on the layout modes the release advertises must not require an unnecessary `position:relative`. |
-| `T-SCROLL-LATCH-TARGET-1`, `T-SCROLL-OFFSET-RECLAMP-1` | **M11 → M10**. Revalidate first: some rebuild restoration/clamping already exists. Keep a gesture on its actual pane and clamp after definite reflow without clamping during intrinsic probes. |
-| Four `T-M10-REVIEW-*` scroll findings | **M10 correctness work**, scopes in `m10_review_p2.md`: viewport X, Document→Window event path, root scrolling-element identity/routing, timer/rAF paint invalidation. Preserve one event per frame and paint/hit-test agreement. |
-| `T-SCROLLBAR-INTERACTIVE-1` | **M11 → M10 P2**, completes **10.2.3**. Drag and track-click must work. Decide overlay vs reserved gutter explicitly; if reserved, sizing and hit-testing must share it. Do not keep advertising a draggable scrollbar that is only an indicator. |
-| `T-PERF-RELAYOUT-ON-LOAD-1`, `T-PERF-STYLESHEET-REBUILD-STORM-1` | **Keep M10 P1**, with fresh measurement. Image skip and style-apply fixes already landed; August's 16-second example is not today's baseline. Pin pass counts, bound waits for failed stylesheets, preserve dynamic CSS and script ordering. Keep whole-document restyle unless relational invalidation is designed. |
-| `T-STACK-DEPTH-LIMIT-1` | **M11 → M10 P1.** Close the known reproducible process crash before inviting more input. Cover parsing, script-created/reparented depth and teardown; a parser-only cap does not bound mutable DOM. A budget failure must leave a valid document and report the limit. |
-| `T-CHROME-TEXT-OVERFLOW-1`, `T-NET-IDENTITY-UI-1` | **M11 → M10 P1.** Long URLs/titles stay inside chrome and the caret remains reachable; identity mode is visible and changeable. Keep the existing explicit per-origin policy. Auto-offer heuristics remain M11. |
-| **11.1.1 / 11.1.2**, `T-FORM-INPUT-PASTE-1`, `T-FORM-PASSWORD-MASK-1` | **Move to M10 P1**, before an announced login flow. Paste at the caret, mask both paint and caret metrics, submit the original value. Full selection/clipboard and textarea semantics remain M11. |
-| `T-M10-PUBLIC-SITE-MATRIX-1` | **New M10 P1 close-out.** Publish exact tested flows and limitations in README/release notes from a release-candidate validation record; include reproducible local fixtures, platform/build/date/viewport, URLs, identity mode, screenshots and log paths. Broken rows remain previews or are omitted. Never silently turn a previously promised flow into a screenshot-only claim. |
+| 10.6.1 full flex alignment; `T-CSS-FLEX-ALIGNMENT-PROPERTIES-1` | M11 layout follow-up; only a demonstrated gate blocker can promote a slice. |
+| 10.6.2 full grid, named areas/auto-placement; `T-CSS-GRID-AREA-SHORTHAND-1` | M11 layout follow-up. Keep the named/numeric forms coherent. |
+| `T-CSS-RELATIONAL-SELECTOR-COMPLEX-1`, remaining attribute selectors | M12 compatibility, including complex :has/:not and :is/:where. |
+| Generated-content baseline and extensions | M12 unless the evidence gate above promotes a needed baseline slice. |
+| `T-NET-IDENTITY-UI-1` | M11. Document the existing per-origin keyboard control and record the mode used in proof flows; no new settings UI required for M10. |
+| `T-JS-SEZNAM-INLINE-DIAG-1`, `T-DIAG-SELECTOR-SOURCE-1` | M12; diagnostic work may be pulled in only when needed to explain a selected M10 blocker. |
+| Phase 4: 10.4.4 aspect-ratio, 10.4.6 object-position, 10.6.3 column wrap, 10.6.4 baseline, 10.7.2 table borders | M11 layout/visual follow-ups. |
+| 10.5.3 length-resolver consolidation; unfinished 10.10.x hygiene | Deferred to the owning subsystem's next natural touch point. No standalone M10 blocker; retain ticket IDs. |
+| 10.11.5 unsupported-CSS log-level hygiene | M11 diagnostic follow-up; not a correctness gate. |
+| Further nested-layout result caching | M13, retaining nested-table and stretch-residual acceptance fixtures. |
+| 10.3.2 retained display lists; paint-order, sibling-index, font-family and min-content cost improvements | M14 unless fresh gate measurements justify a bounded promotion. |
+| Forms v2, focus/selection/clipboard, fonts/emoji/WOFF2, line clamp | M11 as already owned. |
+| Container queries, framework APIs, observers, custom elements, getComputedStyle/document.write | M12 as already owned. |
+| Media, compositor, process isolation | Existing later-milestone ownership. |
 
-## Deliberate later work
+## Named-flow certification
 
-| Work | Owner and reason |
-|---|---|
-| `T-CSS-CONTAINER-QUERIES-1` | **M12 P1**, substantial style/layout dependency design. Pull forward only if a chosen announced flow needs it; do not assume that every wrong sidebar is a container-query defect. |
-| `T-CSS-LINE-CLAMP-1` | **M11 P2 / 11.4.2**, consolidated with `T-CSS-WEBKIT-BOX-LINE-CLAMP-1`. If a named news-site flow has overlapping unreadable teasers, this becomes its M10 prerequisite. |
-| `T-JS-GET-COMPUTED-STYLE-1`, `T-JS-DOCUMENT-WRITE-1`, `T-DOM-ELEMENT-STYLE-1` | **M12 / M12 / M11**, with a separate M10 diagnosis below. Real styles and parser insertion need proper semantics; callable no-ops are not a compatibility implementation. |
-| `T-STYLE-SUPER-CZ-BACKDROP-1`, `T-LAYOUT-SECURELIST-OVERFLOW-1` | **M11**, outside the initial named-site set. Keep captured evidence; promotion requires choosing those flows, not another guessed fixture. |
-| `T-LAYOUT-SVG-DESCENDANTS-1` | **M11 P2** internal cleanup, or do at 10.8.1's natural touch point. Nested phantom SVG boxes are distinct from a visible outer icon collapsing. |
-| `T-LAYOUT-FLEX-AUTO-MIN-SIZE-COLUMN-1`, `T-LAYOUT-INTRINSIC-PASS-STRETCHES-BLOCKS-1` | **M11**, sizing extension and a separate intrinsic-geometry redesign respectively. Promote a measured named-flow regression if one appears. |
-| `T-RENDER-TEXT-RUN-PER-WORD-1` | **M11**, with text shaping/fallback; shared measurement and paint advances matter more than a draw-call count. |
-| `T-LAYOUT-MIN-CONTENT-SUBTREE-COST-1`, `T-CSS-SIBLING-INDEX-COST-1`, `T-STYLE-FONT-FAMILY-RESOLUTION-COST-1`, `T-PAINT-ORDER-REBUILD-1`, **10.3.2** | **M14**, performance work after the correctness fixes. Pull forward only against fresh named-flow timing evidence; retaining a display list must not break fixed/sticky/nested scrolling. |
-| `T-DIAG-AT-RULE-TALLY-1` | **M12**, immediately before container-query investigation if needed. The exact-selector-source diagnostic below is the current measured blind spot. |
-| WOFF2, general font fallback/emoji, full textarea/select/focus/clipboard, CSS shorthand resets, border-style fidelity | **M11** as already owned. Claims must disclose visible limitations; a flow-blocking regression can still promote a bounded slice. |
-| Framework APIs, observers, custom elements, modern Reddit login, storage property access, remaining JS long tail | **M12**. Named reading flows do not imply application-shell or account compatibility. |
-| Incremental layout, extension hosting/filter-list expansion, media, compositor and process isolation | Keep their existing **M13+** ownership; no speculative subsystem pull-forward for the announcement. |
+No row is certified on the release candidate yet. Preserve existing functionality;
+do not silently downgrade a previously promised interaction to a screenshot.
 
-## Two bounded investigations before named-site signoff
+| Site | Required proof | Boundary |
+|---|---|---|
+| DuckDuckGo HTML | Type/paste query, submit, follow result, Back, resize | HTML endpoint only |
+| Hacker News | Front page/thread/Back, collapse/expand, masked login/paste, session restart | Record identity mode; posting a comment requires separate explicit authorization |
+| Wikipedia desktop | Browser_engine and Los_Angeles: header/ToC, anchors, infobox/navbox, images, scroll, Back/Forward, resize | Reading only |
+| old.reddit | Front page/thread, nesting, links, scroll, layering, Back/Forward | No modern Reddit or login claim |
+| seznam.cz, novinky.cz, lemonde.fr, MDN | Optional compatibility previews, with observed limitations | No additional supported-flow promise |
 
-- [ ] **[M10 P2] T-JS-SEZNAM-INLINE-DIAG-1**: capture the two failing inline
-  expressions and their surrounding script, preserving source locations; reproduce
-  each exception in a fixture and identify which controls depend on that script.
-  `log-260906-090237.log:435` records `document.write` missing, followed by a
-  `getComputedStyle` report and another TypeError. The latter is already a callable
-  stub returning `getPropertyValue`/`getPropertyPriority`/`item`; adjacency does not
-  identify the failed call. Acceptance is a named cause and required API semantics,
-  not `mutated>0`. If seznam becomes a supported interactive flow, promote its
-  measured prerequisites before signoff; otherwise retain an explicit preview.
-- [ ] **[M10 P2] T-DIAG-SELECTOR-SOURCE-1**: report original selector source spans,
-  not concatenated token lexemes. `source_between` currently loses unsupported
-  punctuation: the latest log says `>inputtypecheckbox:checked`. Preserve original
-  source ownership through tokenization and escape decoding; assert the complete
-  attribute-bearing expression and the complex sibling expression in diagnostics.
-  This is tooling needed to build fixtures from reported inputs.
+## Release-candidate evidence checklist
 
-## Reconciliation and execution
+- [ ] Required implementation above passes review, automated checks and demos.
+- [ ] Each evidence-gated item has a fresh result and explicit disposition.
+- [ ] Candidate SHA, platform/configuration, date, viewport, identity mode, exact
+  URLs, steps/results, screenshots/log paths and local fixtures are recorded.
+- [ ] Wikipedia/old.reddit gates and existing DDG/HN flows pass on that candidate;
+  unrun/blocked steps remain visibly pending.
+- [ ] Windows tests and candidate Ubuntu/clang CI pass; lifetime changes have ASan
+  evidence; the nondeterminism ticket has its separate repetition evidence.
+- [ ] README/CHANGELOG describe tested flows and limits; prepare 0.10.0 version,
+  demo version chip and packaged-executable checks during release preparation.
+- [ ] Generated-data and public-suffix upstream-current release gates pass.
 
-- The Wikipedia infobox probe-width defect is **done (2026-08-19)**; fix the stale
-  M10 checkbox. The image-arrival relayout story is **partly delivered**, not done:
-  skip logic exists, and the new log still records repeated relayouts.
-- Collapse duplicate attribute, generated-content and line-clamp tickets. Replace
-  the incorrect combined document-write/getComputedStyle ticket with the diagnosis
-  and separate real API stories above. `getComputedStyle` belongs with M12's DOM
-  compatibility work, not M13 media.
-- The old baseline-sweep checkbox is historical: August sweeps exist. Keep a fresh
-  **release-candidate matrix** as the outstanding validation task, not a request to
-  recreate an early-August baseline.
-- Next: commit this triage on `phase/m10-public-release-triage`, then implement
-  **10.1.2** on a separate `phase/absolute-static-position` branch. Land one
-  reviewable unit at a time. Follow with Phase 3 and the public-use requirements
-  above, then fresh site validation and release documentation.
-- A release announcement, release publication, or comment submission is not
-  authorized by this planning document. Prepare reviewable artifacts first.
+Merging reviewed phase branches into M10 does not satisfy the final checklist.
+Merge M10 as complete only after signoff. Publishing a release or announcement is
+a separate action.

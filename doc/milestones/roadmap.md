@@ -227,7 +227,7 @@ Detailed doc: [milestone9.md](milestone9.md) *(scope revalidated at kickoff 2026
 
 ## Milestone 10: The Layouter II (Fixed/Sticky + Scroll Containers + Stacking) — Active
 
-**First wider public announcement.** [September 6 release triage](m10_public_release.md) adds named-flow validation and basic public-use requirements; Phase 3 remains committed. Initial proposed announced flows: DDG HTML search, Hacker News reading/session interactions, Wikipedia desktop reading and old.reddit browsing. News/MDN sites remain previews until chosen flows pass.
+**Release cut accepted 2026-09-24.** [Current release triage](m10_public_release.md) supersedes the blanket Phase 3 commitment: finish positioning/scrolling/stacking correctness, known stability and sizing blockers, and basic usability. Prove Wikipedia desktop and old.reddit reading/navigation and preserve DDG HTML search and Hacker News interactions. Full flex/grid completion moves to M11; broader selectors/generated content to M12 unless a captured gate failure promotes a bounded fix. News/MDN sites remain previews. Automated implementation can land before the still-required live signoff.
 
 Detailed doc: [milestone10.md](milestone10.md) *(created 2026-07-26 from the backlog; scope revalidated at kickoff 2026-08-02 — read that doc's "What the 2026-08-02 revalidation changed" section before starting)*
 

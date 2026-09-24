@@ -2,9 +2,24 @@
 > kickoff. Stories were moved here from the backlog; **revalidate every Scope line
 > against the codebase at kickoff.**
 
-## September 6 ownership update
+## September 24 ownership update
 
-See [M10 public-announcement triage](m10_public_release.md). M10 (10.12.4) now owns **11.1.1 paste** and **11.1.2 password masking**; their detailed scopes below remain source records. Full textarea/select/focus/selection, font fallback and consolidated line-clamp work remain M11. The triage also names promoted chrome, selector and scroll tickets, and moves deferred performance work to M14.
+See the accepted [M10 release cut](m10_public_release.md). M10 still owns
+**11.1.1 paste** and **11.1.2 password masking**; their scopes below are source
+records. Full textarea/select/focus/selection and font work remain M11.
+
+M11 receives the unfinished layout/visual work from M10: **10.6.1** flex alignment,
+**10.6.2** full grid (including named grid-area), **10.7.1** inline spacing,
+**10.7.3** legacy tags, remaining **10.8.1** SVG correctness, and Phase 4's
+**10.4.4/.6, 10.6.3/.4, 10.7.2**. Detailed scopes remain in
+[milestone10.md](milestone10.md) under their stable IDs; revalidate them at kickoff.
+Grid intrinsic width is also M11. Inline spacing, SVG, legacy tags and grid
+intrinsics may supply a bounded M10 fix only for a captured gate failure.
+
+The identity-settings UI returns to M11, along with 10.11.5 diagnostic log-level
+hygiene. M10 retains chrome text/caret clipping and its scroll correctness work.
+General refactors stay at the owning subsystem's next natural touch point;
+performance work retains M13/M14 ownership.
 
 ## Milestone 11 North Star Deliverable
 
