@@ -181,6 +181,7 @@ void RenderTableRow::layout_row(IGraphicsContext& context, const Rect& bounds, c
 // sizes — max-content alone can only say how wide a column wants to be, never
 // how far it may be squeezed when there is not enough room.
 float RenderTableCell::measure_min_intrinsic_width(IGraphicsContext& context) {
+    Metrics::ProbePassScope pass;
     // NOT zero. `InlineLineBuilder::should_wrap` reads a wrap width of 0 as
     // "never wrap" — that is how `white-space: nowrap` is expressed — so
     // measuring at 0 returns the widest possible line rather than the narrowest,
@@ -254,6 +255,7 @@ float RenderTableCell::measure_min_intrinsic_width(IGraphicsContext& context) {
 }
 
 float RenderTableCell::measure_intrinsic_width(IGraphicsContext& context) {
+    Metrics::ProbePassScope pass;
     // Memoized for the pass; see `measure_min_intrinsic_width` for why. The
     // rect width is still written on a hit: this function has always left it
     // behind as well as returning it, and a cache is not the place to change

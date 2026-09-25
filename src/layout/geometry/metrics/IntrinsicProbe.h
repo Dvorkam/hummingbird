@@ -179,13 +179,14 @@ void cache_cell_intrinsic_width(const RenderObject& cell, bool min_content, floa
 
 // Bounds the lifetime of the cache to a single layout pass, so a stale
 // intrinsic size cannot outlive the tree it was measured from. Opened by the
-// OUTERMOST `RenderObject::layout()` on the stack and closed when it returns —
+// OUTERMOST layout or intrinsic measurement on the stack and closed when it returns —
 // nesting is counted, so the many reentrant calls inside a pass share one cache
 // and the cache is emptied the moment the pass ends.
 //
 // Deliberately not a generation counter that someone has to remember to bump:
-// every layout, in the app and in every test, goes through `layout()`, so
-// scoping it there means there is no entry point that can forget.
+// measurement entry points also open a scope: they publish their cache results
+// AFTER nested layout returns, and may be called without an enclosing layout.
+// Keep lookup, measurement and publication inside the same scope.
 class ProbePassScope {
 public:
     ProbePassScope();

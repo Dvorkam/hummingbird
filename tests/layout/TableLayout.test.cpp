@@ -10,6 +10,7 @@
 #include "html/HtmlAttributeNames.h"
 #include "html/HtmlTagNames.h"
 #include "layout/TreeBuilder.h"
+#include "layout/geometry/metrics/IntrinsicProbe.h"
 #include "layout/table/RenderTable.h"
 #include "style/compute/StyleEngine.h"
 #include "style/parser/CssParser.h"
@@ -1188,6 +1189,19 @@ TEST(TableLayoutTest, APaddedCellsMinContentIsItsLongestWordNotItsWholeLine) {
     ASSERT_NE(cell, nullptr);
     const float min_width = cell->measure_min_intrinsic_width(ctx);
     const float max_width = cell->measure_intrinsic_width(ctx);
+    EXPECT_FALSE(Metrics::cached_cell_intrinsic_width(*cell, true).has_value());
+    EXPECT_FALSE(Metrics::cached_cell_intrinsic_width(*cell, false).has_value());
+    {
+        Metrics::ProbePassScope pass;
+        EXPECT_FLOAT_EQ(cell->measure_min_intrinsic_width(ctx), min_width);
+        EXPECT_FLOAT_EQ(cell->measure_intrinsic_width(ctx), max_width);
+        const auto calls = RenderObject::layout_call_count();
+        EXPECT_FLOAT_EQ(cell->measure_min_intrinsic_width(ctx), min_width);
+        EXPECT_FLOAT_EQ(cell->measure_intrinsic_width(ctx), max_width);
+        EXPECT_EQ(RenderObject::layout_call_count(), calls);
+    }
+    EXPECT_FALSE(Metrics::cached_cell_intrinsic_width(*cell, true).has_value());
+    EXPECT_FALSE(Metrics::cached_cell_intrinsic_width(*cell, false).has_value());
     ASSERT_GT(max_width, 500.0f) << "the sentence must be long, or the case is vacuous";
     EXPECT_LT(min_width, max_width * 0.5f) << "min-content came back as " << min_width << " against a max-content of "
                                            << max_width << " — the text did not wrap";

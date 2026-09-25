@@ -625,6 +625,18 @@ TEST(PositioningLayoutTest, ShippedDemoFlexFlowStacksAndWraps) {
     EXPECT_GT(lowest, 0.0f) << "flex-flow: row wrap kept every item on one line";
 }
 
+TEST(PositioningLayoutTest, ShippedDemoFlexShrinkingFillsItsRow) {
+    ShippedDemoPage page;
+    ASSERT_TRUE(page.load("m10.html"));
+    auto* fixed = page.by_class("shrink-fixed");
+    auto* rest = page.by_class("shrink-rest");
+    ASSERT_NE(fixed, nullptr);
+    ASSERT_NE(rest, nullptr);
+    EXPECT_FLOAT_EQ(fixed->get_rect().width, 100.0f);
+    EXPECT_FLOAT_EQ(rest->get_rect().width, 50.0f);
+    EXPECT_FLOAT_EQ(rest->get_rect().x, fixed->get_rect().x + fixed->get_rect().width);
+}
+
 // Card: "`transparent` means invisible, not black". Its visible claims are that
 // the first chip shows no border, that it is nonetheless the same size as the
 // chip that does show one, and that the yellow block has no readable text.
