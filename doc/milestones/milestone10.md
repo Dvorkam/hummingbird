@@ -1663,7 +1663,10 @@ groupings are historical; individual tickets remain separate reviewable units.
       that aborted whenever its two arms disagreed ran the whole suite without firing, because the
       inline run path takes every mid-line case before the block path can see it.
       Filed on the way: `T-LAYOUT-NONDETERMINISTIC-FLEX-SHRINK-1` (a flex row lays out two different
-      ways from the same binary about once in thirty runs).
+      ways from the same binary about once in thirty runs). **2026-09-24:** the cause was cache
+      publication outside standalone intrinsic measurement scopes, corrected at all four entry points.
+      Deterministic restyle regressions, repeated identical row geometry, and 200 full-suite runs pass;
+      ASan passed (1,529 tests, two existing skips) and independent code review approved on 2026-09-25. See the ticket for evidence.
 - [x] 10.9.1: The style-apply freeze — **DONE 2026-08-23.** `style apply ms=884` -> **`81.04ms`** on
       lemonde.fr, a 10.9x reduction, and `stylesheet update ms=1215` -> **`244.4ms`**. Acceptance was
       "drops by an order of magnitude"; this clears it.

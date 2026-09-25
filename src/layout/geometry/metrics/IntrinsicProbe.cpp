@@ -190,6 +190,10 @@ void cache_subtree_min_content(RenderObject& box) {
 }  // namespace
 
 float probe_min_content(IGraphicsContext& context, RenderObject& box, bool* laid_out) {
+    // A standalone probe must own the writes after box.layout() returns too.
+    // Otherwise layout's scope ends first and these raw-pointer keys outlive
+    // the measured tree. Nested probes share the enclosing pass as before.
+    ProbePassScope pass;
     if (laid_out) {
         *laid_out = false;
     }
@@ -222,6 +226,7 @@ bool has_probe_geometry(const RenderObject& box) {
 }
 
 ProbeResult probe_max_content(IGraphicsContext& context, RenderObject& box) {
+    ProbePassScope pass;
     const bool provisional = geometry_is_provisional();
     if (const auto found = cache().entries.find(&box); found != cache().entries.end()) {
         // Copied, not held. `box.layout()` below recurses, and a nested probe

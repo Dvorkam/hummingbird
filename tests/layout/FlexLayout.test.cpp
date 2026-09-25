@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 
 #include <string_view>
+#include <utility>
 
 #include "core/ArenaAllocator.h"
 #include "core/dom/DomFactory.h"
@@ -1240,6 +1241,77 @@ TEST(FlexLayoutTest, ShrinkingRedistributesWhatAClampedItemRefusedToGive) {
         << "the unfloored item is " << b->get_rect().width << "px; 75 means the shrink its neighbour refused was "
         << "never redistributed, and the two items overflow their own container";
     EXPECT_FLOAT_EQ(a->get_rect().width + b->get_rect().width, 150.0f) << "the line does not add up to its container";
+
+    const Rect first_a = a->get_rect();
+    const Rect first_b = b->get_rect();
+    fixture.render_root->layout(fixture.context, Rect{0, 0, 800, 600});
+    for (const auto& [box, first] : {std::pair{a, first_a}, std::pair{b, first_b}}) {
+        EXPECT_FLOAT_EQ(box->get_rect().x, first.x);
+        EXPECT_FLOAT_EQ(box->get_rect().y, first.y);
+        EXPECT_FLOAT_EQ(box->get_rect().width, first.width);
+        EXPECT_FLOAT_EQ(box->get_rect().height, first.height);
+    }
+}
+
+// A direct probe is a complete pass, including the cache writes AFTER layout.
+// Previously those writes outlived layout's scope and retained raw pointers to
+// destroyed trees. An allocator reusing a 70px row's address could then floor
+// the shrinking item above at 70px. Check the lifetime boundary directly so the
+// regression needs neither heap-address reuse nor a lucky test order.
+TEST(FlexLayoutTest, StandaloneMinimumProbesDoNotShareCachedResults) {
+    FlexFixture fixture;
+    fixture.build("#c { display: flex; flex-wrap: wrap; width: 300px; } #a { width: 40px; } #b { width: 70px; }");
+    auto* box = find_by_id(fixture.render_root.get(), "c");
+    ASSERT_NE(box, nullptr);
+    for (int pass = 0; pass < 2; ++pass) {
+        bool laid_out = false;
+        EXPECT_FLOAT_EQ(Metrics::probe_min_content(fixture.context, *box, &laid_out), 70.0f);
+        EXPECT_TRUE(laid_out) << "a standalone probe reused a previous pass's result";
+    }
+    Parser parser(
+        "body, div { margin: 0; padding: 0; } #c { display: flex; flex-wrap: wrap; width: 300px; } "
+        "#a { width: 40px; } #b { width: 90px; }");
+    auto sheet = parser.parse();
+    StyleEngine engine;
+    engine.apply(sheet, fixture.body.get());
+    EXPECT_FLOAT_EQ(Metrics::probe_min_content(fixture.context, *box), 90.0f);
+}
+
+TEST(FlexLayoutTest, StandaloneMaximumProbeDoesNotLeaveCachedGeometry) {
+    FlexFixture fixture;
+    fixture.build("#c { display: flex; width: 300px; } #a { width: 40px; } #b { width: 70px; }");
+    auto* box = find_by_id(fixture.render_root.get(), "c");
+    ASSERT_NE(box, nullptr);
+    EXPECT_FLOAT_EQ(Metrics::probe_max_content(fixture.context, *box).width, 300.0f);
+    EXPECT_FALSE(Metrics::has_probe_geometry(*box));
+    Parser parser(
+        "body, div { margin: 0; padding: 0; } #c { display: flex; width: 400px; } "
+        "#a { width: 40px; } #b { width: 70px; }");
+    auto sheet = parser.parse();
+    StyleEngine engine;
+    engine.apply(sheet, fixture.body.get());
+    EXPECT_FLOAT_EQ(Metrics::probe_max_content(fixture.context, *box).width, 400.0f);
+}
+
+TEST(FlexLayoutTest, ProbesWithinOnePassStillShareCachedResults) {
+    FlexFixture fixture;
+    fixture.build("#c { display: flex; flex-wrap: wrap; width: 300px; } #a { width: 40px; } #b { width: 70px; }");
+    auto* box = find_by_id(fixture.render_root.get(), "c");
+    ASSERT_NE(box, nullptr);
+    {
+        Metrics::ProbePassScope pass;
+        bool laid_out = false;
+        EXPECT_FLOAT_EQ(Metrics::probe_min_content(fixture.context, *box, &laid_out), 70.0f);
+        EXPECT_TRUE(laid_out);
+        EXPECT_FLOAT_EQ(Metrics::probe_min_content(fixture.context, *box, &laid_out), 70.0f);
+        EXPECT_FALSE(laid_out);
+        EXPECT_FLOAT_EQ(Metrics::probe_max_content(fixture.context, *box).width, 300.0f);
+        const auto calls = RenderObject::layout_call_count();
+        EXPECT_FLOAT_EQ(Metrics::probe_max_content(fixture.context, *box).width, 300.0f);
+        EXPECT_EQ(RenderObject::layout_call_count(), calls);
+        EXPECT_TRUE(Metrics::has_probe_geometry(*box));
+    }
+    EXPECT_FALSE(Metrics::has_probe_geometry(*box));
 }
 
 // The automatic minimum floors the HYPOTHETICAL main size, not merely how far

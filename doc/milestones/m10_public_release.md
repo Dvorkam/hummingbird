@@ -35,7 +35,7 @@ separate reviewable units, not one implementation branch.
 
 | Work | Required result | Automated evidence |
 |---|---|---|
-| `T-LAYOUT-NONDETERMINISTIC-FLEX-SHRINK-1` | **First investigation.** Name and fix the recorded 50px/70px divergence; the cache hypothesis is not a diagnosis. | Direct regression plus the existing 200 consecutive full-suite-run acceptance. Exercise tests together in one process; isolated CTest cases miss the reported cross-test context. |
+| `T-LAYOUT-NONDETERMINISTIC-FLEX-SHRINK-1` | **Done 2026-09-25:** standalone intrinsic measurements published cache entries after their layout scope ended. Scope all four measurement entry points. Independent code review approved. | Deterministic stale-size regressions and nested reuse controls; 200 consecutive full engine+app suites passed, all engine tests together in one process per run. CTest: 1,530 passed, one GUI smoke skip. ASan: 1,529 passed, two existing skips (GUI smoke and depth stress). |
 | `T-STACK-DEPTH-LIMIT-1` | Bound parser and script-created/reparented depth; budget failure preserves a valid document through teardown. | Parser, DOM mutation and teardown stress tests; ASan where lifetime is involved. |
 | `T-M10-REVIEW-VIEWPORT-X-1` | Consistent two-axis page scrolling, paint and hit-test coordinates. | Geometry, scroll API and paint/hit-test integration tests. |
 | `T-M10-REVIEW-VIEWPORT-SCROLL-TARGET-1` | Correct Document-to-Window event path and propagation. | Target, phase, listener order and propagation-stop tests. |

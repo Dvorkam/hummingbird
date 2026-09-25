@@ -161,6 +161,10 @@
       .ff-col { flex-flow: column; width: 120px; }
       .ff-wrap { flex-flow: row wrap; width: 220px; }
       .ff-col span, .ff-wrap span { background: #bfdbfe; padding: 4px 8px; margin: 2px; font-size: 13px; }
+      .shrink-row { display: flex; width: 150px; border: 1px solid #14213d; }
+      .shrink-fixed, .shrink-rest { width: 100px; height: 24px; }
+      .shrink-fixed { min-width: 100px; background-color: #1b5fbf; }
+      .shrink-rest { background-color: #2a9d3f; }
       .tr-row { margin-top: 12px; }
       .tr-chip { display: inline-block; margin: 0 10px 10px 0; padding: 6px 12px; font-size: 13px;
                  background: #eef2ff; border: 3px solid transparent; }
@@ -215,6 +219,8 @@
       <p class="note">Every card below states its layering with a <code>style</code> attribute rather than a class,
       which is also a demo: until this page was first looked at, the engine ignored the <code>style</code> attribute
       entirely. It now takes part in the cascade, outranking any selector.</p>
+      <p class="note">Added in M10: repeatable flex shrinking across layout passes; the blue and green
+      bars below demonstrate the existing minimum-width rule.</p>
 
       <div class="card">
         <h2>z-index sorts the layers</h2>
@@ -781,6 +787,14 @@
         <p class="note"><code>hidden</code> and <code>none</code> draw nothing, correctly &mdash;
           they are the only two that should. They stay distinct values because table border
           conflict resolution treats them differently.</p>
+      </div>
+
+      <div class="card">
+        <h2>One item keeps its minimum; the other gives up the space</h2>
+        <p class="card-lead">Both bars request 100px in a 150px row. Blue keeps its 100px minimum,
+          leaving green 50px. Reloading or relaying out this row must keep those same sizes.</p>
+        <div class="shrink-row"><div class="shrink-fixed"></div><div class="shrink-rest"></div></div>
+        <p class="note">Blue: 100px. Green: 50px. Together they fill the outlined row.</p>
       </div>
 
       <div class="card">
