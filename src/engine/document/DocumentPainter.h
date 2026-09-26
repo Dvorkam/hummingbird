@@ -21,14 +21,14 @@ public:
 
 private:
     bool can_reuse_display_list(const Layout::RenderObject* render_tree, const Layout::Rect& viewport,
-                                bool debug_outlines, float scroll_y) const;
+                                bool debug_outlines, const Layout::Point& scroll_offset) const;
 
     Renderer::Painter painter_;
     Renderer::DisplayList display_list_;
     bool display_list_valid_ = false;
     const Layout::RenderObject* display_list_owner_ = nullptr;
     Layout::Rect display_list_viewport_{0, 0, 0, 0};
-    float display_list_scroll_y_ = 0.0f;
+    Layout::Point display_list_scroll_offset_{0.0f, 0.0f};
     bool display_list_debug_outlines_ = false;
     size_t display_list_generation_ = 0;
     size_t reuse_log_counter_ = 0;

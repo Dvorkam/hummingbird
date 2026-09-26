@@ -2,8 +2,12 @@
 
 #include <algorithm>
 #include <fstream>
+#include <memory>
+#include <optional>
 #include <sstream>
 #include <string>
+#include <string_view>
+#include <vector>
 
 #include "core/platform_api/InputEvent.h"
 #include "core/platform_api/ResourceProviderFactory.h"
@@ -1740,4 +1744,166 @@ TEST(EngineTabTest, KeyboardPageScrollsRefuseAPinnedViewport) {
     // A script scroll is not the user's, and `overflow: hidden` does not stop it.
     tab.scroll_by(-500.0f, viewport_height);
     EXPECT_FLOAT_EQ(tab.scroll_y(), 500.0f) << "a programmatic scroll must still move a pinned page";
+}
+
+namespace {
+class ViewportTextContext : public Hummingbird::Test::TestGraphicsContext {
+public:
+    struct Text {
+        std::string value;
+        Hummingbird::Layout::Point position;
+    };
+    void draw_text(const std::string& text, float x, float y, const Hummingbird::TextStyle& style) override {
+        texts.push_back({text, {x, y}});
+        TestGraphicsContext::draw_text(text, x, y, style);
+    }
+    std::optional<Hummingbird::Layout::Point> position(std::string_view text) const {
+        for (const auto& entry : texts) {
+            if (entry.value == text) return entry.position;
+        }
+        return std::nullopt;
+    }
+    std::vector<Text> texts;
+};
+
+constexpr std::string_view kTwoAxisPage = R"HTML(
+<!doctype html><html><head><style>
+body { margin: 0; width: 1600px; height: 1200px; }
+button { position: fixed; top: 10px; width: 70px; height: 30px; }
+#left { left: 10px; } #top { left: 90px; } #by { left: 170px; }
+#read { left: 250px; } #rebuild { left: 330px; }
+#target { position: absolute; left: 200px; top: 100px; width: 80px; height: 30px; }
+#fixed { position: fixed; left: 20px; top: 220px; }
+#status { position: fixed; left: 20px; top: 260px; }
+</style></head><body>
+<button id="left" onclick="window.scrollTo({left:120})">Left</button>
+<button id="top" onclick="window.scrollTo({top:80})">Top</button>
+<button id="by" onclick="window.scrollBy({left:30,top:20})">By</button>
+<button id="read" onclick="document.getElementById('status').textContent = window.scrollX + ',' + window.pageXOffset + ',' + window.scrollY + ',' + window.pageYOffset">Read</button>
+<button id="rebuild" onclick="document.body.setAttribute('data-rebuilt','yes')">Rebuild</button>
+<a id="target" href="/hit">TARGET</a><span id="fixed">FIXED</span><span id="status">Ready</span>
+</body></html>)HTML";
+
+void load_two_axis_page(HeadlessTabHarness& harness) {
+    harness.set_viewport({0.0f, 0.0f, 400.0f, 300.0f});
+    harness.navigate("https://scroll.test/");
+    ASSERT_TRUE(harness.tick());
+}
+}  // namespace
+
+TEST(EngineTabTest, HorizontalViewportScrollMovesPaintAndHitTestingTogether) {
+    HeadlessTabHarness harness(std::make_unique<InlineNetwork>(std::string(kTwoAxisPage)),
+                               std::make_unique<InlineNetwork>(std::string(kTwoAxisPage)),
+                               Hummingbird::create_resource_provider());
+    load_two_axis_page(harness);
+    ViewportTextContext graphics;
+    harness.tab().paint(graphics, harness.viewport(), false);
+    const auto before = graphics.position("TARGET");
+    const auto fixed_before = graphics.position("FIXED");
+    ASSERT_TRUE(before);
+    ASSERT_TRUE(fixed_before);
+    EXPECT_FALSE(harness.tab().hit_test_link({85.0f, 105.0f}, harness.viewport()));
+
+    // No mutation or tick here: the cached display list itself must notice X.
+    ASSERT_TRUE(harness.dispatch_click({15.0f, 15.0f}).handled);
+    ASSERT_FLOAT_EQ(harness.tab().scroll_x(), 120.0f);
+    graphics.texts.clear();
+    harness.tab().paint(graphics, harness.viewport(), false);
+    const auto after = graphics.position("TARGET");
+    const auto fixed_after = graphics.position("FIXED");
+    ASSERT_TRUE(after);
+    ASSERT_TRUE(fixed_after);
+    EXPECT_FLOAT_EQ(after->x, before->x - 120.0f);
+    EXPECT_FLOAT_EQ(after->y, before->y);
+    EXPECT_FLOAT_EQ(fixed_after->x, fixed_before->x);
+    EXPECT_FLOAT_EQ(fixed_after->y, fixed_before->y);
+    EXPECT_EQ(harness.tab().hit_test_link({85.0f, 105.0f}, harness.viewport()), "https://scroll.test/hit");
+    EXPECT_FALSE(harness.tab().hit_test_link({205.0f, 105.0f}, harness.viewport()));
+}
+
+TEST(EngineTabTest, ViewportScriptReadsBothAxesAndVerticalInputPreservesHorizontalScroll) {
+    HeadlessTabHarness harness(std::make_unique<InlineNetwork>(std::string(kTwoAxisPage)),
+                               std::make_unique<InlineNetwork>(std::string(kTwoAxisPage)),
+                               Hummingbird::create_resource_provider());
+    load_two_axis_page(harness);
+    ASSERT_TRUE(harness.dispatch_click({15.0f, 15.0f}).handled);
+    ASSERT_TRUE(harness.dispatch_click({95.0f, 15.0f}).handled);
+    EXPECT_FLOAT_EQ(harness.tab().scroll_x(), 120.0f);
+    EXPECT_FLOAT_EQ(harness.tab().scroll_y(), 80.0f);
+    ASSERT_TRUE(harness.dispatch_click({175.0f, 15.0f}).handled);
+    EXPECT_FLOAT_EQ(harness.tab().scroll_x(), 150.0f);
+    EXPECT_FLOAT_EQ(harness.tab().scroll_y(), 100.0f);
+    ASSERT_TRUE(harness.dispatch_click({255.0f, 15.0f}).mutated);
+    harness.context().drawn_texts.clear();
+    harness.paint();
+    EXPECT_NE(std::find(harness.context().drawn_texts.begin(), harness.context().drawn_texts.end(), "150,150,100,100"),
+              harness.context().drawn_texts.end());
+
+    // A real rebuild follows the readout mutation; both axes must survive it.
+    EXPECT_FLOAT_EQ(harness.tab().scroll_x(), 150.0f);
+    EXPECT_FLOAT_EQ(harness.tab().scroll_y(), 100.0f);
+    harness.tab().scroll_at({390.0f, 290.0f}, -40.0f, harness.viewport());
+    EXPECT_FLOAT_EQ(harness.tab().scroll_x(), 150.0f);
+    EXPECT_FLOAT_EQ(harness.tab().scroll_y(), 140.0f);
+    ASSERT_TRUE(harness.tab().scroll_page_to(0.0f, harness.viewport().height));
+    EXPECT_FLOAT_EQ(harness.tab().scroll_x(), 150.0f);
+    EXPECT_FLOAT_EQ(harness.tab().scroll_y(), 0.0f);
+    ASSERT_TRUE(harness.tab().scroll_page_by(-60.0f, harness.viewport().height));
+    EXPECT_FLOAT_EQ(harness.tab().scroll_x(), 150.0f);
+    EXPECT_FLOAT_EQ(harness.tab().scroll_y(), 60.0f);
+}
+
+TEST(EngineTabTest, ViewportScrollClampsAfterContentShrinkAndResize) {
+    const std::string html = R"HTML(<!doctype html><html><head><style>
+      body { margin: 0; padding: 0; } #extent { width: 1600px; height: 1200px; }
+      button { position: fixed; top: 10px; left: 10px; width: 80px; height: 30px; }
+      #shrink { left: 100px; }
+      </style></head><body><div id="extent"></div>
+      <button onclick="window.scrollTo(1e9,1e9)">End</button>
+      <button id="shrink" onclick="document.getElementById('extent').setAttribute('style','width:600px;height:500px')">Shrink</button>
+      </body></html>)HTML";
+    HeadlessTabHarness harness(std::make_unique<InlineNetwork>(html), std::make_unique<InlineNetwork>(html),
+                               Hummingbird::create_resource_provider());
+    load_two_axis_page(harness);
+    ASSERT_TRUE(harness.dispatch_click({15.0f, 15.0f}).handled);
+    EXPECT_FLOAT_EQ(harness.tab().scroll_x(), 1200.0f);
+    EXPECT_FLOAT_EQ(harness.tab().scroll_y(), 900.0f);
+    ASSERT_TRUE(harness.dispatch_click({105.0f, 15.0f}).mutated);
+    EXPECT_FLOAT_EQ(harness.tab().scroll_x(), 200.0f);
+    EXPECT_FLOAT_EQ(harness.tab().scroll_y(), 200.0f);
+    harness.set_viewport({0.0f, 0.0f, 550.0f, 450.0f});
+    ASSERT_TRUE(harness.tick());
+    EXPECT_FLOAT_EQ(harness.tab().scroll_x(), 50.0f);
+    EXPECT_FLOAT_EQ(harness.tab().scroll_y(), 50.0f);
+    harness.set_viewport({0.0f, 0.0f, 900.0f, 700.0f});
+    ASSERT_TRUE(harness.tick());
+    EXPECT_FLOAT_EQ(harness.tab().scroll_x(), 0.0f);
+    EXPECT_FLOAT_EQ(harness.tab().scroll_y(), 0.0f);
+}
+
+TEST(EngineTabTest, FragmentAndScrollIntoViewReachHorizontalViewportOverflow) {
+    const std::string html = R"HTML(<!doctype html><html><head><style>
+      body { margin: 0; width: 1600px; height: 1200px; }
+      #target { position: absolute; left: 700px; top: 500px; width: 80px; height: 30px; }
+      button { position: fixed; left: 10px; top: 100px; width: 80px; height: 30px; }
+      </style></head><body><a id="target" href="/found">FOUND</a>
+      <button onclick="document.getElementById('target').scrollIntoView()">Find</button>
+      </body></html>)HTML";
+    HeadlessTabHarness harness(std::make_unique<InlineNetwork>(html), std::make_unique<InlineNetwork>(html),
+                               Hummingbird::create_resource_provider());
+    load_two_axis_page(harness);
+    ASSERT_TRUE(harness.navigate_fragment("https://scroll.test/#target").hash_changed);
+    EXPECT_FLOAT_EQ(harness.tab().scroll_x(), 700.0f);
+    EXPECT_FLOAT_EQ(harness.tab().scroll_y(), 500.0f);
+    EXPECT_EQ(harness.tab().hit_test_link({5.0f, 5.0f}, harness.viewport()), "https://scroll.test/found");
+    // A second document resets Tab state; this pass exercises the JS path.
+    harness.navigate("https://scroll.test/");
+    ASSERT_TRUE(harness.tick());
+    EXPECT_FLOAT_EQ(harness.tab().scroll_x(), 0.0f);
+    ASSERT_TRUE(harness.dispatch_click({15.0f, 105.0f}).handled);
+    EXPECT_FLOAT_EQ(harness.tab().scroll_x(), 700.0f);
+    EXPECT_FLOAT_EQ(harness.tab().scroll_y(), 500.0f);
+    harness.paint();
+    EXPECT_NE(std::find(harness.context().drawn_texts.begin(), harness.context().drawn_texts.end(), "FOUND"),
+              harness.context().drawn_texts.end());
 }

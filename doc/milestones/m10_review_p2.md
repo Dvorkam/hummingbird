@@ -24,6 +24,21 @@ P1 on the evidence currently available.
 
 ### T-M10-REVIEW-VIEWPORT-X-1 — viewport horizontal script scrolling is a no-op
 
+**Completed 2026-09-26.** Tab state and the existing viewport bridge now carry
+a Point; root scroll ranges provide both clamp limits, and the retained paint
+cache includes X. Shared rendering/hit traversal already uses the root Point,
+so its geometry needed no parallel implementation. Four real Tab regressions
+cover Window reads/writes, omitted axes, fixed paint/hit controls, mutation rebuild,
+shrink/resize clamping, navigation reset, fragments and `scrollIntoView`.
+The fragment proof also exposed and fixed the URL hash prefix being passed to an
+element-ID lookup. Default UA body padding is explicitly zeroed in the clamp
+fixture. Final build/tests: `build/m10-viewport-axes-final-build.log` and
+`build/m10-viewport-axes-final-tests.log`. Manual demo/remote CI remain pending.
+Measured `Tab::content_height()` retains its prior contract; scroll extent is
+separate. Independent review approved. Disabling the X clamp and X cache key
+fails exactly their two regressions while the other two controls pass; restored
+source passes the full Windows Release suite (1,547 passes, one GUI smoke skip).
+
 **Evidence.** The new public surface exposes `window.scrollX`, `scrollLeft`, and
 both-axis `scrollTo` / `scrollBy`, but the viewport bridge is
 `std::function<void(float)>`: it carries only `top`. For a null (page) target,

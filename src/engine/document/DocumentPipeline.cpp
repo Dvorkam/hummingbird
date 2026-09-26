@@ -173,18 +173,26 @@ DocumentPipeline::~DocumentPipeline() {
     model_->flush_compatibility_warnings(current_document_url_);
 }
 
-void DocumentPipeline::sync_viewport_scroll(const Layout::Rect& viewport, float scroll_y) {
+void DocumentPipeline::sync_viewport_scroll(const Layout::Rect& viewport, const Layout::Point& offset) {
     auto* root = model_->render_tree();
     if (!root) {
         return;
     }
     root->set_visible_size_override(viewport.width, viewport.height);
-    root->set_scroll_offset({0.0f, scroll_y});
+    root->set_scroll_offset(offset);
 }
 
-void DocumentPipeline::set_viewport_scroll_offset(float scroll_y) {
+Layout::Rect DocumentPipeline::viewport_scroll_extent(const Layout::Rect& viewport) {
+    auto* root = model_->render_tree();
+    if (!root) return {};
+    root->set_visible_size_override(viewport.width, viewport.height);
+    const auto range = root->scroll_range();
+    return {0.0f, 0.0f, viewport.width + range.x, viewport.height + range.y};
+}
+
+void DocumentPipeline::set_viewport_scroll_offset(const Layout::Point& offset) {
     if (auto* root = model_->render_tree()) {
-        root->set_scroll_offset({0.0f, scroll_y});
+        root->set_scroll_offset(offset);
     }
 }
 
@@ -300,7 +308,7 @@ void DocumentPipeline::set_cookie_accessors(std::function<std::string()> reader,
     scripting_->set_cookie_accessors(std::move(reader), std::move(writer));
 }
 
-void DocumentPipeline::set_viewport_scroll_sink(std::function<void(float)> sink) {
+void DocumentPipeline::set_viewport_scroll_sink(std::function<void(Layout::Point)> sink) {
     scripting_->set_viewport_scroll_sink(std::move(sink));
 }
 
@@ -571,7 +579,9 @@ bool DocumentPipeline::scroll_to_fragment(std::string_view url) {
     // unconditionally the page — which is the whole reason this goes through
     // scroll_into_view rather than computing a document offset. On a page whose
     // article sits in its own pane, scrolling the document does nothing visible.
-    return scripting_->scroll_fragment_into_view(*model_, Core::url_fragment(url));
+    // url_fragment retains '#' for location.hash; an element id does not.
+    const auto fragment = Core::url_fragment(url);
+    return scripting_->scroll_fragment_into_view(*model_, fragment.empty() ? fragment : fragment.substr(1));
 }
 
 DocumentPipeline::TimerRunResult DocumentPipeline::run_timers(double now_ms) {

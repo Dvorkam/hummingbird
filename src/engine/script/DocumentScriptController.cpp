@@ -81,7 +81,7 @@ void DocumentScriptController::set_render_tree(Layout::RenderObject* root) {
     script_host_.set_render_tree(root);
 }
 
-void DocumentScriptController::set_viewport_scroll_sink(std::function<void(float)> sink) {
+void DocumentScriptController::set_viewport_scroll_sink(std::function<void(Layout::Point)> sink) {
     script_host_.set_viewport_scroll_sink(std::move(sink));
 }
 

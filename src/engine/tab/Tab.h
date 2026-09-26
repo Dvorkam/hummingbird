@@ -157,7 +157,8 @@ public:
     bool scroll_page_by(float delta_px, float viewport_height);
     bool scroll_page_to(float y, float viewport_height);
 
-    float scroll_y() const { return layout_state_.scroll_y; }
+    float scroll_x() const { return layout_state_.scroll_offset.x; }
+    float scroll_y() const { return layout_state_.scroll_offset.y; }
     float content_height() const { return layout_state_.content_height; }
     // Completed style+layout passes (7.4.1 invalidation budget instrumentation).
     size_t style_layout_pass_count() const;

@@ -104,10 +104,10 @@ void log_scroll_routing(const Layout::Point& point, float delta_px,
 
     std::ostringstream out;
     out << "[scroll] wheel=" << delta_px << " at=(" << point.x << "," << point.y << ")";
-    const float max_scroll = std::max(0.0f, layout_state.content_height - viewport.height);
+    const float max_scroll = std::max(0.0f, layout_state.scroll_extent.height - viewport.height);
     out << " page{scrollable=" << (tree && Layout::Scroll::viewport_is_scrollable(*tree) ? 1 : 0)
-        << " y=" << layout_state.scroll_y << " max=" << max_scroll << " content_h=" << layout_state.content_height
-        << "}";
+        << " y=" << layout_state.scroll_offset.y << " max=" << max_scroll
+        << " content_h=" << layout_state.content_height << "}";
     out << " candidates=" << candidates.size();
     for (const auto& candidate : candidates) {
         if (!candidate.node) {
@@ -161,11 +161,11 @@ Tab::Tab(std::unique_ptr<INetwork> network, std::unique_ptr<INetwork> fallback_n
     // The document's scroll position lives here rather than on the render tree
     // because it has to survive a rebuild, so a script write has to come back
     // to it — writing the root box directly would be undone by the next sync.
-    // TabLayoutState clamps against the real content height, which is why the
+    // TabLayoutState clamps against the real scrollable extent, which is why the
     // sink hands it the raw request rather than a pre-clamped value.
-    document_pipeline_->set_viewport_scroll_sink([this](float top) {
-        layout_state_.scroll_to(top);
-        document_pipeline_->set_viewport_scroll_offset(layout_state_.scroll_y);
+    document_pipeline_->set_viewport_scroll_sink([this](Layout::Point offset) {
+        layout_state_.scroll_to(offset);
+        document_pipeline_->set_viewport_scroll_offset(layout_state_.scroll_offset);
         mark_dirty("script_scroll");
     });
 
@@ -560,7 +560,7 @@ std::optional<std::string> Tab::consume_url_bar_update() {
 void Tab::paint(IGraphicsContext& graphics, const Layout::Rect& viewport, bool debug_outlines) {
     if (!document_pipeline_->has_render_tree()) return;
     graphics.set_text_cache_owner(static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(this)));
-    DocumentPipeline::PaintContext context{viewport, debug_outlines, layout_state_.scroll_y};
+    DocumentPipeline::PaintContext context{viewport, debug_outlines, layout_state_.scroll_offset.y};
     document_pipeline_->paint(graphics, context);
     graphics.set_text_cache_owner(0);
 }
@@ -568,25 +568,25 @@ void Tab::paint(IGraphicsContext& graphics, const Layout::Rect& viewport, bool d
 void Tab::paint_controls(IGraphicsContext& graphics, const Layout::Rect& viewport) {
     if (!document_pipeline_->has_render_tree()) return;
     graphics.set_text_cache_owner(static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(this)));
-    DocumentPipeline::PaintContext context{viewport, false, layout_state_.scroll_y};
+    DocumentPipeline::PaintContext context{viewport, false, layout_state_.scroll_offset.y};
     document_pipeline_->paint_controls(graphics, context, true);
     graphics.set_text_cache_owner(0);
 }
 
 std::optional<std::string> Tab::hit_test_link(const Layout::Point& point, const Layout::Rect& viewport) const {
     return document_pipeline_->hit_test_link(
-        make_hit_test_context(point, viewport, navigation_lifecycle_.requested_url(), layout_state_.scroll_y));
+        make_hit_test_context(point, viewport, navigation_lifecycle_.requested_url(), layout_state_.scroll_offset.y));
 }
 
 std::optional<std::string> Tab::inspect_at(const Layout::Point& point, const Layout::Rect& viewport) const {
     return document_pipeline_->inspect_at(
-        make_hit_test_context(point, viewport, navigation_lifecycle_.requested_url(), layout_state_.scroll_y));
+        make_hit_test_context(point, viewport, navigation_lifecycle_.requested_url(), layout_state_.scroll_offset.y));
 }
 
 Tab::ClickResult Tab::dispatch_click(const Layout::Point& point, const Layout::Rect& viewport,
                                      IGraphicsContext& graphics, int click_count) {
     auto context =
-        make_hit_test_context(point, viewport, navigation_lifecycle_.requested_url(), layout_state_.scroll_y);
+        make_hit_test_context(point, viewport, navigation_lifecycle_.requested_url(), layout_state_.scroll_offset.y);
     context.click_count = click_count;
     auto result = document_pipeline_->dispatch_click(context);
     if (result.mutated) {
@@ -598,12 +598,12 @@ Tab::ClickResult Tab::dispatch_click(const Layout::Point& point, const Layout::R
 
 std::optional<FormSubmission> Tab::submit_form_at(const Layout::Point& point, const Layout::Rect& viewport) const {
     return document_pipeline_->submit_form_at(
-        make_hit_test_context(point, viewport, navigation_lifecycle_.requested_url(), layout_state_.scroll_y));
+        make_hit_test_context(point, viewport, navigation_lifecycle_.requested_url(), layout_state_.scroll_offset.y));
 }
 
 bool Tab::focus_input_at(const Layout::Point& point, const Layout::Rect& viewport) {
     return document_pipeline_->focus_input_at(
-        make_hit_test_context(point, viewport, navigation_lifecycle_.requested_url(), layout_state_.scroll_y));
+        make_hit_test_context(point, viewport, navigation_lifecycle_.requested_url(), layout_state_.scroll_offset.y));
 }
 
 bool Tab::clear_input_focus() {
@@ -612,7 +612,7 @@ bool Tab::clear_input_focus() {
 
 bool Tab::set_control_interaction_at(const Layout::Point& point, const Layout::Rect& viewport) {
     return document_pipeline_->set_control_interaction_at(
-        make_hit_test_context(point, viewport, navigation_lifecycle_.requested_url(), layout_state_.scroll_y));
+        make_hit_test_context(point, viewport, navigation_lifecycle_.requested_url(), layout_state_.scroll_offset.y));
 }
 
 bool Tab::clear_control_interaction() {
@@ -777,18 +777,18 @@ bool Tab::scroll_page_by(float delta_px, float viewport_height) {
 bool Tab::scroll_page_to(float y, float viewport_height) {
     if (!page_may_scroll()) return false;
     layout_state_.scroll_to(y, viewport_height);
-    document_pipeline_->set_viewport_scroll_offset(layout_state_.scroll_y);
+    document_pipeline_->set_viewport_scroll_offset(layout_state_.scroll_offset);
     mark_dirty();
     return true;
 }
 
 void Tab::scroll_by(float delta_px, float viewport_height) {
     layout_state_.scroll_by(delta_px, viewport_height);
-    document_pipeline_->set_viewport_scroll_offset(layout_state_.scroll_y);
+    document_pipeline_->set_viewport_scroll_offset(layout_state_.scroll_offset);
     mark_dirty();
     if (tab_dirty_debug_enabled()) {
         HB_LOG_INFO("[tab-debug] scroll_by delta_px=" << delta_px << " viewport_h=" << viewport_height
-                                                      << " new_scroll_y=" << layout_state_.scroll_y
+                                                      << " new_scroll_y=" << layout_state_.scroll_offset.y
                                                       << " content_h=" << layout_state_.content_height);
     }
 }
@@ -1103,9 +1103,10 @@ void Tab::reset_document_state() {
 
 void Tab::update_layout_state(const Layout::Rect& viewport, std::string_view reason) {
     float old_content_height = layout_state_.content_height;
-    float old_scroll_y = layout_state_.scroll_y;
-    layout_state_.update(viewport, document_pipeline_->content_height());
-    document_pipeline_->sync_viewport_scroll(viewport, layout_state_.scroll_y);
+    float old_scroll_y = layout_state_.scroll_offset.y;
+    layout_state_.update(viewport, document_pipeline_->viewport_scroll_extent(viewport),
+                         document_pipeline_->content_height());
+    document_pipeline_->sync_viewport_scroll(viewport, layout_state_.scroll_offset);
     mark_dirty();
 
     // Did this whole-document relayout CHANGE anything?
@@ -1132,11 +1133,11 @@ void Tab::update_layout_state(const Layout::Rect& viewport, std::string_view rea
         }
     }
     if (layout_state_debug_enabled()) {
-        const float max_scroll = std::max(0.0f, layout_state_.content_height - viewport.height);
+        const float max_scroll = std::max(0.0f, layout_state_.scroll_extent.height - viewport.height);
         HB_LOG_INFO("[layout-debug] reason="
                     << reason << " viewport_h=" << viewport.height << " content_h_old=" << old_content_height
                     << " content_h_new=" << layout_state_.content_height << " scroll_old=" << old_scroll_y
-                    << " scroll_new=" << layout_state_.scroll_y << " max_scroll=" << max_scroll);
+                    << " scroll_new=" << layout_state_.scroll_offset.y << " max_scroll=" << max_scroll);
     }
 }
 

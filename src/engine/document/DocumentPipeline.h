@@ -97,12 +97,15 @@ public:
     // Must be re-applied after every render-tree rebuild: the tree is rebuilt on
     // DOM mutation, and a fresh root starts unscrolled. Tab owns the
     // authoritative value because it has to outlive those rebuilds.
-    void sync_viewport_scroll(const Layout::Rect& viewport, float scroll_y);
+    void sync_viewport_scroll(const Layout::Rect& viewport, const Layout::Point& offset);
+    // Uses the same overflow extent as the root's CSSOM metrics and scroll
+    // clamp, including clipped panes and viewport-fixed descendants.
+    Layout::Rect viewport_scroll_extent(const Layout::Rect& viewport);
     // Moves the viewport's scroll offset without restating its size. Scrolling
     // knows how far it moved but not how wide the window is, and inventing a
     // width here would give the root a bogus horizontal range that 10.2.1.4
     // would then happily scroll.
-    void set_viewport_scroll_offset(float scroll_y);
+    void set_viewport_scroll_offset(const Layout::Point& offset);
     // The render tree, for scroll routing. Named for the purpose so it does not
     // become a general-purpose escape hatch out of the pipeline.
     Layout::RenderObject* render_tree_for_scroll();
@@ -126,7 +129,7 @@ public:
     void set_storage_accessor(std::function<Core::StorageArea*()> accessor);
     // window.scrollTo/scrollBy and scrollIntoView reaching the page (10.2.2).
     // Supplied by the Tab, which owns the document's scroll position.
-    void set_viewport_scroll_sink(std::function<void(float)> sink);
+    void set_viewport_scroll_sink(std::function<void(Layout::Point)> sink);
     // fetch (9.1.1): the Tab supplies both, because only it knows the resource
     // loader and the URL of the document currently loaded.
     void set_fetch_sink(std::function<std::uint64_t(const ScriptFetchRequest&)> sink);
