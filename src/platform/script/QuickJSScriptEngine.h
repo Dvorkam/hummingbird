@@ -344,7 +344,7 @@ private:
     // Three-phase event dispatch (7.2.3): capture down the ancestor chain to the
     // target, then the target, then bubble back up (if the event bubbles),
     // honoring stopPropagation / stopImmediatePropagation.
-    enum class DispatchPhase { Capture, Target, Bubble };
+    enum class DispatchPhase { Capture, Bubble };
     void dispatch_event(DOM::Node* target, const std::string& type, JSValueConst event);
     bool dispatch_scroll_event(DOM::Node* target) override;
     // Invokes the `node`'s listeners that match `type` and the phase's capture

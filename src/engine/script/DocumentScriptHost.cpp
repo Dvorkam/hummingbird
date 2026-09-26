@@ -881,6 +881,13 @@ DOM::Node* DocumentScriptHost::replace_child(DOM::Node* parent, DOM::Node* new_c
     return old_child;
 }
 
+bool DocumentScriptHost::is_connected(DOM::Node* node) {
+    for (DOM::Node* ancestor = node; ancestor; ancestor = ancestor->get_parent()) {
+        if (ancestor == root_) return true;
+    }
+    return false;
+}
+
 DOM::Node* DocumentScriptHost::parent_node(DOM::Node* node) {
     return node ? node->get_parent() : nullptr;
 }

@@ -148,6 +148,8 @@ inline. The full recommendation, including the M9 stories themselves, is the
 
 ## Milestone 10 (The Layouter II) - ACTIVE
 
+- [x] **[M10 P1, DONE 2026-09-26] T-M10-REVIEW-VIEWPORT-SCROLL-TARGET-1:** shared Document-to-Window event propagation, correct viewport target, detached-path isolation and target phases. Independent review approved; Release 1,543 passes/one existing GUI smoke skip. Details and regression evidence: [scroll review](milestones/m10_review_p2.md#t-m10-review-viewport-scroll-target-1--document-never-receives-page-scroll).
+
 **Current scope:** [Accepted 2026-09-24 release cut](milestones/m10_public_release.md). This supersedes the blanket Phase 3 commitment and older assignments. Required fixes, evidence gates and deferred owners are separate; live named-flow certification remains required. Historical ticket bodies are preserved; their current leading owner tags and the release cut take precedence.
 
 Stories in `doc/milestones/milestone10.md`, created 2026-07-26 from this backlog and
@@ -494,8 +496,11 @@ kickoff, not guessed in advance.
 
 Moved there: `T-DOM-CUSTOM-1`, `T-DOM-1`, `T-CSS-MULTICOL-1`,
 `T-CSS-VISUAL-EFFECTS-1`, and `T-EVENT-SPEC-GAPS-1` (was tagged `[M8]`; its open
-items — `window` on the propagation path, `CustomEvent` constructors, listener
-options — are framework surface).
+items — `CustomEvent` constructors and listener options — are framework surface).
+The Window propagation-path item was completed in M10 on 2026-09-26 under
+`T-M10-REVIEW-VIEWPORT-SCROLL-TARGET-1`.
+
+- [ ] **[M12 P2] T-EVENT-LISTENER-REMOVAL-SNAPSHOT-1: Removed Listeners Still Run In An Active Phase**; Goal: removing a listener before its turn prevents its invocation during the current dispatch; Scope: `QuickJSScriptEngine::invoke_listeners` snapshots owned callback values, so an earlier callback's `removeEventListener` does not mark a later snapshot entry as removed. Preserve safe iteration while retaining listener identity/removal state; Acceptance: listener A removes B during capture or bubble and B is skipped, while additions follow phase snapshot rules; Tests: removal and addition during dispatch, including target phases. Found during the M10 scroll-event review; deferred because it predates the path fix and requires a separate listener-storage change.
 
 **Added at the 2026-07-30 M9 re-triage:** `T-STORAGE-DOT-ACCESS-1` (a convenience
 idiom needing exotic-object handlers — M12 owns the JS surface pages assume) and

@@ -1335,8 +1335,8 @@ void QuickJSScriptEngine::invoke_listeners(DOM::Node* node, const std::string& t
 
     // Snapshot the matching callbacks (with an owned ref each) so a handler that
     // adds or removes listeners mid-dispatch cannot invalidate our iteration.
-    // Capture listeners fire only in the capture phase, non-capture only in the
-    // bubble phase; both fire in the target phase.
+    // Capture and non-capture listeners are invoked separately, including at
+    // the target where both groups observe eventPhase AT_TARGET.
     std::vector<JSValue> to_call;
     for (const auto& listener : it->second) {
         if (listener.type != type) continue;
@@ -1365,32 +1365,42 @@ void QuickJSScriptEngine::invoke_listeners(DOM::Node* node, const std::string& t
 }
 
 void QuickJSScriptEngine::dispatch_event(DOM::Node* target, const std::string& type, JSValueConst event) {
-    // Propagation path: [target, parent, ..., root, document].
+    // Propagation path: [target, parent, ..., root, document, window].
     std::vector<DOM::Node*> path;
     path.push_back(target);
-    // Only real DOM nodes have an ancestor chain; the window/document sentinels
-    // dispatch to themselves.
+    // Only real DOM nodes have a DOM ancestor chain.
     if (target != document_target() && target != window_target() && host_) {
         for (DOM::Node* n = host_->parent_node(target); n; n = host_->parent_node(n)) {
             path.push_back(n);
         }
-        path.push_back(document_target());
+        if (host_->is_connected(target)) {
+            path.push_back(document_target());
+        }
+    }
+    // Document's event parent excludes Window for load events.
+    if (path.back() == document_target() && type != "load") {
+        path.push_back(window_target());
     }
 
-    // Capture: from the document down to the target's parent (path.back()..path[1]).
+    // Capture: from the outermost ancestor down to the target's parent.
     JS_SetPropertyStr(context_, event, "eventPhase", JS_NewInt32(context_, 1));
     for (size_t i = path.size(); i-- > 1;) {
         if (event_flag(event, "__propagationStopped")) break;
         invoke_listeners(path[i], type, event, DispatchPhase::Capture);
     }
 
-    // Target phase: all listeners on the target, in registration order.
+    // Target phase: capture listeners before non-capture listeners. A propagation
+    // stop preserves listeners within the current invocation, but prevents the
+    // separate non-capture invocation after target capture.
     if (!event_flag(event, "__propagationStopped")) {
         JS_SetPropertyStr(context_, event, "eventPhase", JS_NewInt32(context_, 2));
-        invoke_listeners(path[0], type, event, DispatchPhase::Target);
+        invoke_listeners(path[0], type, event, DispatchPhase::Capture);
+        if (!event_flag(event, "__propagationStopped")) {
+            invoke_listeners(path[0], type, event, DispatchPhase::Bubble);
+        }
     }
 
-    // Bubble: from the target's parent up to the document — only if the event bubbles.
+    // Bubble: from the target's parent up to the window — only if the event bubbles.
     if (event_flag(event, "bubbles")) {
         JS_SetPropertyStr(context_, event, "eventPhase", JS_NewInt32(context_, 3));
         for (size_t i = 1; i < path.size(); ++i) {
@@ -2769,12 +2779,10 @@ bool QuickJSScriptEngine::dispatch_scroll_event(DOM::Node* target) {
     if (!context_) {
         return false;
     }
-    // A null target is the page, whose scroll event belongs to the window —
-    // which is where pages actually listen for it. It must become the window
-    // SENTINEL rather than staying null: dispatch_event walks an ancestor chain
-    // for anything that is not a sentinel, and a null node has none to walk.
+    // A null target is the viewport: its scroll event targets Document and
+    // reaches Window through the shared capture/bubble propagation path.
     const bool is_page = target == nullptr;
-    DOM::Node* actual_target = is_page ? window_target() : target;
+    DOM::Node* actual_target = is_page ? document_target() : target;
 
     JSValue event = make_event("scroll", actual_target);
     // `scroll` is not cancelable — it reports a move that already happened, so

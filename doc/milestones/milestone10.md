@@ -1449,6 +1449,10 @@ groupings are historical; individual tickets remain separate reviewable units.
 - [ ] 10.12.1: **Deferred M12** — attribute and complex relational selectors; only a captured gate failure can promote an attribute-selector slice.
 - [ ] 10.12.2: **Deferred M12** — generated-content baseline; evidence-gated for essential M10 content.
 - [ ] 10.12.3: Scroll review findings, latching/reclamping and interactive scrollbars.
+  `T-M10-REVIEW-VIEWPORT-SCROLL-TARGET-1` completed 2026-09-26: shared
+  Document-to-Window event path, viewport target, detached-path isolation and
+  target-phase ordering/stops; independently reviewed and tested. Other scroll
+  tickets remain open under the accepted release cut.
 - [ ] 10.12.4: Public chrome, depth-crash handling, password masking and paste (formerly 11.1.1/.2).
 - [ ] 10.12.5: **M10 close-out:** named-flow certification and release documentation. Exact selector diagnostics and seznam JS diagnosis move to M12.
 

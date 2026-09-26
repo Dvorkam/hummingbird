@@ -656,6 +656,10 @@
         </p>
         <p class="readout" id="scroll-readout">scrollTop 0 &middot; scrollHeight 0 &middot; clientHeight 0</p>
         <p class="readout" id="scroll-events">scroll events: 0 &middot; window.scrollY: 0</p>
+        <p class="readout" id="viewport-scroll-events">viewport scroll events: 0 &middot; scroll this page to see the event path</p>
+        <p class="note">Added in M10: viewport scroll targets <code>document</code>, then bubbles to
+        <code>window</code>. Scroll the page and the readout shows Window capture (phase 1), Document target
+        (phase 2), and Window bubble (phase 3), once each. Scrolling only the pane does not change that readout.</p>
 
         <p class="note"><strong>Two of those buttons are the interesting ones.</strong>
         <code>scrollTop = 1e9</code> must land at the bottom rather than storing an impossible offset &mdash;
@@ -685,6 +689,22 @@
           var readout = document.getElementById('scroll-readout');
           var events = document.getElementById('scroll-events');
           var count = 0;
+          var viewportEvents = document.getElementById('viewport-scroll-events');
+          var viewportCount = 0;
+          var viewportPath = [];
+          window.addEventListener('scroll', function (e) {
+            if (e.target === document) viewportPath = ['Window capture: ' + e.eventPhase];
+          }, true);
+          document.addEventListener('scroll', function (e) {
+            if (e.target === document) viewportPath.push('Document target: ' + e.eventPhase);
+          });
+          window.addEventListener('scroll', function (e) {
+            if (e.target === document) {
+              viewportPath.push('Window bubble: ' + e.eventPhase);
+              viewportCount += 1;
+              viewportEvents.textContent = 'viewport scroll events: ' + viewportCount + ' · ' + viewportPath.join(' → ');
+            }
+          });
           function refresh() {
             readout.textContent =
               'scrollTop ' + Math.round(pane.scrollTop) +

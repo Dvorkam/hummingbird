@@ -46,6 +46,18 @@ rebuilds do not reset it.
 
 ### T-M10-REVIEW-VIEWPORT-SCROLL-TARGET-1 — document never receives page scroll
 
+**Completed 2026-09-26.** Viewport scroll now targets Document and reaches Window
+through the shared dispatcher. Connected node paths include both; detached trees
+stay local, and `load` stops at Document. Target capture listeners run before
+non-capture listeners, with propagation stops honored between invocations.
+Six new regressions and the extended ordinary-event order test cover identity,
+phases, listener order, propagation stops, detached/removal paths and direct
+Window dispatch. Independent review approved after correcting its two findings.
+Disabling connectivity, load exclusion and target-phase stop guards fails exactly
+the three corresponding regressions; three controls pass. Final Windows Release
+build/full-suite evidence is in `build/m10-scroll-events-final-build.log` and
+`build/m10-scroll-events-final-tests.log`; manual demo and remote CI remain pending.
+
 **Evidence.** `QuickJSScriptEngine::dispatch_scroll_event(nullptr)` changes the
 target directly to the Window sentinel. Its comment says page scroll bubbles
 from Document to Window, but `dispatch_event` gives Document and Window

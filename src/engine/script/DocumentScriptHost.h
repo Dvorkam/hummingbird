@@ -159,6 +159,7 @@ public:
     DOM::Node* remove_child(DOM::Node* parent, DOM::Node* child) override;
     DOM::Node* replace_child(DOM::Node* parent, DOM::Node* new_child, DOM::Node* old_child) override;
 
+    bool is_connected(DOM::Node* node) override;
     DOM::Node* parent_node(DOM::Node* node) override;
     DOM::Node* first_child(DOM::Node* node) override;
     DOM::Node* last_child(DOM::Node* node) override;
