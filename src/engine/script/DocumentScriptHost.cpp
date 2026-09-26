@@ -3,9 +3,11 @@
 #include <utility>
 
 #include "core/ArenaAllocator.h"
+#include "core/dom/DomDepthLimit.h"
 #include "core/dom/Element.h"
 #include "core/dom/Node.h"
 #include "core/dom/Text.h"
+#include "core/utils/Log.h"
 #include "core/utils/StringUtils.h"
 #include "html/HtmlAttributeNames.h"
 #include "html/HtmlParser.h"
@@ -309,6 +311,10 @@ void DocumentScriptHost::set_text_content(DOM::Node* node, std::string_view text
         return;
     }
     if (!arena_) return;
+    if (!text.empty() && !DOM::can_append_leaf_at_depth(node)) {
+        HB_LOG_WARN("[script] DOM depth limit of " << DOM::kMaxDomDepth << " rejects textContent update");
+        return;
+    }
     detach_children(node);
     if (!text.empty()) {
         node->append_child(DOM::Text::create(*arena_, text));
@@ -408,6 +414,15 @@ void DocumentScriptHost::set_inner_html(DOM::Node* node, std::string_view html) 
     // between its two parsing entry points.
     Html::Parser parser(*arena_, html, Html::Parser::Mode::Fragment);
     auto parsed = parser.parse();
+
+    if (parsed.dom) {
+        for (const auto& child : parsed.dom->get_children()) {
+            if (!DOM::can_append_at_depth(node, child.get())) {
+                HB_LOG_WARN("[script] DOM depth limit of " << DOM::kMaxDomDepth << " rejects innerHTML update");
+                return;
+            }
+        }
+    }
 
     detach_children(node);
     if (parsed.dom) {
@@ -798,6 +813,10 @@ DOM::Node* DocumentScriptHost::insert_before(DOM::Node* parent, DOM::Node* child
     if (reference && reference->get_parent() != parent) {
         return nullptr;
     }
+    if (!DOM::can_append_at_depth(parent, child)) {
+        HB_LOG_WARN("[script] DOM depth limit of " << DOM::kMaxDomDepth << " rejects node insertion");
+        return nullptr;
+    }
     // Per spec: inserting a node before itself re-targets the reference to its
     // next sibling first — otherwise take_ownership() below detaches `child`
     // from `parent` before insert_child_before() looks for `reference` (== the
@@ -837,6 +856,10 @@ DOM::Node* DocumentScriptHost::replace_child(DOM::Node* parent, DOM::Node* new_c
         return nullptr;
     }
     if (new_child->is_inclusive_ancestor_of(parent)) {
+        return nullptr;
+    }
+    if (!DOM::can_append_at_depth(parent, new_child)) {
+        HB_LOG_WARN("[script] DOM depth limit of " << DOM::kMaxDomDepth << " rejects node replacement");
         return nullptr;
     }
     // Insert the replacement immediately before the outgoing node, then detach

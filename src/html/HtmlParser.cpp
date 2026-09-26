@@ -7,6 +7,7 @@
 #include <utility>
 #include <variant>
 
+#include "core/dom/DomDepthLimit.h"
 #include "core/dom/DomFactory.h"
 #include "core/dom/Element.h"
 #include "core/dom/Text.h"
@@ -31,6 +32,7 @@ Parser::Result Parser::parse() {
     m_unsupported_tags.clear();
     m_semantic_tags.clear();
     m_failed = false;
+    m_warned_depth_limit = false;
     auto root = DOM::DomFactory::create_element(m_arena, Hummingbird::Html::TagNames::Root);
     if (!root) {
         m_failed = true;
@@ -51,6 +53,40 @@ Parser::Result Parser::parse() {
 
         if (token.type == TokenType::EndOfFile || token.type == TokenType::Error) {
             break;
+        }
+
+        if (!state.ignored_elements.empty()) {
+            if (token.type == TokenType::StartTag) {
+                const auto& tag = std::get<StartTagToken>(token.data);
+                std::string name = Core::Utils::to_lower(tag.name);
+                if (!TagMetadata::is_void_tag(name) && !tag.self_closing) {
+                    state.ignored_elements.push_back(std::move(name));
+                }
+            } else if (token.type == TokenType::EndTag) {
+                const std::string name = Core::Utils::to_lower(std::get<EndTagToken>(token.data).name);
+                bool closed_ignored = false;
+                for (size_t i = state.ignored_elements.size(); i-- > 0;) {
+                    if (state.ignored_elements[i] == name) {
+                        state.ignored_elements.resize(i);
+                        closed_ignored = true;
+                        break;
+                    }
+                }
+                if (!closed_ignored) {
+                    // Malformed markup may close an accepted ancestor before
+                    // closing the omitted start tag. Resume at that ancestor
+                    // instead of discarding every later sibling to EOF.
+                    for (DOM::Node* open : state.open_elements) {
+                        auto* element = dynamic_cast<DOM::Element*>(open);
+                        if (element && element->get_tag_name() == name) {
+                            state.ignored_elements.clear();
+                            handle_end_tag(std::get<EndTagToken>(token.data), state);
+                            break;
+                        }
+                    }
+                }
+            }
+            continue;
         }
 
         switch (token.type) {
@@ -137,6 +173,15 @@ void Parser::handle_start_tag(const StartTagToken& tag_data, ParseState& state) 
         return false;
     }();
 
+    DOM::Node* parent = select_parent(state, lowered_name);
+    if (!DOM::can_append_leaf_at_depth(parent)) {
+        warn_depth_limit();
+        if (!TagMetadata::is_void_tag(lowered_name) && !tag_data.self_closing) {
+            state.ignored_elements.push_back(lowered_name);
+        }
+        return;
+    }
+
     auto new_element = DOM::DomFactory::create_element(m_arena, lowered_name);
     if (!new_element) {
         m_failed = true;
@@ -144,7 +189,6 @@ void Parser::handle_start_tag(const StartTagToken& tag_data, ParseState& state) 
     }
     apply_attributes(*new_element, tag_data);
 
-    DOM::Node* parent = select_parent(state, lowered_name);
     parent->append_child(std::move(new_element));
 
     DOM::Node* appended = parent->get_children().back().get();
@@ -217,6 +261,10 @@ void Parser::handle_end_tag(const EndTagToken& end_data, ParseState& state) {
 void Parser::handle_character_data(const CharacterDataToken& char_data, ParseState& state) {
     if (char_data.data.empty()) return;
     if (state.in_style && !m_style_blocks.empty()) {
+        if (!DOM::can_append_leaf_at_depth(state.open_elements.back())) {
+            warn_depth_limit();
+            return;
+        }
         m_style_blocks.back().append(char_data.data);
         return;
     }
@@ -382,12 +430,22 @@ void Parser::append_text_node(DOM::Node* parent, std::string_view text) {
             return;
         }
     }
+    if (!DOM::can_append_leaf_at_depth(parent)) {
+        warn_depth_limit();
+        return;
+    }
     auto new_text = DOM::DomFactory::create_text(m_arena, text);
     if (!new_text) {
         m_failed = true;
         return;
     }
     parent->append_child(std::move(new_text));
+}
+
+void Parser::warn_depth_limit() {
+    if (m_warned_depth_limit) return;
+    m_warned_depth_limit = true;
+    HB_LOG_WARN("[parser] DOM depth limit of " << DOM::kMaxDomDepth << " reached; omitting deeper content");
 }
 
 void Parser::track_unsupported_tag(std::string_view tag_name) {

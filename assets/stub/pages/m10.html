@@ -1079,6 +1079,38 @@
         </script>
       </div>
 
+      <div class="card">
+        <h2>Deep DOM stays usable</h2>
+        <p class="card-lead">A generated page can nest hundreds of elements. Try the limit:
+          the engine should reject the extra child and keep that same node usable elsewhere.</p>
+        <button id="depth-try">Try deep nesting</button>
+        <p class="readout" id="depth-result">Ready</p>
+        <p class="note">Added in M10: parsed markup and script-created trees share a depth bound.
+          The readout reports the accepted depth and whether the rejected node was preserved.</p>
+        <script>
+          document.getElementById('depth-try').addEventListener('click', function () {
+            var root = document.createElement('div');
+            var parent = root;
+            var accepted = 1;
+            var rejected = false;
+            for (var i = 0; i < 200; i++) {
+              var child = document.createElement('div');
+              if (parent.appendChild(child) === null) {
+                rejected = true;
+                var spare = document.createElement('div');
+                var preserved = spare.appendChild(child) === child;
+                document.getElementById('depth-result').textContent =
+                  'Stopped at ' + accepted + ' nodes; rejected node preserved: ' + preserved;
+                break;
+              }
+              parent = child;
+              accepted++;
+            }
+            if (!rejected) document.getElementById('depth-result').textContent = 'No limit reached';
+          });
+        </script>
+      </div>
+
       <p class="note"><a href="https://example.dev/">&laquo; Back to the stub web</a></p>
       <div class="fixed-badge">fixed &mdash; I do not scroll</div>
     </div>
