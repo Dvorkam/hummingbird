@@ -3,6 +3,7 @@
 #include <string>
 
 #include "core/ArenaAllocator.h"
+#include "core/dom/DomDepthLimit.h"
 #include "core/dom/Element.h"
 #include "core/dom/Node.h"
 #include "core/dom/Text.h"
@@ -61,6 +62,83 @@ TEST(DocumentScriptHostTest, CreatesAndAppendsElementSubtree) {
     EXPECT_EQ(host.get_text_content(root.get()), "One");
     EXPECT_EQ(host.parent_node(li), root.get());
     EXPECT_TRUE(host.consume_mutations());
+}
+
+TEST(DocumentScriptHostTest, DepthLimitRejectsMovesBeforeChangingOwnership) {
+    ArenaAllocator arena(1 << 18, 16);
+    auto root = Element::create(arena, "div");
+    DocumentScriptHost host;
+    host.reset(root.get(), &arena);
+
+    auto* source = host.create_element("div");
+    auto* subtree = host.create_element("div");
+    auto* leaf = host.create_element("span");
+    ASSERT_EQ(host.append_child(subtree, leaf), leaf);
+    ASSERT_EQ(host.append_child(source, subtree), subtree);
+    ASSERT_EQ(host.append_child(root.get(), source), source);
+
+    Node* deep = root.get();
+    for (size_t depth = 1; depth < Hummingbird::DOM::kMaxDomDepth - 1; ++depth) {
+        auto* child = host.create_element("div");
+        ASSERT_EQ(host.append_child(deep, child), child);
+        deep = child;
+    }
+    EXPECT_EQ(Hummingbird::DOM::node_depth(deep), Hummingbird::DOM::kMaxDomDepth - 1);
+    host.consume_mutations();
+
+    EXPECT_EQ(host.append_child(deep, subtree), nullptr);
+    EXPECT_EQ(host.insert_before(deep, subtree, nullptr), nullptr);
+    EXPECT_EQ(host.parent_node(subtree), source);
+    EXPECT_EQ(source->first_child(), subtree);
+    EXPECT_EQ(subtree->first_child(), leaf);
+    EXPECT_FALSE(host.consume_mutations());
+
+    auto* detached = host.create_element("div");
+    auto* detached_leaf = host.create_element("span");
+    ASSERT_EQ(host.append_child(detached, detached_leaf), detached_leaf);
+    auto* old_child = host.create_element("i");
+    ASSERT_EQ(host.append_child(deep, old_child), old_child);  // depth 96 is allowed
+    host.consume_mutations();
+    EXPECT_EQ(host.replace_child(deep, detached, old_child), nullptr);
+    EXPECT_EQ(host.parent_node(old_child), deep);
+    EXPECT_EQ(host.parent_node(detached), nullptr);
+    EXPECT_FALSE(host.consume_mutations());
+    EXPECT_EQ(host.append_child(root.get(), detached), detached) << "rejected detached node must remain owned";
+
+    host.consume_mutations();
+    host.set_text_content(old_child, "too deep");
+    EXPECT_EQ(old_child->first_child(), nullptr);
+    EXPECT_FALSE(host.consume_mutations());
+}
+
+TEST(DocumentScriptHostTest, DepthLimitRejectsInnerHtmlAndTextContentAtomically) {
+    ArenaAllocator arena(1 << 18, 16);
+    auto root = Element::create(arena, "div");
+    DocumentScriptHost host;
+    host.reset(root.get(), &arena);
+    Node* deep = root.get();
+    for (size_t depth = 1; depth < Hummingbird::DOM::kMaxDomDepth - 1; ++depth) {
+        auto* child = host.create_element("div");
+        ASSERT_EQ(host.append_child(deep, child), child);
+        deep = child;
+    }
+    host.set_text_content(deep, "original");  // text reaches depth 96
+    auto* old = deep->first_child();
+    ASSERT_NE(old, nullptr);
+    host.consume_mutations();
+
+    host.set_inner_html(deep, "<span>too deep</span>");
+    EXPECT_EQ(deep->first_child(), old);
+    EXPECT_EQ(host.get_text_content(deep), "original");
+    EXPECT_FALSE(host.consume_mutations());
+
+    auto* text = dynamic_cast<Text*>(old);
+    ASSERT_NE(text, nullptr);
+    host.set_text_content(old, "updated");  // editing an existing leaf is safe
+    EXPECT_EQ(text->get_text(), "updated");
+    host.consume_mutations();
+    host.set_text_content(old, "");
+    EXPECT_EQ(text->get_text(), "");
 }
 
 TEST(DocumentScriptHostTest, InsertBeforeOrdersChildren) {

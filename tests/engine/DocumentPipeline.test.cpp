@@ -13,6 +13,7 @@
 #include <unordered_set>
 #include <vector>
 
+#include "core/dom/DomDepthLimit.h"
 #include "core/dom/Element.h"
 #include "core/dom/Node.h"
 #include "core/dom/Text.h"
@@ -109,6 +110,32 @@ std::optional<Point> center_by_class(const Hummingbird::Layout::RenderObject* no
     return std::nullopt;
 }
 }  // namespace
+
+TEST(DocumentPipelineTest, DepthBoundarySurvivesStyleLayoutPaintAndTeardown) {
+    std::string html = "<html><body>";
+    for (size_t i = 0; i < Hummingbird::DOM::kMaxDomDepth - 4; ++i) html += "<div>";
+    html += "deepest-visible";  // text node sits exactly at the budget
+    for (size_t i = 0; i < Hummingbird::DOM::kMaxDomDepth - 4; ++i) html += "</div>";
+    html += "<p>after-deep-tree</p></body></html>";
+
+    ResourceStore store;
+    auto provider = Hummingbird::create_resource_provider();
+    ASSERT_NE(provider, nullptr);
+    auto engine = Hummingbird::create_script_engine();
+    ASSERT_NE(engine, nullptr);
+    DocumentPipeline pipeline(&store, provider.get(), nullptr, std::move(engine));
+    RecordingGraphicsContext graphics;
+    Rect viewport{0, 0, 400, 300};
+
+    ASSERT_TRUE(pipeline.parse_html(html));
+    pipeline.apply_styles_and_layout(graphics, viewport, "https://example.dev");
+    pipeline.paint(graphics, {viewport, false, 0.0f});
+    EXPECT_NE(std::find(graphics.drawn_texts.begin(), graphics.drawn_texts.end(), "deepest-visible"),
+              graphics.drawn_texts.end());
+    EXPECT_NE(std::find(graphics.drawn_texts.begin(), graphics.drawn_texts.end(), "after-deep-tree"),
+              graphics.drawn_texts.end());
+    pipeline.reset();
+}
 
 TEST(DocumentPipelineTest, DispatchesLoadHandler) {
     const std::string html = R"HTML(

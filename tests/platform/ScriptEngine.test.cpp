@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "core/ArenaAllocator.h"
+#include "core/dom/DomDepthLimit.h"
 #include "core/dom/Element.h"
 #include "core/dom/Text.h"
 #include "core/platform_api/ScriptEngineFactory.h"
@@ -104,6 +105,32 @@ TEST(ScriptEngineTest, BuildsListFromScratchThroughBindings) {
     EXPECT_EQ(host.get_text_content(kids[0]), "item0");
     EXPECT_EQ(host.get_text_content(kids[1]), "item2");
     EXPECT_TRUE(host.consume_mutations());
+}
+
+TEST(ScriptEngineTest, DepthLimitRejectsPublicAppendWithoutLosingTheNode) {
+    Hummingbird::Core::ArenaAllocator arena(1 << 18, 16);
+    auto root = Hummingbird::DOM::Element::create(arena, "div");
+    root->set_attribute("id", "root");
+    Hummingbird::Engine::DocumentScriptHost host;
+    host.reset(root.get(), &arena);
+    auto engine = Hummingbird::create_script_engine();
+    ASSERT_NE(engine, nullptr);
+    engine->bind_host(&host);
+
+    const std::string script =
+        "var root = document.getElementById('root');"
+        "var cursor = root;"
+        "for (var i = 1; i < " +
+        std::to_string(Hummingbird::DOM::kMaxDomDepth) +
+        "; ++i) { var child = document.createElement('div');"
+        "  if (cursor.appendChild(child) !== child) throw new Error('boundary'); cursor = child; }"
+        "var extra = document.createElement('span');"
+        "if (cursor.appendChild(extra) != null) throw new Error('limit');"
+        "if (extra.parentNode !== null) throw new Error('ownership');"
+        "if (root.appendChild(extra) !== extra) throw new Error('reusable');";
+    const auto result = engine->eval(script, "inline");
+    ASSERT_TRUE(result.ok) << result.error;
+    EXPECT_EQ(host.parent_node(root->last_child()), root.get());
 }
 
 TEST(ScriptEngineTest, ClassListDatasetAndAttributesThroughBindings) {

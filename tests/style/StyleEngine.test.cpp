@@ -2612,37 +2612,12 @@ TEST(StyleEngineTest, ALargeStylesheetWithFunctionalPseudosApplies) {
     SUCCEED();
 }
 
-// Stack depth: HTML tree construction, style computation, layout, painting and
-// the DOM's own destructor all recurse once per level, so a deeply nested
-// document is the classic way an engine dies silently. 500 levels segfaults and
-// 300 survives, so the real limit is near 400 — tracked as
-// T-STACK-DEPTH-LIMIT-1, which proposes capping nesting in the parser so every
-// later pass inherits the guarantee. This guards the depth we DO claim to
-// handle; raise it when the cap lands.
-// Detects a sanitizer build. MSVC has defined `__SANITIZE_ADDRESS__` since
-// 16.9, GCC has always defined it, and Clang answers through `__has_feature`.
-#if defined(__SANITIZE_ADDRESS__)
-#define HB_UNDER_ASAN 1
-#elif defined(__has_feature)
-#if __has_feature(address_sanitizer)
-#define HB_UNDER_ASAN 1
-#endif
-#endif
-
+// A pathologically nested document must be capped before the recursive style
+// walk. This test runs under ASan as well as Release.
 TEST(StyleEngineTest, ADeeplyNestedDocumentDoesNotExhaustTheStack) {
-#ifdef HB_UNDER_ASAN
-    // This test measures the STACK BUDGET, which is not a property of the code
-    // alone — ASan's redzones make every frame bigger, so the depth that is
-    // comfortably safe in a shipping build overflows under instrumentation.
-    // Lowering the depth to suit ASan would weaken the assertion for the build
-    // that actually ships, so the test is skipped there instead. The real fix is
-    // a parser-level nesting cap (`T-STACK-DEPTH-LIMIT-1`), after which the
-    // depth stops being a guess about the budget and this guard can go.
-    GTEST_SKIP() << "depth 300 exceeds the sanitizer build's stack budget; see T-STACK-DEPTH-LIMIT-1";
-#endif
     Hummingbird::Core::ArenaAllocator arena(1 << 22, 64);
     std::string html = "<html><body>";
-    const int kDepth = 300;  // below the ~400 limit tracked by T-STACK-DEPTH-LIMIT-1
+    const int kDepth = 500;
     for (int i = 0; i < kDepth; ++i) html += "<div class='d'>";
     html += "text";
     for (int i = 0; i < kDepth; ++i) html += "</div>";

@@ -73,6 +73,9 @@ public:
 private:
     struct ParseState {
         std::vector<DOM::Node*> open_elements;
+        // Start tags omitted at the depth limit. Their matching end tags must
+        // not pop an accepted ancestor from open_elements.
+        std::vector<std::string> ignored_elements;
         bool in_style = false;
         // Whether the currently open <textarea> has already absorbed a chunk of
         // content, so only the first one drops the spec's leading newline.
@@ -109,6 +112,7 @@ private:
     void maybe_close_paragraph(ParseState& state, std::string_view tag_name);
     void pop_to_matching_ancestor(ParseState& state, std::string_view tag_name);
     void maybe_close_list_item(ParseState& state, std::string_view tag_name);
+    void warn_depth_limit();
 
     Tokenizer m_tokenizer;
     Core::ArenaAllocator& m_arena;
@@ -118,6 +122,7 @@ private:
     std::vector<std::string> m_stylesheet_links;
     std::vector<std::string> m_image_links;
     bool m_failed = false;
+    bool m_warned_depth_limit = false;
 };
 
 }  // namespace Hummingbird::Html

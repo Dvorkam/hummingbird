@@ -3,7 +3,9 @@
 #include <gtest/gtest.h>
 
 #include <functional>
+#include <string>
 
+#include "core/dom/DomDepthLimit.h"
 #include "html/HtmlTagNames.h"
 #include "style/registry/CssPropertyNames.h"
 
@@ -12,6 +14,7 @@ namespace TagNames = Hummingbird::Html::TagNames;
 namespace PropertyNames = Hummingbird::Css::PropertyNames;
 
 namespace {
+const Hummingbird::DOM::Element* element_by_id(const Hummingbird::DOM::Node* node, std::string_view id);
 // Since T-HTML-TREE-SKELETON-1 every parsed DOCUMENT is `root > html > head +
 // body`, whether or not the author wrote those tags — which is what the HTML
 // spec's tree construction guarantees and what `document.body` depends on.
@@ -33,6 +36,56 @@ Hummingbird::DOM::Node* body_of(const Hummingbird::Html::Parser::Result& result)
 }
 }  // namespace
 
+TEST(HtmlParserTest, DepthLimitKeepsBoundaryTextAndFollowingSibling) {
+    using Hummingbird::DOM::kMaxDomDepth;
+    // root/html/body occupy three levels; the leaf text occupies one more.
+    std::string html;
+    for (size_t i = 0; i < kMaxDomDepth - 4; ++i) html += "<div>";
+    html += "kept";
+    for (size_t i = 0; i < kMaxDomDepth - 4; ++i) html += "</div>";
+    html += "<p id='after'>sibling</p>";
+
+    Hummingbird::Core::ArenaAllocator arena(1 << 18);
+    Parser parser(arena, html);
+    auto result = parser.parse();
+    ASSERT_NE(result.dom, nullptr);
+    auto* cursor = body_of(result);
+    ASSERT_NE(cursor, nullptr);
+    for (size_t i = 0; i < kMaxDomDepth - 4; ++i) {
+        ASSERT_FALSE(cursor->get_children().empty());
+        cursor = cursor->first_child();
+    }
+    ASSERT_EQ(cursor->get_children().size(), 1u);
+    auto* text = dynamic_cast<Hummingbird::DOM::Text*>(cursor->first_child());
+    ASSERT_NE(text, nullptr);
+    EXPECT_EQ(text->get_text(), "kept");
+    ASSERT_EQ(body_of(result)->get_children().size(), 2u);
+    EXPECT_NE(element_by_id(result.dom.get(), "after"), nullptr);
+}
+
+TEST(HtmlParserTest, DepthLimitDropsOverdeepSubtreeAndRecoversAtItsEnd) {
+    using Hummingbird::DOM::kMaxDomDepth;
+    std::string html;
+    for (size_t i = 0; i < kMaxDomDepth - 3; ++i) html += "<div>";
+    html += "<section><span>omitted</span><br></section><p id='inside'>kept</p>";
+    for (size_t i = 0; i < kMaxDomDepth - 3; ++i) html += "</div>";
+    html += "<p id='after'>sibling</p>";
+
+    Hummingbird::Core::ArenaAllocator arena(1 << 18);
+    Parser parser(arena, html);
+    auto result = parser.parse();
+    ASSERT_NE(result.dom, nullptr);
+    EXPECT_EQ(element_by_id(result.dom.get(), "inside"), nullptr);
+    EXPECT_NE(element_by_id(result.dom.get(), "after"), nullptr);
+    auto* cursor = body_of(result);
+    for (size_t i = 0; i < kMaxDomDepth - 3; ++i) {
+        ASSERT_NE(cursor, nullptr);
+        cursor = cursor->first_child();
+    }
+    ASSERT_NE(cursor, nullptr);
+    EXPECT_TRUE(cursor->get_children().empty());
+}
+
 TEST(HtmlParserTest, SimpleTreeConstruction) {
     std::string_view html = "<html><body><p>Hello</p></body></html>";
     Hummingbird::Core::ArenaAllocator arena(1024);
@@ -46,6 +99,28 @@ TEST(HtmlParserTest, SimpleTreeConstruction) {
     auto* body_node = body_of(result);
     ASSERT_NE(body_node, nullptr);
     ASSERT_EQ(body_node->get_children().size(), 1u);
+}
+
+TEST(HtmlParserTest, DepthLimitRecoversWhenMalformedContentClosesAnAcceptedAncestor) {
+    using Hummingbird::DOM::kMaxDomDepth;
+    std::string html;
+    for (size_t i = 0; i < kMaxDomDepth - 3; ++i) html += "<div>";
+    // The omitted section never closes. Closing accepted divs must still
+    // release skip mode; leave room for the sibling's text.
+    html += "<section><aside><br></div></div><p id='recovered'>visible</p>";
+    for (size_t i = 0; i < kMaxDomDepth - 5; ++i) html += "</div>";
+    html += "<p id='after'>tail</p>";
+    Hummingbird::Core::ArenaAllocator arena(1 << 18);
+    Parser parser(arena, html);
+    auto result = parser.parse();
+    ASSERT_NE(result.dom, nullptr);
+    auto* recovered = element_by_id(result.dom.get(), "recovered");
+    ASSERT_NE(recovered, nullptr);
+    ASSERT_EQ(recovered->get_children().size(), 1u);
+    auto* text = dynamic_cast<Hummingbird::DOM::Text*>(recovered->get_children().front().get());
+    ASSERT_NE(text, nullptr);
+    EXPECT_EQ(text->get_text(), "visible");
+    EXPECT_NE(element_by_id(result.dom.get(), "after"), nullptr);
 }
 
 TEST(HtmlParserTest, CoalescesAdjacentTextNodes) {
