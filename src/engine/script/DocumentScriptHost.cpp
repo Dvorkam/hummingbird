@@ -568,9 +568,9 @@ void DocumentScriptHost::set_scroll_position(DOM::Node* node, float left, float 
     if (!node) {
         // The page. Its offset lives in the Tab so it can survive a render-tree
         // rebuild, so writing the root box here would be undone by the next
-        // sync. The sink clamps against the real content height.
+        // sync. The sink clamps against the real scrollable extent.
         if (viewport_scroll_sink_) {
-            viewport_scroll_sink_(top);
+            viewport_scroll_sink_({left, top});
         }
         return;
     }
@@ -613,7 +613,7 @@ void DocumentScriptHost::scroll_into_view(DOM::Node* node) {
         if (is_viewport) {
             // The page's offset belongs to the Tab, not to the root box.
             if (viewport_scroll_sink_) {
-                viewport_scroll_sink_(y);
+                viewport_scroll_sink_({x, y});
             }
             continue;
         }

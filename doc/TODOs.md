@@ -148,6 +148,8 @@ inline. The full recommendation, including the M9 stories themselves, is the
 
 ## Milestone 10 (The Layouter II) - ACTIVE
 
+- [x] **[M10 P1, DONE 2026-09-26] T-M10-REVIEW-VIEWPORT-X-1:** two-axis viewport state/bridge, clamping and paint-cache identity. Four real Tab regressions cover drawing/clicks, fixed content, script axes, rebuild/resize, fragments and navigation; Release 1,547 passes/one existing GUI smoke skip. Details: [scroll review](milestones/m10_review_p2.md#t-m10-review-viewport-x-1--viewport-horizontal-script-scrolling-is-a-no-op).
+
 - [x] **[M10 P1, DONE 2026-09-26] T-M10-REVIEW-VIEWPORT-SCROLL-TARGET-1:** shared Document-to-Window event propagation, correct viewport target, detached-path isolation and target phases. Independent review approved; Release 1,543 passes/one existing GUI smoke skip. Details and regression evidence: [scroll review](milestones/m10_review_p2.md#t-m10-review-viewport-scroll-target-1--document-never-receives-page-scroll).
 
 **Current scope:** [Accepted 2026-09-24 release cut](milestones/m10_public_release.md). This supersedes the blanket Phase 3 commitment and older assignments. Required fixes, evidence gates and deferred owners are separate; live named-flow certification remains required. Historical ticket bodies are preserved; their current leading owner tags and the release cut take precedence.
@@ -489,6 +491,8 @@ its source drifts from it, which is the same failure the M9 kickoff found at
 milestone scale.
 
 ## Milestone 12 (The Framework Gauntlet) - aspirational
+
+- [ ] **[M12 P3, refactor] T-SCRIPT-VIEWPORT-BRIDGE-FANOUT-1: Reduce Viewport Bridge Forwarding Ceremony**; Goal: keep a viewport callback type change from requiring matching declarations and pass-through edits across Pipeline, Scripting, Controller and Host; Scope: the M10 two-axis bridge required eight trivial forwarding/type substitutions in a sixteen-file diff. Review the owning script context or shared bridge type at the next script-wiring change, preserving lifecycle boundaries and the Ports & Adapters firewall; Acceptance: viewport capabilities have one named contract and fewer mechanical forwarding edits without adding facades. Deferred because removing these layers is a lifecycle/API design decision, separate from changing scroll geometry.
 
 Draft in `doc/milestones/milestone12.md`, created 2026-07-26. Deliberately thinner
 than M9-M11: M12's scope is meant to be derived from missing-API telemetry at

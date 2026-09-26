@@ -683,6 +683,57 @@
         buttons.</p>
       </div>
 
+      <div class="card" id="viewport-axes">
+        <h2>The viewport scrolls horizontally too</h2>
+        <p class="card-lead">Expose the wide strip, then move the page 120 pixels to the right.
+        The strip and the page move together; the fixed badge stays in its corner.
+        The readout shows <code>scrollX</code>, <code>pageXOffset</code> and <code>scrollY</code>.</p>
+        <p>
+          <button id="viewport-right">Expose strip and scrollTo({left:120})</button>
+          <button id="viewport-down">scrollBy({top:40})</button>
+          <button id="viewport-reset">Return left and hide strip</button>
+        </p>
+        <p class="readout" id="viewport-offsets">X 0 &middot; pageXOffset 0 &middot; Y 0</p>
+        <div id="viewport-strip" style="height:60px; background:#dbeafe; position:relative;">
+          <span style="position:absolute; left:0; top:10px;">start: 0px</span>
+          <a id="viewport-far" href="#viewport-axes" style="position:absolute; left:1400px; top:10px; display:none;">far marker: 1400px &mdash; click to return</a>
+        </div>
+        <p><button id="viewport-find">Far marker.scrollIntoView()</button></p>
+        <p class="note">Added in M10: two-axis viewport scrolling, with the same offset for
+        drawing and clicks. A vertical-only move preserves X, and updating this readout rebuilds
+        the render tree without losing either axis. The far marker and an in-page fragment
+        can also bring horizontal overflow into view. Resizing the window clamps the position
+        when the wide strip no longer extends beyond it.</p>
+        <script>
+          (function () {
+            var strip = document.getElementById('viewport-strip');
+            var far = document.getElementById('viewport-far');
+            function report() {
+              document.getElementById('viewport-offsets').textContent =
+                'X ' + window.scrollX + ' / pageXOffset ' + window.pageXOffset + ' / Y ' + window.scrollY;
+            }
+            document.getElementById('viewport-right').addEventListener('click', function () {
+              strip.setAttribute('style', 'width:1800px;height:60px;background:#dbeafe;position:relative');
+              far.setAttribute('style', 'position:absolute;left:1400px;top:10px');
+              // Apply the new overflow after its mutation has been laid out.
+              requestAnimationFrame(function () { window.scrollTo({left:120}); report(); });
+            });
+            document.getElementById('viewport-down').addEventListener('click', function () {
+              window.scrollBy({top:40}); report();
+            });
+            document.getElementById('viewport-reset').addEventListener('click', function () {
+              window.scrollTo({left:0});
+              strip.setAttribute('style', 'height:60px;background:#dbeafe;position:relative');
+              far.setAttribute('style', 'display:none');
+              report();
+            });
+            document.getElementById('viewport-find').addEventListener('click', function () {
+              far.scrollIntoView(); report();
+            });
+          })();
+        </script>
+      </div>
+
       <script>
         (function () {
           var pane = document.getElementById('scroll-pane');

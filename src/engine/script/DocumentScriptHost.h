@@ -14,6 +14,7 @@
 #include "core/net/StorageArea.h"
 #include "core/platform_api/IScriptHost.h"
 #include "core/platform_api/ScriptFetch.h"
+#include "layout/geometry/Geometry.h"
 
 namespace Hummingbird::DOM {
 class Element;
@@ -125,7 +126,7 @@ public:
     // Tab, because it has to survive render-tree rebuilds. Reads can come
     // straight off the root box (it is synced from the Tab every frame), but a
     // write has to go back the other way or the next sync overwrites it.
-    using ViewportScrollSink = std::function<void(float top)>;
+    using ViewportScrollSink = std::function<void(Layout::Point)>;
     void set_viewport_scroll_sink(ViewportScrollSink sink) { viewport_scroll_sink_ = std::move(sink); }
 
     // The laid-out tree the geometry above is read from. Pushed by the pipeline

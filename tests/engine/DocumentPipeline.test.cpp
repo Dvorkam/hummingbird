@@ -2061,7 +2061,7 @@ TEST(DocumentPipelineTest, ANewDocumentDoesNotInheritScrollEventState) {
 
     ASSERT_TRUE(pipeline.parse_html(tall_document));
     pipeline.apply_styles_and_layout(graphics, viewport, "https://example.dev/old");
-    pipeline.sync_viewport_scroll(viewport, 120.0f);
+    pipeline.sync_viewport_scroll(viewport, {0.0f, 120.0f});
     ASSERT_TRUE(pipeline.dispatch_scroll_events().handled);
 
     pipeline.reset();

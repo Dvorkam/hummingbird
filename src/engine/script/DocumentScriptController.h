@@ -52,7 +52,7 @@ public:
     void set_focus_sink(std::function<void(DOM::Element*, bool)> sink);
     // The laid-out tree the scroll-geometry bindings read (10.2.2).
     void set_render_tree(Layout::RenderObject* root);
-    void set_viewport_scroll_sink(std::function<void(float)> sink);
+    void set_viewport_scroll_sink(std::function<void(Layout::Point)> sink);
     // Scrolls the element named by a URL fragment into view (10.2.2). Returns
     // false when the document has no such target, which is a real answer: a
     // `#name` that matches nothing must leave the page where it is.

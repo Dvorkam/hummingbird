@@ -57,7 +57,7 @@ public:
     // window.scrollTo / scrollIntoView reaching the PAGE: its offset lives in
     // the Tab so it survives render-tree rebuilds, so a script write has to go
     // back there rather than onto the root box.
-    void set_viewport_scroll_sink(std::function<void(float)> sink);
+    void set_viewport_scroll_sink(std::function<void(Layout::Point)> sink);
     // Scrolls a URL fragment's target into view (10.2.2); false when absent.
     bool scroll_fragment_into_view(DocumentModel& model, std::string_view fragment);
     // One `scroll` event per moved container per frame (10.2.2).
