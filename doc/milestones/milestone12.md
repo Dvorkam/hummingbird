@@ -160,9 +160,9 @@ belongs here — they are the floor, not the ceiling.
   1. **mouse-down ordering** — the `click` dispatch runs before the focus
      transition's `blur`/`change`/`focus` (browsers fire blur/change on mousedown,
      *before* click); see `DocumentEventRouter::handle_mouse_down`.
-  2. **`window` is not on the propagation path** — bubbling events stop at
-     `document`, so `window.addEventListener('click')` never fires (`hashchange`
-     targets window directly and works).
+  2. **Done in M10, 2026-09-26:** Window is on the shared propagation path for
+     connected nodes and Document (except `load`); viewport scroll targets
+     Document. See `T-M10-REVIEW-VIEWPORT-SCROLL-TARGET-1`.
   3. **string-form `el.dispatchEvent('x')` defaults `cancelable` to true** (spec:
      false) — a ScriptEngine test currently locks this in.
   4. **no `Event`/`CustomEvent` constructors** — pages that `new CustomEvent(...)`

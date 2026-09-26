@@ -190,6 +190,8 @@ public:
     virtual DOM::Node* replace_child(DOM::Node* parent, DOM::Node* new_child, DOM::Node* old_child) = 0;
 
     // --- Traversal accessors (7.1.1) ---
+    // Whether this node's ancestor chain reaches the live document root.
+    virtual bool is_connected(DOM::Node* node) = 0;
     virtual DOM::Node* parent_node(DOM::Node* node) = 0;
     virtual DOM::Node* first_child(DOM::Node* node) = 0;
     virtual DOM::Node* last_child(DOM::Node* node) = 0;

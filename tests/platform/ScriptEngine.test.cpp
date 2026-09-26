@@ -514,6 +514,16 @@ TEST(ScriptEngineTest, CaptureTargetBubblePropagationOrder) {
         "on('gp', 'gp-cap', true);  on('gp', 'gp-bub', false);"
         "on('p',  'p-cap',  true);  on('p',  'p-bub',  false);"
         "on('child', 'c-cap', true); on('child', 'c-bub', false);"
+        "window.addEventListener('x', function(e) {"
+        "  globalThis.log.push('win-cap');"
+        "  globalThis.winCapture = e.target === document.getElementById('child') &&"
+        "    e.currentTarget === window && e.eventPhase === 1;"
+        "}, true);"
+        "window.addEventListener('x', function(e) {"
+        "  globalThis.log.push('win-bub');"
+        "  globalThis.winBubble = e.target === document.getElementById('child') &&"
+        "    e.currentTarget === window && e.eventPhase === 3;"
+        "});"
         // document catches the bubbling event too (delegation).
         "document.addEventListener('x', function(e) {"
         "  globalThis.log.push('doc-bub');"
@@ -521,9 +531,10 @@ TEST(ScriptEngineTest, CaptureTargetBubblePropagationOrder) {
         "  globalThis.docCurrent = (e.currentTarget === document);"
         "});"
         "document.getElementById('child').dispatchEvent({ type: 'x', bubbles: true });"
-        "check('order', globalThis.log.join(',') === 'gp-cap,p-cap,c-cap,c-bub,p-bub,gp-bub,doc-bub');"
+        "check('order', globalThis.log.join(',') === 'win-cap,gp-cap,p-cap,c-cap,c-bub,p-bub,gp-bub,doc-bub,win-bub');"
         "check('doc-target', globalThis.docTarget === true);"
         "check('doc-current', globalThis.docCurrent === true);"
+        "check('window-phases', globalThis.winCapture && globalThis.winBubble);"
         "true;",
         "inline");
     EXPECT_TRUE(result.ok) << result.error;
@@ -2311,6 +2322,202 @@ struct ScrollScriptFixture {
     }
 };
 }  // namespace
+
+TEST(ScriptEngineTest, ViewportScrollTargetsDocumentAndBubblesToWindowOnce) {
+    ScrollScriptFixture fixture;
+    fixture.build("<div id='pane'></div>", "");
+    const auto setup = fixture.engine->eval(R"JS(
+        var log = [], saved;
+        function record(tag, current, phase) {
+            return function(e) {
+                saved = e;
+                log.push(tag + ':' + (e.target === document && e.currentTarget === current &&
+                    this === current && e.eventPhase === phase && e.bubbles && !e.cancelable));
+                e.preventDefault();
+            };
+        }
+        window.addEventListener('scroll', record('window-capture', window, 1), true);
+        document.addEventListener('scroll', record('document-first', document, 2));
+        document.addEventListener('scroll', record('document-capture', document, 2), true);
+        window.addEventListener('scroll', record('window-bubble', window, 3));
+    )JS",
+                                            "inline");
+    ASSERT_TRUE(setup.ok) << setup.error;
+    ASSERT_TRUE(fixture.engine->dispatch_scroll_event(nullptr));
+    EXPECT_EQ(fixture.eval_to_string("log.join(',')"),
+              "window-capture:true,document-capture:true,document-first:true,window-bubble:true");
+    EXPECT_EQ(fixture.eval_to_string("saved.target === document && saved.currentTarget === null && "
+                                     "saved.eventPhase === 0 && !saved.defaultPrevented"),
+              "true");
+}
+
+TEST(ScriptEngineTest, ElementScrollCapturesThroughWindowWithoutBubbling) {
+    ScrollScriptFixture fixture;
+    fixture.build("<div id='parent'><div id='pane'></div></div>", "");
+    const auto setup = fixture.engine->eval(R"JS(
+        var log = [], pane = document.getElementById('pane'), parent = document.getElementById('parent');
+        function record(tag, current, phase) {
+            return function(e) {
+                log.push(tag + ':' + (e.target === pane && e.currentTarget === current &&
+                    e.eventPhase === phase && !e.bubbles && !e.cancelable));
+            };
+        }
+        window.addEventListener('scroll', record('window-capture', window, 1), true);
+        document.addEventListener('scroll', record('document-capture', document, 1), true);
+        parent.addEventListener('scroll', record('parent-capture', parent, 1), true);
+        pane.addEventListener('scroll', record('pane', pane, 2));
+        window.addEventListener('scroll', record('window-bubble', window, 3));
+        document.addEventListener('scroll', record('document-bubble', document, 3));
+        parent.addEventListener('scroll', record('parent-bubble', parent, 3));
+    )JS",
+                                            "inline");
+    ASSERT_TRUE(setup.ok) << setup.error;
+    ASSERT_TRUE(fixture.engine->dispatch_scroll_event(fixture.host.get_element_by_id("pane")));
+    EXPECT_EQ(fixture.eval_to_string("log.join(',')"),
+              "window-capture:true,document-capture:true,parent-capture:true,pane:true");
+}
+
+TEST(ScriptEngineTest, ViewportScrollPropagationStopsAtWindowCaptureAndDocumentTarget) {
+    ScrollScriptFixture fixture;
+    fixture.build("<div id='pane'></div>", "");
+    const auto setup = fixture.engine->eval(R"JS(
+        var log = [], mode = '';
+        window.addEventListener('scroll', function(e) {
+            log.push('window-first');
+            if (mode === 'capture-stop') e.stopPropagation();
+            if (mode === 'capture-immediate') e.stopImmediatePropagation();
+        }, true);
+        window.addEventListener('scroll', function() { log.push('window-second'); }, true);
+        document.addEventListener('scroll', function(e) {
+            log.push('document-first');
+            if (mode === 'target-stop') e.stopPropagation();
+            if (mode === 'target-immediate') e.stopImmediatePropagation();
+        });
+        document.addEventListener('scroll', function() { log.push('document-second'); });
+        document.addEventListener('scroll', function(e) {
+            log.push('document-capture');
+            if (mode === 'target-capture-stop') e.stopPropagation();
+            if (mode === 'target-capture-immediate') e.stopImmediatePropagation();
+        }, true);
+        document.addEventListener('scroll', function() { log.push('document-capture-second'); }, true);
+        window.addEventListener('scroll', function() { log.push('window-bubble'); });
+    )JS",
+                                            "inline");
+    ASSERT_TRUE(setup.ok) << setup.error;
+    const auto dispatch = [&](const std::string& mode, const std::string& expected) {
+        ASSERT_TRUE(fixture.engine->eval("log = []; mode = '" + mode + "';", "inline").ok);
+        ASSERT_TRUE(fixture.engine->dispatch_scroll_event(nullptr));
+        EXPECT_EQ(fixture.eval_to_string("log.join(',')"), expected) << mode;
+    };
+    dispatch("capture-stop", "window-first,window-second");
+    dispatch("capture-immediate", "window-first");
+    dispatch("target-stop",
+             "window-first,window-second,document-capture,document-capture-second,document-first,document-second");
+    dispatch("target-immediate", "window-first,window-second,document-capture,document-capture-second,document-first");
+    dispatch("target-capture-stop", "window-first,window-second,document-capture,document-capture-second");
+    dispatch("target-capture-immediate", "window-first,window-second,document-capture");
+}
+
+TEST(ScriptEngineTest, DetachedEventPathsStayWithinTheirTreeAfterRemoval) {
+    ScrollScriptFixture fixture;
+    fixture.build("<div id='pane'></div><div id='parent'><div id='removable'></div></div>", "");
+    EXPECT_TRUE(fixture.host.is_connected(fixture.dom.get()));
+    EXPECT_TRUE(fixture.host.is_connected(fixture.host.get_element_by_id("pane")));
+    EXPECT_FALSE(fixture.host.is_connected(nullptr));
+    const auto result = fixture.engine->eval(R"JS(
+        var log = [], saved, expectedTarget;
+        function record(tag) {
+            return function(e) {
+                saved = e;
+                log.push(tag + ':' + e.eventPhase + ':' + (e.target === expectedTarget && e.currentTarget === this));
+            };
+        }
+        window.addEventListener('local', record('window-capture'), true);
+        window.addEventListener('local', record('window-bubble'));
+        document.addEventListener('local', record('document-capture'), true);
+        document.addEventListener('local', record('document-bubble'));
+        var detached = document.createElement('div'), child = document.createElement('span');
+        detached.appendChild(child);
+        detached.addEventListener('local', record('root-capture'), true);
+        detached.addEventListener('local', record('root-bubble'));
+        child.addEventListener('local', record('child'));
+        expectedTarget = child;
+        child.dispatchEvent({ type: 'local', bubbles: true });
+        var childLog = log.join(',');
+        log = []; expectedTarget = detached;
+        detached.dispatchEvent({ type: 'local', bubbles: true });
+        var rootLog = log.join(',');
+        var pane = document.getElementById('removable');
+        pane.addEventListener('local', record('pane'));
+        log = []; expectedTarget = pane;
+        pane.dispatchEvent({ type: 'local', bubbles: true });
+        var connectedLog = log.join(',');
+        document.getElementById('parent').removeChild(pane);
+        log = [];
+        pane.dispatchEvent({ type: 'local', bubbles: true });
+    )JS",
+                                             "inline");
+    ASSERT_TRUE(result.ok) << result.error;
+    EXPECT_EQ(fixture.eval_to_string("childLog"), "root-capture:1:true,child:2:true,root-bubble:3:true");
+    EXPECT_EQ(fixture.eval_to_string("rootLog"), "root-capture:2:true,root-bubble:2:true");
+    EXPECT_EQ(fixture.eval_to_string("connectedLog"),
+              "window-capture:1:true,document-capture:1:true,pane:2:true,document-bubble:3:true,window-bubble:3:true");
+    EXPECT_EQ(fixture.eval_to_string("log.join(',')"), "pane:2:true");
+    EXPECT_EQ(fixture.eval_to_string("saved.eventPhase === 0 && saved.currentTarget === null"), "true");
+}
+
+TEST(ScriptEngineTest, DirectWindowDispatchHasNoDocumentAncestor) {
+    ScrollScriptFixture fixture;
+    fixture.build("<div id='pane'></div>", "");
+    const auto result = fixture.engine->eval(R"JS(
+        var log = [], saved;
+        document.addEventListener('direct', function() { log.push('document-capture'); }, true);
+        document.addEventListener('direct', function() { log.push('document-bubble'); });
+        window.addEventListener('direct', function(e) {
+            saved = e;
+            log.push('window:' + (e.target === window && e.currentTarget === window && e.eventPhase === 2));
+        });
+        window.dispatchEvent({ type: 'direct', bubbles: true });
+    )JS",
+                                             "inline");
+    ASSERT_TRUE(result.ok) << result.error;
+    EXPECT_EQ(fixture.eval_to_string("log.join(',')"), "window:true");
+    EXPECT_EQ(fixture.eval_to_string("saved.currentTarget === null && saved.eventPhase === 0"), "true");
+}
+
+TEST(ScriptEngineTest, DocumentLoadDoesNotPropagateToWindow) {
+    ScrollScriptFixture fixture;
+    fixture.build("<div id='pane'></div>", "");
+    const auto result = fixture.engine->eval(R"JS(
+        var log = [], pane = document.getElementById('pane'), expectedTarget;
+        function record(tag) {
+            return function(e) {
+                log.push(tag + ':' + e.eventPhase + ':' + (e.target === expectedTarget && e.currentTarget === this));
+            };
+        }
+        ['load', 'ordinary'].forEach(function(type) {
+            window.addEventListener(type, record('window-capture'), true);
+            window.addEventListener(type, record('window-bubble'));
+            document.addEventListener(type, record('document-capture'), true);
+            document.addEventListener(type, record('document-bubble'));
+        });
+        pane.addEventListener('load', record('pane'));
+        expectedTarget = document;
+        document.dispatchEvent({ type: 'load', bubbles: true });
+        var documentLoad = log.join(',');
+        log = []; expectedTarget = pane;
+        pane.dispatchEvent({ type: 'load', bubbles: true });
+        var elementLoad = log.join(',');
+        log = []; expectedTarget = document;
+        document.dispatchEvent({ type: 'ordinary', bubbles: true });
+    )JS",
+                                             "inline");
+    ASSERT_TRUE(result.ok) << result.error;
+    EXPECT_EQ(fixture.eval_to_string("documentLoad"), "document-capture:2:true,document-bubble:2:true");
+    EXPECT_EQ(fixture.eval_to_string("elementLoad"), "document-capture:1:true,pane:2:true,document-bubble:3:true");
+    EXPECT_EQ(fixture.eval_to_string("log.join(',')"),
+              "window-capture:1:true,document-capture:2:true,document-bubble:2:true,window-bubble:3:true");
+}
 
 TEST(ScriptEngineTest, ScrollMetricsReportTheLaidOutBox) {
     ScrollScriptFixture fixture;
