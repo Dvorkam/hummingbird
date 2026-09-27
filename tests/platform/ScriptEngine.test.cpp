@@ -2794,3 +2794,99 @@ TEST(ScriptEngineTest, ScrollIntoViewOnAVisibleElementIsANoOp) {
     ASSERT_NE(pane, nullptr);
     EXPECT_FLOAT_EQ(fixture.host.scroll_metrics(pane).scroll_top, 0.0f);
 }
+
+TEST(ScriptEngineTest, ScrollingElementIsReadonlyAndUsesTheM10DocumentSelectionPolicy) {
+    // M10 has no parser document-mode state: all three use the live html root.
+    const std::string doctypes[]{"<!doctype html>", "", "<!DOCTYPE HTML PUBLIC '-//W3C//DTD HTML 3.2 Final//EN'>"};
+    for (const auto& doctype : doctypes) {
+        SCOPED_TRACE(doctype);
+        Hummingbird::Core::ArenaAllocator arena(16384, 4);
+        const std::string html = doctype + "<html id='selected'><body><p>content</p></body></html>";
+        Hummingbird::Html::Parser parser(arena, html);
+        auto parsed = parser.parse();
+        Hummingbird::Engine::DocumentScriptHost host;
+        host.reset(parsed.dom.get(), &arena);
+        auto engine = Hummingbird::create_script_engine();
+        engine->bind_host(&host);
+        auto result = engine->eval(R"JS(
+            var original = document.scrollingElement;
+            if (original !== document.documentElement || original !== document.getElementById('selected'))
+                throw new Error('root wrapper identity');
+            document.scrollingElement = document.body;
+            if (document.scrollingElement !== original) throw new Error('writable alias');
+            var descriptor = Object.getOwnPropertyDescriptor(document, 'scrollingElement');
+            if (typeof descriptor.get !== 'function' || descriptor.set !== undefined)
+                throw new Error('getter descriptor');
+        )JS",
+                                   "inline");
+        EXPECT_TRUE(result.ok) << result.error;
+        EXPECT_FALSE(engine->eval("'use strict'; document.scrollingElement = null;", "inline").ok);
+    }
+    auto engine = Hummingbird::create_script_engine();
+    // Document is installed by the first non-null host bind, not construction.
+    Hummingbird::Engine::DocumentScriptHost empty_host;
+    engine->bind_host(&empty_host);
+    EXPECT_TRUE(
+        engine->eval("if (document.scrollingElement !== null) throw new Error('missing document');", "inline").ok);
+    engine->bind_host(nullptr);
+    EXPECT_TRUE(engine->eval("if (document.scrollingElement !== null) throw new Error('missing host');", "inline").ok);
+}
+
+TEST(ScriptEngineTest, ScrollingElementRetiresRemovedRootsAndDoesNotAliasOtherHtmlOrBodyBoxes) {
+    ScrollScriptFixture fixture;
+    fixture.build("<div id='pane'></div>", "body { width:1400px; height:1000px; }");
+    auto* root = fixture.render_tree.get();
+    root->set_visible_size_override(300.0f, 200.0f);
+    int viewport_writes = 0;
+    fixture.host.set_viewport_scroll_sink([&](Hummingbird::Layout::Point point) {
+        ++viewport_writes;
+        root->set_scroll_offset(point);
+    });
+    auto* selected = fixture.host.document_part(Hummingbird::IScriptHost::DocumentPart::ScrollingElement);
+    ASSERT_NE(selected, nullptr);
+    ASSERT_TRUE(
+        fixture.engine->eval("var savedRoot = document.scrollingElement; savedRoot.scrollTo(120,80);", "inline").ok);
+    ASSERT_EQ(viewport_writes, 1) << "the viewport route must be live before isolation checks";
+    EXPECT_EQ(fixture.eval_to_string("document.scrollingElement.scrollLeft === window.scrollX && "
+                                     "document.scrollingElement.scrollTop === window.scrollY && "
+                                     "document.scrollingElement.clientWidth === 300 && "
+                                     "document.scrollingElement.clientHeight === 200 && "
+                                     "document.scrollingElement.scrollWidth === 1400 && "
+                                     "document.scrollingElement.scrollHeight === 1000"),
+              "true");
+    auto* body = fixture.host.document_part(Hummingbird::IScriptHost::DocumentPart::Body);
+    ASSERT_NE(body, nullptr);
+    auto* nested_html = fixture.host.create_element("html");
+    ASSERT_EQ(fixture.host.append_child(body, nested_html), nested_html);
+    EXPECT_FALSE(fixture.host.scroll_metrics(nested_html).laid_out);
+    EXPECT_FLOAT_EQ(fixture.host.scroll_metrics(body).client_width, 1400.0f);
+    fixture.host.set_scroll_position(body, 20.0f, 30.0f);
+    fixture.host.set_scroll_position(nested_html, 20.0f, 30.0f);
+    EXPECT_EQ(viewport_writes, 1);
+    EXPECT_FLOAT_EQ(root->scroll_offset().x, 120.0f);
+    EXPECT_FLOAT_EQ(root->scroll_offset().y, 80.0f);
+
+    auto* parent = fixture.host.parent_node(selected);
+    ASSERT_EQ(fixture.host.remove_child(parent, selected), selected);
+    EXPECT_TRUE(
+        fixture.engine->eval("if (document.scrollingElement !== null) throw new Error('removed root');", "inline").ok);
+    // The old render tree can still exist until the mutation pass; its html
+    // box must already have ordinary metrics instead of the viewport override.
+    EXPECT_NE(fixture.host.scroll_metrics(selected).client_width, 300.0f);
+    EXPECT_TRUE(fixture.engine->eval("savedRoot.scrollTo(50,60);", "inline").ok);
+    EXPECT_EQ(viewport_writes, 1);
+
+    auto* replacement = fixture.host.create_element("html");
+    ASSERT_EQ(fixture.host.append_child(parent, replacement), replacement);
+    EXPECT_TRUE(fixture.engine
+                    ->eval("if (document.scrollingElement !== document.documentElement || "
+                           "document.scrollingElement === savedRoot) throw new Error('replacement root');",
+                           "inline")
+                    .ok);
+    fixture.host.set_scroll_position(replacement, 160.0f, 90.0f);
+    EXPECT_EQ(viewport_writes, 2);
+    EXPECT_FLOAT_EQ(root->scroll_offset().x, 160.0f);
+    EXPECT_FLOAT_EQ(root->scroll_offset().y, 90.0f);
+    fixture.host.set_render_tree(nullptr);
+    EXPECT_FALSE(fixture.host.scroll_metrics(selected).laid_out);
+}

@@ -193,6 +193,7 @@ private:
     // code, and a tree walk per read would make it quadratic. The map is dropped
     // wholesale by set_render_tree, which is the only moment it can go stale.
     Layout::RenderObject* render_object_for(const DOM::Node* node);
+    bool is_viewport_scroll_target(DOM::Node* node);
 
     DOM::Node* root_ = nullptr;
     Core::ArenaAllocator* arena_ = nullptr;

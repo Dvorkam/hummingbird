@@ -2342,6 +2342,8 @@ void QuickJSScriptEngine::install_document_bindings() {
     // not something pages actually do, and reading is the gap that broke them.
     define_getter_magic(document, "documentElement", js_document_get_part,
                         static_cast<int>(IScriptHost::DocumentPart::DocumentElement));
+    define_getter_magic(document, "scrollingElement", js_document_get_part,
+                        static_cast<int>(IScriptHost::DocumentPart::ScrollingElement));
     define_getter_magic(document, "body", js_document_get_part, static_cast<int>(IScriptHost::DocumentPart::Body));
     define_getter_magic(document, "head", js_document_get_part, static_cast<int>(IScriptHost::DocumentPart::Head));
     JS_SetPropertyStr(context_, document, "createElement",

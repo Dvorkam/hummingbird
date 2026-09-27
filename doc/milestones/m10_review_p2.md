@@ -93,6 +93,25 @@ stops, `target`, `currentTarget`, and `eventPhase` are pinned by tests.
 
 ### T-M10-REVIEW-SCROLLING-ELEMENT-1 — the documented viewport alias is absent
 
+**Completed 2026-09-26.** Getter-only `document.scrollingElement` reuses the
+document element's DOM wrapper. One live-selection predicate routes its six
+metrics and scroll writes/methods to the viewport; Body, nested HTML and removed
+old roots retain ordinary element routing. Three new binding/real Tab regressions
+cover identity, readonly/null behavior, root replacement/isolation, both axes and
+rebuild persistence. Separate review approved. Allowing every element to alias
+the viewport makes the isolation regression fail while the real Tab control
+passes; restored source passes the full suite (1,550 passes, one GUI smoke skip).
+Evidence: `build/m10-scrolling-element-final-build.log` and
+`build/m10-scrolling-element-final-tests.log`. Manual demo/remote CI remain pending.
+
+**M10 mode decision, 2026-09-26.** Hummingbird currently has no parser-owned
+document mode and does not distinguish quirks from standards layout. This unit
+uses its existing standards-style root selection: the live `<html>` element,
+or null when none exists. Missing/legacy doctypes do not select Body. True quirks
+Body/null selection remains explicitly unsupported under
+`T-DOCUMENT-QUIRKS-MODE-1`; do not infer mode from markup in the bindings.
+The two-axis viewport prerequisite landed as `c09279e`.
+
 **Evidence.** `IScriptHost` and `DocumentScriptHost` describe a null node as
 `document.scrollingElement`, but the QuickJS Document object defines only
 `documentElement`, `head`, and `body`; there is no `scrollingElement` getter.

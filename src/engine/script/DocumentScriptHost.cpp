@@ -278,7 +278,10 @@ DOM::Element* DocumentScriptHost::document_part(DocumentPart part) {
     // `root_` is the parser's synthetic "root" wrapper, not the document
     // element, so <html> is looked up one level down rather than assumed.
     DOM::Element* document_element = first_child_element_named(root_, "html");
-    if (part == DocumentPart::DocumentElement) {
+    // The parser has no document mode yet. M10 consistently selects the live
+    // html root, including omitted/legacy doctypes; quirks body selection is
+    // deferred until document mode is represented (T-DOCUMENT-QUIRKS-MODE-1).
+    if (part == DocumentPart::DocumentElement || part == DocumentPart::ScrollingElement) {
         return document_element;
     }
     if (!document_element) {
@@ -527,11 +530,17 @@ Layout::RenderObject* DocumentScriptHost::render_object_for(const DOM::Node* nod
     return it == render_lookup_.end() ? nullptr : it->second;
 }
 
+bool DocumentScriptHost::is_viewport_scroll_target(DOM::Node* node) {
+    // Resolve each time: removing/replacing html immediately retires its alias,
+    // and another html element elsewhere in the document is an ordinary box.
+    return !node || node == document_part(DocumentPart::ScrollingElement);
+}
+
 IScriptHost::ScrollMetrics DocumentScriptHost::scroll_metrics(DOM::Node* node) {
     ScrollMetrics metrics;
-    // A null node is the document's scrolling element — the viewport, which is
-    // the render tree's root box.
-    Layout::RenderObject* box = node ? render_object_for(node) : render_root_;
+    // Window's null target and the current scrolling element alias the same
+    // viewport root; every other element keeps its own box metrics.
+    Layout::RenderObject* box = is_viewport_scroll_target(node) ? render_root_ : render_object_for(node);
     if (!box) return metrics;
     metrics.laid_out = true;
 
@@ -565,7 +574,7 @@ IScriptHost::ScrollMetrics DocumentScriptHost::scroll_metrics(DOM::Node* node) {
 }
 
 void DocumentScriptHost::set_scroll_position(DOM::Node* node, float left, float top) {
-    if (!node) {
+    if (is_viewport_scroll_target(node)) {
         // The page. Its offset lives in the Tab so it can survive a render-tree
         // rebuild, so writing the root box here would be undone by the next
         // sync. The sink clamps against the real scrollable extent.
