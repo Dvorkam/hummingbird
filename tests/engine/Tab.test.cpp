@@ -1907,3 +1907,41 @@ TEST(EngineTabTest, FragmentAndScrollIntoViewReachHorizontalViewportOverflow) {
     EXPECT_NE(std::find(harness.context().drawn_texts.begin(), harness.context().drawn_texts.end(), "FOUND"),
               harness.context().drawn_texts.end());
 }
+
+TEST(EngineTabTest, ScrollingElementSharesBothViewportAxesAndSurvivesRebuilds) {
+    const std::string html = R"HTML(<!doctype html><html><head><style>
+      body { margin:0; padding:0; width:1600px; height:1200px; }
+      button { position:fixed; top:10px; width:80px; height:30px; }
+      #write { left:10px; } #by { left:100px; } #window { left:190px; } #read { left:280px; }
+      #status { position:fixed; left:20px; top:220px; }
+      </style></head><body>
+      <button id="write" onclick="document.scrollingElement.scrollLeft=120; document.scrollingElement.scrollTo({top:80}); document.documentElement.scrollTop=90">Write</button>
+      <button id="by" onclick="document.scrollingElement.scrollBy(30,10)">By</button>
+      <button id="window" onclick="window.scrollTo(200,160)">Window</button>
+      <button id="read" onclick="var r=document.scrollingElement; document.getElementById('status').textContent=[r===document.documentElement,r.scrollLeft,window.scrollX,r.scrollTop,window.scrollY,r.clientWidth,r.clientHeight,r.scrollWidth,r.scrollHeight].join(',')">Read</button>
+      <span id="status">Ready</span></body></html>)HTML";
+    HeadlessTabHarness harness(std::make_unique<InlineNetwork>(html), std::make_unique<InlineNetwork>(html),
+                               Hummingbird::create_resource_provider());
+    load_two_axis_page(harness);
+    ASSERT_TRUE(harness.dispatch_click({15.0f, 15.0f}).handled);
+    EXPECT_FLOAT_EQ(harness.tab().scroll_x(), 120.0f);
+    EXPECT_FLOAT_EQ(harness.tab().scroll_y(), 90.0f);
+    ASSERT_TRUE(harness.dispatch_click({105.0f, 15.0f}).handled);
+    EXPECT_FLOAT_EQ(harness.tab().scroll_x(), 150.0f);
+    EXPECT_FLOAT_EQ(harness.tab().scroll_y(), 100.0f);
+    ASSERT_TRUE(harness.dispatch_click({285.0f, 15.0f}).mutated);
+    harness.paint();
+    EXPECT_NE(std::find(harness.context().drawn_texts.begin(), harness.context().drawn_texts.end(),
+                        "true,150,150,100,100,400,300,1600,1200"),
+              harness.context().drawn_texts.end());
+    EXPECT_FLOAT_EQ(harness.tab().scroll_x(), 150.0f);
+    EXPECT_FLOAT_EQ(harness.tab().scroll_y(), 100.0f);
+    // Window writes are visible through the same live alias after its rebuild.
+    ASSERT_TRUE(harness.dispatch_click({195.0f, 15.0f}).handled);
+    ASSERT_TRUE(harness.dispatch_click({285.0f, 15.0f}).mutated);
+    harness.context().drawn_texts.clear();
+    harness.paint();
+    EXPECT_NE(std::find(harness.context().drawn_texts.begin(), harness.context().drawn_texts.end(),
+                        "true,200,200,160,160,400,300,1600,1200"),
+              harness.context().drawn_texts.end());
+}

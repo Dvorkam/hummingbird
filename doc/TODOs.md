@@ -148,6 +148,8 @@ inline. The full recommendation, including the M9 stories themselves, is the
 
 ## Milestone 10 (The Layouter II) - ACTIVE
 
+- [x] **[M10 P1, DONE 2026-09-26] T-M10-REVIEW-SCROLLING-ELEMENT-1:** readonly live-root alias with shared viewport geometry and writes, both axes and rebuild persistence; detached/other elements stay local. M10 root policy and true-quirks deferral are explicit. Independent review approved; Release 1,550 passes/one existing GUI smoke skip. Details: [scroll review](milestones/m10_review_p2.md#t-m10-review-scrolling-element-1--the-documented-viewport-alias-is-absent).
+
 - [x] **[M10 P1, DONE 2026-09-26] T-M10-REVIEW-VIEWPORT-X-1:** two-axis viewport state/bridge, clamping and paint-cache identity. Four real Tab regressions cover drawing/clicks, fixed content, script axes, rebuild/resize, fragments and navigation; Release 1,547 passes/one existing GUI smoke skip. Details: [scroll review](milestones/m10_review_p2.md#t-m10-review-viewport-x-1--viewport-horizontal-script-scrolling-is-a-no-op).
 
 - [x] **[M10 P1, DONE 2026-09-26] T-M10-REVIEW-VIEWPORT-SCROLL-TARGET-1:** shared Document-to-Window event propagation, correct viewport target, detached-path isolation and target phases. Independent review approved; Release 1,543 passes/one existing GUI smoke skip. Details and regression evidence: [scroll review](milestones/m10_review_p2.md#t-m10-review-viewport-scroll-target-1--document-never-receives-page-scroll).
@@ -491,6 +493,8 @@ its source drifts from it, which is the same failure the M9 kickoff found at
 milestone scale.
 
 ## Milestone 12 (The Framework Gauntlet) - aspirational
+
+- [ ] **[M12 P2] T-DOCUMENT-QUIRKS-MODE-1: Own And Apply Document Compatibility Mode**; Goal: distinguish standards, limited-quirks and quirks from parser input and carry mode through document lifecycle; Scope: parse doctype semantics in HTML, expose engine-owned mode, and implement CSSOM root/Body scrolling selection and `compatMode` consistently rather than guessing in bindings. M10 explicitly uses the engine's existing standards-style root selection even without a doctype; Acceptance: mode vectors and navigation/reset tests, correct quirks Body/null `scrollingElement` behavior, and no viewport routing for detached or unrelated elements; Tests: parser and script/Tab integration fixtures. Full quirks layout differences require separately scoped evidence.
 
 - [ ] **[M12 P3, refactor] T-SCRIPT-VIEWPORT-BRIDGE-FANOUT-1: Reduce Viewport Bridge Forwarding Ceremony**; Goal: keep a viewport callback type change from requiring matching declarations and pass-through edits across Pipeline, Scripting, Controller and Host; Scope: the M10 two-axis bridge required eight trivial forwarding/type substitutions in a sixteen-file diff. Review the owning script context or shared bridge type at the next script-wiring change, preserving lifecycle boundaries and the Ports & Adapters firewall; Acceptance: viewport capabilities have one named contract and fewer mechanical forwarding edits without adding facades. Deferred because removing these layers is a lifecycle/API design decision, separate from changing scroll geometry.
 

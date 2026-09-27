@@ -547,6 +547,7 @@ TEST(DocumentScriptHostTest, ResolvesTheDocumentPartsFromParsedHtml) {
     auto* document_element = host.document_part(DocumentScriptHost::DocumentPart::DocumentElement);
     ASSERT_NE(document_element, nullptr);
     EXPECT_EQ(host.node_name(document_element), "HTML");
+    EXPECT_EQ(host.document_part(DocumentScriptHost::DocumentPart::ScrollingElement), document_element);
 
     auto* body = host.document_part(DocumentScriptHost::DocumentPart::Body);
     ASSERT_NE(body, nullptr);
@@ -615,6 +616,7 @@ TEST(DocumentScriptHostTest, DocumentPartsExistEvenWhenTheMarkupOmitsThem) {
 TEST(DocumentScriptHostTest, DocumentPartsAreNullWithoutADocument) {
     DocumentScriptHost host;
     EXPECT_EQ(host.document_part(DocumentScriptHost::DocumentPart::Body), nullptr);
+    EXPECT_EQ(host.document_part(DocumentScriptHost::DocumentPart::ScrollingElement), nullptr);
 }
 
 TEST(DocumentScriptHostTest, ClearDropsTheRenderTreeCache) {

@@ -1449,6 +1449,9 @@ groupings are historical; individual tickets remain separate reviewable units.
 - [ ] 10.12.1: **Deferred M12** — attribute and complex relational selectors; only a captured gate failure can promote an attribute-selector slice.
 - [ ] 10.12.2: **Deferred M12** — generated-content baseline; evidence-gated for essential M10 content.
 - [ ] 10.12.3: Scroll review findings, latching/reclamping and interactive scrollbars.
+  `T-M10-REVIEW-SCROLLING-ELEMENT-1` completed 2026-09-26: readonly live-root
+  alias with viewport metrics/writes, both axes and rebuild persistence. Current
+  standards-style root policy is explicit; actual quirks mode remains deferred.
   `T-M10-REVIEW-VIEWPORT-X-1` completed 2026-09-26: two-axis viewport
   state/bridge, clamping and paint-cache identity, with real Tab integration tests.
   `T-M10-REVIEW-VIEWPORT-SCROLL-TARGET-1` completed 2026-09-26: shared

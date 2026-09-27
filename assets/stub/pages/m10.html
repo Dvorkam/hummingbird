@@ -691,9 +691,10 @@
         <p>
           <button id="viewport-right">Expose strip and scrollTo({left:120})</button>
           <button id="viewport-down">scrollBy({top:40})</button>
+          <button id="viewport-root">scrollingElement.scrollLeft = 240</button>
           <button id="viewport-reset">Return left and hide strip</button>
         </p>
-        <p class="readout" id="viewport-offsets">X 0 &middot; pageXOffset 0 &middot; Y 0</p>
+        <p class="readout" id="viewport-offsets">X 0 &middot; pageXOffset 0 &middot; Y 0 &middot; root identity: pending</p>
         <div id="viewport-strip" style="height:60px; background:#dbeafe; position:relative;">
           <span style="position:absolute; left:0; top:10px;">start: 0px</span>
           <a id="viewport-far" href="#viewport-axes" style="position:absolute; left:1400px; top:10px; display:none;">far marker: 1400px &mdash; click to return</a>
@@ -704,13 +705,20 @@
         the render tree without losing either axis. The far marker and an in-page fragment
         can also bring horizontal overflow into view. Resizing the window clamps the position
         when the wide strip no longer extends beyond it.</p>
+        <p class="note">Added in M10: <code>document.scrollingElement</code> is the same object as
+        <code>document.documentElement</code>, and its scroll properties move this viewport.
+        Expose the strip first, then try the root write: X and root.scrollLeft should both read
+        240 while Y stays put. M10 selects the HTML root for all doctypes; quirks-mode Body
+        selection is deferred until document mode is implemented.</p>
         <script>
           (function () {
             var strip = document.getElementById('viewport-strip');
             var far = document.getElementById('viewport-far');
             function report() {
+              var root = document.scrollingElement;
               document.getElementById('viewport-offsets').textContent =
-                'X ' + window.scrollX + ' / pageXOffset ' + window.pageXOffset + ' / Y ' + window.scrollY;
+                'X ' + window.scrollX + ' / pageXOffset ' + window.pageXOffset + ' / Y ' + window.scrollY +
+                ' / root identity: ' + (root === document.documentElement) + ' / root.scrollLeft ' + root.scrollLeft;
             }
             document.getElementById('viewport-right').addEventListener('click', function () {
               strip.setAttribute('style', 'width:1800px;height:60px;background:#dbeafe;position:relative');
@@ -720,6 +728,9 @@
             });
             document.getElementById('viewport-down').addEventListener('click', function () {
               window.scrollBy({top:40}); report();
+            });
+            document.getElementById('viewport-root').addEventListener('click', function () {
+              document.scrollingElement.scrollLeft = 240; report();
             });
             document.getElementById('viewport-reset').addEventListener('click', function () {
               window.scrollTo({left:0});
