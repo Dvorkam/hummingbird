@@ -413,3 +413,24 @@ TEST(StackingContextDemoTest, CardFiveLiftsARelativeBoxAboveALaterBlock) {
     // And the boxes have to overlap, or the ordering above is unobservable.
     EXPECT_TRUE(rect_intersects(Rect{30, 20, 200, 60}, Rect{120, 60, 200, 60}));
 }
+
+// A box may be culled only when nothing it COVERS is on screen, and a box covers
+// its descendants' overflow as well as its own border box. A `height: 0`
+// wrapper around visible content is an ordinary way to write a collapsing
+// panel; its own rect has no area, so testing that rect alone against the
+// viewport dropped the wrapper AND every descendant from painting.
+TEST(StackingContextTest, AZeroHeightBoxStillPaintsTheContentThatOverflowsIt) {
+    PaintOrderFixture fixture;
+    fixture.build("<div id='wrap'><div id='kid'>visible</div></div>", "#wrap { height: 0; } #kid { height: 40px; }");
+    EXPECT_GE(fixture.index_of("kid"), 0) << "the overflowing child was culled with its zero-height parent";
+    EXPECT_EQ(fixture.hit(10.0f, 20.0f), "kid") << "and a click on it found nothing";
+}
+
+// The other direction: a box scrolled clean off the top still drops, subtree
+// and all, once nothing under it reaches the screen either.
+TEST(StackingContextTest, ABoxWhoseOverflowIsAlsoOffScreenIsStillCulled) {
+    PaintOrderFixture fixture;
+    fixture.build("<div id='spacer'></div><div id='gone'><div id='kid'>x</div></div>",
+                  "#spacer { height: 2000px; } #gone { height: 0; } #kid { height: 40px; }");
+    EXPECT_EQ(fixture.index_of("kid"), -1) << "a subtree entirely below the viewport was painted";
+}
