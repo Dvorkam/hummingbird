@@ -39,7 +39,8 @@ Each run gets its own folder under `runs\refdiff\` (gitignored):
   page can be all red over a single root cause.
 - **`hummingbird_said` matters.** Exit `3` means the page never settled; the
   line names what it was waiting for ("2 resource(s) in flight"). Exit `4`
-  means Hummingbird's screenshot is its own error page.
+  means Hummingbird's screenshot is its own error page, or blank when it
+  refused the URL outright (a `data:` URL, for one); that exit is immediate.
 - **Rerun once if a network page's result looks strange.** A slow server can
   time out one run and not the next.
 

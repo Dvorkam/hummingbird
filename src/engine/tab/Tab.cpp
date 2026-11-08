@@ -819,6 +819,13 @@ void Tab::consume_pending_resources(IGraphicsContext& graphics, const Layout::Re
         handle_document_ready(result.document_url, result.effective_url, result.document_error, graphics, viewport);
         return;
     }
+    // A document update that is not ready is a navigation that failed with no
+    // page to show (the loader refused the scheme, or a built-in page had no
+    // body). Nothing else will arrive for it, so say so rather than leave the
+    // tab looking as if it were still loading.
+    if (!result.document_url.empty() && result.document_url == navigation_lifecycle_.requested_url()) {
+        document_failed_ = true;
+    }
     process_incremental_resource_updates(result, graphics, viewport);
 }
 

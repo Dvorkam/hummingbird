@@ -101,6 +101,20 @@ TEST(SettleTrackerTest, TimesOutAndSaysWhatItWasWaitingFor) {
     EXPECT_EQ(no_document.waiting_for(), "the document");
 }
 
+TEST(SettleTrackerTest, AFailedNavigationWithNoPageSettlesAtOnce) {
+    SettleTracker tracker(at(0), 5000, 200);
+    Tab::LoadProgress failed;
+    failed.document_failed = true;
+    EXPECT_EQ(tracker.observe(at(16), failed, {}), SettleTracker::State::Settled)
+        << "no document will ever arrive, so there is nothing to wait for";
+
+    // An error page IS a document: it settles like any other page.
+    SettleTracker error_page(at(0), 5000, 200);
+    auto shown = idle_progress();
+    shown.document_failed = true;
+    EXPECT_EQ(error_page.observe(at(16), shown, {1, 100}), SettleTracker::State::Waiting);
+}
+
 TEST(SettleTrackerTest, SettledWinsOverATimeoutDueInTheSameObservation) {
     SettleTracker tracker(at(0), 300, 100);
     EXPECT_EQ(tracker.observe(at(200), idle_progress(), {1, 100}), SettleTracker::State::Waiting);
@@ -325,4 +339,24 @@ TEST_F(HeadlessCaptureTest, HideScrollbarsLeavesOutTheScrollThumb) {
             expect_pixel(x, y, {255, 255, 255}, "--hide-scrollbars");
         }
     }
+}
+
+// S009#3 nit: a URL the tab refuses to open (`data:` is not a web scheme here)
+// used to wait out the whole timeout and exit 3 "waiting for the document".
+// Nothing more can arrive for it, so it exits 4 at once with a blank picture.
+TEST_F(HeadlessCaptureTest, AUrlTheTabCannotOpenFailsAtOnce) {
+    auto tab = make_tab(std::make_unique<Hummingbird::Test::InlineNetwork>(kBlocksPage));
+    auto opts = options(40, 30);
+    opts.url = "data:text/html,<p>hello</p>";
+    opts.timeout_ms = 5000;
+    const auto started = std::chrono::steady_clock::now();
+    const auto result = Hummingbird::App::capture_screenshot(*tab, opts, 50);
+    const auto took = std::chrono::steady_clock::now() - started;
+    tab->shutdown();
+
+    EXPECT_EQ(result.exit, HeadlessExit::NavigationFailed) << result.message;
+    EXPECT_NE(result.message.find("no page to show"), std::string::npos) << result.message;
+    EXPECT_LT(took, std::chrono::milliseconds(2000)) << "must not wait out the 5000 ms timeout";
+    ASSERT_TRUE(load_png()) << "a failed capture still leaves a picture";
+    expect_pixel(20, 15, {255, 255, 255}, "blank: there is no document");
 }

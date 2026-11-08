@@ -136,8 +136,8 @@ std::string headless_usage() {
            "Loads <url> with no window, waits until the page settles (or the timeout passes)\n"
            "and writes the content viewport as PNG. Exit codes: 0 settled, 1 failure,\n"
            "2 bad arguments, 3 timed out (PNG still written), 4 navigation failed (PNG of\n"
-           "the error page still written). --hide-scrollbars leaves out the overlay\n"
-           "scroll thumbs. Chrome's --disable-gpu and\n"
+           "the error page, or a blank one, still written). --hide-scrollbars leaves out\n"
+           "the overlay scroll thumbs. Chrome's --disable-gpu and\n"
            "--force-device-scale-factor=1 are accepted and ignored.";
 }
 

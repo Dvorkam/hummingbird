@@ -164,9 +164,11 @@ public:
     struct LoadProgress {
         // A response was parsed and a render tree built for it.
         bool document_ready = false;
-        // The document request failed at the transport (DNS, TLS, timeout...)
-        // and what is showing is the engine's error page. An HTTP 404 is NOT a
-        // failure: the server answered and its page is the page.
+        // The document request failed. Either at the transport (DNS, TLS,
+        // timeout...), and what is showing is the engine's error page; or before
+        // any request (a scheme the engine refuses, such as `data:`), and there
+        // is no document at all, so `document_ready` never becomes true. An HTTP
+        // 404 is NOT a failure: the server answered and its page is the page.
         bool document_failed = false;
         // `load` has been dispatched, so every document-order script has run.
         bool load_event_dispatched = false;

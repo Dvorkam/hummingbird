@@ -324,7 +324,8 @@ never stop (a carousel) do not hold the capture. Each run starts from an empty
 profile and writes nothing back to yours.
 
 Exit codes: `0` settled, `1` failure (no PNG), `2` bad arguments, `3` timed out
-(PNG still written), `4` navigation failed (PNG of the error page written).
+(PNG still written), `4` navigation failed (PNG of the error page written, or a
+blank one at once for a URL Hummingbird does not open, such as `data:`).
 Unknown flags are an error, so a misspelt flag cannot silently produce no file.
 
 `scripts\ref_diff.ps1` screenshots the same page in Hummingbird and Chrome (or
