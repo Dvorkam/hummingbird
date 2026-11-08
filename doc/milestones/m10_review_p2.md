@@ -132,7 +132,7 @@ using the standards-mode answer everywhere.
 
 ### T-M10-REVIEW-SCHEDULED-SCROLL-1 — timer/rAF scrolling misses its current frame
 
-**Completed, pending review.** Written 2026-09-27 as uncommitted WIP; landed on
+**Completed; reviewed by Gutenberg (S007#6), merged 2026-11-08.** Written 2026-09-27 as uncommitted WIP; landed on
 `phase/brunel-scheduled-scroll-repaint-2` on 2026-11-08 after a first version
 was sent back in review (S007).
 
