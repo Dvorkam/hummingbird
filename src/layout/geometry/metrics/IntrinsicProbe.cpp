@@ -154,7 +154,10 @@ float min_content_from_current_geometry(RenderObject& box) {
             minimum = std::max(minimum, box.get_rect().width);
         }
     }
-    return minimum;
+    // Clamped by the box's own min/max-width, as `intrinsic_width` clamps it:
+    // the table filled here answers for the same children that function would
+    // otherwise be asked about, and a cache hit must not disagree with a miss.
+    return clamp_border_box_width_to_min_max(style, insets, minimum, std::nullopt);
 }
 
 // Records the min-content width of every box in a subtree that has just been

@@ -1428,3 +1428,82 @@ TEST(ReplacedResizeTest, AnImageThatDecodesToADifferentSizeNeedsARelayout) {
     EXPECT_TRUE(render->intrinsic_size_changed(context))
         << "the decoded image is a different shape than the box was sized for";
 }
+
+// --- shrink-to-fit honours min-width and max-width ---------------------------
+//
+// CSS 2.1 10.3.9 computes a shrink-to-fit width as the TENTATIVE width, and
+// 10.4 then clamps it like any other: max-width first, min-width last. The
+// shrink used to be applied after the clamp, as a bare `min(rect, content)`, so
+// a `min-width: 100px` badge reading "hi" came out 16px wide.
+TEST(BlockBoxTest, AShrinkToFitInlineBlockHonoursItsOwnMinWidth) {
+    AtomicInlineFixture fixture;
+    auto badge = DomFactory::create_element(fixture.arena, Tag::Span);
+    badge->set_attribute("id", "badge");
+    badge->append_child(DomFactory::create_text(fixture.arena, "hi"));
+    fixture.layout_with(std::move(badge), "#badge { display: inline-block; min-width: 100px; }");
+    EXPECT_FLOAT_EQ(fixture.width_of("badge"), 100.0f) << "the shrink-to-fit width undercut the box's own min-width";
+}
+
+TEST(BlockBoxTest, AShrinkToFitInlineBlocksMinWidthIsInItsBoxSizingUnits) {
+    AtomicInlineFixture fixture;
+    auto badge = DomFactory::create_element(fixture.arena, Tag::Span);
+    badge->set_attribute("id", "badge");
+    badge->append_child(DomFactory::create_text(fixture.arena, "hi"));
+    fixture.layout_with(std::move(badge), "#badge { display: inline-block; min-width: 100px; padding: 0 10px; }");
+    EXPECT_FLOAT_EQ(fixture.width_of("badge"), 120.0f) << "a content-box min-width plus 20px of padding";
+}
+
+// The same clamp, one level down: a block child's max-content CONTRIBUTION to a
+// shrink-to-fit parent is its content clamped by its own min/max-width (CSS
+// Sizing 3 5.1). The measurement read only the content, so the parent wrapped a
+// child that was then laid out wider -- or narrower -- than the room it got.
+TEST(BlockBoxTest, AChildsMinWidthCountsTowardsItsShrinkToFitParent) {
+    AtomicInlineFixture fixture;
+    auto wrapper = DomFactory::create_element(fixture.arena, Tag::Span);
+    wrapper->set_attribute("id", "wrapper");
+    auto kid = DomFactory::create_element(fixture.arena, Tag::Div);
+    kid->set_attribute("id", "kid");
+    kid->append_child(DomFactory::create_text(fixture.arena, "hi"));
+    wrapper->append_child(std::move(kid));
+    fixture.layout_with(std::move(wrapper), "#wrapper { display: inline-block; } #kid { min-width: 300px; }");
+    EXPECT_FLOAT_EQ(fixture.width_of("kid"), 300.0f);
+    EXPECT_FLOAT_EQ(fixture.width_of("wrapper"), 300.0f) << "the parent shrank around the child's text, not its box";
+}
+
+// The child's content here is one unbreakable 192px word, so it overflows its
+// own 100px box -- and the parent wraps the BOX, not the overflow.
+//
+// Narrowed on purpose: with WRAPPABLE text the parent still comes out narrower
+// than 100px, because the measuring pass lays the child out at its max-width and
+// reads back the already-wrapped lines rather than the unwrapped max-content.
+// A clamp cannot repair a measurement that was taken too narrow; that half is
+// filed separately (review pass 1, T-LAYOUT-MAX-WIDTH-WRAPS-MAX-CONTENT-1).
+TEST(BlockBoxTest, AChildsMaxWidthCapsItsContributionToItsShrinkToFitParent) {
+    AtomicInlineFixture fixture;
+    auto wrapper = DomFactory::create_element(fixture.arena, Tag::Span);
+    wrapper->set_attribute("id", "wrapper");
+    auto kid = DomFactory::create_element(fixture.arena, Tag::Div);
+    kid->set_attribute("id", "kid");
+    kid->append_child(DomFactory::create_text(fixture.arena, "aaaaaaaaaaaaaaaaaaaaaaaa"));
+    wrapper->append_child(std::move(kid));
+    fixture.layout_with(std::move(wrapper), "#wrapper { display: inline-block; } #kid { max-width: 100px; }");
+    EXPECT_FLOAT_EQ(fixture.width_of("kid"), 100.0f);
+    EXPECT_FLOAT_EQ(fixture.width_of("wrapper"), 100.0f)
+        << "the parent took the child's overflowing 192px word instead of the child's 100px box";
+}
+
+// A PERCENTAGE min/max on the child cannot clamp its contribution: during the
+// measurement there is no containing block for it to be a percentage of (CSS
+// Sizing 3 5.2.1 treats it as `auto`/`none`), and resolving it anyway against
+// the ~100000px probe is the balloon this engine has met nine times.
+TEST(BlockBoxTest, AChildsPercentMinWidthDoesNotInflateItsShrinkToFitParent) {
+    AtomicInlineFixture fixture;
+    auto wrapper = DomFactory::create_element(fixture.arena, Tag::Span);
+    wrapper->set_attribute("id", "wrapper");
+    auto kid = DomFactory::create_element(fixture.arena, Tag::Div);
+    kid->set_attribute("id", "kid");
+    kid->append_child(DomFactory::create_text(fixture.arena, "hi"));
+    wrapper->append_child(std::move(kid));
+    fixture.layout_with(std::move(wrapper), "#wrapper { display: inline-block; } #kid { min-width: 50%; }");
+    EXPECT_LT(fixture.width_of("wrapper"), 800.0f) << "a percentage min-width resolved against the measurement probe";
+}

@@ -311,7 +311,18 @@ void apply_atomic_inline_sizing(RenderObject& box, const LayoutInput& input) {
         required_width = inset_left + inset_right;
     }
 
-    rect.width = std::min(rect.width, required_width);
+    // The shrink-to-fit width is the TENTATIVE width (CSS 2.1 §10.3.9), and
+    // §10.4 clamps it like any other. `rect.width` already honours max-width --
+    // the layout above applied it -- but shrinking it afterwards could undercut
+    // min-width, so a `min-width: 100px` badge reading "hi" came out 16px wide.
+    //
+    // No percentage basis: this box's percentages are resolved against the
+    // bounds it was handed, which in the definite pass of
+    // `measure_atomic_inline` is its own shrunk width rather than its
+    // containing block. That is a separate defect, and resolving them here
+    // against the same wrong basis would only repeat it.
+    rect.width =
+        Metrics::clamp_border_box_width_to_min_max(style, insets, std::min(rect.width, required_width), std::nullopt);
 
     box.set_rect(rect);
     enforce_min_input_content_box(box, insets);
