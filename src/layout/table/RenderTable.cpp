@@ -45,7 +45,6 @@ float layout_table_children(RenderTable& table, IGraphicsContext& context, const
 void RenderTable::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
     const Rect& bounds = input.bounds;
     const SizeConstraint constraint = input.constraint;
-    const auto* style = get_computed_style();
     Metrics::Insets insets = Metrics::compute_insets(*this);
     float available_width = Metrics::compute_available_width(bounds, insets);
     auto plan = compute_table_column_layout(*this, context, available_width, constraint);
@@ -175,8 +174,9 @@ void RenderTableRow::layout_row(IGraphicsContext& context, const Rect& bounds, c
     m_rect.height = row_height;
 }
 
-// The narrowest this cell can be: laid out at width 0 so every inline run wraps
-// as hard as it can, the answer is the longest unbreakable unit
+// The narrowest this cell can be: laid out at the narrowest POSITIVE width so
+// every inline run wraps as hard as it can, the answer is the longest
+// unbreakable unit
 // (T-LAYOUT-TABLE-NO-SHRINK-1). Automatic table layout needs BOTH intrinsic
 // sizes — max-content alone can only say how wide a column wants to be, never
 // how far it may be squeezed when there is not enough room.
@@ -205,18 +205,11 @@ float RenderTableCell::measure_min_intrinsic_width(IGraphicsContext& context) {
     begin_direct_layout_pass(measure);
     BlockBox::layout_impl(context, measure);
 
-    const auto* style = get_computed_style();
-    const float padding_left = style ? style->padding.left : 0.0f;
-    const float padding_right = style ? style->padding.right : 0.0f;
-    const float border_left = style ? style->border_width.left : 0.0f;
-    const float border_right = style ? style->border_width.right : 0.0f;
-    const float inset_left = padding_left + border_left;
-    const float inset_right = padding_right + border_right;
-
-    const Metrics::Insets measure_insets{inset_left, inset_right, 0.0f, 0.0f};
-    const float content_right =
-        Metrics::intrinsic_content_right(*this, measure_insets, Metrics::IntrinsicSize::MinContent);
-    const float result = std::max(content_right + inset_right, inset_left + inset_right);
+    // The style's insets, not the used ones: this is an intrinsic pass, where a
+    // percentage padding is zero (see `begin_direct_layout_pass`).
+    const Metrics::Insets insets = Metrics::compute_insets(get_computed_style());
+    const float content_right = Metrics::intrinsic_content_right(*this, insets, Metrics::IntrinsicSize::MinContent);
+    const float result = std::max(content_right + insets.right, insets.left + insets.right);
     Metrics::cache_cell_intrinsic_width(*this, /*min_content=*/true, result);
 
     // Per-CELL tracing under the same flag as the column plan
@@ -268,13 +261,8 @@ float RenderTableCell::measure_intrinsic_width(IGraphicsContext& context) {
     begin_direct_layout_pass(measure);
     BlockBox::layout_impl(context, measure);
 
-    const auto* style = get_computed_style();
-    float padding_left = style ? style->padding.left : 0.0f;
-    float padding_right = style ? style->padding.right : 0.0f;
-    float border_left = style ? style->border_width.left : 0.0f;
-    float border_right = style ? style->border_width.right : 0.0f;
-    float inset_left = padding_left + border_left;
-    float inset_right = padding_right + border_right;
+    // Same insets as `measure_min_intrinsic_width`, for the same reason.
+    const Metrics::Insets insets = Metrics::compute_insets(get_computed_style());
 
     // Use the child's content width, not its rendered width: a display:block
     // child stretched to fill the measurement box would otherwise report
@@ -286,14 +274,8 @@ float RenderTableCell::measure_intrinsic_width(IGraphicsContext& context) {
     // reported tens of thousands of pixels of content
     // (T-LAYOUT-AUTO-WIDTH-BALLOON-1). One cell measuring wrong is then summed
     // across the row, which is how a Wikipedia navbox reached 303014px.
-    const Metrics::Insets measure_insets{inset_left, inset_right, 0.0f, 0.0f};
-    const float content_right = Metrics::intrinsic_content_right(*this, measure_insets);
-
-    float required_width = content_right + inset_right;
-    float minimum_width = inset_left + inset_right;
-    if (required_width < minimum_width) {
-        required_width = minimum_width;
-    }
+    const float content_right = Metrics::intrinsic_content_right(*this, insets);
+    const float required_width = std::max(content_right + insets.right, insets.left + insets.right);
 
     m_rect.width = required_width;
     Metrics::cache_cell_intrinsic_width(*this, /*min_content=*/false, required_width);
@@ -301,8 +283,6 @@ float RenderTableCell::measure_intrinsic_width(IGraphicsContext& context) {
 }
 
 void RenderTableCell::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
-    const Rect& bounds = input.bounds;
-    const SizeConstraint constraint = input.constraint;
     BlockBox::layout_impl(context, input);
 
     const auto* style = get_computed_style();

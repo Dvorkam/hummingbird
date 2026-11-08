@@ -97,25 +97,6 @@ ProbePassScope::~ProbePassScope() {
 
 namespace {
 
-// The min-content width of a box whose subtree is ALREADY laid out at
-// min-content, read out of the rects without laying anything out again.
-//
-// A box with no CHILDREN decomposes into nothing and the loop returns its
-// insets. That is right for an empty box and wrong for one that carries content
-// itself — a text run placed straight into the render tree reported a minimum of
-// zero, so a tight row squeezed it to nothing. An AUTHORED width is excluded
-// because it is a statement about the box rather than its content: an empty
-// `width: 200px` item may still be squeezed to nothing.
-//
-// That exclusion also catches REPLACED leaves, which is wrong and is not fixed
-// here: an intrinsically 100px `<img>` declared `width: 200px` has a content
-// minimum of 100 and is reported as having none. The obvious discriminator —
-// "does the box take part in inline layout" — does not work, because
-// `RenderImage::should_inline` gates on the computed `display`, and blockifying
-// flex items makes every replaced item block-level, so `Inline()` is false for
-// exactly the boxes it would need to catch. A correct fix needs a predicate for
-// "carries intrinsic content" that does not mean "is inline-level"
-// (T-LAYOUT-REPLACED-CONTENT-MINIMUM-1).
 // A child's min-content width, from the table when it is already there.
 //
 // `cache_subtree_min_content` fills the table depth-first, so by the time a
@@ -143,6 +124,25 @@ float cached_child_min_content(RenderObject& child, IntrinsicSize which) {
     return intrinsic_width(child, which);
 }
 
+// The min-content width of a box whose subtree is ALREADY laid out at
+// min-content, read out of the rects without laying anything out again.
+//
+// A box with no CHILDREN decomposes into nothing and the loop returns its
+// insets. That is right for an empty box and wrong for one that carries content
+// itself — a text run placed straight into the render tree reported a minimum of
+// zero, so a tight row squeezed it to nothing. An AUTHORED width is excluded
+// because it is a statement about the box rather than its content: an empty
+// `width: 200px` item may still be squeezed to nothing.
+//
+// That exclusion also catches REPLACED leaves, which is wrong and is not fixed
+// here: an intrinsically 100px `<img>` declared `width: 200px` has a content
+// minimum of 100 and is reported as having none. The obvious discriminator —
+// "does the box take part in inline layout" — does not work, because
+// `RenderImage::should_inline` gates on the computed `display`, and blockifying
+// flex items makes every replaced item block-level, so `Inline()` is false for
+// exactly the boxes it would need to catch. A correct fix needs a predicate for
+// "carries intrinsic content" that does not mean "is inline-level"
+// (T-LAYOUT-REPLACED-CONTENT-MINIMUM-1).
 float min_content_from_current_geometry(RenderObject& box) {
     const auto* style = box.get_computed_style();
     const Insets insets = compute_insets(style);
