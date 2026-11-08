@@ -49,6 +49,7 @@ public:
     bool begin_document_cache(const Hummingbird::Layout::Rect& viewport) override;
     void end_document_cache() override;
     void draw_document_cache() override;
+    bool read_pixels(ImageBitmap& out) override;
 
 private:
     struct ImageCacheKey {

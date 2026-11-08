@@ -115,6 +115,7 @@ add_executable(HummingbirdTests
     platform/ImageDecoder.test.cpp
     platform/ScriptEngine.test.cpp
     platform/CacheUtils.test.cpp
+    platform/OffscreenGraphics.test.cpp
     platform/Blend2DFontCache.test.cpp
     platform/SDLInputTranslation.test.cpp
     network/StubNetwork.test.cpp
@@ -153,6 +154,8 @@ add_executable(HummingbirdAppTests
     app/SmokeMain.test.cpp
     app/BrowserAppTabs.test.cpp
     app/UrlBar.test.cpp
+    app/HeadlessOptions.test.cpp
+    app/HeadlessScreenshot.test.cpp
 )
 target_link_libraries(HummingbirdAppTests PRIVATE
     GTest::gtest_main

@@ -152,6 +152,7 @@ target_include_directories(Core
 add_library(Platform STATIC
     src/platform/graphics/SDLWindow.cpp
     src/platform/graphics/SDLGraphicsContext.cpp
+    src/platform/graphics/SDLOffscreenGraphicsContext.cpp
     src/platform/graphics/Blend2DFontCache.cpp
     src/platform/graphics/SDLInputTranslation.cpp
     src/platform/net/CurlNetwork.cpp
@@ -301,6 +302,10 @@ add_library(App
     src/app/DocumentEventRouter.h
     src/app/ExtensionBootstrap.cpp
     src/app/ExtensionBootstrap.h
+    src/app/HeadlessOptions.cpp
+    src/app/HeadlessOptions.h
+    src/app/HeadlessScreenshot.cpp
+    src/app/HeadlessScreenshot.h
     src/app/RenderCoordinator.cpp
     src/app/RenderCoordinator.h
     src/app/TabController.cpp

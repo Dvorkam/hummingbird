@@ -152,6 +152,15 @@ std::optional<ResourceView> ResourceStore::view(std::string_view url, ResourceTy
     return ResourceView{entry.type, entry.state, entry.url, entry.body, current_image(entry)};
 }
 
+size_t ResourceStore::in_flight_count() const {
+    size_t count = 0;
+    for (const auto& [key, entry] : resources_) {
+        (void)key;
+        if (entry.state == ResourceState::Requested || entry.state == ResourceState::Loading) ++count;
+    }
+    return count;
+}
+
 bool ResourceStore::tick_animations(int delta_ms) {
     if (delta_ms <= 0) {
         return false;

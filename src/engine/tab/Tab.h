@@ -157,6 +157,30 @@ public:
     bool scroll_page_by(float delta_px, float viewport_height);
     bool scroll_page_to(float y, float viewport_height);
 
+    // Where the current navigation stands, for a caller that has to decide when
+    // a page is finished (the headless screenshot). Only facts the tab already
+    // tracks; how long to wait and what counts as "settled" is the caller's
+    // policy, because a page with a repeating timer is never idle.
+    struct LoadProgress {
+        // A response was parsed and a render tree built for it.
+        bool document_ready = false;
+        // The document request failed at the transport (DNS, TLS, timeout...)
+        // and what is showing is the engine's error page. An HTTP 404 is NOT a
+        // failure: the server answered and its page is the page.
+        bool document_failed = false;
+        // `load` has been dispatched, so every document-order script has run.
+        bool load_event_dispatched = false;
+        // Document and subresources still Requested or Loading.
+        size_t resources_in_flight = 0;
+        // fetch() calls whose response has not been settled into the page yet.
+        size_t script_fetches_in_flight = 0;
+
+        bool idle() const {
+            return document_ready && load_event_dispatched && resources_in_flight == 0 && script_fetches_in_flight == 0;
+        }
+    };
+    LoadProgress load_progress() const;
+
     float scroll_x() const { return layout_state_.scroll_offset.x; }
     float scroll_y() const { return layout_state_.scroll_offset.y; }
     float content_height() const { return layout_state_.content_height; }
@@ -247,6 +271,9 @@ private:
     std::vector<ScriptFetchResponse> settled_fetches_;
     std::uint64_t next_fetch_id_ = 0;
     std::uint64_t fetch_generation_ = 0;
+    // Issued minus settled for the current document; main thread only (the
+    // sink and the settle loop both run there). Reset with the generation.
+    size_t script_fetches_in_flight_ = 0;
     std::unique_ptr<DocumentPipeline> document_pipeline_;
     std::vector<std::string> extension_style_blocks_;
     std::unordered_set<std::string> extension_style_block_keys_;
@@ -254,6 +281,9 @@ private:
     // True while external <script src> fetches block script execution and the
     // load event (cleared by maybe_run_deferred_scripts or navigation reset).
     bool scripts_pending_ = false;
+    // Load-progress facts for load_progress(); both reset per navigation.
+    bool load_event_dispatched_ = false;
+    bool document_failed_ = false;
     NavigationLifecycle navigation_lifecycle_{};
     // Scroll latching (10.2.1.4): a wheel gesture stays with the box it started
     // on until the user pauses. Time-based rather than a held pointer — a

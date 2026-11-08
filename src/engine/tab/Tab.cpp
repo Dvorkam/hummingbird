@@ -205,6 +205,7 @@ Tab::Tab(std::unique_ptr<INetwork> network, std::unique_ptr<INetwork> fallback_n
         // after a navigation is dropped rather than settled: its promise belongs
         // to a page that no longer exists (see 9.0.2).
         const std::uint64_t generation = fetch_generation_;
+        ++script_fetches_in_flight_;
         resource_loader_->fetch_for_script(request, navigation_lifecycle_.requested_url(),
                                            [this, id, generation](ScriptFetchResponse response) {
                                                response.id = id;
@@ -223,6 +224,9 @@ void Tab::process_settled_fetches(IGraphicsContext& graphics, const Layout::Rect
         ready.swap(settled_fetches_);
     }
     if (ready.empty()) return;
+    // Only current-generation responses reach the queue, so each one here is
+    // one of the fetches counted at issue.
+    script_fetches_in_flight_ -= std::min(script_fetches_in_flight_, ready.size());
 
     bool mutated = false;
     for (auto& response : ready) {
@@ -503,6 +507,16 @@ const Layout::RenderObject* Tab::render_root() const {
 
 size_t Tab::style_layout_pass_count() const {
     return document_pipeline_->style_layout_pass_count();
+}
+
+Tab::LoadProgress Tab::load_progress() const {
+    LoadProgress progress;
+    progress.document_ready = document_pipeline_->has_render_tree();
+    progress.document_failed = document_failed_;
+    progress.load_event_dispatched = load_event_dispatched_;
+    progress.resources_in_flight = resource_loader_->store().in_flight_count();
+    progress.script_fetches_in_flight = script_fetches_in_flight_;
+    return progress;
 }
 
 // history.pushState / replaceState (9.6.1): record the entry and move the URL
@@ -896,6 +910,7 @@ void Tab::sync_extension_styles_before_stylesheet_update() {
 void Tab::handle_document_ready(std::string_view document_url, std::string_view effective_url,
                                 NetworkError document_error, IGraphicsContext& graphics, const Layout::Rect& viewport) {
     navigation_lifecycle_.update_from_document_ready(*resource_loader_, effective_url, document_error);
+    document_failed_ = document_error != NetworkError::None;
     auto document_body = resolve_document_ready_body(document_url);
     if (!document_body.has_value()) {
         return;
@@ -1025,6 +1040,7 @@ bool Tab::prepare_document_from_response(std::string_view html) {
 
 void Tab::apply_load_mutations_after_document_ready(IGraphicsContext& graphics, const Layout::Rect& viewport) {
     auto load_result = document_pipeline_->dispatch_load();
+    load_event_dispatched_ = true;
     if (!load_result.mutated) {
         return;
     }
@@ -1090,6 +1106,9 @@ void Tab::reset_document_state() {
         ++fetch_generation_;
         settled_fetches_.clear();
     }
+    script_fetches_in_flight_ = 0;
+    load_event_dispatched_ = false;
+    document_failed_ = false;
     document_pipeline_->reset();
     resource_loader_->reset();
     layout_state_.reset();
