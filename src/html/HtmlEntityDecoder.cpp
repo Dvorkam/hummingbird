@@ -13,6 +13,22 @@ using Core::Utils::append_utf8;
 
 namespace {
 
+// A numeric reference in 0x80-0x9F names a C1 control nobody means. Pages that
+// write `&#146;` mean Windows-1252's right single quote, and the spec's numeric
+// character reference end state says so with this table; the five holes
+// (0x81, 0x8D, 0x8F, 0x90, 0x9D) stay as they are. Without it every apostrophe
+// and dash in old CMS content rendered as an invisible control character.
+uint32_t remap_c1_codepoint(uint32_t codepoint) {
+    static constexpr uint32_t kWindows1252[32] = {0x20AC, 0x0081, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021,
+                                                  0x02C6, 0x2030, 0x0160, 0x2039, 0x0152, 0x008D, 0x017D, 0x008F,
+                                                  0x0090, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014,
+                                                  0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0x009D, 0x017E, 0x0178};
+    if (codepoint >= 0x80 && codepoint <= 0x9F) {
+        return kWindows1252[codepoint - 0x80];
+    }
+    return codepoint;
+}
+
 // Decodes `#123` / `#x1F3` numeric entity bodies; returns false if malformed.
 //
 // A trailing semicolon is required here, unlike the named path below. HTML
@@ -49,7 +65,7 @@ bool decode_numeric_entity(std::string_view body, std::string& out) {
             codepoint = 0x110000;  // overflow clamp; emits U+FFFD below
         }
     }
-    append_utf8(out, codepoint);
+    append_utf8(out, remap_c1_codepoint(codepoint));
     return true;
 }
 
