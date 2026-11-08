@@ -42,6 +42,14 @@ public:
     // unparseable, or over kMaxCookieBytes.
     bool store_from_header(std::string_view request_url, std::string_view set_cookie_value, CookieTime now);
 
+    // The `document.cookie = ...` setter: RFC 6265bis's "non-HTTP API". Same
+    // rules as store_from_header, plus the two that exist only for script — it
+    // may not create an HttpOnly cookie, and may not overwrite or delete one.
+    // `document.cookie` must call this, never store_from_header: through the
+    // HTTP entry point a script can replace the session cookie HttpOnly was
+    // set to protect.
+    bool store_from_script(std::string_view document_url, std::string_view cookie_string, CookieTime now);
+
     // Cookies that should be sent to `request_url`, in RFC 6265 §5.4 send order:
     // longer paths first, then earlier creation time.
     //
@@ -86,6 +94,14 @@ public:
     void clear() { cookies_.clear(); }
 
 private:
+    // Who is setting the cookie. RFC 6265bis calls the script side the
+    // "non-HTTP API", and gives it fewer rights over HttpOnly cookies.
+    enum class Source { Http, Script };
+    bool store(std::string_view request_url, std::string_view set_cookie_value, CookieTime now, Source source);
+    // True when a stored Secure cookie has `incoming`'s name and overlapping
+    // domain and path, which an insecure origin may not replace or shadow.
+    bool shadows_secure_cookie(const Cookie& incoming) const;
+
     // RFC 6265 §5.3 step 11 eviction, run only when a cap is about to be
     // exceeded: expired cookies go first, then the least-recently-used of the
     // relevant set. `incoming_domain` bounds the per-domain sweep; the total

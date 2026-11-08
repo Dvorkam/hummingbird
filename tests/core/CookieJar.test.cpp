@@ -244,6 +244,46 @@ TEST(CookieJarTest, AQueryOrFragmentThatLooksLikeASubdomainIsNotOne) {
     EXPECT_EQ(jar.cookie_header_for("https://example.dev/", now()), "session=secret");
 }
 
+// RFC 6265bis §5.7 "Leave Secure Cookies Alone". Creating a Secure cookie over
+// http was already refused; replacing one was not, so a network attacker on
+// http://example.dev could swap the session cookie set over https.
+TEST(CookieJarTest, AnInsecureOriginCannotOverwriteOrShadowASecureCookie) {
+    CookieJar jar;
+    ASSERT_TRUE(jar.store_from_header("https://example.dev/", "session=real; Secure; Path=/", now()));
+
+    EXPECT_FALSE(jar.store_from_header("http://example.dev/", "session=fixed; Path=/", now()));
+    EXPECT_FALSE(jar.store_from_header("http://example.dev/", "session=; Max-Age=0; Path=/", now()));
+    // Shadowing from a narrower path or a subdomain is the same attack.
+    EXPECT_FALSE(jar.store_from_header("http://example.dev/app/", "session=fixed; Path=/app", now()));
+    EXPECT_FALSE(jar.store_from_header("http://www.example.dev/", "session=fixed; Domain=example.dev", now()));
+    EXPECT_EQ(jar.cookie_header_for("https://example.dev/app/", now()), "session=real");
+
+    // An unrelated name is unaffected, and https may still replace it.
+    EXPECT_TRUE(jar.store_from_header("http://example.dev/", "theme=dark", now()));
+    EXPECT_TRUE(jar.store_from_header("https://example.dev/", "session=rotated; Secure; Path=/", now()));
+    EXPECT_EQ(jar.cookie_header_for("https://example.dev/", now()), "session=rotated; theme=dark");
+}
+
+// document.cookie is RFC 6265bis's "non-HTTP API": it may neither create an
+// HttpOnly cookie nor replace or delete one. Through the HTTP entry point a
+// script could do both, which defeats what HttpOnly is for.
+TEST(CookieJarTest, ScriptCannotCreateReplaceOrDeleteHttpOnlyCookies) {
+    CookieJar jar;
+    ASSERT_TRUE(jar.store_from_header("https://example.dev/", "session=real; HttpOnly; Path=/", now()));
+
+    EXPECT_FALSE(jar.store_from_script("https://example.dev/", "session=fixed; Path=/", now()));
+    EXPECT_FALSE(jar.store_from_script("https://example.dev/", "session=; Max-Age=0; Path=/", now()));
+    EXPECT_FALSE(jar.store_from_script("https://example.dev/", "planted=1; HttpOnly", now()));
+    EXPECT_EQ(jar.cookie_header_for("https://example.dev/", now()), "session=real");
+
+    // Ordinary cookies are the script's to manage.
+    EXPECT_TRUE(jar.store_from_script("https://example.dev/", "theme=dark", now()));
+    EXPECT_TRUE(jar.store_from_script("https://example.dev/", "theme=light", now()));
+    EXPECT_EQ(jar.script_visible_cookies("https://example.dev/", now()), "theme=light");
+    // ...and the server may still replace its own HttpOnly cookie.
+    EXPECT_TRUE(jar.store_from_header("https://example.dev/", "session=rotated; HttpOnly; Path=/", now()));
+}
+
 TEST(CookieJarTest, NoMatchYieldsAnEmptyHeaderNotAStrayDelimiter) {
     CookieJar jar;
     EXPECT_TRUE(jar.cookie_header_for("https://example.dev/", now()).empty());
