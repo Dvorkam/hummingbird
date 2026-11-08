@@ -9,8 +9,6 @@
 #include <string_view>
 #include <vector>
 
-#include "core/net/CookieJar.h"
-#include "core/net/HttpHeaders.h"
 #include "core/platform_api/InputEvent.h"
 #include "core/platform_api/ResourceProviderFactory.h"
 #include "test_utils/HeadlessTabHarness.h"
