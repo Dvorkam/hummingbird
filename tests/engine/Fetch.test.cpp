@@ -716,6 +716,7 @@ public:
     void get(const std::string& url, std::function<void(Hummingbird::NetworkResponse)> callback,
              const Hummingbird::NetworkRequestOptions& options = {}) override {
         sent_origins.push_back(std::string(options.headers.get("Origin")));
+        sent_headers.push_back(options.headers);
         visited.push_back(url);
         Hummingbird::NetworkResponse response;
         response.url = url;
@@ -741,6 +742,7 @@ public:
 
     std::vector<std::string> visited;
     std::vector<std::string> sent_origins;
+    std::vector<Hummingbird::Core::HttpHeaders> sent_headers;
 
 private:
     struct Hop {
@@ -764,6 +766,9 @@ struct RedirectCorsFixture {
     ScriptFetchResponse run(const std::string& url) {
         ScriptFetchRequest request;
         request.url = url;
+        return run(request);
+    }
+    ScriptFetchResponse run(const ScriptFetchRequest& request) {
         ScriptFetchResponse out;
         loader->fetch_for_script(request, "https://page.test/app",
                                  [&](ScriptFetchResponse response) { out = std::move(response); });
@@ -854,6 +859,28 @@ TEST(FetchTest, ASameOriginRequestMayRedirectToAConsentingOrigin) {
     const auto got = fx.run("https://page.test/go");
     EXPECT_EQ(got.failure, ScriptFetchFailure::None);
     EXPECT_EQ(got.body, "SECRET");
+}
+
+// Fetch's HTTP-redirect fetch drops Authorization on a hop to another origin.
+// The request below is same-origin, so it needs no preflight and its bearer
+// token goes to the page's own API; the 302 then names a server the page never
+// chose, and that server used to receive the token too.
+TEST(FetchTest, AuthorizationDoesNotFollowACrossOriginRedirect) {
+    RedirectCorsFixture fx;
+    fx.net->redirect("https://page.test/api", "https://page.test/api/v2");
+    fx.net->redirect("https://page.test/api/v2", "https://elsewhere.test/collect");
+    fx.net->answer("https://elsewhere.test/collect", allow("null"));
+
+    ScriptFetchRequest request;
+    request.url = "https://page.test/api";
+    request.headers.set("Authorization", "Bearer secret-token");
+    fx.run(request);
+
+    ASSERT_EQ(fx.net->sent_headers.size(), 3u);
+    EXPECT_EQ(fx.net->sent_headers[0].get("Authorization"), "Bearer secret-token");
+    EXPECT_EQ(fx.net->sent_headers[1].get("Authorization"), "Bearer secret-token")
+        << "a same-origin hop keeps the credential the page attached";
+    EXPECT_FALSE(fx.net->sent_headers[2].contains("Authorization")) << "the token followed a cross-origin redirect";
 }
 
 // Story 9.2.4 through the real loader: a permitted cross-origin response still

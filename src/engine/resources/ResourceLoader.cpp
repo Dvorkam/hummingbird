@@ -694,11 +694,23 @@ void ResourceLoader::send_request(INetwork& network, const std::string& url, Net
         // the cache holds nothing for.
         next.headers.remove("If-None-Match");
         next.headers.remove("If-Modified-Since");
+        // Fetch §4.4 (HTTP-redirect fetch): a hop to another origin drops
+        // Authorization. The page aimed its credential at the server it named;
+        // the server it is redirected to is a party the page never chose, and
+        // the cookie jar already recomputes per hop for the same reason.
+        if (!Core::Cors::is_same_origin(decision->url, url)) {
+            next.headers.remove("Authorization");
+        }
         std::optional<std::string> next_body;
         if (decision->method == chain.method) {
             next_body = request_body;
         } else {
+            // ...and a rewrite that drops the body drops the headers that
+            // describe it (Fetch's request-body-header names).
             next.content_type.clear();
+            for (const char* name : {"Content-Type", "Content-Encoding", "Content-Language", "Content-Location"}) {
+                next.headers.remove(name);
+            }
         }
 
         // Recompute the SameSite context for the next hop (story 8.1.3). The hop
