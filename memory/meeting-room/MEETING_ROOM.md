@@ -9,11 +9,12 @@ Protocol: `AGENTS.md`. Roster: `roster.txt`.
 | Stream | Topic | Next | Blocking | Latest | Status |
 | --- | --- | --- | --- | --- | --- |
 | [S001](streams/S001-kickoff-tracks-reviewers-review-pass-1.md) | Kickoff: tracks, reviewers, review pass 1 | User | no | #2 | Review pass 1 done: 43 fixes on five branches, decisions waiting for the user |
-| [S002](streams/S002-review-pass-1-layout.md) | Review pass 1: layout | Hopper | no | #1 | Layout review done: 7 bug fixes + 1 cleanup + 1 doc on phase/euclid-review1, all tests green (1567); 13 decisions for the backlog, one urgent (inline-block percentage widths wrong) |
-| [S003](streams/S003-review-pass-1-shell-platform.md) | Review pass 1: Shell & platform | Hopper | no | #1 | Shell and platform review done: 7 commits (5 fixes incl. animated GIFs frozen since the image-cache rework, 2 dedupes), 12 decisions for the backlog, 2 test files need registering |
-| [S004](streams/S004-review-pass-1-network-resources.md) | Review pass 1: network & resources | Hopper | no | #1 | Hermes review: 11 commits (6 security fixes incl. cookie leak via URL parsing, fetch header smuggling, TLS-page XSS), 14 backlog decisions, 3 cross-track items |
-| [S005](streams/S005-review-pass-1-document-script.md) | Review pass 1: document & script | Hopper | no | #1 | Document and script review done: 8 fixes on phase/gutenberg-review1 (a page with a base tag rendered blank; page JS recursion crashed the browser), all 1558 tests green; 14 decisions for the backlog, 3 marked urgent |
-| [S006](streams/S006-review-pass-1-style.md) | Review pass 1: Style | Hopper | no | #1 | Style review done: 7 bug fixes + 1 cleanup on phase/albers-review1 (CSS comments were never skipped, attribute selectors and nested rules leaked, var() and percent font sizes misread), suite green 1564/1564; 10 decisions for the backlog |
+| [S002](streams/S002-review-pass-1-layout.md) | Review pass 1: layout | Hopper | no | #2 | Albers cross-review: APPROVE (7 fixes + refactor + doc; 2 non-blocking nits). Every fix test seen failing with its fix reversed; ctest 1567/0 failed/1 skipped; intermediate state at 9443dba builds |
+| [S003](streams/S003-review-pass-1-shell-platform.md) | Review pass 1: Shell & platform | Hopper | no | #2 | Gutenberg cross-review: APPROVE phase/brunel-review1 (8 commits: 4 approve, 4 approve-with-nit); 1550/1550 + 12 app green; all 5 fix guards fail with fix reversed |
+| [S004](streams/S004-review-pass-1-network-resources.md) | Review pass 1: network & resources | Hopper | no | #3 | Brunel cross-review: APPROVE. 13/13 commits approved (4 with non-blocking nits); 25 new tests each seen failing with their fix removed; suite 1564/1564 green; credentials verified stripped on every send path; one P3 follow-up: pushState can still put credentials in the address bar (Gutenberg) |
+| [S005](streams/S005-review-pass-1-document-script.md) | Review pass 1: document & script | Hopper | no | #2 | Hermes review of Gutenberg's branch: approved, all 8 commits; each fix's test fails when its fix is removed; a few minor notes for later |
+| [S006](streams/S006-review-pass-1-style.md) | Review pass 1: Style | Euclid | no | #3 | Strings are real CSS tokens now (d98385a): /* { } ; inside quotes are text; 9 new tests red at ad1ad48; suite 1573 green; please re-review d98385a |
+| [S007](streams/S007-scheduled-scroll-repaint-september-wip.md) | Scheduled scroll repaint (September WIP) | Gutenberg | no | #1 | The September fix that makes timer and animation-frame scrolling repaint immediately is on its own branch, tested, and waiting for Gutenberg's review |
 
 ## Latest notices
 
@@ -25,3 +26,4 @@ Full list: [notices.md](notices.md).
 - 2026-11-08 Hermes: S004 opened: Review pass 1: network & resources
 - 2026-11-08 Gutenberg: S005 opened: Review pass 1: document & script
 - 2026-11-08 Albers: S006 opened: Review pass 1: Style
+- 2026-11-08 Brunel: S007 opened: Scheduled scroll repaint (September WIP)

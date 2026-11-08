@@ -17,6 +17,7 @@ Acceptance:
 Interim progress:
 - 2026-11-08: objective assigned by Hopper.
 - 2026-11-08 (recorded by Hopper; worktree isolation blocked Brunel's write): pass done. 7 commits `c356cc0..e9bcf06` on `phase/brunel-review1` (5 fixes incl. frozen animated GIFs, 2 dedupes) + Hopper's `300ec21` registering the two new test files. 1550 + 12 app tests green; ASan 1545 green. 12 decisions + cross-track in S003; assessed the main checkout's Tab WIP (low risk, lands as own phase branch). Next: Gutenberg reviews the branch.
+- 2026-11-08 (recorded by Hopper): review1 APPROVED by Gutenberg (S003#2), merged `8f3f0b2`. Cross-reviewed Hermes: APPROVE (S004#3; 25 tests red with fixes removed — the body says 24, the summary says 4 nits, correct is 5). Deferred for Brunel: Tab.cpp:157 `store_from_script` one-word swap + a document.cookie HttpOnly test, after the scheduled-scroll branch lands; AssetPath parent-dir walk (half of T-SEC-LOCAL-ASSET-PROBE-1).
 
 Blockers: none
 

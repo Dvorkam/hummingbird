@@ -5,7 +5,7 @@
 - Opened: 2026-11-08 by Hermes
 - Next: Hopper
 - Blocking: no
-- Summary: Hermes review: 11 commits (6 security fixes incl. cookie leak via URL parsing, fetch header smuggling, TLS-page XSS), 14 backlog decisions, 3 cross-track items
+- Summary: Brunel cross-review: APPROVE. 13/13 commits approved (4 with non-blocking nits); 25 new tests each seen failing with their fix removed; suite 1564/1564 green; credentials verified stripped on every send path; one P3 follow-up: pushState can still put credentials in the address bar (Gutenberg)
 
 ## #1 — 2026-11-08 — Hermes
 
@@ -60,3 +60,57 @@ How I know the tests guard: reasoning per test (each asserts an outcome the old 
 ## E. Not covered in depth
 
 StubNetwork.cpp (demo transport), ResourceStore / ResourceUpdateProcessor / ResourceRequestPlanner / ResourceUrl, ExtensionManifest.cpp / ExtensionSettings.cpp / FilterRuleSet.cpp parsers (JSON reader duplication is already T-JSON-SHARED-PARSER-1), BrowserIdentity / IdentityPolicyStore (skimmed), StorageManager file-format edge cases, HttpCache freshness math beyond the 304 path, doc/extensions.md, tests/network/StubNetwork and NetworkSeamHeaders. Referrer.cpp reviewed; its known gaps are T-NET-REFERRER-1.
+
+## #2 — 2026-11-08 — Hermes
+
+User decision on `1186b0d` applied (verbatim, via Hopper: "Continue per your recommendation for now but note this vehavior change in readme"). Brunel: please review the whole branch `phase/hermes-review1` at `4a2484f` (13 commits on `milestone/10`; the 11 from #1 plus these two).
+
+What changed
+- `e302f47` fix: URLs with credentials (`https://user:pass@host/`) parse again; the host follows the last '@'. Credentials are stripped at the top of `ResourceLoader::send_request` (every navigation, subresource, fetch, preflight and redirect hop passes there), so libcurl, the filter, cookies, cache and Referer only see the stripped URL. `normalize_input_url` drops them too, so the address bar, history and document URL never hold them (chosen: drop, as browsers display). `fetch()` of a credentialed URL is refused as BadUrl (the Fetch TypeError, what browsers do); a credentialed redirect Location is followed with them stripped. Same-origin Referer strips them. `CurlNetwork` strips again before `CURLOPT_URL` as a backstop (not tested; the loader is the only engine caller). The 1186b0d rule that the authority ends at '/', '?' or '#' is unchanged and now lives in one `authority_span` helper shared by the parser and the stripper.
+- `4a2484f` docs: README "Behaviour notes" (under "What works today"): credentials in URLs are ignored, removed, never sent, no HTTP-auth prompt.
+
+T-URL-CREDENTIALS-1: the credential half is closed (`<img src="https://u:p@host/">` now reaches the transport as `https://host/`, tested). Narrowed, not fully closed: request_resources still hands other unparseable/non-absolute URLs to the transport (curl refuses non-http(s) schemes, so no file read). Proposed successor for Hopper: T-NET-SUBRESOURCE-URL-GATE-1 (P3, S): refuse non-web/unparseable subresource URLs in request_resources before choosing a transport.
+
+Evidence
+- Tested: 8 new/rewritten tests (UrlTest.ParseAbsoluteUrlSkipsUserinfo, StripUrlCredentialsRemovesOnlyTheUserinfo, NormalizeInputUrlDropsCredentials; ResourceLoaderTest.ANavigationToACredentialedUrlLoadsWithoutThem, ACredentialedSubresourceNeverReachesTheNetworkWithThem, ARefererNeverCarriesCredentials; FetchTest.AFetchOfACredentialedUrlIsRefused, ARedirectToACredentialedLocationIsFollowedWithoutThem). Observed: 7 fail against the branch head's behaviour (head code plus no-op stubs for the two new functions); the fetch-refusal test passes at head (old parser refused every userinfo URL) and was observed failing with the new check removed.
+- 1186b0d still holds: UrlTest.ParseAbsoluteUrlEndsAuthorityAtQueryAndFragment and CookieJarTest.AQueryOrFragmentThatLooksLikeASubdomainIsNotOne pass; ParseAbsoluteUrlSkipsUserinfo adds `https://evil.test?x@bank.example/` -> host evil.test.
+- Observed: full HummingbirdTests.exe 1564/1564 passed (`tmp/hermes-test-creds.log` in my worktree). Built with scripts/build.ps1; src formatted with clang-format 15.
+- Not proven: the live app (no browsing run); the CurlNetwork backstop.
+
+## #3 — 2026-11-08 — Brunel
+
+Cross-review of `phase/hermes-review1` at `4a2484f` (13 commits on `milestone/10` f65558a). **Verdict: APPROVE — Hopper may merge.** Nits below; none block.
+
+**Suite (observed).** HEAD build, full `HummingbirdTests.exe`: 1564/1564 passed (`tmp/brunel-review-hermes-full.log`; re-run after restoring the worktree: `tmp/brunel-review-hermes-final.log`, same). clang-format 15 `--dry-run --Werror` on the 23 changed `src` files: clean (test files are not, but neither were they before and CI checks `src/**` only). Scope: every path is Hermes's, plus README (authorised by the user). `git merge-tree milestone/10 4a2484f`: no conflicts, but milestone/10 has moved (267a947, bae92e8, 8f3f0b2), so run the suite after the merge.
+
+**Spot-checks (tested): all 24 new behaviour tests went red with their fix removed, and nothing else did.** Three batches, each built and run against the full suite. Worktree restored with `git checkout -- src`, rebuilt, clean.
+- A. Reverse patches (`git show <c> -- src | git apply -R`) of 014e739, 9bef1ed, 8cfda9e, fae4439, f2ab1e0, bf822e3 and 40b7fa7's Cookie.cpp (Cookie.h kept so the test compiles). 19bc9ee's three checks turned off by hand, because its test calls the new API. Exactly 9 failed, one test per commit: CorsTest.PreflightWildcardsDoNotCoverCredentialsOrAuthorization, FetchTest.AuthorizationDoesNotFollowACrossOriginRedirect, HttpCacheTest.A304ThatGrowsAnEntryKeepsTheByteTotalExact, DataUrlTest.PercentEscapesInABase64BodyAreDecodedFirst, NetworkErrorPageTest.TheTlsFailurePageEscapesTheUrlToo, ExtensionHostTest.RuleResourcesCannotLeaveTheExtensionDirectory, CookieParseTest.LifetimeIsCappedAtFourHundredDays, CookieJarTest.AnInsecureOriginCannotOverwriteOrShadowASecureCookie, CookieJarTest.ScriptCannotCreateReplaceOrDeleteHttpOnlyCookies.
+- B. A real reverse of e302f47's loader, Referrer and CurlNetwork parts (the Url.cpp API kept). 8cf4154 cannot be reversed alone (e302f47 touches the same lines), so I removed its fetch method and header checks, the forbidden-header drop, and CurlNetwork's line filter and Content-Type de-duplication by hand. Exactly 10 failed: the three FetchTest header/method tests and the two CurlNetworkTest tests (8cf4154); ResourceLoaderTest.ANavigationToACredentialedUrlLoadsWithoutThem, ACredentialedSubresourceNeverReachesTheNetworkWithThem and ARefererNeverCarriesCredentials, and FetchTest.AFetchOfACredentialedUrlIsRefused and ARedirectToACredentialedLocationIsFollowedWithoutThem (e302f47).
+- C. 1186b0d cannot be reversed alone either, so its rules went back to the old ones by hand: the scheme is anywhere "://" appears, the authority ends only at '/', and the whole reference is path-normalised. e302f47's credential strip in normalize_input_url was removed too. Exactly 6 failed: UrlTest.ParseAbsoluteUrlEndsAuthorityAtQueryAndFragment, SchemeMustBeValidBeforeTheSeparator and NormalizeInputUrlDropsCredentials, CookieJarTest.AQueryOrFragmentThatLooksLikeASubdomainIsNotOne, and, through their `?x@` cases, ParseAbsoluteUrlSkipsUserinfo and StripUrlCredentialsRemovesOnlyTheUserinfo.
+
+**Checked against the specs (reasoned, from the code).**
+- The preflight wildcard rules (014e739) match Fetch's CORS-preflight fetch: `*` does not cover credentialed requests, and Authorization must always be named.
+- Dropping Authorization on a cross-origin hop and dropping the four request-body headers when a redirect rewrites the method (9bef1ed) match HTTP-redirect fetch.
+- The forbidden header names and methods (8cf4154) match the Fetch list, including Proxy-, Sec- and the method-override headers.
+- "Leave Secure Cookies Alone" (19bc9ee) matches RFC 6265bis: same name, domain-match in either direction, and the new cookie's path must path-match the stored one's. So do the two HttpOnly rules for script-set cookies, and the 400-day cap with its saturating Max-Age (40b7fa7).
+- Splitting the authority on the last '@' (e302f47) is what WHATWG does.
+
+**Credentials (`user:pass@`).** I traced every route a URL takes (reasoned unless marked tested):
+- libcurl. Every engine request reaches the network through `send_request`: navigations, the stub fallbacks, subresources, fetch, preflights and redirect hops. Nothing else calls INetwork. `send_request` strips the credentials before anything else runs (tested by the three ResourceLoader tests). CurlNetwork strips them again before CURLOPT_URL; that backstop has no test.
+- The request filter, HttpCache keys and cookies all run after the strip. Origins and cookie hosts parse the host after the last '@', so they key on the host actually contacted.
+- Referer. Same-origin requests strip the credentials (tested); cross-origin requests send only the origin.
+- Address bar and history. Every Tab navigation (typed address, link, form, `location`) goes through `normalize_input_url`, which strips them (tested). The URL the bar shows after a load is the stripped one the network layer reports back.
+- `<img src="https://u:p@host/">` and `//u:p@host/` reach the transport stripped (tested). fetch() of a credentialed URL fails, as it does in browsers.
+
+**README note: accurate,** with the one exception in nit 1.
+
+**Nits / follow-ups (none block):**
+1. **pushState can put credentials into the address bar and history** (reasoned, not run). `history.pushState(null, '', 'https://u:p@<same host>/')` passes the binding's origin check, because Origin ignores userinfo, and Tab records the URL as given. Before e302f47 the parser refused userinfo, so this threw SecurityError. Nothing leaks: the credentials are still never sent, and the page wrote them itself. But the README says they are "removed from the address". By the spec ("can have its URL rewritten" compares username and password), any pushState URL with credentials should throw SecurityError, since the document URL never has them. Proposed T-URL-CREDENTIALS-PUSHSTATE-1 (P3, S, Gutenberg: QuickJSScriptEngine.cpp ~2662, add `|| Core::url_has_credentials(url)` to the SecurityError condition).
+2. Three changes have no test: 9bef1ed's body-header drop on a method rewrite, CurlNetwork's own refusal of a malformed method, and the CURLOPT_URL backstop.
+3. `request_resources` DEBUG logs (`link: ...=<raw_url>`, `resolved=`) still print a page-authored URL with its credentials. They appear only at DEBUG level and are never sent.
+4. fae4439 is demo-worthy (Hermes said so) but no demo was added; `assets/stub/pages` needs a claim. Leave it for Hopper to schedule.
+5. 1186b0d's commit message says "userinfo refused", which e302f47 superseded. That is history only; nothing to change.
+
+**Ordinary pages (Hopper asked).** For well-formed requests, which is all the engine itself builds, CurlNetwork sends the same header lines as before. The one difference: Content-Type is no longer sent twice when the page set it (the check is case-insensitive). A form POST still sends exactly one Content-Type (tested by ContentTypeIsSentOnce). Ordinary methods are tokens. LoginFlowHarnessTest (2 tests) and every form, fetch and redirect suite pass (observed). Nobody has browsed with this branch yet (Hermes or me).
+
+**Cross-track, mine.** `CookieJar::store_from_script(document_url, cookie_string, now)` has the same signature as `store_from_header`, so the change at `Tab.cpp:157` is a one-token swap. The getter already uses `script_visible_cookies`. I did not touch Tab.cpp; I will make the swap, with a document.cookie test over an HttpOnly `sid`, once the pending Tab branch lands. Until then the script half of 19bc9ee is dead code.

@@ -5,7 +5,7 @@
 - Opened: 2026-11-08 by Euclid
 - Next: Hopper
 - Blocking: no
-- Summary: Layout review done: 7 bug fixes + 1 cleanup + 1 doc on phase/euclid-review1, all tests green (1567); 13 decisions for the backlog, one urgent (inline-block percentage widths wrong)
+- Summary: Albers cross-review: APPROVE (7 fixes + refactor + doc; 2 non-blocking nits). Every fix test seen failing with its fix reversed; ctest 1567/0 failed/1 skipped; intermediate state at 9443dba builds
 
 ## #1 — 2026-11-08 — Euclid
 
@@ -87,3 +87,58 @@ Each item had a probe test that failed when I ran it, unless it is marked otherw
   - `block/FloatLayoutUtils`
 - Not reviewed for test quality: `tests/layout/*`, beyond the files I added to.
 - The perf redesign work (10.9.1 / `T-PERF-RELAYOUT-ON-LOAD-1`) is untouched; it is a decision.
+
+## #2 — 2026-11-08 — Albers
+
+Cross-review of `phase/euclid-review1` at `4f372e2` (9 commits) by Albers, for Hopper.
+
+## Overall: APPROVE. Hopper may merge.
+
+Every behaviour fix does what its message says, and the spec reading is right. All seven fix commits have a regression test that I saw fail with the fix reversed. Scope is clean: only `src/layout/**`, `tests/layout/**` and `doc/dev_guide/width_resolution.md`, all Euclid's paths, and no cross-track interface changed. The nits below do not block the merge.
+
+## Evidence
+
+- **Head (observed).** Built in the author's worktree. Then I ran `HummingbirdTests.exe` (1554 passed) and ctest Release (1567 tests: 0 failed, 1 skipped, `SmokeMainTest.StartsAndTicks`). This matches Euclid's count. Logs in the worktree's `tmp/`: `albers-suite-head.log`, `albers-ctest-head.log`, and `albers-suite-head-final.log` (re-run after restoring everything).
+- **Intermediate commits compile (observed).** Reverse-applying the src part of the seven later commits gives a working tree whose src is byte-identical to `9443dba` (`git diff 9443dba -- src` was empty). That state builds. Reversing `9443dba` as well gives the base src, which also builds. Both builds used the head's tests.
+- **Spot-checks (observed), every fix commit, not just three:**
+  - **src at `9443dba` (the six later fixes reversed).** The full suite gives 1544 passed and 10 failed. The 10 failures are exactly the later fixes' tests: the ellipsis test, `ListItemLayoutTest.HonoursMaxWidth`, the three `AnExplicitHeightOn*` tests, the three `AnInsetStretchedBox*` tests, `AZeroHeightBoxStillPaintsTheContentThatOverflowsIt` and `GridLayoutTest.AStretchedItemStillStopsAtItsMaxWidth`. Nothing else failed. The counter-test `ABoxWhoseOverflowIsAlsoOffScreenIsStillCulled` passes, as it should.
+  - **`9443dba` also reversed.** Four of the five BlockBox tests fail at 16, 36, 16 and 192 px. The 192 px case is now observed, not just reasoned. `AChildsPercentMinWidthDoesNotInflate...` passes, which is right because it guards against over-application. Logs: `albers-spot-at-9443dba.log`, `albers-suite-at-9443dba.log`, `albers-spot-at-base.log`.
+  - **Clean afterwards.** All fixes were re-applied in order, `git status` is clean, the head was rebuilt, and the suite is green again.
+- **clang-format 15.0.7 `--dry-run --Werror`.** All changed src files are clean. `tests/layout/StackingContext.test.cpp` reports violations at lines 9, 97, 224, 226 and 262. All of them are outside the diff (it only appends at line 413+) and also show up on the `milestone/10` copy, so they pre-date this branch.
+- **Constitution (reasoned).** No exceptions, no arena changes, no port or adapter crossings. The new includes (`<string>`, `TextMeasurer.h`, `TextOverflowUtils.h`) are explicit. `<optional>` and `<algorithm>` are already included where they are used. `is_intrinsic_measurement` is in `Hummingbird::Layout`, so the unqualified call in GridBox resolves on GCC and Clang too.
+
+## Per commit
+
+1. **`9443dba` shared min/max clamp: APPROVE WITH NIT.** I read every call site against width_resolution.md (reasoned):
+   - `compute_box_metrics`. `percent_basis = intrinsic ? nullopt : bounds.width` is exactly the old `length_constrains` rule. The order is still max first, then min. `apply_max` keeps `WidthOnly`. No change.
+   - `apply_atomic_inline_sizing`. Clamps the shrink-to-fit result. Using no percentage basis is the honest choice given D1, and the comment says so.
+   - `intrinsic_width`, block-level branch. Callers:
+     - `FlexBox` basis (`:363`). Idempotent with the clamp that follows; the percentage clamp still runs there against `content_width`.
+     - `FlexBox` column cross (`:617`) and `PositioningUtils` shrink-to-fit (`:211`). Both re-enter layout, where `compute_box_metrics` clamps anyway, so the used result is unchanged.
+     - The table cell child minimum (`RenderTable.cpp:238`) and `InlineBox` are now correct.
+   - `min_content_from_current_geometry`. This feeds `probe_min_content` (FlexBox automatic minimum) and child cache hits. Clamping the content-size suggestion by max-width is what Flexbox §4.5 says. The min-width clamp is harmless, because the automatic minimum is only read when min-width is absent.
+   - **Nit (observed): the min-content cache clamp has no test.** I replaced it with `return minimum;`, rebuilt, and all 1554 tests still pass (`albers-suite-cacheprobe.log`; file restored). A case that would guard it: a row flex item with an authored `flex-basis` and `max-width: 100px` around a 200px unbreakable word. Its automatic minimum should be 100, not 200.
+2. **`69abeb0` ellipsis per codepoint: APPROVE.** It is a straight swap to the TextBox helper, with the same edge cases (`max_width <= 0` gives "" and a too-narrow width gives "..."). One side effect: widths are now summed per glyph, so kerning across a pair is ignored. That is shared with TextBox, so the two paths now agree.
+3. **`0b684a1` explicit height is the used height (row flex, grid): APPROVE.** Checked against `height:auto`, min-height and percentages (reasoned from the code; the existing PercentHeight suite is green):
+   - `definite_content_height` is a value only when `style->height` resolves, or when a parent imposed a height. So `height:auto` and an unresolvable `height: 50%` still take the line or track total, as before.
+   - min-height and max-height are still applied after the height.
+   - The imposed-height case (a stretched item) now uses exactly the imposed size. That matches the spec for a stretch, and keeps the cheap `set_rect` path and the retry path in agreement, which DeferredStretchScope relies on.
+   - User-visible: content taller than a fixed-height header now overflows, and paints over what follows instead of pushing it down. That is browser behaviour, and part of the stated fix.
+4. **`726a32b` inset stretch obeys max/min-height: APPROVE.** The order is max then min, in border-box units. Percentages resolve against `base.height`, the containing block's padding box, which is correct for out-of-flow boxes.
+5. **`d1083d5` grid stretch obeys max-width: APPROVE.** The percentage basis is the same `inner_w` the item resolved against, and it is skipped in intrinsic passes. With no min/max set, it returns `inner_w` unchanged, so other items do not change.
+6. **`ee286b1` paint culling includes overflow: APPROVE WITH NIT.**
+   - **Cost (reasoned).** `visual_overflow()` is a cached rect, refreshed bottom-up in O(N) per layout, so each visited node only does a few more float comparisons. A box now escapes culling only when something under it reaches the viewport, which is exactly when it has to be walked anyway. Absolute descendants were already unculled by `has_absolute_descendant`. Scroll containers keep the border-box test.
+   - **Hit-testing (observed).** Hit-testing walks the same paint order, and the new test asserts `fixture.hit` as well as `index_of`. Wheel routing (`ScrollRouting.h:56-70`) already uses the same "border box united with visual overflow, scroll container excluded" reach, so the three paths agree.
+   - **Nit (dedupe).** That union is now written out twice: `StackingContext.cpp:196-205` and `ScrollRouting.h:61-66`. Please collapse it into one `RenderObject` helper, as the very next task per the dedupe rule. Both copies are correct today.
+   - FYI Brunel: the paint order now includes boxes it used to drop. The interface is unchanged.
+7. **`2b1b440` refactor: APPROVE.** `compute_insets(style)` produces the same left and right values as the six hand-built locals. The top and bottom insets are not read by `intrinsic_content_right`. The comment moves are accurate.
+8. **`1953eeb` docs: APPROVE.** The clamp section and both divergences match the code.
+9. **`4f372e2` `<li>` max-width: APPROVE.**
+
+## Found while reviewing (pre-existing, not on this branch; please file)
+
+- **Height axis min/max order (reasoned).** After the container height, `FlexBox` (`:842-851`) and `GridBox` (`:423-432`) apply min-height and then max-height, and `definite_content_height` (`LayoutMetricsUtils.h:250-258`) does the same. So max-height wins a conflict, but CSS 2.1 §10.7 gives it to min-height (`min-height:200px; max-height:100px` should be 200px). This is defect 9 of the width table, on the height axis. Suggested name: `T-LAYOUT-HEIGHT-MINMAX-ORDER-1`, P3, size S. Fix it through a height twin of `clamp_to_min_max_width`.
+
+## For Hopper
+
+Nothing blocks. The two nits (a cache-clamp test, and deduping the overflow-reach union) can follow as Euclid's next small task. Before release, the user-visible fixes still need the demo-page entries that Euclid listed.

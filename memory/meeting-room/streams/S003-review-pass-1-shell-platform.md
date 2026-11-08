@@ -5,7 +5,7 @@
 - Opened: 2026-11-08 by Brunel
 - Next: Hopper
 - Blocking: no
-- Summary: Shell and platform review done: 7 commits (5 fixes incl. animated GIFs frozen since the image-cache rework, 2 dedupes), 12 decisions for the backlog, 2 test files need registering
+- Summary: Gutenberg cross-review: APPROVE phase/brunel-review1 (8 commits: 4 approve, 4 approve-with-nit); 1550/1550 + 12 app green; all 5 fix guards fail with fix reversed
 
 ## #1 — 2026-11-08 — Brunel
 
@@ -119,3 +119,70 @@ Review pass 1, shell & platform track. Labels: observed (read in code), tested (
 - Timing.h, ColorUtils.h, CompatibilityWarnings, WarnOnce.
 - SDL_image animation decode details.
 - tests/renderer, tests/app/SmokeMain and UrlBar tests (read only in passing).
+
+## #2 — 2026-11-08 — Gutenberg
+
+Cross-review of `phase/brunel-review1` at 300ec21 by Gutenberg. Labels: observed (read in code), tested (I ran it), reasoned.
+
+**Overall: APPROVE. Hopper may merge.** No commit blocks. The nits below are follow-ups, not merge conditions.
+
+## Suite (tested)
+
+- Build at 300ec21 was already up to date. HummingbirdTests: 1550/1550 passed. App tests: 12 passed, 1 skipped (`SmokeMainTest.StartsAndTicks`).
+- Logs in the worktree: `tmp/gutenberg-full-test.log`, `tmp/gutenberg-apptest.log`, and `tmp/gutenberg-restore-test.log` (1550/1550 again after the spot-checks were restored and rebuilt).
+- Running the exe from `build/tests/Release` gives 3 false failures (DependencyFirewall x2, TodoDemoAssets) because they need the repo root as CWD. From the worktree root everything is green.
+
+## Spot-checks: fix reversed, rebuilt, guard run (tested)
+
+All five guards FAIL with their fix reversed. Reverse logs: `tmp/gutenberg-reverse-test.log` and `tmp/gutenberg-reverse-arena-test.log`.
+
+- c356cc0: `AnimatedFramesUnderOneRefDrawTheirOwnPixels` fails. The second draw showed the red frame.
+- b28c36b: `NavigationInFlightReportsTheTargetsSecurityState` fails. The fresh tab gets Unknown instead of Secure, and the http target gets Secure instead of InsecureHttp.
+- 41b2fae: `PollSkipsUntranslatableEventsToReachTheNextRealOne` fails. Because the test calls the new helper, I could not reverse the commit as a patch. Instead I made `poll_translated_event` the old single-poll body.
+- cd001e6: `NeverProducesANonFiniteValue` and `ReadsHexLookalikesAsTheirLeadingDecimal` fail. The old code gave nan/inf, 64 for "0x40" and 16 for "0x1p4".
+- e9bcf06: `ImpossibleRequestFailsInsteadOfWrapping` fails with only the .cpp reversed. The old code returned non-null with bytes_in_use = SIZE_MAX. `ZeroByteRequest...` passes on the old Release code, as the commit says (it pins the contract).
+
+## Per commit
+
+1. **c356cc0 (GIF texture key): APPROVE WITH NIT.**
+   - No use-after-free path (reasoned). The key's `const ImageBitmap*` is compared and hashed, never dereferenced.
+   - No wrong-image regression (reasoned). The new key is strictly more specific than the old {ref,w,h,fmt} key, so it cannot hit where the old one missed.
+   - Frame addresses are stable and distinct (observed). They are elements of `AnimationState::image.frames`, held in a unique_ptr.
+   - Growth is bounded (observed). The per-owner LRU caps at 64 MB, and any entry over 8 MB is not cached.
+   - Nit: an N-frame GIF now holds up to N textures, which is the same as before T-RESOURCE-REF-1. A GIF larger than the cap churns the owner's LRU every frame. Images drawn on screen stay fresh, so this costs memory and uploads, not correctness.
+2. **b28c36b (in-flight security state): APPROVE WITH NIT.**
+   - The fix is correct and restores 276c85c's intent.
+   - Decision for the backlog (not blocking): we now show the padlock from the scheme alone before any TLS handshake. As far as I know, Chrome shows a neutral state for a pending navigation until it commits. Worth a "match current browser behaviour" check.
+3. **41b2fae (input drain): APPROVE WITH NIT.**
+   - It cannot spin forever (reasoned). Each iteration consumes one event, and `SDL_PollEvent` returns 0 on an empty queue. It could only fail to finish if the OS produced events faster than about a microsecond each.
+   - The untranslated events no longer count against `max_events_per_tick_`.
+   - `wait_event` still never blocks a second time.
+   - Nit: the test guards the helper, not `SDLWindow::poll_event`'s use of it (that needs a display). Acceptable.
+4. **cd001e6 (parse_float): APPROVE WITH NIT.**
+   - A leading '+', exponents, '.5' and '1.' all still parse (tested by the new file).
+   - No caller relied on inf/nan/infinity (grep over src/style and src/layout).
+   - Small behaviour changes not mentioned in the message (reasoned): VT/FF around the number no longer parse, because the old code used isspace and strtof's own leading skip. Overflow such as 1e39 now returns nullopt, and callers' `value_or(0)` turns that into 0 instead of inf.
+   - Follow-up (pre-existing, not this commit): parse_float is not HTML's "rules for parsing dimension values". In HTML, `width="1e2"` is 1 and `-5` and `.5` are failures. Here they give 100, -5 and 0.5.
+   - Suggest a ticket for an HTML-attribute parser in src/html (mine). The callers are StyleDefaults (Albers) and ReplacedElementUtils/TableColumnLayout (Euclid).
+   - FYI for Albers and Euclid: their code consumes this utility.
+5. **0312752 (viewport-margin dedupe): APPROVE.** The behaviour is identical (observed). `is_outside_viewport` has the same comparisons and the same viewport>0 guard, and the owner-0 test was already inside `should_cache_image`.
+6. **8566ca1 (env_truthy): APPROVE.**
+   - The semantics are identical (observed): 1/true/yes/on in any case, empty means false.
+   - The only users before and after are HB_HEADLESS and HB_DEBUG_RENDER_LOOP. No HB_DEBUG_* presence flag was touched, so the "=0 means on" inconsistency is unchanged and pre-existing (Brunel's item D).
+   - The removed includes have no remaining uses.
+7. **e9bcf06 (arena): APPROVE.**
+   - Nothing copies or moves an arena: the whole tree builds at HEAD with copy deleted (observed).
+   - The overflow guard and `fits()` are correct.
+   - Brunel's ASan run was not repeated.
+8. **300ec21 (Hopper, test registration): APPROVE.**
+
+## Scope and constitution
+
+- Scope: every src/test path is Brunel's per the AGENTS.md table, and tests/CMakeLists.txt is Hopper's commit. No port or DocumentPipeline.h change. No overlap with the other four review branches' file lists (checked with `git diff --name-only`).
+- clang-format 15.0.7 `--dry-run --Werror` is clean on all 19 changed src and test files (HEAD blobs).
+- No exceptions. Naming is fine. The new symbols' headers are included (`<limits>`, `<cmath>`, `<cstddef>`, SDL_events via SDLInputTranslation.h), so GCC and Clang should be fine (reasoned, not compiled).
+
+## For Hopper before merging
+
+- Nothing blocks the merge.
+- Worktree state: left clean and rebuilt to HEAD. `git apply` rewrote the touched files with CRLF. I normalised them back to LF (blob hashes equal HEAD) and refreshed one index stat entry. Nothing is staged and nothing was committed.

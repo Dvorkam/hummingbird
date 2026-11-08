@@ -15,6 +15,8 @@ Done:
 - `phase/agent-collab-setup` merged into `milestone/10` (`c828780`); CI on `milestone/**` merged (`2d91257`). Merge worktree: `C:/Users/Dvork/repos/hb-hopper-merge` (on `milestone/10`).
 - WIP backup patch: `runs/hopper-wip-scheduled-scroll-repaint.patch`.
 
+Merged into milestone/10 (all reviewed): brunel-review1 `8f3f0b2`, euclid-review1 `bae92e8`, gutenberg-review1 `267a947`, hermes-review1 `8b9d7c1`. Merged tree verified at `8b9d7c1`: 1599/1599 + 12 app.
+
 Running:
 - Albers reviews Euclid (S002), Euclid reviews Albers (S006), Gutenberg reviews Brunel review1 (S003), in the authors' warm worktrees.
 - Hermes: strips URL credentials instead of refusing + README note (S004, then --next Brunel), then reviews Gutenberg (S005).
