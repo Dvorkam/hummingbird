@@ -359,3 +359,30 @@ TEST_F(PercentHeightTest, AnExplicitHeightOnAGridContainerIsItsUsedHeight) {
     build("<div id='grid'><div id='tall'></div></div>", "#grid { display:grid; height:50px; } #tall { height:200px; }");
     EXPECT_FLOAT_EQ(rect("grid").height, 50.0f) << "the grid grew to its content instead of overflowing";
 }
+
+// A box between opposing insets is stretched to the gap, and that stretch is a
+// TENTATIVE height like any other: `max-height` clamps it (CSS 2.1 10.6.4, then
+// 10.7). The imposed height used to overrule the box's own clamp, so a
+// `top:0; bottom:0; max-height:200px` dialog filled its whole containing block.
+TEST_F(PercentHeightTest, AnInsetStretchedBoxStillStopsAtItsMaxHeight) {
+    build("<div id='cb'><div id='dialog'></div></div>",
+          "#cb { position:relative; height:600px; } "
+          "#dialog { position:absolute; top:0; bottom:0; max-height:200px; padding:10px 0; }");
+    EXPECT_FLOAT_EQ(rect("dialog").height, 220.0f) << "max-height is content-box here, so the border box is 220px";
+}
+
+TEST_F(PercentHeightTest, AnInsetStretchedBoxWithAutoMarginsCentresAtItsMaxHeight) {
+    build("<div id='cb'><div id='dialog'></div></div>",
+          "#cb { position:relative; height:600px; } "
+          "#dialog { position:absolute; top:0; bottom:0; margin:auto; max-height:200px; }");
+    EXPECT_FLOAT_EQ(rect("dialog").height, 200.0f);
+    EXPECT_FLOAT_EQ(rect("dialog").y, 200.0f) << "the auto margins share what the clamp left over";
+}
+
+// And `min-height` wins over the stretch the other way, in the same units.
+TEST_F(PercentHeightTest, AnInsetStretchedBoxStillGrowsToItsMinHeight) {
+    build("<div id='cb'><div id='dialog'></div></div>",
+          "#cb { position:relative; height:100px; } "
+          "#dialog { position:absolute; top:0; bottom:0; min-height:300px; padding:10px 0; }");
+    EXPECT_FLOAT_EQ(rect("dialog").height, 320.0f) << "min-height is content-box here, so the border box is 320px";
+}
