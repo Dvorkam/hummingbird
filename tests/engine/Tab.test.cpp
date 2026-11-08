@@ -9,6 +9,8 @@
 #include <string_view>
 #include <vector>
 
+#include "core/net/CookieJar.h"
+#include "core/net/HttpHeaders.h"
 #include "core/platform_api/InputEvent.h"
 #include "core/platform_api/ResourceProviderFactory.h"
 #include "test_utils/HeadlessTabHarness.h"
@@ -2063,4 +2065,70 @@ TEST(TabLoadProgressTest, ATransportFailureIsReportedAndANewNavigationClearsIt) 
     EXPECT_FALSE(progress.document_failed);
     EXPECT_FALSE(progress.load_event_dispatched);
     EXPECT_FALSE(progress.document_ready);
+}
+
+// T-COOKIE-SCRIPT-HTTPONLY-1. `document.cookie = ...` is RFC 6265bis's
+// "non-HTTP API": it may not overwrite, delete or plant an HttpOnly cookie. Each
+// page re-sends the HttpOnly session cookie on a real response, then its script
+// makes one attack; the jar is checked after each, and the final observable is
+// the Cookie header the Tab sends on its next navigation.
+TEST(EngineTabTest, DocumentCookieCannotOverwriteDeleteOrShadowAnHttpOnlyCookie) {
+    struct Attack {
+        const char* path;
+        const char* write;
+    };
+    const Attack attacks[] = {
+        {"/overwrite", "sid=evil; Path=/"},
+        {"/delete", "sid=; Max-Age=0; Path=/"},
+        // A domain cookie of the same name and path, which would otherwise sit
+        // beside (or replace) the host-only session cookie.
+        {"/shadow", "sid=evil; Domain=app.test; Path=/"},
+        {"/plant", "planted=1; HttpOnly; Path=/"},
+        {"/theme", "theme=dark; Path=/"},
+    };
+
+    auto network = std::make_unique<RoutingNetwork>();
+    auto* routes = network.get();
+    for (const auto& attack : attacks) {
+        const std::string url = std::string("https://app.test") + attack.path;
+        routes->set_response(url, std::string("<!doctype html><html><body><script>document.cookie = '") + attack.write +
+                                      "';</script></body></html>");
+        Hummingbird::Core::HttpHeaders served;
+        served.add("Set-Cookie", "sid=real; HttpOnly; Path=/");
+        routes->set_response_headers(url, std::move(served));
+    }
+    routes->set_response("https://app.test/next", "<!doctype html><html><body>next</body></html>");
+
+    auto jar = std::make_shared<Hummingbird::Core::CookieJar>();
+    HeadlessTabHarness harness(std::move(network), std::make_unique<RoutingNetwork>(),
+                               Hummingbird::create_resource_provider(), nullptr, nullptr, jar);
+    auto load = [&](const std::string& url) {
+        harness.navigate(url);
+        for (int i = 0; i < 8 && harness.tick(); ++i) {
+        }
+    };
+
+    for (const auto& attack : attacks) {
+        SCOPED_TRACE(attack.write);
+        load(std::string("https://app.test") + attack.path);
+        int sid_count = 0;
+        for (const auto& cookie : jar->entries()) {
+            if (cookie.name == "sid") {
+                ++sid_count;
+                EXPECT_EQ(cookie.value, "real");
+                EXPECT_TRUE(cookie.http_only);
+            }
+            EXPECT_NE(cookie.name, "planted") << "a script may not create an HttpOnly cookie";
+        }
+        EXPECT_EQ(sid_count, 1) << "the HttpOnly session cookie must survive, alone";
+    }
+
+    // A non-HttpOnly cookie is still the script's to set, and the server sees
+    // its own session cookie unchanged.
+    load("https://app.test/next");
+    const auto& requested = routes->requested();
+    const auto next = std::find(requested.begin(), requested.end(), "https://app.test/next");
+    ASSERT_NE(next, requested.end());
+    EXPECT_EQ(routes->sent_headers()[static_cast<size_t>(next - requested.begin())].get("Cookie"),
+              "sid=real; theme=dark");
 }

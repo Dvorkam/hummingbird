@@ -154,7 +154,10 @@ Tab::Tab(std::unique_ptr<INetwork> network, std::unique_ptr<INetwork> fallback_n
         [this](std::string_view value) {
             auto* jar = resource_loader_->cookie_jar();
             if (!jar) return;
-            jar->store_from_header(navigation_lifecycle_.requested_url(), value, Core::CookieClock::now());
+            // The script entry point, never store_from_header: a script may not
+            // create, overwrite or delete an HttpOnly cookie (RFC 6265bis non-HTTP
+            // API, T-COOKIE-SCRIPT-HTTPONLY-1).
+            jar->store_from_script(navigation_lifecycle_.requested_url(), value, Core::CookieClock::now());
         });
 
     // window.scrollTo / scrollBy / scrollIntoView reaching the PAGE (10.2.2).
