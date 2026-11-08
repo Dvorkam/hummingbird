@@ -190,35 +190,36 @@ Decision check_preflight(const HttpHeaders& response_headers, std::string_view o
         return base;
     }
 
+    // `*` in Allow-Methods / Allow-Headers is a wildcard only for a request
+    // WITHOUT credentials (Fetch, CORS-preflight fetch). For a credentialed one
+    // it is the literal token "*", for the same reason Allow-Origin: * cannot
+    // authorize one: a server answering "anything" has not decided to trust
+    // this user's session with it. It is also a member of the list, not the
+    // whole value — `GET, *` is a wildcard too.
+    const bool wildcard_allowed = credentials != Credentials::Include;
+    const auto contains = [](const std::vector<std::string>& tokens, std::string_view token) {
+        return std::find(tokens.begin(), tokens.end(), token) != tokens.end();
+    };
+
     // Method. GET/HEAD/POST are always permitted by a successful preflight, so a
     // server need not list them.
     const std::string wanted = Utils::to_upper(method);
     if (wanted != "GET" && wanted != "HEAD" && wanted != "POST") {
-        const std::string allowed = Utils::to_lower(response_headers.get("Access-Control-Allow-Methods"));
-        const std::string needle = Utils::to_lower(wanted);
-        bool found = allowed == "*";
-        if (!found) {
-            for (const auto& token : split_tokens(allowed)) {
-                if (token == needle) {
-                    found = true;
-                    break;
-                }
-            }
-        }
+        const auto allowed = split_tokens(response_headers.get("Access-Control-Allow-Methods"));
+        const bool found = contains(allowed, Utils::to_lower(wanted)) || (wildcard_allowed && contains(allowed, "*"));
         if (!found) return Decision::MethodNotAllowed;
     }
 
-    // Headers.
+    // Headers. Authorization is never covered by the wildcard, credentialed or
+    // not: a server must name it to receive it.
     const auto wanted_headers = headers_needing_preflight(request_headers);
     if (!wanted_headers.empty()) {
-        const std::string allowed = Utils::to_lower(response_headers.get("Access-Control-Allow-Headers"));
-        const auto allowed_tokens = split_tokens(allowed);
-        const bool wildcard = allowed == "*";
+        const auto allowed = split_tokens(response_headers.get("Access-Control-Allow-Headers"));
+        const bool wildcard = wildcard_allowed && contains(allowed, "*");
         for (const std::string& name : wanted_headers) {
-            if (wildcard) break;
-            if (std::find(allowed_tokens.begin(), allowed_tokens.end(), name) == allowed_tokens.end()) {
-                return Decision::HeaderNotAllowed;
-            }
+            if (contains(allowed, name)) continue;
+            if (wildcard && name != "authorization") continue;
+            return Decision::HeaderNotAllowed;
         }
     }
     return Decision::Allowed;

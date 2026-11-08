@@ -186,6 +186,39 @@ TEST(CorsTest, PreflightMustAllowEveryNonSafelistedHeader) {
     EXPECT_EQ(check_preflight(response, kOrigin, Credentials::SameOrigin, "POST", wanted), Decision::Allowed);
 }
 
+// Fetch's CORS-preflight fetch: `*` in Allow-Methods / Allow-Headers is a
+// wildcard only when the request carries no credentials, and never stands in
+// for Authorization. Both used to be honoured unconditionally.
+TEST(CorsTest, PreflightWildcardsDoNotCoverCredentialsOrAuthorization) {
+    using Hummingbird::Core::Cors::check_preflight;
+    const auto credentialed_ok = headers_of({{"Access-Control-Allow-Origin", kOrigin},
+                                             {"Access-Control-Allow-Credentials", "true"},
+                                             {"Access-Control-Allow-Methods", "*"},
+                                             {"Access-Control-Allow-Headers", "*"}});
+    const auto custom = headers_of({{"X-Custom", "1"}});
+
+    // Anonymous: the wildcard works.
+    EXPECT_EQ(check_preflight(credentialed_ok, kOrigin, Credentials::SameOrigin, "DELETE", {}), Decision::Allowed);
+    EXPECT_EQ(check_preflight(credentialed_ok, kOrigin, Credentials::SameOrigin, "POST", custom), Decision::Allowed);
+    // Credentialed: `*` is a literal token, which names no method or header.
+    EXPECT_EQ(check_preflight(credentialed_ok, kOrigin, Credentials::Include, "DELETE", {}),
+              Decision::MethodNotAllowed);
+    EXPECT_EQ(check_preflight(credentialed_ok, kOrigin, Credentials::Include, "POST", custom),
+              Decision::HeaderNotAllowed);
+
+    // Authorization must be named, even for an anonymous request.
+    const auto authorization = headers_of({{"Authorization", "Bearer x"}});
+    EXPECT_EQ(check_preflight(credentialed_ok, kOrigin, Credentials::SameOrigin, "GET", authorization),
+              Decision::HeaderNotAllowed);
+    auto names_it = credentialed_ok;
+    names_it.set("Access-Control-Allow-Headers", "*, Authorization");
+    EXPECT_EQ(check_preflight(names_it, kOrigin, Credentials::SameOrigin, "GET", authorization), Decision::Allowed);
+
+    // `*` is a list member, not only the whole value.
+    auto listed = headers_of({{"Access-Control-Allow-Origin", kOrigin}, {"Access-Control-Allow-Methods", "GET, *"}});
+    EXPECT_EQ(check_preflight(listed, kOrigin, Credentials::SameOrigin, "PATCH", {}), Decision::Allowed);
+}
+
 TEST(CorsTest, ForbiddenRequestHeadersAndMethods) {
     using namespace Hummingbird::Core::Cors;
     EXPECT_TRUE(is_forbidden_request_header("Host", "x"));
