@@ -1,6 +1,7 @@
 #include "platform/script/QuickJSScriptEngine.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <string>
 #include <utility>
