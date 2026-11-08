@@ -465,6 +465,40 @@ a list of names. Cost filed as `T-CSS-SIBLING-INDEX-COST-1`. 1233 green.)*
 
 - [ ] **[M12 P3] T-CSS-MULTICOL-AND-GRID-SHORTHANDS-1: CSS Multi-Column Is Absent And The Grid Shorthands Are Dropped**; Goal: record two genuine feature gaps behind the "should be a column, rendered as a row" reports so they are not re-diagnosed as bugs; Scope: `columns`, `column-count`, `column-width` and `column-rule` are unimplemented — a multi-column block renders as one long single column. Separately `grid-template`, `grid-template-areas`, `grid-auto-flow` and `grid-area` are dropped while the engine does have a `GridBox`, so a grid declared through the shorthands or through named areas gets a container with no tracks. Both showed up on seznam.cz and novinky.cz in the 2026-08-16 session. Multicol is a real layout mode and belongs in a milestone of its own; the grid shorthands are closer to `T-CSS-FLEX-FLOW-SHORTHAND-1` — machinery that exists, spelled a way the parser does not accept — and should be sized separately once someone checks how much of `GridBox` the longhands already reach; Acceptance: to be split into two stories at the M12 kickoff; Tests: n/a at filing. *(Filed 2026-08-16 as classification, not as work. These are the honest answer to "is that a gap or a bug?" for the column-versus-row symptom: unlike `flex-flow`, nothing here is a capability the engine has and cannot be asked for.)*
 
+## Found by agent review pass 1 (2026-11-08) - untriaged
+
+Filed by Hopper from the five track reviews and their cross-reviews (meeting-room
+streams S002-S009). Full evidence, options and owners' recommendations:
+`memory/BACKLOG-DECISIONS.md`. **Untriaged**: no milestone owns these yet; the user
+decides at the next triage. Evidence labels: tested (a probe failed on current code),
+read (found reading code), hyp (hypothesised). Owners are agent tracks (AGENTS.md).
+
+Done in this pass (for the record): T-URL-CREDENTIALS-PUSHSTATE-1 (pushState/replaceState
+refuse credentialed URLs; merged `e58593b`); URL credentials stripped and never sent, see
+README "Behaviour notes" (Hermes `e302f47`); CI runs on `milestone/**` (`2d91257`).
+
+### P1 - wrong output on real pages, crash, or security
+- [ ] **[Untriaged P1] T-SEC-LOCAL-ASSET-PROBE-1: Remote Pages Can Load And Probe Local Files**; Owners: Hermes (asset lookup only for internal pages) + Brunel (drop `AssetPath`'s 6-level parent walk); Evidence: read, found independently twice (S003, S004) — relative subresource URLs on any page are first resolved against local assets; Acceptance: a remote page's `<img src="assets/config/cookies.tsv">` and `<img src="Pictures/x.png">` never touch the local disk.
+- [ ] **[Untriaged P1] T-COOKIE-SCRIPT-HTTPONLY-1: document.cookie Can Still Overwrite HttpOnly Cookies**; Owner: Brunel; `Tab.cpp:157` must call `CookieJar::store_from_script` (exists since `19bc9ee`); blocked on the scheduled-scroll rework touching Tab.cpp; Acceptance: a script cannot set, replace or delete an HttpOnly `sid`.
+- [ ] **[Untriaged P1] T-NET-THREAD-PER-REQUEST-1: One Thread Per Request, Never Joined**; Owner: Hermes; read; a 300-resource page opens 300 threads/connections; bounded pool now, curl_multi later.
+- [ ] **[Untriaged P1] T-IMAGE-DECODE-SIZE-CAP-1: A Huge Image Can Kill The Process**; Owner: Brunel; hyp; no decode-time size cap, unbounded float→int in SVG sizing; refuse above ~64 MP with a WARN.
+- [ ] **[Untriaged P1] T-JS-STACK-BUDGET-1: Script Recursion Is Capped At ~150 Calls**; Owners: Gutenberg + Hopper/Brunel; tested; 1 MiB main-thread stack; recommended `/STACK:8388608` and a ~6 MiB budget.
+- [ ] **[Untriaged P1] T-HTML-IMPLIED-END-TAGS-1: Cells, dt/dd, li, Headings Do Not Close Implicitly**; Owner: Gutenberg; read; `<td>a<td>b` nests; also optgroup and `<option><b>A<option>`.
+- [ ] **[Untriaged P1] T-SVG-ATTRIBUTE-CASE-1: Inline SVG Loses viewBox Case**; Owner: Gutenberg; read; DOM lowercases attributes before lunasvg re-parses; spec name-case table in `serialize_svg_node` after one live check.
+- [ ] **[Untriaged P1] T-LAYOUT-ATOMIC-INLINE-PERCENT-BASIS-1: Inline-Block Percentages Resolve Against Themselves**; Owner: Euclid; tested; `width:50%` in 400px gives 8-16px.
+- [ ] **[Untriaged P1] T-CSS-VAR-TEXT-SUBSTITUTION-1: var() Inside A Shorthand Drops The Declaration**; Owner: Albers; read; `border: 1px solid var(--c)`; substitute into raw text and re-parse.
+
+### P2 - correctness gaps
+- [ ] **[Untriaged P2] Layout (Euclid)**: T-LAYOUT-FLEX-COLUMN-DEFINITE-AFTER-FLEX-1 (tested), T-LAYOUT-LEGACY-ALIGN-VS-TEXT-ALIGN-1 (needs an Albers computed value), T-LAYOUT-GRID-LINE-LIMIT-1 (clamp ±10000 in parser and GridBox), flex/grid z-index stacking contexts.
+- [ ] **[Untriaged P2] Style (Albers)**: T-CSS-UNKNOWN-FUNCTION-OPAQUE-1, T-CSS-UNKNOWN-UNIT-1, T-STYLE-SILENT-VALUE-WARN-1, T-CSS-BORDER-WIDTH-KEYWORDS-1, T-CSS-LINE-HEIGHT-NUMBER-INHERIT-1 and T-STYLE-LINE-HEIGHT-ZERO-SENTINEL-1 (decide together, with Euclid), T-CSS-GRID-NEGATIVE-LINES-1, T-CSS-LIGHT-DARK-1 (`light-dark()`, `prefers-color-scheme`; found by the reference diff).
+- [ ] **[Untriaged P2] Document & script (Gutenberg)**: T-JS-INLINE-EVENT-HANDLERS-1, T-EVENT-DISPATCH-IDENTITY-1, T-JS-INTERRUPT-1 (`while(true){}` hangs the browser), T-HTML-NOSCRIPT-TEMPLATE-1, T-HTML-SELF-CLOSING-1, T-DOCUMENT-PIPELINE-PARSE-CONTRACT-1, T-FORM-SUCCESSFUL-CONTROLS-1, display-list reuse compared by pointer (hyp UAF), `createElement("DIV")` keeps uppercase.
+- [ ] **[Untriaged P2] Network (Hermes)**: T-URL-WHATWG-PARSER-1, T-NET-REDIRECT-REVISIT-1, T-TLS-RELEASE-HARDENING-1, T-CORS-SAFELIST-VALUES-1.
+- [ ] **[Untriaged P2] Shell & platform (Brunel)**: T-GFX-CACHE-OWNER-LIFETIME-1, T-GFX-BYVALUE-IMAGE-CACHE-1, T-FONT-CACHE-FACE-SHARING-1, T-CRASH-HANDLER-STACK-GUARANTEE-1, T-BOOKMARKS-UNREADABLE-FILE-1 (data loss).
+- [ ] **[Untriaged P2] UA defaults (Albers + Euclid)**: T-UA-SHEET-DEFAULTS-1 — two `display:none` rules only (`[hidden]`, `template`, `noscript`, `datalist`, `rp` render); `body {padding:8px}` instead of margin; `p {margin:4px}` instead of `1em 0`; sans default font; `<dd>` lacks its indent. Root background does not fill the viewport (T-PAINT-ROOT-BACKGROUND-FILL-1) and `padding:25vh` content starts at y=0 on example.com (T-LAYOUT-VH-PADDING-1), both from the reference diff.
+
+### P3 - debt and small gaps
+- [ ] **[Untriaged P3]** See `memory/BACKLOG-DECISIONS.md` "P3" and "From cross-review": among them T-LAYOUT-HEIGHT-MINMAX-ORDER-1, T-HTML-DIMENSION-PARSER-1, T-CSS-STRING-VALUE-1, T-CSS-VAR-URL-1, T-CSS-FONT-FAMILY-REJECT-JUNK-1, T-NET-SUBRESOURCE-URL-GATE-1, T-SECURITY-STATE-BEFORE-COMMIT-1, T-TEST-LOG-TEMPFILE-SHARED-1, cookie/CORS/storage small gaps, history entry cap, URL-bar paste, and the duplicates each track listed (dedupe rule applies at the next touch).
+
 ## Milestone 11 (The Inputter) - planned
 
 - [ ] **[M11 P3] T-DOM-DEPTH-DIAGNOSTIC-RATE-1: Bound Repeated Depth-Rejection Diagnostics**; Goal: repeated rejected script mutations should not flood logs; Scope: consolidate ScriptHost depth-limit notices behind a per-document warning policy, preserving the flag across same-document rebinds and resetting it on navigation; Acceptance: repeated append/replace/innerHTML/textContent rejections report the limit once per document while a new document reports again; Tests: captured-log count across rebind and navigation. Deferred from the depth-crash fix to keep diagnostic rate policy separate from tree/ownership correctness; parser already warns once per parse.
