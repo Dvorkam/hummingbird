@@ -157,6 +157,15 @@ TEST(GridLayoutTest, ItemsStretchToCellByDefault) {
     EXPECT_FLOAT_EQ(fixture.rect("i0").width, 250.0f);
 }
 
+// ...but a stretch still respects the item's own max-width (CSS Box Alignment 3
+// §6.1). The item laid itself out at 100px and the stretch then pulled its box
+// out to the whole 300px track around that 100px of content.
+TEST(GridLayoutTest, AStretchedItemStillStopsAtItsMaxWidth) {
+    GridFixture fixture;
+    fixture.build("#c { display: grid; grid-template-columns: 300px; } #i0 { max-width: 100px; padding: 0 10px; }", 1);
+    EXPECT_FLOAT_EQ(fixture.rect("i0").width, 120.0f) << "max-width is content-box here, so the border box is 120px";
+}
+
 // T-LAYOUT-GRID-INTRINSIC-WIDTH-1 (the half that is correct today).
 //
 // A shrink-to-fit grid with fixed tracks measures as the sum of those tracks.
