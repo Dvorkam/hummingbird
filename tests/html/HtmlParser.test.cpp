@@ -850,3 +850,35 @@ TEST(HtmlParserTest, LessThanNotFollowedByALetterIsTextAndKeepsTheMarkupAfterIt)
     ASSERT_NE(tail_text, nullptr);
     EXPECT_EQ(tail_text->get_text(), "end<");
 }
+
+// Spec "in body": an option or optgroup start tag first pops a current option.
+// The unclosed form below is common in hand-written forms; without the pop each
+// option nested inside the previous one, and `<select>` — which reads its
+// direct option children — saw only the first and lost the selected one.
+TEST(HtmlParserTest, AnOptionStartTagClosesTheOpenOption) {
+    std::string_view html =
+        "<select id=\"s\"><option>A<option selected>B<optgroup label=\"g\"><option>C<option>D</select>"
+        "<p id=\"after\">after</p>";
+    Hummingbird::Core::ArenaAllocator arena(8192);
+    Parser parser(arena, html);
+    auto result = parser.parse();
+    ASSERT_NE(result.dom, nullptr);
+
+    const auto* select = element_by_id(result.dom.get(), "s");
+    ASSERT_NE(select, nullptr);
+    const auto& options = select->get_children();
+    ASSERT_EQ(options.size(), 3u) << "option A, option B, optgroup";
+    const auto tag_of = [](const Hummingbird::DOM::Node* node) {
+        const auto* element = dynamic_cast<const Hummingbird::DOM::Element*>(node);
+        return element ? element->get_tag_name() : std::string("#text");
+    };
+    EXPECT_EQ(tag_of(options[0].get()), TagNames::Option);
+    EXPECT_EQ(options[0]->get_children().size(), 1u) << "A holds only its own text";
+    EXPECT_EQ(tag_of(options[1].get()), TagNames::Option);
+    ASSERT_EQ(tag_of(options[2].get()), TagNames::OptGroup);
+    EXPECT_EQ(options[2]->get_children().size(), 2u) << "C and D are siblings inside the group";
+
+    const auto* after = element_by_id(result.dom.get(), "after");
+    ASSERT_NE(after, nullptr);
+    EXPECT_EQ(after->get_parent(), body_of(result));
+}
