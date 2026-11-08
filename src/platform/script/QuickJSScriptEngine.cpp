@@ -2682,13 +2682,20 @@ JSValue QuickJSScriptEngine::js_history_push_state(JSContext* ctx, JSValueConst 
                 url = Core::resolve_url(engine->location_url_, requested);
                 const auto document_origin = Core::Origin::parse(engine->location_url_);
                 const auto target_origin = Core::Origin::parse(url);
-                if (!document_origin || !target_origin || *document_origin != *target_origin) {
+                // HTML "can have its URL rewritten" compares username and password
+                // too, which Origin ignores. The document URL never has them (they
+                // are stripped on load), so a URL that carries any is a different
+                // URL, and accepting it would put them in the address bar and
+                // history (T-URL-CREDENTIALS-PUSHSTATE-1).
+                const bool same_origin = document_origin && target_origin && *document_origin == *target_origin;
+                if (!same_origin || Core::url_has_credentials(url)) {
+                    const std::string message =
+                        std::string("Failed to execute '") + (magic != 0 ? "replaceState" : "pushState") +
+                        "' on 'History': " +
+                        (same_origin ? "the URL has a username or password." : "the URL has a different origin.");
                     JSValue error = JS_NewError(ctx);
                     JS_SetPropertyStr(ctx, error, "name", JS_NewString(ctx, "SecurityError"));
-                    JS_SetPropertyStr(
-                        ctx, error, "message",
-                        JS_NewString(ctx,
-                                     "Failed to execute 'pushState' on 'History': the URL has a different origin."));
+                    JS_SetPropertyStr(ctx, error, "message", JS_NewString(ctx, message.c_str()));
                     return JS_Throw(ctx, error);
                 }
             }
