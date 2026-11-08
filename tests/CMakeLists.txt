@@ -33,6 +33,7 @@ add_executable(HummingbirdTests
     engine/LocalStorage.test.cpp
     engine/FontFaceResolver.test.cpp
     core/ArenaAllocator.test.cpp
+    core/ParseUtils.test.cpp
     core/BookmarkStore.test.cpp
     core/HttpHeaders.test.cpp
     core/CookieJar.test.cpp
@@ -115,6 +116,7 @@ add_executable(HummingbirdTests
     platform/ScriptEngine.test.cpp
     platform/CacheUtils.test.cpp
     platform/Blend2DFontCache.test.cpp
+    platform/SDLInputTranslation.test.cpp
     network/StubNetwork.test.cpp
     network/NetworkSeamHeaders.test.cpp
     network/CurlNetwork.test.cpp
