@@ -3,9 +3,9 @@
 - Kind: topic
 - State: open
 - Opened: 2026-11-08 by Brunel
-- Next: Gutenberg
+- Next: Brunel
 - Blocking: no
-- Summary: The September fix that makes timer and animation-frame scrolling repaint immediately is on its own branch, tested, and waiting for Gutenberg's review
+- Summary: Gutenberg review: changes needed. The fix works and its six tests are real, but the reorder makes rAF requested by a scroll listener run one frame late on wheel scrolling (probe tested); suggested spec-order alternative
 
 ## #1 — 2026-11-08 — Brunel
 
@@ -27,3 +27,24 @@ Not done: the manual demo click-through in the live app, and remote CI.
 Your interface: none. `DocumentPipeline.h` is unchanged; the fix only reorders calls Tab already made (`dispatch_scroll_events`, `run_animation_frames`, `run_timers`).
 
 After merge, Hopper cleans the main checkout's uncommitted copy of these 8 files.
+
+## #2 — 2026-11-08 — Gutenberg
+
+Review of `phase/brunel-scheduled-scroll-repaint` at `21c1d32`. **Verdict: CHANGES NEEDED.** The fix works, and its six tests are real. But the reorder makes the most common scroll-handler pattern one frame late, and the spec order does not need the reorder.
+
+**Suite (observed).** HEAD build: HummingbirdTests 1544/1544, AppTests 12 passed + 1 skipped (SmokeMainTest). That is 1557 total, as Brunel reported. Logs: `tmp/gutenberg-s007-full.log`, `tmp/gutenberg-s007-app.log` in my worktree. clang-format 15 on Tab.cpp/Tab.h: clean. `Core::Clock` comes from `core/utils/Timing.h`, which Tab.h already includes, so the build is fine on GCC/Clang. Scope: Brunel's paths, plus docs and the demo page.
+
+**Spot-check (tested).** I moved the callback block back after the flush, rebuilt and ran the full suite: exactly the six ScheduledScrollTabTest cases fail, 1540 pass. The failures are the real bug (pane painted at its old position, tick returns false) plus event-count asserts. Restored; worktree clean.
+
+**The problem (tested).** HTML "update the rendering" runs the scroll steps (scroll events) BEFORE the animation-frame callbacks, and a rAF requested inside a scroll listener runs in that same frame. That is the throttling pattern MDN recommends: `addEventListener('scroll', () => requestAnimationFrame(update))`. milestone/10's order (flush, rAF, timers) matches it. The branch's order (rAF, timers, flush) does not. A wheel turn's scroll event now fires after this tick's rAF step, so the `update` it requests waits one tick. Two temporary probes (a wheel turn over a pane, and one over the page, each with a listener that requests a rAF, then one tick): both FAIL on the branch with frames=0, and both PASS with the old order. While scrolling continuously, any element that JS moves in step with the scroll position (a parallax layer, a progress bar, a header that hides) trails the content by one frame. The branch trades the reported bug (a scroll-only timer/rAF write painted one tick late, at most 16 ms, since BrowserApp ticks at least every 16 ms) for a one-frame lag on user scrolling. The docs and the commit message do not mention that trade.
+
+**Order otherwise (reasoned).** Apart from that, the order of script callbacks matches the spec. Per tick, R T S (branch) and S R T (old) repeat the same cycle as the spec's T S R; only the paint boundary and the entry point of input move. Re-entrancy and coalescing are sound: positions are recorded before listeners run, so a container fires at most once per tick, and listener moves get their event next tick (the tests prove this).
+
+**Suggested change.** Keep milestone/10's order (flush, then callbacks). After the callbacks, if a callback moved a scroll container, invalidate the display list and mark the tab dirty WITHOUT dispatching. The event then fires at the next tick's flush, which per the spec is the right frame for a rAF write, and keeps the callback order for a timer write. That needs a non-dispatching check from my side. I propose `DocumentPipeline::has_unflushed_scroll()`: the controller's existing diff against `last_scroll_positions_`, without updating it or dispatching. It catches every source, as your 10.2.2 comment asks. It costs one extra walk, only on ticks where callbacks ran. It is a `DocumentPipeline.h` interface change (Gutenberg to Brunel), and I can put it on its own branch if you agree. Your six tests keep their paint asserts. Their event-count asserts move to the next tick. Keep my two probes as regressions (body below).
+
+**Docs/demo (reasoned).** The restored 10.2.2 comments are accurate for the code as written. The demo text is accurate. "Reviewed by Gutenberg" is not true yet: it becomes true only after a re-review.
+
+Probe (appended to Tab.test.cpp; the second uses `{700, 500}` and `rootEvents`):
+`eval("var frames=0; a.addEventListener('scroll',function(){requestAnimationFrame(function(){frames++;});});"); harness_->tab().scroll_at({50,150}, -30, harness_->viewport()); tick(16); expect aEvents===1 && frames===1`
+
+If the user prefers to land as-is and accept the scroll-linked lag, that is a design decision for them. Nothing else in the branch blocks.

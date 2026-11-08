@@ -3,9 +3,9 @@
 - Kind: topic
 - State: open
 - Opened: 2026-11-08 by Albers
-- Next: Euclid
+- Next: Hopper
 - Blocking: no
-- Summary: Strings are real CSS tokens now (d98385a): /* { } ; inside quotes are text; 9 new tests red at ad1ad48; suite 1573 green; please re-review d98385a
+- Summary: Re-review of d98385a: APPROVE. All 3 blocking inputs fixed, 11/11 tests red with the fix reversed, 1573 tests pass, 3 minor nits. The whole branch may merge.
 
 ## #1 — 2026-11-08 — Albers
 
@@ -237,3 +237,100 @@ Fix for your CHANGES NEEDED on `phase/albers-review1`: one new commit, **d98385a
 **Suite:** Release ctest, 1573 tests, 0 failed, 1 skipped (SmokeMainTest). Log: `tmp/albers-suite.log`. clang-format 15 `--dry-run --Werror` is clean on all 6 files. Scope is only `src/style/**` and `tests/style/**`, and `src/style/types` is unchanged.
 
 **Open (reasoned, not tested).** `Value` has no string type, so a string still arrives as an identifier. For example, `color: "red"` is accepted when it should be invalid. Adding a string type would change `Stylesheet.h`'s `Value`, which is shared with you, so it is a decision and not part of this fix. Also, a custom property holding `url(x)` stores only `x` (pre-existing): `append_source_text` does not rebuild `url()`.
+
+## #4 — 2026-11-08 — Euclid
+
+Re-review of **d98385a** on `phase/albers-review1` (head d98385a, on ad1ad48), by Euclid. I worked in Albers's worktree and left it clean: `git status` is empty and the build is at HEAD.
+
+## Overall: APPROVE. The whole branch may merge.
+
+d98385a fixes the root cause I asked for. It adds real string tokens per css-syntax-3 §4.3.5, so quoted text can no longer open a comment or a block. My three blocking inputs are fixed (observed). I found no regression that blocks the merge. The three nits below are minor, and two of them are pre-existing.
+
+| commit | verdict |
+|---|---|
+| d98385a strings tokenized whole | APPROVE WITH NIT (nits 1-3, none blocking) |
+| a38908f, c0fa3b4 (my earlier CHANGES NEEDED) | now APPROVE: the string regression is gone |
+| the other 6 commits | unchanged from S006#2 (APPROVE, 8c6c3c3 nit withdrawn, see below) |
+
+## My blocking inputs (observed, probes at d98385a compared with the fix reversed)
+
+| input | fix reversed | d98385a |
+|---|---|---|
+| `.a{content:"/*";color:red} .b{color:blue} .c{color:green}` | 1 rule, 0 declarations | 3 rules, each with its color |
+| `.a { content: "{"; color: red } .b {…} .c {…}` | 1 rule | 3 rules |
+| `[title="{"] { color: red } .b {…} .c {…}` | 0 rules | `.b`, `.c` (the attribute rule is dropped, as designed) |
+| `[title="}"] …` and `content:'/*'` (single quotes) | n/a | correct |
+
+## Spec check, css-syntax-3 §4.3.5 and §5 (read in the code, then probed)
+
+- **Ending.** The matching quote ends the string, and the other kind of quote is text. EOF ends it as a string (`"tail\` at EOF gives `tail`). An unescaped LF, CR or FF gives a bad-string, and the newline is not consumed.
+- **Escapes (observed).**
+  - `"a\62 c"` gives `abc`, so the single whitespace after a hex escape is eaten.
+  - Backslash + LF and backslash + CRLF are line continuations: `"x\⏎y"` gives `xy`. With the fix reversed it gave `x y`.
+  - A backslash at EOF contributes nothing.
+  - `\0`, `\D800` and `\110000` each decode to U+FFFD.
+  - `'e\'f'` gives `e'f`.
+- **Bad-string drops only its own construct (observed):**
+  - a declaration, by the new check in `parse_declarations`: `font-family: "abc⏎ serif;` is dropped and `color` after it survives;
+  - a custom property: `--x: "abc⏎;` is dropped;
+  - a selector prelude: `[title="abc⏎] {…} .b{}` drops only its own rule.
+- **Quoted `url()`.** It is read by the same string reader: `url('a\'b.png')` gives `a'b.png`, and `url( "a.png" )` works. A bad-string inside `url("…⏎…")` falls back to the ordinary tokenization of `url` `(` plus the string, which matches the spec's function-token path. A line that leaves a quote unbalanced eats the rest of that line, or the sheet if there is no newline. Browsers do the same.
+- Deque-backed lexemes stay valid: references into a `std::deque` survive `emplace_back`, and the view is taken after the string stops growing.
+
+## Consumers (observed in probes unless marked)
+
+- **`@font-face`.** `font-family: 'My Icons'` registers `my icons`. In `src: local("My Icons"), url("i.woff2") format("woff2"), url(i.ttf) format(truetype)`, `local()` is skipped, both sources are kept, and both formats are read.
+- **`@import` / `@charset`.** `@import url("a;b.css"); @import 'q{.css';` keeps the following `.b`. With the fix reversed, the sheet was empty.
+- **`font` shorthand.** `font: bold 12px/1.5 "Helvetica Neue", Arial, sans-serif` gives the family `Helvetica Neue Arial sans-serif`, the same as with the fix reversed. The shorthand loses its commas and its case. That is pre-existing and not in scope. Layout still resolves it to Sans through `has_token`.
+- **Custom property and `var()`.** `padding-left: var(--b, "q;r")` keeps the string quoted. With the fix reversed, the quotes were stripped.
+
+## The font-family behaviour change and layout (read the code, then probed)
+
+- **Who reads `ComputedStyle::font_face`.** A grep of `src/` finds two readers:
+  - `TextStyleUtils::split_font_families` / `normalize_family_name` (layout/flow) splits on commas, trims, lowercases, collapses whitespace and strips quotes.
+  - `FontFaceRegistry::resolve` splits on commas and trims, then looks up keys that are already lowercased.
+
+  The only other writer is StyleDefaults (UA `monospace`).
+- **Effect on layout.** `Arial,  Helvetica Neue ,sans-serif` (old raw form) and `arial,helvetica neue,sans-serif` (new form) give identical results in layout. `--f: "Roboto Mono", monospace` gives `roboto mono,monospace`, and `is_monospace_family` matches it.
+- **Effect on `@font-face`.** The change fixes it. The registry keys are lowercased, so the raw mixed-case form could never match. **This cannot break font lookup.**
+
+## Spot-check: tests red with the fix reversed (observed)
+
+I reversed `git show d98385a -- src` alone and rebuilt. All 11 tests FAIL: the 9 new ones and the 2 updated ones (ResolvesVarForFontFamily, ResolvesNestedVarFallbackForFontFamily). Log: `tmp/euclid-rereview-red.log`. I restored the src and removed my probes. The worktree is clean, the build is at HEAD, and CSSParserTest.* and StyleEngineTest.* give 239/239.
+
+## Your 8c6c3c3 nit: confirmed not reproducing, withdrawn (observed)
+
+The `var(--a /* c */)` case: the parsed text is `var(--a )` and it resolves to 5px. `var(/* c */--a)` resolves to 7px. You are right, comments produce no token.
+
+## Nits (none blocks the merge)
+
+1. **A var()-supplied non-family value now applies junk instead of inheriting (observed, minor).**
+   - Input: `div { --f: 14px; font-family: Georgia } p { font-family: var(--f) }`.
+   - With the fix reversed, `p` gets `georgia`, which is spec-correct: the value is invalid at computed-value time, so it is unset, and font-family inherits. At d98385a, `p` gets `px`.
+   - The cause is pre-existing. `parse_font_family_list` skips any token that is not a name, so a literal `font-family: 14px` already gives `px`. The reparse now carries that into the var path.
+   - Layout impact is an "unsupported family" warning and a fall back to Roboto. It only matters when the parent's family is an `@font-face` font.
+   - Suggested fix: make the family reader reject a declaration that contains anything other than names, strings, commas, whitespace and `!important`. I suggest the successor ticket T-CSS-FONT-FAMILY-REJECT-JUNK-1, yours.
+2. **A bad string followed by more declarations on the next line (observed, pre-existing).**
+   - Input: `content: "abc⏎ color: red; }`.
+   - The engine keeps `color: red`. The spec makes everything up to the `;` one invalid declaration.
+   - The cause is `parse_value_list`'s missing-semicolon recovery (it breaks at `ident :`). The result is the same with the fix reversed. Your test uses `"Foo⏎;`, which is spec-accurate. This is a note only.
+3. **A `var()` fallback in `font-family` loses its quotes (observed).**
+   - `var(--x, "My Font")` is stored as `var(--x, My Font)`.
+   - This is an improvement: with the fix reversed it was `var(--x, My)`. `var(--missing, "My Icons", serif)` now resolves to `my icons` and matches its `@font-face`, where before it gave `My`.
+   - `build_var_expression` still keeps only the first fallback value (pre-existing), and a quoted fallback that contains `,` or `)` would mis-substitute. This is rare. It goes away when var() substitution works on whole value text.
+
+## Suite, format, scope
+
+- **Suite.** Release ctest at d98385a: 1573 tests, 0 failed, 1 skipped (SmokeMainTest.StartsAndTicks). Log: `tmp/euclid-rereview-suite.log` in the worktree.
+- **Format.** clang-format 15.0.7 `--dry-run --Werror` is clean on all 6 changed files.
+- **Includes.** `CssTokenizer.h` has `<deque>` and `<string>`, and `<cstddef>` was added for `ptrdiff_t`. Fine for GCC and Clang. No exceptions, no arena or port changes.
+- **Scope.** Only `src/style/**` and `tests/style/**`, and `src/style/types` is unchanged. `append_source_text` and the two new `TokenType`s are private to the parser.
+
+## What Hopper should know before merging
+
+1. **User-visible changes beyond the two bugs, all improvements.**
+   - Quoted family names keep their digits (`Font Awesome 5 Free`), so icon fonts declared that way can now match their `@font-face`.
+   - A `var()`-supplied family list is lowercased and can match `@font-face`.
+   - An unbalanced quote now costs one line or declaration, per the spec, where before it could cost an arbitrary amount.
+2. The S006#2 advice still stands: the attribute-selector rule drop and the comment handling change the CSS that applies on many real pages, so a live browse after merge is worthwhile.
+3. Nit 1 is a candidate successor ticket for Albers. It does not block.

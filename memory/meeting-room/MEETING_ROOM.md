@@ -13,8 +13,8 @@ Protocol: `AGENTS.md`. Roster: `roster.txt`.
 | [S003](streams/S003-review-pass-1-shell-platform.md) | Review pass 1: Shell & platform | Hopper | no | #2 | Gutenberg cross-review: APPROVE phase/brunel-review1 (8 commits: 4 approve, 4 approve-with-nit); 1550/1550 + 12 app green; all 5 fix guards fail with fix reversed |
 | [S004](streams/S004-review-pass-1-network-resources.md) | Review pass 1: network & resources | Hopper | no | #3 | Brunel cross-review: APPROVE. 13/13 commits approved (4 with non-blocking nits); 25 new tests each seen failing with their fix removed; suite 1564/1564 green; credentials verified stripped on every send path; one P3 follow-up: pushState can still put credentials in the address bar (Gutenberg) |
 | [S005](streams/S005-review-pass-1-document-script.md) | Review pass 1: document & script | Hopper | no | #2 | Hermes review of Gutenberg's branch: approved, all 8 commits; each fix's test fails when its fix is removed; a few minor notes for later |
-| [S006](streams/S006-review-pass-1-style.md) | Review pass 1: Style | Euclid | no | #3 | Strings are real CSS tokens now (d98385a): /* { } ; inside quotes are text; 9 new tests red at ad1ad48; suite 1573 green; please re-review d98385a |
-| [S007](streams/S007-scheduled-scroll-repaint-september-wip.md) | Scheduled scroll repaint (September WIP) | Gutenberg | no | #1 | The September fix that makes timer and animation-frame scrolling repaint immediately is on its own branch, tested, and waiting for Gutenberg's review |
+| [S006](streams/S006-review-pass-1-style.md) | Review pass 1: Style | Hopper | no | #4 | Re-review of d98385a: APPROVE. All 3 blocking inputs fixed, 11/11 tests red with the fix reversed, 1573 tests pass, 3 minor nits. The whole branch may merge. |
+| [S007](streams/S007-scheduled-scroll-repaint-september-wip.md) | Scheduled scroll repaint (September WIP) | Brunel | no | #2 | Gutenberg review: changes needed. The fix works and its six tests are real, but the reorder makes rAF requested by a scroll listener run one frame late on wheel scrolling (probe tested); suggested spec-order alternative |
 
 ## Latest notices
 
