@@ -17,6 +17,7 @@ Acceptance:
 Interim progress:
 - 2026-11-08: objective assigned by Hopper.
 - 2026-11-08 (recorded by Hopper; worktree isolation blocked Albers's write): pass done. 8 commits on `phase/albers-review1` @ `ad1ad48` (combinator backtracking, case-insensitive type selectors, comments skipped, rule-fragment leak/recovery, leading var() list, silently dropped values now apply, `<font size=+1>`, cleanup). 1551 -> 1564 green, 1 skip. Only the matcher tests were run red on old code. Leftover no-brainer: border-width keywords. Decisions in S006 C1-C10. Next: Euclid reviews the branch.
+- 2026-11-08 (recorded by Hopper): Euclid S006#2 CHANGES NEEDED (no CSS string token: quoted `/*` or `{` wiped following rules). Addressed in `d98385a` (String/BadString tokens per css-syntax-3 §4.3.5, consumers updated); 9 new tests, all observed red at ad1ad48; ctest 1573, 0 failed. Posted S006#3, waiting for Euclid's re-review. Cross-reviewed Euclid: APPROVE (S002#2). Proposed T-CSS-STRING-VALUE-1 and the custom-property url() gap; T-STYLE-LINE-HEIGHT-ZERO-SENTINEL-1 waits on a decision with T-CSS-LINE-HEIGHT-NUMBER-INHERIT-1.
 
 Blockers: none
 

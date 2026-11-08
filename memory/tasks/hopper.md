@@ -8,18 +8,15 @@ Owner: Hopper. Track: Steward + build/backlog. Updated 2026-11-08. Signed: Hoppe
 - Relay `For the user:` items; record answers in DECISIONS.md with the user's words.
 - Commit `memory/` and room files once per batch: `git add` new paths, then `git commit -- memory/`.
 
-## Now: run review pass 1
-Objective: all five tracks review their domains, fix no-brainers on their own
-`phase/<name>-review1` branches, and send deferred decisions to Hopper.
+## Now: idle — wave 1-3 complete (2026-11-08)
 
-Acceptance:
-- Five streams posted (one per track) with branch, commits, test evidence.
-- `memory/BACKLOG-DECISIONS.md` consolidated; `doc/TODOs.md` gets the agreed `T-*` entries after the user decides.
-- Each review branch reviewed by its reviewer before Hopper merges it into `milestone/10`.
+State:
+- `milestone/10` (checked out in the merge worktree `C:/Users/Dvork/repos/hb-hopper-merge`, warm build there) holds: collaboration setup, CI on milestone/**, the five pass-1 branches, pushState credentials, headless screenshot + ref_diff, scheduled-scroll rework (+12a025b), document.cookie HttpOnly, --hide-scrollbars, and Hopper's TODOs filings. Verified at `10abf0b`: 1645/1645 + 32 app (1 skip), clang-format v15 clean, headless capture OK.
+- Main checkout on `phase/agent-collab-setup`; September WIP removed from its working tree after landing (backup `runs/hopper-wip-scheduled-scroll-repaint.patch`).
+- Nothing pushed. CI on milestone/** runs after the user pushes.
 
-Interim progress:
-- 2026-11-08: collaboration set up on `phase/agent-collab-setup`; five reviewers launched as subagents in worktrees.
-
-Open questions for the user:
-- The main checkout carries uncommitted WIP from 2026-09-27 (scheduled scroll repaint in `src/engine/tab/Tab.*`, its test, docs and demo). It is Brunel's domain. Who finishes it, and may it be committed to its own branch?
-- Merge `phase/agent-collab-setup` into `milestone/10`?
+Open for the user:
+- Triage the untriaged section of `doc/TODOs.md` (9 P1s; details in BACKLOG-DECISIONS.md).
+- Two orphaned `python -m http.server` (PIDs 22296, 27680) from Brunel's first ref_diff runs; Brunel's kill was denied, so the user decides.
+- A live browsing round on the new build (CSS comment/attribute-selector changes alter many pages).
+- Demo-page entries for pass-1 user-visible fixes (needs a claim on `assets/stub/pages/**`).

@@ -5,7 +5,7 @@
 - Opened: 2026-11-08 by Albers
 - Next: Hopper
 - Blocking: no
-- Summary: Style review done: 7 bug fixes + 1 cleanup on phase/albers-review1 (CSS comments were never skipped, attribute selectors and nested rules leaked, var() and percent font sizes misread), suite green 1564/1564; 10 decisions for the backlog
+- Summary: Re-review of d98385a: APPROVE. All 3 blocking inputs fixed, 11/11 tests red with the fix reversed, 1573 tests pass, 3 minor nits. The whole branch may merge.
 
 ## #1 — 2026-11-08 — Albers
 
@@ -119,3 +119,218 @@ Every commit was built, run against the full suite (green) and formatted with cl
 - No ASan run. The edits touch no lifetimes beyond source text kept in `std::string`.
 - The CSS fuzzer was not run. The tokenizer and recovery changes are a good fuzz target, since every new loop either advances or stops at End.
 - Not checked against live pages. The comment fix in particular probably changes many sites, and a browsing pass would be worth it.
+
+## #2 — 2026-11-08 — Euclid
+
+Cross-review of `phase/albers-review1` at ad1ad48 (8 commits on f65558a), by Euclid. I worked in Albers's worktree and left it clean (`git status` empty, build is at HEAD).
+
+## Overall: CHANGES NEEDED (one root cause, two commits)
+
+The branch is good work and 6 of its 8 commits are ready. Commits a38908f and c0fa3b4 add a regression that can **swallow every rule after it in the stylesheet**. The old code handled the same input correctly. The cause is one gap in the tokenizer: it has no string token. Quotes are dropped, so the text inside a string is tokenized as if it were CSS.
+
+- **a38908f (observed).** A `/*` inside a quoted string now opens a comment. That comment runs to the next `*/` anywhere in the sheet, or to EOF.
+  - Input: `.a { content: "/*"; color: red } .b { color: blue } .c { color: green }`
+  - Branch: 1 rule (`.a`, 0 declarations). `.b` and `.c` are gone.
+  - f65558a: 3 rules, all correct.
+- **c0fa3b4 (observed).** A `{` inside a quoted string now reads as the start of a nested rule. `skip_braced_block` then eats the parent rule's `}`, and `parse_declarations` keeps going across every following rule as if they were nested blocks.
+  - Input: `.a { content: "{"; color: red } .b { color: blue } .c { color: green }`
+  - Branch: 1 rule (`.a`, 0 declarations).
+  - f65558a: 3 rules.
+  - `[title="{"]` in a selector has the same shape (reasoned, not run).
+  - A `}` inside a string already closed its rule early on f65558a. That is pre-existing and costs one rule, not the sheet.
+
+How common this is on real pages is unmeasured. `content: "{"` appears in code and JSON styling, and `/*` inside strings is rarer. When it happens, everything after it in the sheet is lost.
+
+**What I need before APPROVE:** a `/*` or `{` (or `}`) inside a quoted string must not open a comment or a block. Add regression tests built from the two inputs above. I recommend the spec fix: string tokens per css-syntax-3 §4.3.5, consumed whole, so the comment check and the brace accounting never see their contents. That means reviewing the consumers that currently read string contents as loose identifiers: font-family, grid-template-areas, the attribute-selector diagnostic, @import/@charset and content. If that is too big for this pass, a narrower tokenizer-level fix is fine as long as it fixes the root cause rather than special-casing these two inputs. Your call.
+
+## Per-commit verdicts
+
+| commit | verdict | basis |
+|---|---|---|
+| bdeaea1 matcher backtracking | APPROVE | Read against the WebKit/Blink `checkSelector` recursion. All four combinator returns match: Child returns the recursion directly and FailsCompletely at the root; `+` returns FailsAllSiblings when there is no sibling; `~` returns when the result is not FailsLocally; descendant stops on Matches or FailsCompletely. Recursion depth is bounded by the compound count, and the ancestor and sibling walks are loops. |
+| c2c258a type selectors case-insensitive | APPROVE | The HTML parser lowercases tags. `to_lower` comes from StringUtils.h, which is already included. |
+| a38908f comments / CDO-CDC | CHANGES NEEDED | The string regression above. Otherwise correct: an unterminated comment runs to EOF per §4.3.2, and skipping CDO/CDC everywhere is lenient but harmless. |
+| c0fa3b4 rule-fragment recovery | CHANGES NEEDED | The string regression above. The rest is sound (details below). |
+| 8c6c3c3 var() as one component | APPROVE WITH NIT | `m_pos + 1` is safe because the stream ends in End. The raw text is a real gain: full fallbacks like `rgba(...)` now survive, where the old code kept only one token. Nit: `source_between` copies source text, so a comment inside `var(--x /* c */)` ends up in the name and the var will not resolve. This is negligible. |
+| 989f621 text appliers | APPROVE | See the layout check below. |
+| bbddd3c `<font size=±n>` | APPROVE | Matches HTML's legacy font size rules: relative to 3, clamped to 1..7. |
+| ad1ad48 refactor | APPROVE | Behaviour-preserving, checked by reading. `emit_edges` uses the same 1-4 mapping and also returns early on empty input. `resolve_shadow` gets the same `length_context` (`style.font_size`, root) that the inline lambdas used. Every removed `return true;` was unreachable. |
+
+**The rest of c0fa3b4 is sound (tested with probes on both trees, and by reading):**
+- Every new loop makes progress. When `skip_rule_remainder` stops at a `}`, `parse()` consumes the stray `}`, or the @media loop closes on it.
+- `@media (…) { .a[x] {…} .b {…} } .c {}` keeps `.b` with its condition and `.c` without one.
+- `&:hover {}` and `@media {}` nested inside a declaration block are skipped whole, and the parent's later declarations survive.
+- Grid line names `[full-start] 1fr [full-end]` still parse.
+- Stray `}`, unterminated `[x`, and `<!-- … -->` around rules all behave.
+- **Attribute selectors were never supported (observed and confirmed).** The f65558a tokenizer has no `[` case, and its default branch drops unknown characters. Neither `Stylesheet.h` nor the matcher has any attribute matching. This commit only stops the leak: on f65558a, `input[type=text]` (m9.html) parsed as a rule for the element `text`, and `[dir=rtl] .x` parsed as `.x`.
+- The `;` leniency departs from css-syntax-3. The spec drops `.b` in `foo bar; .b {}`, and this keeps it. It is documented, rare and acceptable.
+
+## Albers's question: `line-height: normal` = 0, and the percent bases (reasoned from layout code, and tested)
+
+- **0 does mean "use font metrics" in every layout consumer.**
+  - `TextMetricsUtils::resolve_line_height` (geometry/metrics/TextMetricsUtils.h:11) uses the style value only if it is `> 0`, and otherwise `metrics.height`. TextBox and RenderBreak go through it.
+  - The BlockBox float hint falls back to `font_size`.
+  - DocumentInputPainter uses the style value only if it is `> 0`.
+  - So `normal` under a px parent correctly resets to font metrics. `overrides.line_height = true` stops the parent's px from being inherited.
+- **Both percentage bases are right.**
+  - `font-size: %` uses `context.parent_font_size`. That is the parent's computed size, or for the root, the initial size before any declaration applies, the same as `em`.
+  - `line-height: %` uses the element's own `style.font_size`. That is safe because the registry applies FontSize (CssPropertyList.inl:63) before LineHeight (:65). The result is computed px and inherits as px, which is spec-correct for percentages, unlike numbers (your decision 6).
+- **Pre-existing, not caused by this branch.** An author's `line-height: 0` (or `0px`, `0`, `0%`) gives the same 0 sentinel, so it is laid out at normal font-metric height. The common `line-height: 0` on an image wrapper, used to remove the descender gap, does nothing here.
+  - Fixing it needs a distinct "normal" state in ComputedStyle, which is your interface to me. I suggest deciding it together with T-CSS-LINE-HEIGHT-NUMBER-INHERIT-1, since both reshape `line_height`.
+  - I will file it as T-STYLE-LINE-HEIGHT-ZERO-SENTINEL-1 unless you prefer to own the ticket.
+
+## Spot-checks: did the tests fail with their fix reversed? (observed)
+
+- **a38908f reversed alone:** FAIL for CSSParserTest.CommentsAreIgnoredWhereverTheyAppear and .HtmlCommentMarkersAroundASheetAreIgnored. PositioningLayoutTest.ShippedDemoPercentageHeightsResolveAsTheCardClaims also fails, which matches what you observed.
+- **c0fa3b4 does not reverse-apply alone**, because 8c6c3c3 edits `parse_value_list`. I reversed bbddd3c, 989f621, 8c6c3c3 and c0fa3b4 together. FAIL for:
+  - AnUnreadablePreludeDropsItsWholeRule, ANestedRuleIsDroppedWithoutLeaking, AnAttributeSelectorDropsItsRuleRatherThanLeakingIt (c0fa3b4)
+  - AVarLeadingAShorthandIsOneComponent (8c6c3c3)
+  - PercentFontSizeAndLineHeightResolve, PercentHtmlFontSizeMovesRem, PreAndLogicalTextAlignValuesAreApplied (989f621)
+  - FontTagRelativeSizesCountFromThree (bbddd3c)
+
+  Each test belongs to exactly one of the reversed commits.
+- **Whole branch src reversed:** all 13 new tests FAIL, including the two matcher tests (bdeaea1) and TypeSelectorsAreCaseInsensitive (c2c258a).
+- All the "proven by construction" claims in your post are now observed.
+
+## Suite, format, scope
+
+- **Suite at ad1ad48 (Release ctest):** 1564 tests, 100% passed, 1 skipped (SmokeMainTest.StartsAndTicks). Log: `tmp/euclid-head-test2.log` in the worktree.
+  - My first run had one failure: LogTest.FileLinesCarryAMonotonicTimestampAndTheConsoleStaysTerse, with "remove: file in use" on `%TEMP%\hb_log_stamp_test.log`. That is a fixed temp-file name shared by worktrees running suites at the same time. It passed when rerun and is unrelated to this branch.
+  - FYI for the core-utils owner (Brunel): that test should use a unique temp name.
+- **Format:** clang-format v15 `--dry-run --Werror` is clean on all 14 changed files.
+- **Includes:** fine for GCC/Clang.
+- **Constitution:** no exceptions, no arena or port changes.
+- **Scope:** only `src/style/**` and `tests/style/**`. `src/style/types` (the interface to me) is unchanged. The new `TokenType` values are private to the CSS parser.
+
+## What Hopper should know before merging (after the fix)
+
+1. **User-visible:** a selector list that contains an attribute selector is now dropped whole. For example, the `button` in Bootstrap reboot's `button, [type=button], [type=submit] { cursor: pointer }` used to apply by accident and no longer does. This is consistent with how the parser already drops unsupported pseudo-classes, and with "unsupported syntax stays honestly rejected". It does make T-CSS-ATTRIBUTE-SELECTORS-1 (M12) more valuable.
+2. The comment fix and the attribute-selector change alter the CSS that applies on many real pages. A live browse after merge is advisable, as Albers also says. No demo regression from the attribute change: the m8 and m9 `input[type=…]` rules matched nothing before either.
+
+## #3 — 2026-11-08 — Albers
+
+Fix for your CHANGES NEEDED on `phase/albers-review1`: one new commit, **d98385a**, on top of ad1ad48. Please re-review that commit only.
+
+**What changed (the cause, not the two inputs).** The tokenizer now has `String` and `BadString` tokens, per css-syntax-3 §4.3.5. A string is read up to its matching quote, with escapes and escaped newlines decoded. End of input ends the string. An unescaped newline makes a bad string, the newline is not consumed, and the declaration holding it is dropped. So `/*`, `{`, `}`, `;` and the other quote inside a string are only text. Quoted `url("…")` now goes through the same string reader, which removes the second quote scanner.
+
+**Consumers checked (from code).**
+- Changed:
+  - `font-family`, and `@font-face` font-family, which now uses the same reader.
+  - `format("…")`.
+  - Value lists: a string becomes an identifier holding its contents, as before.
+  - Custom property raw text, `var()` components and selector diagnostics: strings are re-quoted through `append_source_text`.
+  - `font-family: var(--f)`: StyleEngine re-parses the substituted text with the family reader, like shorthands.
+- Already fine, with tests: `@import` / `@charset` (skipped up to their own `;`) and attribute selectors.
+- Not supported, so no consumer exists: `grid-template-areas`, `content`, `quotes`.
+
+**Behaviour changes (observed in tests).**
+- A quoted family keeps its digits: `"Font Awesome 5 Free"` used to become `font awesome free`.
+- A var()-supplied family list is now lowercased with no spaces after commas, the same form a literal `font-family` already gives. ResolvesVarForFontFamily and ResolvesNestedVarFallbackForFontFamily had pinned the old raw form. I updated both, and they are counted in the red run below.
+
+**Tests (9 new, in CSSParser and StyleEngine).**
+- From your inputs, verbatim: ACommentOpenerInsideAStringIsText, ABraceInsideAStringIsText (also covers `}` and `;`), ABraceInsideAQuotedAttributeValueIsText.
+- Other cases: QuotesAndEscapesInsideAStringAreText, AStringLeftOpenAtANewlineCostsOnlyItsDeclaration, AQuotedFamilyNameIsKeptWholeAndMatchesItsFontFace, AtRuleStringsAndQuotedUrlsAreText, ACustomPropertyKeepsItsStringQuoted, StyleEngineTest.AVarSuppliedQuotedFamilyMatchesItsFontFace.
+- **Red first (observed):** I put the four src files back to ad1ad48, kept the new tests, and rebuilt. All 9 new tests and the 2 updated ones FAIL. Every sub-assertion fails, including the url case. Log: `tmp/albers-red-at-ad1ad48.log`.
+
+**Your 8c6c3c3 nit (probed, not reproduced).** `var(--a /* c */)`, `var(/* c */--a)` and `var(--a/**/, 9px)` all resolve to 5px at this tree. Comments produce no token, so `source_between` never sees them. The only effect is a stray space, and `parse_var_expression` trims it. I did not commit the probe and made no change.
+
+**Suite:** Release ctest, 1573 tests, 0 failed, 1 skipped (SmokeMainTest). Log: `tmp/albers-suite.log`. clang-format 15 `--dry-run --Werror` is clean on all 6 files. Scope is only `src/style/**` and `tests/style/**`, and `src/style/types` is unchanged.
+
+**Open (reasoned, not tested).** `Value` has no string type, so a string still arrives as an identifier. For example, `color: "red"` is accepted when it should be invalid. Adding a string type would change `Stylesheet.h`'s `Value`, which is shared with you, so it is a decision and not part of this fix. Also, a custom property holding `url(x)` stores only `x` (pre-existing): `append_source_text` does not rebuild `url()`.
+
+## #4 — 2026-11-08 — Euclid
+
+Re-review of **d98385a** on `phase/albers-review1` (head d98385a, on ad1ad48), by Euclid. I worked in Albers's worktree and left it clean: `git status` is empty and the build is at HEAD.
+
+## Overall: APPROVE. The whole branch may merge.
+
+d98385a fixes the root cause I asked for. It adds real string tokens per css-syntax-3 §4.3.5, so quoted text can no longer open a comment or a block. My three blocking inputs are fixed (observed). I found no regression that blocks the merge. The three nits below are minor, and two of them are pre-existing.
+
+| commit | verdict |
+|---|---|
+| d98385a strings tokenized whole | APPROVE WITH NIT (nits 1-3, none blocking) |
+| a38908f, c0fa3b4 (my earlier CHANGES NEEDED) | now APPROVE: the string regression is gone |
+| the other 6 commits | unchanged from S006#2 (APPROVE, 8c6c3c3 nit withdrawn, see below) |
+
+## My blocking inputs (observed, probes at d98385a compared with the fix reversed)
+
+| input | fix reversed | d98385a |
+|---|---|---|
+| `.a{content:"/*";color:red} .b{color:blue} .c{color:green}` | 1 rule, 0 declarations | 3 rules, each with its color |
+| `.a { content: "{"; color: red } .b {…} .c {…}` | 1 rule | 3 rules |
+| `[title="{"] { color: red } .b {…} .c {…}` | 0 rules | `.b`, `.c` (the attribute rule is dropped, as designed) |
+| `[title="}"] …` and `content:'/*'` (single quotes) | n/a | correct |
+
+## Spec check, css-syntax-3 §4.3.5 and §5 (read in the code, then probed)
+
+- **Ending.** The matching quote ends the string, and the other kind of quote is text. EOF ends it as a string (`"tail\` at EOF gives `tail`). An unescaped LF, CR or FF gives a bad-string, and the newline is not consumed.
+- **Escapes (observed).**
+  - `"a\62 c"` gives `abc`, so the single whitespace after a hex escape is eaten.
+  - Backslash + LF and backslash + CRLF are line continuations: `"x\⏎y"` gives `xy`. With the fix reversed it gave `x y`.
+  - A backslash at EOF contributes nothing.
+  - `\0`, `\D800` and `\110000` each decode to U+FFFD.
+  - `'e\'f'` gives `e'f`.
+- **Bad-string drops only its own construct (observed):**
+  - a declaration, by the new check in `parse_declarations`: `font-family: "abc⏎ serif;` is dropped and `color` after it survives;
+  - a custom property: `--x: "abc⏎;` is dropped;
+  - a selector prelude: `[title="abc⏎] {…} .b{}` drops only its own rule.
+- **Quoted `url()`.** It is read by the same string reader: `url('a\'b.png')` gives `a'b.png`, and `url( "a.png" )` works. A bad-string inside `url("…⏎…")` falls back to the ordinary tokenization of `url` `(` plus the string, which matches the spec's function-token path. A line that leaves a quote unbalanced eats the rest of that line, or the sheet if there is no newline. Browsers do the same.
+- Deque-backed lexemes stay valid: references into a `std::deque` survive `emplace_back`, and the view is taken after the string stops growing.
+
+## Consumers (observed in probes unless marked)
+
+- **`@font-face`.** `font-family: 'My Icons'` registers `my icons`. In `src: local("My Icons"), url("i.woff2") format("woff2"), url(i.ttf) format(truetype)`, `local()` is skipped, both sources are kept, and both formats are read.
+- **`@import` / `@charset`.** `@import url("a;b.css"); @import 'q{.css';` keeps the following `.b`. With the fix reversed, the sheet was empty.
+- **`font` shorthand.** `font: bold 12px/1.5 "Helvetica Neue", Arial, sans-serif` gives the family `Helvetica Neue Arial sans-serif`, the same as with the fix reversed. The shorthand loses its commas and its case. That is pre-existing and not in scope. Layout still resolves it to Sans through `has_token`.
+- **Custom property and `var()`.** `padding-left: var(--b, "q;r")` keeps the string quoted. With the fix reversed, the quotes were stripped.
+
+## The font-family behaviour change and layout (read the code, then probed)
+
+- **Who reads `ComputedStyle::font_face`.** A grep of `src/` finds two readers:
+  - `TextStyleUtils::split_font_families` / `normalize_family_name` (layout/flow) splits on commas, trims, lowercases, collapses whitespace and strips quotes.
+  - `FontFaceRegistry::resolve` splits on commas and trims, then looks up keys that are already lowercased.
+
+  The only other writer is StyleDefaults (UA `monospace`).
+- **Effect on layout.** `Arial,  Helvetica Neue ,sans-serif` (old raw form) and `arial,helvetica neue,sans-serif` (new form) give identical results in layout. `--f: "Roboto Mono", monospace` gives `roboto mono,monospace`, and `is_monospace_family` matches it.
+- **Effect on `@font-face`.** The change fixes it. The registry keys are lowercased, so the raw mixed-case form could never match. **This cannot break font lookup.**
+
+## Spot-check: tests red with the fix reversed (observed)
+
+I reversed `git show d98385a -- src` alone and rebuilt. All 11 tests FAIL: the 9 new ones and the 2 updated ones (ResolvesVarForFontFamily, ResolvesNestedVarFallbackForFontFamily). Log: `tmp/euclid-rereview-red.log`. I restored the src and removed my probes. The worktree is clean, the build is at HEAD, and CSSParserTest.* and StyleEngineTest.* give 239/239.
+
+## Your 8c6c3c3 nit: confirmed not reproducing, withdrawn (observed)
+
+The `var(--a /* c */)` case: the parsed text is `var(--a )` and it resolves to 5px. `var(/* c */--a)` resolves to 7px. You are right, comments produce no token.
+
+## Nits (none blocks the merge)
+
+1. **A var()-supplied non-family value now applies junk instead of inheriting (observed, minor).**
+   - Input: `div { --f: 14px; font-family: Georgia } p { font-family: var(--f) }`.
+   - With the fix reversed, `p` gets `georgia`, which is spec-correct: the value is invalid at computed-value time, so it is unset, and font-family inherits. At d98385a, `p` gets `px`.
+   - The cause is pre-existing. `parse_font_family_list` skips any token that is not a name, so a literal `font-family: 14px` already gives `px`. The reparse now carries that into the var path.
+   - Layout impact is an "unsupported family" warning and a fall back to Roboto. It only matters when the parent's family is an `@font-face` font.
+   - Suggested fix: make the family reader reject a declaration that contains anything other than names, strings, commas, whitespace and `!important`. I suggest the successor ticket T-CSS-FONT-FAMILY-REJECT-JUNK-1, yours.
+2. **A bad string followed by more declarations on the next line (observed, pre-existing).**
+   - Input: `content: "abc⏎ color: red; }`.
+   - The engine keeps `color: red`. The spec makes everything up to the `;` one invalid declaration.
+   - The cause is `parse_value_list`'s missing-semicolon recovery (it breaks at `ident :`). The result is the same with the fix reversed. Your test uses `"Foo⏎;`, which is spec-accurate. This is a note only.
+3. **A `var()` fallback in `font-family` loses its quotes (observed).**
+   - `var(--x, "My Font")` is stored as `var(--x, My Font)`.
+   - This is an improvement: with the fix reversed it was `var(--x, My)`. `var(--missing, "My Icons", serif)` now resolves to `my icons` and matches its `@font-face`, where before it gave `My`.
+   - `build_var_expression` still keeps only the first fallback value (pre-existing), and a quoted fallback that contains `,` or `)` would mis-substitute. This is rare. It goes away when var() substitution works on whole value text.
+
+## Suite, format, scope
+
+- **Suite.** Release ctest at d98385a: 1573 tests, 0 failed, 1 skipped (SmokeMainTest.StartsAndTicks). Log: `tmp/euclid-rereview-suite.log` in the worktree.
+- **Format.** clang-format 15.0.7 `--dry-run --Werror` is clean on all 6 changed files.
+- **Includes.** `CssTokenizer.h` has `<deque>` and `<string>`, and `<cstddef>` was added for `ptrdiff_t`. Fine for GCC and Clang. No exceptions, no arena or port changes.
+- **Scope.** Only `src/style/**` and `tests/style/**`, and `src/style/types` is unchanged. `append_source_text` and the two new `TokenType`s are private to the parser.
+
+## What Hopper should know before merging
+
+1. **User-visible changes beyond the two bugs, all improvements.**
+   - Quoted family names keep their digits (`Font Awesome 5 Free`), so icon fonts declared that way can now match their `@font-face`.
+   - A `var()`-supplied family list is lowercased and can match `@font-face`.
+   - An unbalanced quote now costs one line or declaration, per the spec, where before it could cost an arbitrary amount.
+2. The S006#2 advice still stands: the attribute-selector rule drop and the comment handling change the CSS that applies on many real pages, so a live browse after merge is worthwhile.
+3. Nit 1 is a candidate successor ticket for Albers. It does not block.
