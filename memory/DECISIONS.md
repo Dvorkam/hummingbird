@@ -32,3 +32,18 @@ must not be touched. The collaboration files live on `phase/agent-collab-setup`.
 Pass-1 rule (from the user's request): no-brainer fixes and refactors are done
 and committed on the agent's review branch; anything needing a design decision
 is recorded, not implemented, and goes to `BACKLOG-DECISIONS.md` for the user.
+
+## 2026-11-08 — User answers on review pass 1 (Hopper)
+
+Asked U1-U5 from `BACKLOG-DECISIONS.md`. The user's words:
+
+- U1 September Tab WIP: "Yes lets land it on its own branch if it passes review" → Brunel lands it on `phase/brunel-scheduled-scroll-repaint`; Gutenberg reviews; merged only on approval. Backup patch: `runs/hopper-wip-scheduled-scroll-repaint.patch` (gitignored).
+- U3 cross-review: "Please cross reviews yes".
+- U4 `user:pass@` URLs: "Continue per your recommendation for now but note this vehavior change in readme" → Hermes changes `1186b0d`'s refusal to strip credentials and keep loading, and notes the behaviour in `README.md` (user-authorised edit outside Hermes's paths).
+- U2 merge `phase/agent-collab-setup` into `milestone/10`: "Yes please".
+- U5 CI on milestone branches: "Yes please" → Hopper adds `milestone/**` to `ci.yml`.
+
+New feature request, verbatim: "Could you please implement a feature that would
+allow headless run which exports the png of the page when requested for diff
+testing with reference browser". Owner: Brunel (app shell + platform graphics);
+Hopper agrees Brunel also writes the comparison script under `scripts/`.
