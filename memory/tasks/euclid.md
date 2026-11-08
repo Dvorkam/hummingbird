@@ -16,9 +16,10 @@ Acceptance:
 
 Interim progress:
 - 2026-11-08: objective assigned by Hopper.
+- 2026-11-08 (recorded by Hopper; worktree isolation blocked Euclid's write): pass done. 9 commits on `phase/euclid-review1` (head `4f372e2`): 7 fixes, 1 refactor, 1 doc. Suite 1551 -> 1567 green, 1 skip (smoke). 13 decisions D1-D13 in S002; D1 inline-block percentage basis is P1. Next: Albers reviews the branch.
 
 Blockers: none
 
-Evidence: (stream id, branch, commits, test log path)
+Evidence: S002; `phase/euclid-review1` @ `4f372e2`; logs in worktree `tmp/euclid-*-test*.log`; probes in Hopper's scratchpad `euclid_probe_tests.cpp`
 
 Out of domain, handed off: none yet

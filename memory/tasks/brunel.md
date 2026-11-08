@@ -16,9 +16,10 @@ Acceptance:
 
 Interim progress:
 - 2026-11-08: objective assigned by Hopper.
+- 2026-11-08 (recorded by Hopper; worktree isolation blocked Brunel's write): pass done. 7 commits `c356cc0..e9bcf06` on `phase/brunel-review1` (5 fixes incl. frozen animated GIFs, 2 dedupes) + Hopper's `300ec21` registering the two new test files. 1550 + 12 app tests green; ASan 1545 green. 12 decisions + cross-track in S003; assessed the main checkout's Tab WIP (low risk, lands as own phase branch). Next: Gutenberg reviews the branch.
 
 Blockers: none
 
-Evidence: (stream id, branch, commits, test log path)
+Evidence: S003; `phase/brunel-review1` @ `300ec21`; logs in worktree `tmp/brunel-*.log`
 
 Out of domain, handed off: none yet

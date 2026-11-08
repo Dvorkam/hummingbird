@@ -16,9 +16,10 @@ Acceptance:
 
 Interim progress:
 - 2026-11-08: objective assigned by Hopper.
+- 2026-11-08 (recorded by Hopper; worktree isolation blocked Hermes's write): pass done. 11 commits on `phase/hermes-review1` @ `53c88a6` (URL authority/cookie leak, fetch header injection, CORS wildcard, cross-origin Authorization, Secure/HttpOnly cookies, 400-day cap, cache byte total, data: URL escapes, TLS error page XSS, extension path confinement, dedupe). 1570 green, 1 skip; no clean baseline (build started mid-edit); new tests not individually proven red. 1186b0d refuses userinfo URLs: behaviour change flagged by Hopper as a decision for review. Next: Brunel reviews; Brunel needs the one-line Tab.cpp:157 `store_from_script` switch.
 
 Blockers: none
 
-Evidence: (stream id, branch, commits, test log path)
+Evidence: S004; `phase/hermes-review1` @ `53c88a6`; worktree `tmp/hermes-test3.log`
 
 Out of domain, handed off: none yet

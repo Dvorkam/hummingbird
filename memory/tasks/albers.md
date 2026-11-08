@@ -16,9 +16,10 @@ Acceptance:
 
 Interim progress:
 - 2026-11-08: objective assigned by Hopper.
+- 2026-11-08 (recorded by Hopper; worktree isolation blocked Albers's write): pass done. 8 commits on `phase/albers-review1` @ `ad1ad48` (combinator backtracking, case-insensitive type selectors, comments skipped, rule-fragment leak/recovery, leading var() list, silently dropped values now apply, `<font size=+1>`, cleanup). 1551 -> 1564 green, 1 skip. Only the matcher tests were run red on old code. Leftover no-brainer: border-width keywords. Decisions in S006 C1-C10. Next: Euclid reviews the branch.
 
 Blockers: none
 
-Evidence: (stream id, branch, commits, test log path)
+Evidence: S006; `phase/albers-review1` @ `ad1ad48`; worktree `tmp/albers-*-test.log`
 
 Out of domain, handed off: none yet

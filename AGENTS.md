@@ -369,7 +369,7 @@ the track whose code they wrap.
 | Agent | Tool | Track | Owns (paths, topics) | Does not touch | Reviewer |
 | --- | --- | --- | --- | --- | --- |
 | Hopper | Claude | Steward + build/backlog | the collaboration (`tools/`, shared `memory/` files, this section); **build & CI** (`scripts/`, `.github/`, root `CMakeLists.txt`, `CMakePresets.json`, `tests/CMakeLists.txt`); backlog consolidation (`doc/TODOs.md`, `doc/milestones/**`, `doc/tech_debt_game_plan.md`) | any `src/**` code | Brunel |
-| Euclid | Claude | Layout | **formatting contexts** `src/layout/{block,flow,flex,grid,table,replaced,controls,formatting}`; **geometry & sizing** `src/layout/geometry`, `doc/dev_guide/width_resolution.md`; **layout paint order & diagnostics** `src/layout/paint`, `src/layout/debug`, `tests/test_utils/LayoutInvariants.h`; tests `tests/layout/**` | computed-style types (Albers), DisplayList/renderer (Brunel), DocumentPipeline (Gutenberg) | Albers |
+| Euclid | Claude | Layout | all of `src/layout/**`, including the render-tree core directly under it (`RenderObject`, `TreeBuilder`, `RenderFactory`, `TagRenderMap`): **formatting contexts** `src/layout/{block,flow,flex,grid,table,replaced,controls,formatting}`; **geometry & sizing** `src/layout/geometry`, `doc/dev_guide/width_resolution.md`; **layout paint order & diagnostics** `src/layout/paint`, `src/layout/debug`, `tests/test_utils/LayoutInvariants.h`; tests `tests/layout/**` | computed-style types (Albers), DisplayList/renderer (Brunel), DocumentPipeline (Gutenberg) | Albers |
 | Albers | Claude | Style | **CSS parsing** `src/style/parser`, `src/style/types`; **cascade & computed style** `src/style/compute`, `src/style/registry`, `doc/dev_guide/css_property_workflow.md`; **selectors** `src/style/selector`; tests `tests/style/**`, `tests/fuzz/css_parser_fuzzer.cpp` | layout code that consumes styles (Euclid) | Euclid |
 | Gutenberg | Claude | Document & script | **HTML & DOM** `src/html/**` (not the generated `HtmlEntityData.h`), `src/core/dom/**`; **document pipeline & interaction** `src/engine/document/**`, `src/engine/forms/**`, `doc/dev_guide/{dom_arena_ownership,form_control_workflow}.md`; **JS bindings** `src/engine/script/**`, `src/platform/script/**`, ports `IScriptEngine.h`, `IScriptHost.h`, `ScriptFetch.h`, `ScriptEngineFactory.h`; tests `tests/html/**`, `tests/engine/{Document*,ScriptController,ScriptHost,TodoMvc,ApiRenderFlow}`, `tests/platform/ScriptEngine*`, `tests/fuzz/html_parser_fuzzer.cpp` | Tab (Brunel), resource loading (Hermes), style/layout internals | Hermes |
 | Hermes | Claude | Network & resources | **HTTP, cookies, cache, CORS, storage** `src/core/net/**` (not the generated `PublicSuffixData.h`), `src/core/utils/{Url,UrlEncoding,DataUrl}.*`; **resource loading & fetch policy** `src/engine/resources/**`, `src/platform/net/**`, ports `INetwork.h`, `NetworkFactory.h`; **extensions & request filtering** `src/engine/extensions/**`, port `IExtensionApiHost.h`, `doc/extensions.md`; tests `tests/network/**`, `tests/core/` tests of those files, `tests/engine/{Fetch,Redirect*,DocumentCookie,HttpCache*,RequestFilter*,FilterRuleSet,AdBlockLite,Extension*,LoginFlow,LocalStorage,SessionStorage,RequestDeadline,Resource*,FontFaceResolver}` | script bindings that call fetch (Gutenberg), Tab (Brunel) | Brunel |
@@ -484,5 +484,10 @@ The skill's default is one shared branch; this repo lands every unit on a
 
 Parallel builds: when several agents build at once, set
 `CMAKE_BUILD_PARALLEL_LEVEL=4` so five MSVC builds do not starve each other.
-Run builds and tests from the Bash tool (`powershell -NoProfile -File
-scripts/build.ps1`); the PowerShell tool's sandbox hangs SDL-linked executables.
+In a harness worktree the Bash tool may refuse `powershell -File
+scripts/build.ps1`; then build with the PowerShell tool and run the test binary
+or `ctest` from Bash (the PowerShell tool's sandbox hangs SDL-linked
+executables). Subagents in harness worktrees cannot write the main checkout's
+`memory/`: put task-file updates in the final report and Hopper records them.
+Name scratch files after yourself (`euclid-msg.txt`): agents share one scratch
+directory, and pass 1 lost a commit-message file to a name clash.
