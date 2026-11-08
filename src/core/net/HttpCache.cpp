@@ -194,6 +194,12 @@ std::optional<HttpCache::Lookup> HttpCache::refresh_from_not_modified(std::strin
     // server extends a response's life ("still good, and now for another hour")
     // without resending it, so skipping it would make every later use revalidate
     // again immediately.
+    //
+    // The update changes the entry's footprint, so it leaves the byte total for
+    // the duration and re-enters it afterwards. Without that, eviction later
+    // subtracted a footprint that was never added: a grown entry wrapped the
+    // unsigned total, and from then on every store evicted the whole cache.
+    bytes_ -= entry->footprint();
     for (const auto& field : not_modified_headers.fields()) {
         if (is_hop_or_body_header(field.name) || is_uncacheable_response_header(field.name)) continue;
         entry->headers.set(field.name, field.value);
@@ -211,6 +217,7 @@ std::optional<HttpCache::Lookup> HttpCache::refresh_from_not_modified(std::strin
     const Validators validators = extract_validators(entry->headers);
     entry->etag = validators.etag;
     entry->last_modified = validators.last_modified;
+    bytes_ += entry->footprint();
 
     Lookup result;
     result.outcome = Outcome::Fresh;
