@@ -152,6 +152,8 @@ add_executable(HummingbirdAppTests
     app/SmokeMain.test.cpp
     app/BrowserAppTabs.test.cpp
     app/UrlBar.test.cpp
+    app/HeadlessOptions.test.cpp
+    app/HeadlessScreenshot.test.cpp
 )
 target_link_libraries(HummingbirdAppTests PRIVATE
     GTest::gtest_main

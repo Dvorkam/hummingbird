@@ -302,6 +302,10 @@ add_library(App
     src/app/DocumentEventRouter.h
     src/app/ExtensionBootstrap.cpp
     src/app/ExtensionBootstrap.h
+    src/app/HeadlessOptions.cpp
+    src/app/HeadlessOptions.h
+    src/app/HeadlessScreenshot.cpp
+    src/app/HeadlessScreenshot.h
     src/app/RenderCoordinator.cpp
     src/app/RenderCoordinator.h
     src/app/TabController.cpp
