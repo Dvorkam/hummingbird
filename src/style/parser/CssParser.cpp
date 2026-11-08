@@ -311,7 +311,12 @@ SelectorPart Parser::parse_simple_selector(bool& valid, int depth) {
     if (match(TokenType::Star)) {
         selector.tag = "*";
     } else if (peek().type == TokenType::Identifier) {
-        selector.tag = advance().lexeme;
+        // Type selectors match HTML elements ASCII-case-insensitively
+        // (Selectors 4 §5.1), and the HTML parser stores every tag name
+        // lowercased, so the selector is lowercased to meet it. Kept verbatim,
+        // `TD { }` and `A:hover { }` — ordinary in older stylesheets — matched
+        // nothing at all.
+        selector.tag = Core::Utils::to_lower(std::string(advance().lexeme));
     }
     while (true) {
         if (match(TokenType::Dot)) {

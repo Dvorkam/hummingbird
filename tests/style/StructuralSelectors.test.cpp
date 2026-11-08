@@ -424,3 +424,12 @@ TEST_F(StructuralSelectorTest, SubsequentSiblingCombinatorBacktracks) {
     // And the search still fails when nothing to the left can satisfy it.
     EXPECT_TRUE(matched(".missing .a ~ .b", "<div><p class='a'>a</p><p class='b' id='b'>b</p></div>").empty());
 }
+
+// Type selectors match HTML elements case-insensitively (Selectors 4 §5.1).
+// The parser kept `LI` verbatim while the HTML parser lowercases every tag, so
+// an uppercase type selector -- ordinary in older stylesheets -- matched nothing.
+TEST_F(StructuralSelectorTest, TypeSelectorsAreCaseInsensitive) {
+    EXPECT_EQ(matched("LI:first-child", kList), (Ids{"a"}));
+    EXPECT_EQ(matched("Ul > li:last-child", kList), (Ids{"e"}));
+    EXPECT_TRUE(matched("li:not(LI)", kList).empty());
+}
