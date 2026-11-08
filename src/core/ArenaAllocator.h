@@ -14,7 +14,15 @@ public:
     explicit ArenaAllocator(size_t bytes, size_t max_blocks = 0);
     ~ArenaAllocator();
 
-    // Allocate memory from the arena. Returns nullptr and marks failed on out-of-budget.
+    // Neither copyable nor movable. Every object in the arena is pointed at
+    // from outside it, so a copy is a second set of blocks nobody points into,
+    // and the declared destructor already suppresses the implicit move -- a
+    // `std::move(arena)` silently compiled to that deep copy.
+    ArenaAllocator(const ArenaAllocator&) = delete;
+    ArenaAllocator& operator=(const ArenaAllocator&) = delete;
+
+    // Allocate memory from the arena. Returns nullptr and marks failed on
+    // out-of-budget, which includes a request no block could ever hold.
     void* allocate(size_t size, size_t alignment = alignof(std::max_align_t));
 
     // No deallocation of individual objects, only reset the whole arena
