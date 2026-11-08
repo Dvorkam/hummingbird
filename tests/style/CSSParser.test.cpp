@@ -1359,3 +1359,138 @@ TEST(CSSParserTest, ANestedRuleIsDroppedWithoutLeaking) {
     EXPECT_FALSE(has_margin) << "the nested rule's declaration was applied to its parent";
     EXPECT_TRUE(has_padding) << "the parent's declaration after the nested rule was lost";
 }
+
+// --- Strings (css-syntax-3 §4.3.5) ------------------------------------------
+// The tokenizer had no string token: it dropped the quotes and read a string's
+// contents as CSS. Once comments and nested blocks were honoured, one `/*` or
+// `{` inside a quoted string was enough to swallow every rule after it. These
+// inputs are the reviewer's, verbatim.
+
+namespace {
+
+// The first class of each rule's first selector, in order: what survived.
+std::vector<std::string> rule_classes(const Stylesheet& sheet) {
+    std::vector<std::string> classes;
+    for (const auto& rule : sheet.rules) {
+        const auto& part = rule.selectors.at(0).parts.at(0);
+        classes.push_back(part.classes.empty() ? "" : part.classes.front());
+    }
+    return classes;
+}
+
+const Declaration* find_declaration(const Rule& rule, Property property) {
+    for (const auto& decl : rule.declarations) {
+        if (decl.property == property) return &decl;
+    }
+    return nullptr;
+}
+
+}  // namespace
+
+TEST(CSSParserTest, ACommentOpenerInsideAStringIsText) {
+    Parser parser(".a { content: \"/*\"; color: red } .b { color: blue } .c { color: green }");
+    auto sheet = parser.parse();
+    EXPECT_EQ(rule_classes(sheet), (std::vector<std::string>{"a", "b", "c"}))
+        << "the `/*` in the string opened a comment that ran to the end of the sheet";
+    ASSERT_FALSE(sheet.rules.empty());
+    const Declaration* color = find_declaration(sheet.rules[0], Property::Color);
+    ASSERT_NE(color, nullptr);
+    EXPECT_EQ(color->value.color.r, 255);
+}
+
+TEST(CSSParserTest, ABraceInsideAStringIsText) {
+    // `{` read as a nested rule ate the parent's `}` and every rule after it.
+    Parser parser(".a { content: \"{\"; color: red } .b { color: blue } .c { color: green }");
+    auto sheet = parser.parse();
+    EXPECT_EQ(rule_classes(sheet), (std::vector<std::string>{"a", "b", "c"}));
+    ASSERT_FALSE(sheet.rules.empty());
+    EXPECT_NE(find_declaration(sheet.rules[0], Property::Color), nullptr);
+
+    // `}` closed the rule early, and `;` ended the declaration mid-string.
+    Parser closing(".a { content: \"}\"; font-family: 'a;b', serif; color: red } .b { color: blue }");
+    auto closing_sheet = closing.parse();
+    EXPECT_EQ(rule_classes(closing_sheet), (std::vector<std::string>{"a", "b"}));
+    ASSERT_FALSE(closing_sheet.rules.empty());
+    const Declaration* family = find_declaration(closing_sheet.rules[0], Property::FontFamily);
+    ASSERT_NE(family, nullptr) << "the `}` in the first string closed the rule";
+    EXPECT_EQ(family->value.ident, "a;b,serif");
+    EXPECT_NE(find_declaration(closing_sheet.rules[0], Property::Color), nullptr);
+}
+
+TEST(CSSParserTest, ABraceInsideAQuotedAttributeValueIsText) {
+    // The attribute selector drops its own rule (attribute matching is not
+    // implemented), and nothing else.
+    Parser parser("[title=\"{\"] { color: red } .b { color: blue } .c { color: green }");
+    auto sheet = parser.parse();
+    EXPECT_EQ(rule_classes(sheet), (std::vector<std::string>{"b", "c"}));
+}
+
+TEST(CSSParserTest, QuotesAndEscapesInsideAStringAreText) {
+    // The other kind of quote, and an escaped one of the same kind, are text.
+    Parser parser(R"(.a { font-family: 'say "{" now', "it's \"/*\" ok", serif; color: red } .b { color: blue })");
+    auto sheet = parser.parse();
+    EXPECT_EQ(rule_classes(sheet), (std::vector<std::string>{"a", "b"}));
+    ASSERT_FALSE(sheet.rules.empty());
+    const Declaration* family = find_declaration(sheet.rules[0], Property::FontFamily);
+    ASSERT_NE(family, nullptr);
+    EXPECT_EQ(family->value.ident, R"(say "{" now,it's "/*" ok,serif)");
+}
+
+TEST(CSSParserTest, AStringLeftOpenAtANewlineCostsOnlyItsDeclaration) {
+    // A newline ends an unterminated string as a BAD string: its declaration
+    // is invalid, and the next line is CSS again.
+    Parser parser(".a { font-family: \"Foo\n; color: red } .b { color: blue }");
+    auto sheet = parser.parse();
+    EXPECT_EQ(rule_classes(sheet), (std::vector<std::string>{"a", "b"}));
+    ASSERT_FALSE(sheet.rules.empty());
+    EXPECT_EQ(find_declaration(sheet.rules[0], Property::FontFamily), nullptr)
+        << "a declaration with a bad string must be dropped";
+    EXPECT_NE(find_declaration(sheet.rules[0], Property::Color), nullptr);
+}
+
+TEST(CSSParserTest, AQuotedFamilyNameIsKeptWholeAndMatchesItsFontFace) {
+    // The `5` was a number token among the words and was dropped -- the same
+    // way in both places, which hid it -- so the family was "font awesome free".
+    Parser parser(
+        "@font-face { font-family: \"Font Awesome 5 Free\"; src: url(fa.ttf) format('truetype'); }"
+        ".i { font-family: \"Font Awesome 5 Free\", sans-serif; }");
+    auto sheet = parser.parse();
+    ASSERT_EQ(sheet.font_faces.size(), 1u);
+    EXPECT_EQ(sheet.font_faces[0].family, "font awesome 5 free");
+    ASSERT_EQ(sheet.font_faces[0].sources.size(), 1u);
+    EXPECT_EQ(sheet.font_faces[0].sources[0].format, "truetype");
+    ASSERT_EQ(sheet.rules.size(), 1u);
+    const Declaration* family = find_declaration(sheet.rules[0], Property::FontFamily);
+    ASSERT_NE(family, nullptr);
+    EXPECT_EQ(family->value.ident, "font awesome 5 free,sans-serif");
+}
+
+TEST(CSSParserTest, AtRuleStringsAndQuotedUrlsAreText) {
+    // @import/@charset are skipped, but must end at their own `;`.
+    Parser parser("@import \"x{.css\"; @charset \"a;b\"; .b { color: blue }");
+    auto sheet = parser.parse();
+    EXPECT_EQ(rule_classes(sheet), (std::vector<std::string>{"b"}));
+
+    // A quoted url is a string: an escaped quote and a `)` inside it are text.
+    Parser url(R"(.u { background-image: url("a\"b).png"); color: red })");
+    auto url_sheet = url.parse();
+    ASSERT_EQ(url_sheet.rules.size(), 1u);
+    const Declaration* image = find_declaration(url_sheet.rules[0], Property::BackgroundImage);
+    ASSERT_NE(image, nullptr);
+    EXPECT_EQ(image->value.type, Value::Type::Url);
+    EXPECT_EQ(image->value.ident, "a\"b).png");
+}
+
+TEST(CSSParserTest, ACustomPropertyKeepsItsStringQuoted) {
+    // Custom properties keep source text. The string must stay a string, or
+    // its `;` would read as the end of whatever declaration it is substituted
+    // into.
+    Parser parser(".a { --x: \"a;b{\"; color: red }");
+    auto sheet = parser.parse();
+    ASSERT_EQ(sheet.rules.size(), 1u);
+    const auto& decls = sheet.rules[0].declarations;
+    ASSERT_EQ(decls.size(), 2u);
+    EXPECT_EQ(decls[0].custom_property, "--x");
+    EXPECT_EQ(decls[0].value.ident, "\"a;b{\"");
+    EXPECT_EQ(decls[1].property, Property::Color);
+}

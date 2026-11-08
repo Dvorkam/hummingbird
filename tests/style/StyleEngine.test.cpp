@@ -193,6 +193,30 @@ TEST(StyleEngineTest, FontSrcInheritsThroughFontFamilyInheritance) {
     EXPECT_EQ(child->font_src, "fonts/icons.ttf");
 }
 
+// A custom property keeps its strings quoted (`"My Icons"`), so a family list
+// that arrives through var() is read again by the font-family reader. Taken as
+// raw text it never matched the lowercased name its @font-face registered, and
+// the page's web font was silently not used.
+TEST(StyleEngineTest, AVarSuppliedQuotedFamilyMatchesItsFontFace) {
+    Hummingbird::Core::ArenaAllocator arena(2048);
+    auto root = DomFactory::create_element(arena, Hummingbird::Html::TagNames::Div);
+    root->append_child(DomFactory::create_element(arena, Hummingbird::Html::TagNames::P));
+
+    Parser parser("div { --icons: \"My Icons\", sans-serif; } p { font-family: var(--icons); }");
+    auto sheet = parser.parse();
+
+    FontFaceRegistry fonts;
+    fonts.register_family("my icons", "fonts/icons.ttf");
+
+    StyleEngine engine;
+    engine.apply(sheet, root.get(), {}, &fonts);
+
+    auto style = root->get_children()[0]->get_computed_style();
+    ASSERT_TRUE(style);
+    EXPECT_EQ(style->font_face, "my icons,sans-serif");
+    EXPECT_EQ(style->font_src, "fonts/icons.ttf");
+}
+
 TEST(StyleEngineTest, GridTemplateAndPlacementComputed) {
     Hummingbird::Core::ArenaAllocator arena(4096);
     auto root = DomFactory::create_element(arena, Hummingbird::Html::TagNames::Div);
@@ -582,7 +606,9 @@ TEST(StyleEngineTest, ResolvesVarForFontFamily) {
 
     auto style = root->get_children()[0]->get_computed_style();
     ASSERT_TRUE(style);
-    EXPECT_EQ(style->font_face, "montserrat, sans-serif");
+    // The family-list reader's form, the same as a literal `font-family`
+    // (see AppliesFontFamilyFromCss): a var()-supplied list is re-read by it.
+    EXPECT_EQ(style->font_face, "montserrat,sans-serif");
 }
 
 TEST(StyleEngineTest, ResolvesNestedVarFallbackForFontFamily) {
@@ -600,7 +626,7 @@ TEST(StyleEngineTest, ResolvesNestedVarFallbackForFontFamily) {
 
     auto style = root->get_children()[0]->get_computed_style();
     ASSERT_TRUE(style);
-    EXPECT_EQ(style->font_face, "Georgia, serif");
+    EXPECT_EQ(style->font_face, "georgia,serif");
 }
 
 TEST(StyleEngineTest, AppliesFloatProperty) {

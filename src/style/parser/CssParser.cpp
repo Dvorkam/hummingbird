@@ -1,5 +1,6 @@
 #include "style/parser/CssParser.h"
 
+#include <cstddef>
 #include <cstdlib>
 #include <optional>
 #include <ostream>
@@ -181,7 +182,7 @@ std::string Parser::read_parenthesized_text() {
             text.push_back(' ');
             continue;
         }
-        text.append(token.lexeme);
+        append_source_text(text, token);
     }
     return text;
 }
@@ -388,8 +389,10 @@ SelectorPart Parser::parse_simple_selector(bool& valid, int depth) {
             // An attribute selector (T-CSS-ATTRIBUTE-SELECTORS-1, not yet
             // implemented). The group is consumed so the prelude still ends at
             // its own `{`, and the rule is dropped like any other selector this
-            // engine cannot evaluate. The tokenizer does not keep `=` or quotes,
-            // so the diagnostic names the attribute and nothing after it.
+            // engine cannot evaluate. The tokenizer does not keep `=`, so the
+            // diagnostic names the attribute and nothing after it. A quoted
+            // value is one String token, so a `{` or `]` inside it cannot end
+            // the group early.
             advance();  // '['
             skip_whitespace_tokens();
             std::string attribute = "[";
@@ -444,13 +447,14 @@ std::vector<Selector> Parser::parse_selectors() {
 }
 
 // The source text of a token span, for a diagnostic that has to show what it
-// could not parse. Lexemes are substrings of the source (or decoded escapes that
-// stand in for one), so concatenating them reproduces the author's spelling —
-// whitespace tokens included, which is what keeps `:has(> .x)` readable.
+// could not parse, or for a `var()` kept verbatim. Lexemes are substrings of the
+// source (or decoded escapes that stand in for one), and a string is re-quoted,
+// so concatenating them reproduces the author's spelling — whitespace tokens
+// included, which is what keeps `:has(> .x)` readable.
 std::string Parser::source_between(size_t from, size_t to) const {
     std::string text;
     for (size_t i = from; i < to && i < m_stream.tokens.size(); ++i) {
-        text += m_stream.tokens[i].lexeme;
+        append_source_text(text, m_stream.tokens[i]);
     }
     return text;
 }
@@ -500,6 +504,13 @@ Value Parser::parse_value() {
     }
     if (peek().type == TokenType::Identifier) return parse_identifier_value();
     if (peek().type == TokenType::Number) return parse_number_value();
+    if (peek().type == TokenType::String) {
+        // `Value` has no string type, so a string travels as an identifier
+        // holding its contents. That is what the tokenizer used to make of it
+        // anyway, minus the corruption: the `font` shorthand's quoted family
+        // names are the one real consumer.
+        return Value::identifier(std::string(advance().lexeme));
+    }
 
     advance();
     return Value::identifier("");
@@ -563,7 +574,7 @@ std::vector<Value> Parser::parse_value_list(bool* important, bool var_groups_who
             continue;
         }
         if (peek().type == TokenType::Hash || peek().type == TokenType::Identifier ||
-            peek().type == TokenType::Number || peek().type == TokenType::Url) {
+            peek().type == TokenType::Number || peek().type == TokenType::Url || peek().type == TokenType::String) {
             values.push_back(parse_value());
             continue;
         }
@@ -593,7 +604,17 @@ std::vector<Declaration> Parser::parse_declarations() {
             advance();
             continue;
         }
+        const size_t first_token = m_pos;
+        const size_t first_decl = decls.size();
         consume_declaration(decls);
+        // A bad string (a quote left open at a newline) makes its whole
+        // declaration invalid, whichever value grammar read it.
+        for (size_t i = first_token; i < m_pos; ++i) {
+            if (m_stream.tokens[i].type == TokenType::BadString) {
+                decls.erase(decls.begin() + static_cast<std::ptrdiff_t>(first_decl), decls.end());
+                break;
+            }
+        }
     }
     return decls;
 }
@@ -848,7 +869,10 @@ std::string Parser::parse_font_family_list(bool* important) {
             push_current();
             continue;
         }
-        if (peek().type == TokenType::Identifier) {
+        // A quoted family is one name, kept whole: `"Font Awesome 5 Free"` used
+        // to lose its `5`, a number token among the words, and with it any
+        // match against the @font-face rule declaring that family.
+        if (peek().type == TokenType::Identifier || peek().type == TokenType::String) {
             std::string ident = Core::Utils::to_lower(advance().lexeme);
             if (!current.empty()) {
                 current.push_back(' ');
@@ -1109,7 +1133,8 @@ std::string Parser::parse_custom_property_value(bool* important) {
             if (important) *important |= flagged;
             continue;
         }
-        raw.append(advance().lexeme);
+        // Quotes kept: `--x: "a;b"` must substitute as a string, not as a `;`.
+        append_source_text(raw, advance());
     }
     auto trimmed = Core::Utils::trim_ascii_whitespace(raw);
     return std::string(trimmed);
@@ -2138,18 +2163,10 @@ void Parser::parse_font_face(Stylesheet& sheet) {
             continue;
         }
         if (descriptor == "font-family") {
-            // The tokenizer strips quotes, so a quoted family arrives as plain
-            // identifiers; join multi-word names with single spaces, lowercased.
-            std::string family;
-            while (!eof() && peek().type != TokenType::Semicolon && peek().type != TokenType::RBrace) {
-                if (peek().type == TokenType::Identifier) {
-                    if (!family.empty()) family.push_back(' ');
-                    family += Core::Utils::to_lower(std::string(advance().lexeme));
-                } else {
-                    advance();
-                }
-            }
-            rule.family = std::move(family);
+            // The same reader as the `font-family` property, so the name this
+            // rule registers is spelled exactly as the lookups that must find
+            // it, quoted or not.
+            rule.family = parse_font_family_list();
         } else if (descriptor == "src") {
             while (!eof() && peek().type != TokenType::Semicolon && peek().type != TokenType::RBrace) {
                 if (peek().type == TokenType::Url) {
@@ -2161,13 +2178,14 @@ void Parser::parse_font_face(Stylesheet& sheet) {
                            Core::Utils::to_lower(std::string(peek().lexeme)) == "format") {
                     advance();  // consume "format"
                     skip_whitespace_tokens();
-                    // `format("woff2")`. Quotes are still dropped by the
-                    // tokenizer, but the parens are real tokens since
-                    // T-CSS-PAREN-TOKENS-1 and must be stepped over — the hint
-                    // is attributed to the last url seen.
+                    // `format("woff2")`, or the legacy unquoted `format(woff2)`.
+                    // The parens are real tokens since T-CSS-PAREN-TOKENS-1 and
+                    // must be stepped over — the hint is attributed to the last
+                    // url seen.
                     match(TokenType::LParen);
                     skip_whitespace_tokens();
-                    if (peek().type == TokenType::Identifier && !rule.sources.empty()) {
+                    if ((peek().type == TokenType::String || peek().type == TokenType::Identifier) &&
+                        !rule.sources.empty()) {
                         rule.sources.back().format = Core::Utils::to_lower(std::string(advance().lexeme));
                     }
                     skip_whitespace_tokens();

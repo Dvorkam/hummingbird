@@ -280,7 +280,13 @@ void apply_properties_to_style(const PropertyMap& properties, ComputedStyle& sty
             // Re-parsing the substituted TEXT as a declaration is the model the
             // spec describes (substitute into the token stream, then parse), and
             // it reuses the one expander rather than growing a second one.
-            if (property_expands_to_longhands(entry.property)) {
+            //
+            // `font-family` goes the same way for the same reason: its list has
+            // a grammar of its own. A custom property keeps its strings quoted
+            // (`--f: "My Icons", serif`), and only the family-list reader turns
+            // that into the lowercased, unquoted list an @font-face lookup can
+            // match.
+            if (property_expands_to_longhands(entry.property) || entry.property == Property::FontFamily) {
                 Parser reparse(std::string(PropertyRegistry::canonical_property_name(entry.property)) + ":" + *text);
                 for (const auto& expanded : reparse.parse_declaration_block()) {
                     Apply::apply_property(expanded.property, expanded.value, style, overrides, context);
