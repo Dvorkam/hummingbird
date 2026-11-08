@@ -306,11 +306,49 @@ bool Tokenizer::consume_simple_token(std::vector<Token>& tokens) {
     }
 }
 
+// css-syntax-3 §4.3.2: a comment is consumed and produces NO token; one left
+// open runs to the end of the input.
+//
+// Comments used to be tokenized as their text — `/`, `*`, then every word —
+// which is how a commented-out declaration was APPLIED: in
+// `color: red; /* color: blue; */` the parser skipped the stray `/` and `*`,
+// found `color: blue` and let it win. Commented-out rules took effect the same
+// way. Between rules the damage was usually hidden, only because the parser's
+// one-token error recovery happened to walk over the words.
+bool Tokenizer::skip_comment() {
+    if (peek() != '/' || peek_next() != '*') {
+        return false;
+    }
+    const size_t close = m_input.find("*/", m_pos + 2);
+    m_pos = close == std::string_view::npos ? m_input.size() : close + 2;
+    return true;
+}
+
+// `<!--` and `-->` (CDO/CDC, css-syntax-3 §4.3.1) are what an old page wraps its
+// `<style>` contents in to hide them from pre-CSS browsers. They mean nothing,
+// and tokenized as text the `--` read as an identifier that became the first
+// selector of the following rule — so the first rule of every such sheet was
+// lost.
+bool Tokenizer::skip_cdo_cdc() {
+    if (m_input.substr(m_pos).starts_with("<!--")) {
+        m_pos += 4;
+        return true;
+    }
+    if (m_input.substr(m_pos).starts_with("-->")) {
+        m_pos += 3;
+        return true;
+    }
+    return false;
+}
+
 TokenStream Tokenizer::tokenize() {
     TokenStream stream;
     std::vector<Token>& tokens = stream.tokens;
     tokens.reserve(m_input.size() + 1);
     while (!eof()) {
+        if (skip_comment() || skip_cdo_cdc()) {
+            continue;
+        }
         if (std::isspace(static_cast<unsigned char>(peek()))) {
             size_t start = m_pos;
             skip_whitespace();

@@ -772,6 +772,36 @@ TEST(CSSParserTest, SkipsMalformedDeclarations) {
     EXPECT_EQ(decls[0].property, Property::BackgroundColor);
 }
 
+// A comment produces no token. Tokenized as text it APPLIED what it commented
+// out: the rule in the leading comment matched `.ghost` elements, and the
+// declaration in the trailing one overrode the live `color: red`.
+TEST(CSSParserTest, CommentsAreIgnoredWhereverTheyAppear) {
+    Parser parser(
+        "/* .ghost { color: red; } */ div { color: red; /* color: blue; */ margin: 0 /* x */ 4px; }"
+        "/* left open");
+    auto sheet = parser.parse();
+    ASSERT_EQ(sheet.rules.size(), 1u) << "the commented-out rule was parsed";
+    EXPECT_EQ(sheet.rules[0].selectors[0].parts[0].tag, "div");
+    const auto& decls = sheet.rules[0].declarations;
+    ASSERT_EQ(decls.size(), 5u) << "color + the four margin longhands";
+    EXPECT_EQ(decls[0].property, Property::Color);
+    EXPECT_EQ(decls[0].value.color.r, 255) << "the commented-out `color: blue` won";
+    EXPECT_EQ(decls[0].value.color.b, 0);
+    EXPECT_EQ(decls[2].property, Property::MarginRight);
+    EXPECT_FLOAT_EQ(decls[2].value.length.value, 4.0f) << "the comment's text became a margin component";
+}
+
+// `<!--` / `-->` around a sheet are legacy noise (CDO/CDC). Tokenized as text,
+// the `--` became the first selector of the rule after it, so that rule matched
+// nothing.
+TEST(CSSParserTest, HtmlCommentMarkersAroundASheetAreIgnored) {
+    Parser parser("<!--\n.first { color: red; }\n.second { color: red; }\n-->");
+    auto sheet = parser.parse();
+    ASSERT_EQ(sheet.rules.size(), 2u);
+    ASSERT_EQ(sheet.rules[0].selectors[0].parts.size(), 1u) << "`--` was glued onto the first selector";
+    EXPECT_EQ(sheet.rules[0].selectors[0].parts[0].classes.at(0), "first");
+}
+
 TEST(CSSParserTest, SkipsMalformedRuleAndContinues) {
     Parser parser("div color: red; p { color: blue; }");
     auto sheet = parser.parse();

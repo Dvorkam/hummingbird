@@ -70,6 +70,10 @@ private:
     char advance();
     bool eof() const;
     void skip_whitespace();
+    // Each steps over one construct that produces no token at all, returning
+    // whether it did.
+    bool skip_comment();
+    bool skip_cdo_cdc();
     Token identifier(std::deque<std::string>& decoded);
     // Is there a valid escape starting `offset` characters ahead of the cursor?
     bool is_valid_escape_at(size_t offset) const;
