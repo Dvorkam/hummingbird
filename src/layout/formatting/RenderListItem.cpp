@@ -120,7 +120,7 @@ void RenderListItem::layout_impl(IGraphicsContext& context, const LayoutInput& i
     MarkerLayout marker = compute_marker_layout(context, get_dom_node(), style);
     float marker_offset = marker.show ? (marker.width + kListMarkerGapPx) : 0.0f;
     Metrics::BoxMetrics metrics = Metrics::compute_box_metrics(
-        *this, bounds, m_rect, Metrics::BoxWidthPolicy::WidthOnly, marker_offset, constraint);
+        *this, bounds, m_rect, Metrics::BoxWidthPolicy::WidthAndMax, marker_offset, constraint);
     // Same rule as BlockBox: what this box offers its children as a
     // containing-block height, decided before any of them are laid out.
     const std::optional<float> child_height_basis = Metrics::offered_content_height(*this, input, metrics.insets);

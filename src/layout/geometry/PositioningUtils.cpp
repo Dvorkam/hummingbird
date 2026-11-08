@@ -230,8 +230,22 @@ bool apply_positioning_recursive(RenderObject& node, IGraphicsContext& context, 
             float mt = style->margin_top_auto ? 0.0f : used_margins.top;
             float mb = style->margin_bottom_auto ? 0.0f : used_margins.bottom;
             float stretched = base.height - top - bottom - mt - mb;
+            // The gap is only the TENTATIVE height (CSS 2.1 §10.6.4); §10.7 then
+            // clamps it, max first and min last, in the box's box-sizing units.
+            // The stretch is imposed below and overrules whatever the box
+            // computed for itself, so its own clamp never gets a say unless it
+            // is applied here: `top:0; bottom:0; max-height:200px` filled the
+            // whole containing block. The width needs none of this -- it
+            // re-enters layout through `compute_box_metrics`, which clamps it.
+            const Metrics::Insets node_insets = Metrics::compute_insets(node);
+            const auto border_box_limit = [&](const Css::ComputedStyle::LengthValue& limit) {
+                return Metrics::resolve_border_box_height(style, limit.resolve(base.height), node_insets);
+            };
+            if (style->max_height.has_value()) {
+                stretched = std::min(stretched, border_box_limit(*style->max_height));
+            }
             if (style->min_height.has_value()) {
-                stretched = std::max(stretched, resolve_inset(*style->min_height, base.height));
+                stretched = std::max(stretched, border_box_limit(*style->min_height));
             }
             if (stretched > 0.0f) {
                 stretched_height = stretched;

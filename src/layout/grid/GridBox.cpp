@@ -378,7 +378,17 @@ void GridBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
         rect.x = cell_x + item.margins.left;
         rect.y = cell_y + item.margins.top;
         if (!item.has_width) {
-            rect.width = inner_w;  // default justify-self: stretch
+            // Default `justify-self: stretch` -- which still respects the item's
+            // own min/max-width (CSS Box Alignment 3 §6.1). The item was laid
+            // out at `inner_w` and a block already clamped itself there, so for
+            // it this changes nothing; it is a box that did NOT fill the area
+            // that this used to pull out to the full track regardless, a
+            // `max-width: 100px` item drawn 300px wide around 100px of content.
+            // Same basis the item's own layout resolved its percentages against.
+            const std::optional<float> percent_basis =
+                is_intrinsic_measurement(constraint) ? std::nullopt : std::optional<float>(inner_w);
+            rect.width = Metrics::clamp_border_box_width_to_min_max(
+                item.box->get_computed_style(), Metrics::compute_insets(*item.box), inner_w, percent_basis);
         }
         if (!item.has_height && inner_h > rect.height) {
             rect.height = inner_h;  // default align-self: stretch
@@ -401,9 +411,13 @@ void GridBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
             }
             return Metrics::resolve_border_box_height(style, *resolved, insets);
         };
+        // An authored height IS the used height: tracks taller than it overflow
+        // the grid rather than growing it, as a block's content does. This was a
+        // `max` -- a floor -- so a `height: 50px` grid holding a 200px row took
+        // 200px of the page.
         if (style->height.has_value()) {
             if (auto target = resolve_height(*style->height)) {
-                m_rect.height = std::max(m_rect.height, *target);
+                m_rect.height = *target;
             }
         }
         if (style->min_height.has_value()) {

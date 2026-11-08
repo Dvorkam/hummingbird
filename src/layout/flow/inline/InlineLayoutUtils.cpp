@@ -1,9 +1,12 @@
 #include "layout/flow/inline/InlineLayoutUtils.h"
 
 #include <algorithm>
+#include <string>
 
 #include "layout/RenderObject.h"
 #include "layout/flow/InlineLineBuilder.h"
+#include "layout/flow/TextMeasurer.h"
+#include "layout/flow/TextOverflowUtils.h"
 #include "layout/flow/TextStyleUtils.h"
 #include "layout/flow/inline/IInlineParticipant.h"
 #include "layout/flow/inline/InlineRef.h"
@@ -20,45 +23,13 @@ namespace Hummingbird::Layout::InlineLayout {
 
 namespace {
 
-float measure_text_width(IGraphicsContext& context, std::string_view text, const TextStyle& style,
-                         float letter_spacing) {
-    if (text.empty()) {
-        return 0.0f;
-    }
-    TextMetrics metrics = context.measure_text(std::string(text), style);
-    if (letter_spacing == 0.0f) {
-        return metrics.width;
-    }
-    size_t chars = text.size();
-    if (chars > 1) {
-        return metrics.width + letter_spacing * static_cast<float>(chars - 1);
-    }
-    return metrics.width;
-}
-
-std::string ellipsize_inline_text(IGraphicsContext& context, std::string_view text, const TextStyle& style,
-                                  float letter_spacing, float max_width) {
-    constexpr std::string_view kEllipsis = "...";
-    if (max_width <= 0.0f) {
-        return "";
-    }
-    float ellipsis_width = measure_text_width(context, kEllipsis, style, letter_spacing);
-    if (ellipsis_width >= max_width) {
-        return std::string(kEllipsis);
-    }
-
-    std::string out;
-    for (size_t i = 0; i < text.size(); ++i) {
-        std::string candidate = out + text[i] + std::string(kEllipsis);
-        if (measure_text_width(context, candidate, style, letter_spacing) > max_width) {
-            break;
-        }
-        out.push_back(text[i]);
-    }
-    out += std::string(kEllipsis);
-    return out;
-}
-
+// The truncation itself is `TextOverflowUtils::ellipsize_text_to_width`, shared
+// with `TextBox`'s own nowrap path. This file used to carry a second copy that
+// appended one BYTE at a time, so a cut landing inside a multi-byte character
+// painted half of it -- invalid UTF-8 -- in front of the "..."
+// (AnInlineEllipsisNeverSplitsAMultiByteCharacter). It also counted letter
+// spacing per byte. Widths come from `TextMeasurer`, which is what measured the
+// runs being truncated in the first place.
 void apply_ellipsis_to_first_line(IGraphicsContext& context, std::vector<InlineLine>& lines,
                                   std::vector<InlineRun>& runs, float content_width) {
     if (lines.empty() || content_width <= 0.0f) {
@@ -73,7 +44,6 @@ void apply_ellipsis_to_first_line(IGraphicsContext& context, std::vector<InlineL
     kept.reserve(line.fragments.size());
 
     for (const auto& fragment : line.fragments) {
-        const InlineRun& run = runs[fragment.run_index];
         if (used + fragment.rect.width <= content_width) {
             kept.push_back(fragment);
             used += fragment.rect.width;
@@ -85,9 +55,9 @@ void apply_ellipsis_to_first_line(IGraphicsContext& context, std::vector<InlineL
             const auto* run_style = mutable_run.owner ? mutable_run.owner->get_computed_style() : nullptr;
             TextStyle text_style = TextStyleUtils::build_text_style(run_style);
             float letter_spacing = run_style ? run_style->letter_spacing : 0.0f;
-            std::string truncated =
-                ellipsize_inline_text(context, mutable_run.text, text_style, letter_spacing, content_width - used);
-            float truncated_width = measure_text_width(context, truncated, text_style, letter_spacing);
+            std::string truncated = TextOverflowUtils::ellipsize_text_to_width(context, mutable_run.text, text_style,
+                                                                               letter_spacing, content_width - used);
+            float truncated_width = TextMeasurer(context, text_style, letter_spacing).measure(truncated);
             if (!truncated.empty() && truncated_width > 0.0f) {
                 mutable_run.text = truncated;
                 mutable_run.width = truncated_width;

@@ -137,6 +137,43 @@ TEST(InlineLayoutTest, GreedyWrapsInlineTextWithinWidth) {
     EXPECT_GE(text_rect.height, 32.0f);
 }
 
+// `text-overflow: ellipsis` on a block's inline content cuts the text at a
+// CHARACTER boundary. The inline path kept its own copy of the ellipsis loop,
+// and that copy appended one BYTE at a time, so a cut landing inside a two-byte
+// character painted half of it -- invalid UTF-8 -- in front of the "...".
+//
+// "\xC4\x8D" is U+010D (c with caron), two bytes. The test context measures
+// 8px per byte at the default 16px font, so each character is 16px and "..."
+// is 24px: in 52px one character fits with its ellipsis (40px), and a byte
+// loop takes one more byte (48px) before the next one (56px) overflows.
+TEST(InlineLayoutTest, AnInlineEllipsisNeverSplitsAMultiByteCharacter) {
+    Hummingbird::Core::ArenaAllocator arena(4096);
+    auto body = DomFactory::create_element(arena, "body");
+    auto div = DomFactory::create_element(arena, "div");
+    div->append_child(DomFactory::create_text(arena, "\xC4\x8D\xC4\x8D\xC4\x8D\xC4\x8D\xC4\x8D\xC4\x8D"));
+    body->append_child(std::move(div));
+
+    Parser parser(
+        "body, div { margin: 0; padding: 0; } "
+        "div { width: 52px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }");
+    auto sheet = parser.parse();
+    StyleEngine engine;
+    engine.apply(sheet, body.get());
+
+    TreeBuilder builder;
+    auto render_root = builder.build(body.get());
+    ASSERT_NE(render_root, nullptr);
+    Hummingbird::Test::TestGraphicsContext context;
+    render_root->layout(context, Rect{0, 0, 400, 200});
+
+    const auto& block = render_root->get_children()[0];
+    ASSERT_EQ(block->get_children().size(), 1u);
+    block->get_children()[0]->paint_self(context, {0.0f, 0.0f});
+
+    ASSERT_FALSE(context.drawn_texts.empty());
+    EXPECT_EQ(context.drawn_texts.back(), "\xC4\x8D...") << "the cut landed inside a character";
+}
+
 TEST(InlineLayoutTest, PreservesSpacesAroundInlineElements) {
     Hummingbird::Core::ArenaAllocator arena(4096);
     auto body = DomFactory::create_element(arena, "body");

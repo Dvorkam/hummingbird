@@ -811,8 +811,15 @@ void FlexBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
     }
 
     // Container cross size (height for row, unchanged content model for column).
+    //
+    // A definite height IS the used height, on both axes: lines taller than it
+    // overflow the container rather than growing it, exactly as a block's
+    // content does. The row used to take `max(definite, lines)` -- a floor,
+    // introduced with flex-wrap and never stated -- so a `height: 50px` header
+    // holding a 200px item pushed the page down by 150px, while the same
+    // header as a COLUMN did not.
     if (row) {
-        float content_height = definite_content_height ? std::max(*definite_content_height, total_cross) : total_cross;
+        float content_height = definite_content_height ? *definite_content_height : total_cross;
         m_rect.height = insets.top + content_height + insets.bottom;
     } else {
         float total_main = gaps_between(items.size(), main_gap);

@@ -187,7 +187,23 @@ std::optional<Visit> prepare(const RenderObject& node, const State& state, const
     // Off-screen boxes are dropped with their subtree — unless they contain an
     // out-of-flow descendant, which may well be on screen even when its ancestor
     // is not.
-    if (viewport && !rect_intersects(absolute, *viewport) && !node.has_absolute_descendant()) {
+    //
+    // "Off-screen" asks about everything the box COVERS, which is its border box
+    // plus whatever its in-flow descendants paint outside it — not the border
+    // box alone. A `height: 0` wrapper has no area at all, so testing its own
+    // rect culled it and every descendant with it, however visible they were
+    // (AZeroHeightBoxStillPaintsTheContentThatOverflowsIt). A scroll container
+    // clips that overflow, so for one the border box is the whole answer.
+    Rect covered = absolute;
+    if (!node.is_scroll_container()) {
+        const Rect& overflow = node.visual_overflow();
+        const float left = std::min(absolute.x, absolute.x + overflow.x);
+        const float top = std::min(absolute.y, absolute.y + overflow.y);
+        const float right = std::max(absolute.x + absolute.width, absolute.x + overflow.x + overflow.width);
+        const float bottom = std::max(absolute.y + absolute.height, absolute.y + overflow.y + overflow.height);
+        covered = Rect{left, top, right - left, bottom - top};
+    }
+    if (viewport && !rect_intersects(covered, *viewport) && !node.has_absolute_descendant()) {
         return std::nullopt;
     }
     // Legacy `clip: rect(...)` collapsed to nothing is the accessibility

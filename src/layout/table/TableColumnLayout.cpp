@@ -26,15 +26,6 @@ struct ParsedWidth {
     bool is_percent;
 };
 
-// Intrinsic (max-content) width probes lay a box out in an oversized ~100000px
-// box (RenderTableCell::measure_intrinsic_width and friends). Any available width
-// this large is a probe, not a real containing block — no real viewport is
-// remotely this wide. A percentage width resolved against it would make the table
-// fill the probe and balloon every ancestor's intrinsic width (HN's header cell
-// holds a `<table width="100%">`, which drove the cell to ~67000px and shoved the
-// logout link off-screen). Per CSS, a percentage width is treated as auto for
-// max-content sizing, so we shrink to content instead.
-
 std::optional<size_t> parse_span_value(std::string_view value) {
     auto parsed = Core::Utils::parse_long(value, Core::Utils::NumberParseMode::AllowTrailing);
     if (!parsed) {
@@ -98,7 +89,10 @@ float resolve_table_target_width(const DOM::Element& element, const Css::Compute
     }
     if (parsed->is_percent) {
         // A percentage is auto during an intrinsic pass, so the table shrinks to
-        // content instead of filling the probe. This used to be inferred from
+        // content instead of filling the ~100000px probe and ballooning every
+        // ancestor's intrinsic width (HN's header cell holds a
+        // `<table width="100%">`, which drove the cell to ~67000px and shoved
+        // the logout link off-screen). This used to be inferred from
         // `available_width >= 20000` — the probe width detected by threshold;
         // the pass now says so directly.
         if (is_intrinsic_measurement(constraint)) {
@@ -424,13 +418,20 @@ TableColumnLayoutResult compute_table_column_layout(RenderTable& table, IGraphic
     // The shrink then saw min > target, concluded it could not fit, and used the
     // minimums — overflowing the page by exactly that excess.
     //
-    // As a grow weight (apply_target_width, above) the percentage still does its
+    // As a grow weight (apply_target_width, below) the percentage still does its
     // job; it just may not force a table wider than its container.
     float content_width = sum_widths(column_widths);
     // Grow to the target if there is room, shrink toward min-content if there is
     // not. Only one of the two can apply, and each returns `content_width`
     // unchanged when it does not.
     content_width = apply_target_width(column_widths, column_hints.percent, content_width, target_width);
+
+    // Column-plan tracing (HB_DEBUG_TABLE_COLUMNS). Every table width bug in this
+    // family presented as a wrong FINAL number with its cause several steps
+    // back — a min that was too large, a target resolved against the wrong
+    // basis, a hint applied as a floor. Printing the whole plan turns a
+    // guess-and-rebuild loop into one page load.
+    static const bool trace = std::getenv("HB_DEBUG_TABLE_COLUMNS") != nullptr;
 
     // The GROW target and the SHRINK ceiling are different quantities, which is
     // why this is not simply `target_width` again. An auto-width table has no
@@ -441,13 +442,6 @@ TableColumnLayoutResult compute_table_column_layout(RenderTable& table, IGraphic
     // No ceiling during an intrinsic pass: `available_width` is then a ~100000px
     // probe, and a max-content measurement must report the real max-content so
     // the ancestor asking the question gets a true answer.
-    // Column-plan tracing (HB_DEBUG_TABLE_COLUMNS). Every table width bug in this
-    // family presented as a wrong FINAL number with its cause several steps
-    // back — a min that was too large, a target resolved against the wrong
-    // basis, a hint applied as a floor. Printing the whole plan turns a
-    // guess-and-rebuild loop into one page load.
-    static const bool trace = std::getenv("HB_DEBUG_TABLE_COLUMNS") != nullptr;
-
     const float fit_ceiling =
         is_intrinsic_measurement(constraint) ? 0.0f : (target_width > 0.0f ? target_width : available_width);
     content_width = shrink_columns_to_fit(column_widths, intrinsics.min, content_width, fit_ceiling);

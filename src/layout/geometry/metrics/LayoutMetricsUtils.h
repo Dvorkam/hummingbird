@@ -132,6 +132,53 @@ inline bool length_constrains(const Css::ComputedStyle::LengthValue& length, Siz
     return !(length.has_percent && is_intrinsic_measurement(constraint));
 }
 
+// CSS 2.1 §10.4 applied to a TENTATIVE width, in the box's own box-sizing units:
+// `max-width` clamps it, then `min-width` clamps that result. The ORDER is the
+// rule rather than an implementation detail -- `min-width: 200px; max-width:
+// 100px` is 200px, which is only true if the minimum is applied last.
+//
+// A percentage constrains only against a definite `percent_basis`. Absent means
+// there is no containing block to be a percentage of -- an intrinsic pass, or a
+// contribution measured outside one -- and an indefinite maximum is `none`
+// while an indefinite minimum is zero, so neither applies (`length_constrains`).
+//
+// Returns nothing when neither declaration applied, so a caller can tell "the
+// author constrained this" from "this is the tentative width unchanged".
+inline std::optional<float> clamp_to_min_max_width(const Css::ComputedStyle* style, float tentative,
+                                                   std::optional<float> percent_basis, bool apply_max = true) {
+    if (!style) {
+        return std::nullopt;
+    }
+    const auto applies = [&](const std::optional<Css::ComputedStyle::LengthValue>& length) {
+        return length.has_value() && (!length->has_percent || percent_basis.has_value());
+    };
+    bool constrained = false;
+    if (apply_max && applies(style->max_width)) {
+        tentative = std::min(tentative, resolve_axis_length(*style->max_width, percent_basis.value_or(0.0f)));
+        constrained = true;
+    }
+    if (applies(style->min_width)) {
+        tentative = std::max(tentative, resolve_axis_length(*style->min_width, percent_basis.value_or(0.0f)));
+        constrained = true;
+    }
+    return constrained ? std::optional<float>(tentative) : std::nullopt;
+}
+
+// The same clamp for a caller holding a BORDER-BOX width -- a shrink-to-fit
+// result, or an intrinsic contribution -- rather than the box-sizing width the
+// declarations are written in. Converts in, clamps, converts back.
+inline float clamp_border_box_width_to_min_max(const Css::ComputedStyle* style, const Insets& insets,
+                                               float border_box_width, std::optional<float> percent_basis) {
+    const bool border_box = style && style->box_sizing == Css::ComputedStyle::BoxSizing::BorderBox;
+    const float horizontal = insets.left + insets.right;
+    const float tentative = border_box ? border_box_width : std::max(0.0f, border_box_width - horizontal);
+    const auto clamped = clamp_to_min_max_width(style, tentative, percent_basis);
+    if (!clamped.has_value()) {
+        return border_box_width;
+    }
+    return border_box ? *clamped : *clamped + horizontal;
+}
+
 inline float compute_available_width(const Css::ComputedStyle* style, const Rect& bounds, const Insets& insets,
                                      SizeConstraint constraint = SizeConstraint::Definite) {
     float available = compute_available_width(bounds, insets);
@@ -408,9 +455,16 @@ inline float intrinsic_width(RenderObject& box, IntrinsicSize which) {
     if (static_cast<bool>(box.Inline())) {
         return box.get_rect().width;
     }
-    // Block-level: it stretched to fill, so size it from its content instead.
+    // Block-level: it stretched to fill, so size it from its content instead --
+    // and that content size is only the TENTATIVE width. The box's own
+    // `min-width`/`max-width` clamp its contribution exactly as they clamp its
+    // used width (CSS Sizing 3 §5.1), or a `min-width: 300px` child reading "hi"
+    // tells its shrink-to-fit parent it needs 16px and is then laid out at 300.
+    // No percentage basis: a contribution is measured without a containing
+    // block, so a percentage min/max does not apply (§5.2.1).
     Insets insets = compute_insets(style);
-    return intrinsic_content_right(box, insets, which) + insets.right;
+    return clamp_border_box_width_to_min_max(style, insets, intrinsic_content_right(box, insets, which) + insets.right,
+                                             std::nullopt);
 }
 
 inline float max_content_width(RenderObject& box) {
@@ -444,21 +498,17 @@ inline BoxMetrics compute_box_metrics_with_insets(const Css::ComputedStyle* styl
         constrained = true;
     }
 
-    // §10.4, and the ORDER is the rule rather than an implementation detail:
-    // max-width clamps the tentative width, then min-width clamps that result.
-    // Applying them the other way round lets max-width win a conflict, when the
-    // spec says min-width does — `min-width: 200px; max-width: 100px` is 200px.
-    if (style && width_policy == BoxWidthPolicy::WidthAndMax && style->max_width.has_value() &&
-        length_constrains(*style->max_width, constraint)) {
-        float resolved = resolve_axis_length(*style->max_width, bounds.width);
-        target_width = std::min(target_width, resolved);
-        constrained = true;
-    }
-    if (style && width_policy != BoxWidthPolicy::Ignore && style->min_width.has_value() &&
-        length_constrains(*style->min_width, constraint)) {
-        float resolved = resolve_axis_length(*style->min_width, bounds.width);
-        target_width = std::max(target_width, resolved);
-        constrained = true;
+    // §10.4: max-width, then min-width, in that order (see the helper). A
+    // percentage has a basis only outside an intrinsic pass, which is
+    // `length_constrains` stated as an optional.
+    if (width_policy != BoxWidthPolicy::Ignore) {
+        const std::optional<float> percent_basis =
+            is_intrinsic_measurement(constraint) ? std::nullopt : std::optional<float>(bounds.width);
+        if (const auto clamped = clamp_to_min_max_width(style, target_width, percent_basis,
+                                                        width_policy == BoxWidthPolicy::WidthAndMax)) {
+            target_width = *clamped;
+            constrained = true;
+        }
     }
 
     rect.x = bounds.x;
