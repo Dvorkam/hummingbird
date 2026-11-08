@@ -114,6 +114,7 @@ add_executable(HummingbirdTests
     platform/ImageDecoder.test.cpp
     platform/ScriptEngine.test.cpp
     platform/CacheUtils.test.cpp
+    platform/OffscreenGraphics.test.cpp
     platform/Blend2DFontCache.test.cpp
     network/StubNetwork.test.cpp
     network/NetworkSeamHeaders.test.cpp

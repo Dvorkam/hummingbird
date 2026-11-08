@@ -152,6 +152,7 @@ target_include_directories(Core
 add_library(Platform STATIC
     src/platform/graphics/SDLWindow.cpp
     src/platform/graphics/SDLGraphicsContext.cpp
+    src/platform/graphics/SDLOffscreenGraphicsContext.cpp
     src/platform/graphics/Blend2DFontCache.cpp
     src/platform/graphics/SDLInputTranslation.cpp
     src/platform/net/CurlNetwork.cpp

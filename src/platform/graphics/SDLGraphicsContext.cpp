@@ -1,6 +1,7 @@
 #include "platform/graphics/SDLGraphicsContext.h"
 
 #include <SDL_blendmode.h>
+#include <SDL_error.h>
 #include <SDL_pixels.h>
 #include <SDL_rect.h>
 #include <SDL_render.h>
@@ -24,6 +25,7 @@
 #include <cstring>
 #include <functional>
 #include <ostream>
+#include <utility>
 #include <vector>
 
 #include "core/platform_api/IImageDecoder.h"
@@ -663,6 +665,31 @@ TextMetrics SDLGraphicsContext::measure_text(const std::string& text, const Text
 
 void SDLGraphicsContext::set_text_cache_owner(std::uint64_t owner_id) {
     text_cache_owner_ = owner_id;
+}
+
+bool SDLGraphicsContext::read_pixels(ImageBitmap& out) {
+    if (!m_renderer) return false;
+    int width = 0;
+    int height = 0;
+    if (SDL_GetRendererOutputSize(m_renderer, &width, &height) != 0 || width <= 0 || height <= 0) {
+        HB_LOG_WARN("[platform] read_pixels: no output size: " << SDL_GetError());
+        return false;
+    }
+    ImageBitmap bitmap;
+    bitmap.width = width;
+    bitmap.height = height;
+    bitmap.stride = width * 4;
+    bitmap.format = PixelFormat::BGRA32;
+    bitmap.pixels.resize(static_cast<size_t>(bitmap.stride) * static_cast<size_t>(height));
+    // A null rect reads the whole output, not the clip rect set_viewport left
+    // behind. The conversion to BGRA32 fills alpha with 255 when the target
+    // has none, which is what a screenshot of an opaque page should carry.
+    if (SDL_RenderReadPixels(m_renderer, nullptr, SDL_PIXELFORMAT_BGRA32, bitmap.pixels.data(), bitmap.stride) != 0) {
+        HB_LOG_WARN("[platform] SDL_RenderReadPixels failed: " << SDL_GetError());
+        return false;
+    }
+    out = std::move(bitmap);
+    return true;
 }
 
 bool SDLGraphicsContext::begin_document_cache(const Hummingbird::Layout::Rect& viewport) {

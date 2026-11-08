@@ -79,6 +79,13 @@ public:
 
     virtual void end_document_cache() {}
     virtual void draw_document_cache() {}
+
+    // Copies what has been drawn so far into `out` as straight BGRA32, one row
+    // per `out.stride` bytes, for the headless screenshot. Read BEFORE
+    // present(): on a window the back buffer is undefined after a swap.
+    // Contexts that cannot read back (a recorder, a GPU path without
+    // read-back) return false and leave `out` untouched.
+    virtual bool read_pixels(ImageBitmap& /*out*/) { return false; }
 };
 
 }  // namespace Hummingbird
