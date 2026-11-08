@@ -433,9 +433,9 @@ void SDLGraphicsContext::draw_image_impl(const ImageBitmap& image, const Humming
     if (cache_allowed) {
         cache = &current_image_cache();
         key.ref = ref;
-        // Only key on the address for caller-owned bitmaps; a resource-backed
-        // one is identified by its ref, whose slot cannot be recycled.
-        key.image = ref.valid() ? nullptr : &image;
+        // Always the resolved bitmap too: an animated resource resolves to a
+        // different frame under the same ref (see ImageCacheKey).
+        key.image = &image;
         key.width = image.width;
         key.height = image.height;
         key.format = image.format;
