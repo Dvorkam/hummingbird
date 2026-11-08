@@ -15,6 +15,10 @@ using CookieTime = CookieClock::time_point;
 
 enum class SameSite { None, Lax, Strict };
 
+// RFC 6265bis §5.6.1's cookie-age-limit: 400 days, the figure every shipping
+// browser uses. Expires and Max-Age are both clamped to it.
+inline constexpr std::chrono::seconds kMaxCookieAge{400LL * 24 * 60 * 60};
+
 // One stored cookie, normalized per RFC 6265 §5.3.
 struct Cookie {
     std::string name;

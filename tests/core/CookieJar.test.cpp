@@ -284,6 +284,33 @@ TEST(CookieJarTest, ScriptCannotCreateReplaceOrDeleteHttpOnlyCookies) {
     EXPECT_TRUE(jar.store_from_header("https://example.dev/", "session=rotated; HttpOnly; Path=/", now()));
 }
 
+// RFC 6265bis §5.6.1-2: Expires and Max-Age are both capped at 400 days. The
+// cap is also what keeps the arithmetic in range on a nanosecond system_clock,
+// where `Max-Age=9223372036854775807` and `Expires=... 9999` used to overflow.
+TEST(CookieParseTest, LifetimeIsCappedAtFourHundredDays) {
+    const auto cap = now() + Hummingbird::Core::kMaxCookieAge;
+
+    auto huge = Hummingbird::Core::parse_set_cookie("a=1; Max-Age=9223372036854775807", "https://example.dev/", now());
+    ASSERT_TRUE(huge.has_value());
+    ASSERT_TRUE(huge->expires.has_value());
+    EXPECT_EQ(*huge->expires, cap);
+
+    auto forever =
+        Hummingbird::Core::parse_set_cookie("a=1; Expires=Fri, 31 Dec 9999 23:59:59 GMT", "https://example.dev/", now());
+    ASSERT_TRUE(forever.has_value());
+    ASSERT_TRUE(forever->expires.has_value());
+    EXPECT_EQ(*forever->expires, cap);
+
+    auto week = Hummingbird::Core::parse_set_cookie("a=1; Max-Age=604800", "https://example.dev/", now());
+    ASSERT_TRUE(week.has_value());
+    EXPECT_EQ(*week->expires, now() + std::chrono::seconds{604800});
+
+    // A negative Max-Age still means "delete now", without underflowing.
+    auto gone = Hummingbird::Core::parse_set_cookie("a=1; Max-Age=-9223372036854775807", "https://example.dev/", now());
+    ASSERT_TRUE(gone.has_value());
+    EXPECT_TRUE(gone->is_expired(now()));
+}
+
 TEST(CookieJarTest, NoMatchYieldsAnEmptyHeaderNotAStrayDelimiter) {
     CookieJar jar;
     EXPECT_TRUE(jar.cookie_header_for("https://example.dev/", now()).empty());

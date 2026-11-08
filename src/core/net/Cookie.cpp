@@ -115,6 +115,24 @@ bool parse_time_token(std::string_view token, int& hour, int& minute, int& secon
     return true;
 }
 
+// RFC 6265bis §5.6.2 Max-Age: an optional '-' then digits, anything else
+// ignored. Saturates rather than failing on overflow: `Max-Age=99999999999` is
+// a valid "very long", and `long` is 32-bit on Windows, so parse_long refused it
+// there and the cookie silently became a session cookie. The result is already
+// clamped to [0, kMaxCookieAge] — a zero or negative age means "expire now".
+std::optional<std::chrono::seconds> parse_max_age(std::string_view value) {
+    const bool negative = !value.empty() && value.front() == '-';
+    const std::string_view digits = negative ? value.substr(1) : value;
+    if (digits.empty() || !std::all_of(digits.begin(), digits.end(), is_digit)) return std::nullopt;
+    if (negative) return std::chrono::seconds{0};
+    long long seconds = 0;
+    for (const char c : digits) {
+        seconds = seconds * 10 + (c - '0');
+        if (seconds >= kMaxCookieAge.count()) return kMaxCookieAge;
+    }
+    return std::chrono::seconds{seconds};
+}
+
 std::string_view trim(std::string_view input) {
     return Utils::trim_ascii_whitespace(input);
 }
@@ -184,8 +202,18 @@ std::optional<CookieTime> parse_cookie_date(std::string_view input) {
     if (!ymd.ok()) {
         return std::nullopt;
     }
-    return CookieTime{std::chrono::sys_days{ymd}} + std::chrono::hours{hour} + std::chrono::minutes{minute} +
-           std::chrono::seconds{second};
+    // Computed in whole seconds, then clamped into what CookieTime can hold.
+    // libstdc++ and libc++ count system_clock in nanoseconds, which spans only
+    // 1677-2262, and `Expires=Fri, 31 Dec 9999 23:59:59 GMT` is a common
+    // "never expires" sentinel: converting it directly overflowed. Start from
+    // sys_seconds, not sys_days: MSVC's hours and minutes have an `int` rep, so
+    // days + hours + minutes overflows 32 bits before seconds widens it.
+    const std::chrono::sys_seconds date = std::chrono::sys_seconds{std::chrono::sys_days{ymd}} +
+                                          std::chrono::hours{hour} + std::chrono::minutes{minute} +
+                                          std::chrono::seconds{second};
+    const auto earliest = std::chrono::ceil<std::chrono::seconds>(CookieTime::min());
+    const auto latest = std::chrono::floor<std::chrono::seconds>(CookieTime::max());
+    return std::chrono::time_point_cast<CookieClock::duration>(std::clamp(date, earliest, latest));
 }
 
 bool domain_matches(std::string_view host, std::string_view domain) {
@@ -264,7 +292,7 @@ std::optional<Cookie> parse_set_cookie(std::string_view header_value, std::strin
     // Max-Age wins over Expires (§5.3 step 3), so track them separately and
     // resolve after the whole attribute list is read.
     std::optional<CookieTime> expires_attr;
-    std::optional<long> max_age_attr;
+    std::optional<std::chrono::seconds> max_age_attr;
     std::string domain_attr;
     std::string path_attr;
 
@@ -281,7 +309,7 @@ std::optional<Cookie> parse_set_cookie(std::string_view header_value, std::strin
         if (Utils::equals_ignore_case(attr_name, "expires")) {
             expires_attr = parse_cookie_date(attr_value);
         } else if (Utils::equals_ignore_case(attr_name, "max-age")) {
-            max_age_attr = Utils::parse_long(attr_value, Utils::NumberParseMode::Strict);
+            max_age_attr = parse_max_age(attr_value);
         } else if (Utils::equals_ignore_case(attr_name, "domain")) {
             domain_attr = Utils::to_lower(attr_value);
         } else if (Utils::equals_ignore_case(attr_name, "path")) {
@@ -301,12 +329,16 @@ std::optional<Cookie> parse_set_cookie(std::string_view header_value, std::strin
         }
     }
 
+    // RFC 6265bis §5.6.1-2: no cookie lives longer than the age limit, however
+    // far out its Expires or Max-Age points. Clamping also keeps the arithmetic
+    // in range — `Max-Age=9223372036854775807` overflowed the nanosecond
+    // system_clock that GCC and Clang use.
     if (max_age_attr.has_value()) {
         // A zero or negative Max-Age means "expire now", which the jar turns into
-        // a removal.
-        cookie.expires = now + std::chrono::seconds{*max_age_attr};
+        // a removal. parse_max_age has already clamped it.
+        cookie.expires = now + *max_age_attr;
     } else if (expires_attr.has_value()) {
-        cookie.expires = *expires_attr;
+        cookie.expires = std::min(*expires_attr, now + kMaxCookieAge);
     }
 
     // §5.3 steps 5-6: a Domain the request host is not within is rejected
