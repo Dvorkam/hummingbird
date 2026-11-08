@@ -150,16 +150,40 @@ void ResourceLoader::fetch_for_script(const ScriptFetchRequest& request, std::st
     // Only http(s) is fetchable. Anything else — file:, data:, a relative URL the
     // host could not resolve — is rejected here rather than handed to a transport
     // that refuses schemes silently.
+    // A URL carrying credentials is a TypeError in Fetch (the Request
+    // constructor rejects it), and every browser refuses it; a navigation to
+    // one instead loads with them stripped (send_request).
     auto target = Core::parse_absolute_url(request.url);
-    if (!target || (target->scheme != "http" && target->scheme != "https")) {
+    if (!target || (target->scheme != "http" && target->scheme != "https") || Core::url_has_credentials(request.url)) {
         failure.failure = ScriptFetchFailure::BadUrl;
         failure.url = request.url;
         if (callback) callback(std::move(failure));
         return;
     }
 
+    // What the page may put on the wire at all, checked before anything else
+    // looks at the request. The transport writes the method and every header as
+    // raw request lines, so a CR/LF in either is a header (or a whole request)
+    // the CORS checks below never saw. Fetch rejects these with a TypeError,
+    // which is what NetworkError surfaces as.
+    if (!Core::Cors::is_http_token(request.method) || Core::Cors::is_forbidden_method(request.method)) {
+        HB_LOG_WARN("[fetch] refusing request with an invalid or forbidden method");
+        failure.failure = ScriptFetchFailure::NetworkError;
+        if (callback) callback(std::move(failure));
+        return;
+    }
     NetworkRequestOptions options;
-    options.headers = request.headers;
+    for (const auto& field : request.headers.fields()) {
+        if (!Core::Cors::is_http_token(field.name) || !Core::Cors::is_valid_header_value(field.value)) {
+            HB_LOG_WARN("[fetch] refusing request with a malformed header");
+            failure.failure = ScriptFetchFailure::NetworkError;
+            if (callback) callback(std::move(failure));
+            return;
+        }
+        // Forbidden names are the engine's to set; Fetch drops them silently.
+        if (Core::Cors::is_forbidden_request_header(field.name, field.value)) continue;
+        options.headers.add(field.name, field.value);
+    }
     options.allow_insecure = is_insecure_allowed_for_url(request.url);
     if (request.has_body) {
         // The page picked its own Content-Type if it cared; otherwise fall back
@@ -362,10 +386,17 @@ bool ResourceLoader::apply_deadline(RedirectChain& chain, NetworkRequestOptions&
     return true;
 }
 
-void ResourceLoader::send_request(INetwork& network, const std::string& url, NetworkRequestOptions options,
+void ResourceLoader::send_request(INetwork& network, const std::string& requested_url, NetworkRequestOptions options,
                                   std::function<void(NetworkResponse)> callback,
                                   const Core::CookieRequestContext& context, std::optional<std::string> request_body,
                                   RedirectChain chain) {
+    // Credentials embedded in the URL are ignored (T-URL-CREDENTIALS-1): the
+    // page at `https://user:pass@host/` loads, and the credentials go nowhere.
+    // Stripped first, at the one place every request and every redirect hop
+    // passes, because libcurl turns userinfo in the URL it is handed into Basic
+    // auth, and because the filter, cookie, cache and Referer code below must
+    // all see the URL that is actually requested.
+    const std::string url = Core::strip_url_credentials(requested_url);
     if (chain.visited.empty()) {
         chain.filter_initiator_host = context.initiator_host;
     }
@@ -673,11 +704,23 @@ void ResourceLoader::send_request(INetwork& network, const std::string& url, Net
         // the cache holds nothing for.
         next.headers.remove("If-None-Match");
         next.headers.remove("If-Modified-Since");
+        // Fetch §4.4 (HTTP-redirect fetch): a hop to another origin drops
+        // Authorization. The page aimed its credential at the server it named;
+        // the server it is redirected to is a party the page never chose, and
+        // the cookie jar already recomputes per hop for the same reason.
+        if (!Core::Cors::is_same_origin(decision->url, url)) {
+            next.headers.remove("Authorization");
+        }
         std::optional<std::string> next_body;
         if (decision->method == chain.method) {
             next_body = request_body;
         } else {
+            // ...and a rewrite that drops the body drops the headers that
+            // describe it (Fetch's request-body-header names).
             next.content_type.clear();
+            for (const char* name : {"Content-Type", "Content-Encoding", "Content-Language", "Content-Location"}) {
+                next.headers.remove(name);
+            }
         }
 
         // Recompute the SameSite context for the next hop (story 8.1.3). The hop

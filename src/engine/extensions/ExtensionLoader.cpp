@@ -14,12 +14,6 @@ namespace Hummingbird::Engine {
 namespace {
 constexpr const char* kManifestFileName = "manifest.json";
 
-std::optional<std::string> read_file_to_string(const std::filesystem::path& path) {
-    std::ifstream file(path, std::ios::in | std::ios::binary);
-    if (!file) return std::nullopt;
-    return std::string((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
-}
-
 void push_error(std::vector<ExtensionLoadError>* errors, std::string message, std::filesystem::path path) {
     if (!errors) return;
     errors->push_back(ExtensionLoadError{std::move(message), std::move(path)});
@@ -32,35 +26,48 @@ bool is_subpath(const std::filesystem::path& root, const std::filesystem::path& 
     return it_r == r.end();
 }
 
-std::optional<std::filesystem::path> resolve_entry_path(const std::filesystem::path& root_dir, const std::string& entry,
-                                                        std::vector<ExtensionLoadError>* errors) {
-    std::filesystem::path entry_path(entry);
+}  // namespace
+
+std::optional<std::string> read_extension_file(const std::filesystem::path& path) {
+    std::ifstream file(path, std::ios::in | std::ios::binary);
+    if (!file) return std::nullopt;
+    return std::string((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+}
+
+std::optional<std::filesystem::path> resolve_extension_file(const std::filesystem::path& root_dir,
+                                                            const std::string& relative, std::string_view field,
+                                                            std::vector<ExtensionLoadError>* errors) {
+    const std::string what(field);
+    std::filesystem::path entry_path(relative);
     if (entry_path.empty()) {
-        push_error(errors, "background.entry is empty", root_dir);
+        push_error(errors, what + " is empty", root_dir);
         return std::nullopt;
     }
-    if (entry_path.is_absolute()) {
-        push_error(errors, "background.entry must be a relative path", root_dir / entry_path);
+    // has_root_path, not only is_absolute: on Windows `\x` and `C:x` are not
+    // absolute, yet both leave the extension root when joined to it.
+    if (entry_path.has_root_path()) {
+        push_error(errors, what + " must be a relative path", root_dir / entry_path);
         return std::nullopt;
     }
 
     auto combined = (root_dir / entry_path).lexically_normal();
     if (!is_subpath(root_dir, combined)) {
-        push_error(errors, "background.entry must not escape extension root", combined);
+        push_error(errors, what + " must not escape extension root", combined);
         return std::nullopt;
     }
-    if (!std::filesystem::exists(combined)) {
-        push_error(errors, "background.entry does not exist", combined);
+    // The error_code overloads: the throwing ones would turn an unreadable
+    // directory into an exception, which this codebase does not use.
+    std::error_code ec;
+    if (!std::filesystem::exists(combined, ec)) {
+        push_error(errors, what + " does not exist", combined);
         return std::nullopt;
     }
-    if (!std::filesystem::is_regular_file(combined)) {
-        push_error(errors, "background.entry must be a file", combined);
+    if (!std::filesystem::is_regular_file(combined, ec)) {
+        push_error(errors, what + " must be a file", combined);
         return std::nullopt;
     }
     return combined;
 }
-
-}  // namespace
 
 std::filesystem::path default_extensions_root() {
     if (const char* dir = std::getenv("HB_EXTENSIONS_DIR"); dir && *dir) {
@@ -95,7 +102,7 @@ std::vector<LoadedExtension> load_extensions_from_root(const std::filesystem::pa
 
     for (const auto& ext_root : candidates) {
         auto manifest_path = ext_root / kManifestFileName;
-        auto contents = read_file_to_string(manifest_path);
+        auto contents = read_extension_file(manifest_path);
         if (!contents) {
             push_error(errors, "missing manifest.json", manifest_path);
             continue;
@@ -111,7 +118,7 @@ std::vector<LoadedExtension> load_extensions_from_root(const std::filesystem::pa
             continue;
         }
 
-        auto entry_path = resolve_entry_path(ext_root, manifest->background_entry, errors);
+        auto entry_path = resolve_extension_file(ext_root, manifest->background_entry, "background.entry", errors);
         if (!entry_path) continue;
 
         LoadedExtension out;

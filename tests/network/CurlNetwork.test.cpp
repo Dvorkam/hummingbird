@@ -12,6 +12,34 @@ TEST(CurlNetworkTest, AcceptEncodingIsEmptyForAutoDecompression) {
     EXPECT_STREQ(Hummingbird::Platform::CurlNetwork::accept_encoding(), "");
 }
 
+// libcurl writes each header line onto the wire verbatim, so a CR or LF inside
+// a field is a second header nobody approved. The engine refuses those first;
+// this is the transport's own last check.
+TEST(CurlNetworkTest, HeaderLinesNeverCarryALineBreak) {
+    Hummingbird::Core::HttpHeaders headers;
+    headers.add("Accept", "text/plain\r\nX-Injected: 1");
+    headers.add("Bad Name", "1");
+    headers.add("X-Fine", "yes");
+    const auto lines = Hummingbird::Platform::CurlNetwork::request_header_lines("", headers);
+    ASSERT_EQ(lines.size(), 1u);
+    EXPECT_EQ(lines[0], "X-Fine: yes");
+}
+
+// A fetch() that names its own Content-Type also hands it to the transport as
+// the request's content type. Emitting both sent two Content-Type lines.
+TEST(CurlNetworkTest, ContentTypeIsSentOnce) {
+    Hummingbird::Core::HttpHeaders headers;
+    headers.add("Content-Type", "application/json");
+    const auto lines = Hummingbird::Platform::CurlNetwork::request_header_lines("application/json", headers);
+    ASSERT_EQ(lines.size(), 1u);
+    EXPECT_EQ(lines[0], "Content-Type: application/json");
+
+    // A navigation's form POST carries it only as the transport field.
+    const auto form = Hummingbird::Platform::CurlNetwork::request_header_lines("application/x-www-form-urlencoded", {});
+    ASSERT_EQ(form.size(), 1u);
+    EXPECT_EQ(form[0], "Content-Type: application/x-www-form-urlencoded");
+}
+
 // Closing the browser must not wait for the network.
 //
 // `shutdown()` JOINS its workers, which is correct — nothing may still be

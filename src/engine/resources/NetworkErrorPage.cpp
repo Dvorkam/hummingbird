@@ -69,6 +69,10 @@ Reason reason_for(NetworkError error) {
 
 }  // namespace
 
+std::string NetworkErrorPage::escape_html(std::string_view text) {
+    return escape(text);
+}
+
 std::string NetworkErrorPage::build(std::string_view url, NetworkError error) {
     const Reason reason = reason_for(error);
     const std::string safe_url = escape(url);
