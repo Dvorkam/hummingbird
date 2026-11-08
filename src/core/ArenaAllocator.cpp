@@ -1,6 +1,7 @@
 #include "core/ArenaAllocator.h"
 
 #include <algorithm>
+#include <limits>
 #include <ostream>
 
 #include "core/utils/Log.h"
@@ -43,6 +44,12 @@ size_t padding_for_alignment(const std::vector<char>& buffer, size_t offset, siz
 
 size_t required_capacity(size_t size, size_t alignment) {
     return size + alignment;
+}
+
+// Written as subtractions so that no term can wrap: `offset + padding + size`
+// overflows for a large enough `size` and then compares as small.
+bool fits(size_t free_bytes, size_t padding, size_t size) {
+    return padding <= free_bytes && size <= free_bytes - padding;
 }
 
 }  // namespace
@@ -90,9 +97,17 @@ void* ArenaAllocator::allocate(size_t size, size_t alignment) {
         m_blocks.push_back(Block{std::vector<char>(m_default_block_size), 0});
     }
 
+    // A size near SIZE_MAX would wrap both the fit test and the new block's
+    // capacity below, "fitting" into a small block and writing past it.
+    if (size > std::numeric_limits<size_t>::max() - alignment) {
+        HB_LOG_ERROR("[arena] impossible request: size=" << size << " align=" << alignment);
+        m_failed = true;
+        return nullptr;
+    }
+
     Block* block = &m_blocks.back();
     size_t padding = padding_for_alignment(block->buffer, block->offset, alignment);
-    if (block->offset + padding + size > block->buffer.size()) {
+    if (!fits(block->buffer.size() - block->offset, padding, size)) {
         if (m_max_blocks > 0 && m_blocks.size() >= m_max_blocks) {
             HB_LOG_ERROR("[arena] budget exceeded: request=" << size << " align=" << alignment << " blocks="
                                                              << m_blocks.size() << " max_blocks=" << m_max_blocks);
@@ -108,7 +123,9 @@ void* ArenaAllocator::allocate(size_t size, size_t alignment) {
     }
 
     block->offset += padding;
-    void* ptr = &block->buffer[block->offset];
+    // Pointer arithmetic, not `buffer[offset]`: a zero-byte request into a full
+    // block legitimately sits at one past the end, which operator[] may not name.
+    void* ptr = block->buffer.data() + block->offset;
     // Hand out exactly what was asked for, including the alignment padding
     // ahead of it: the caller is about to construct an object there.
     HB_ARENA_UNPOISON(block->buffer.data() + block->offset - padding, padding + size);

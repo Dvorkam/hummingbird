@@ -8,6 +8,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "core/SecurityState.h"
 #include "core/platform_api/ResourceProviderFactory.h"
 #include "engine/tab/Tab.h"
 #include "test_utils/TestFakes.h"
@@ -204,4 +205,25 @@ TEST(TabManagerTest, TabsDoNotShareResourceStores) {
 
     EXPECT_FALSE(tab_a->resource_view("https://tabs.test/b.css", Hummingbird::Engine::ResourceType::Stylesheet));
     EXPECT_FALSE(tab_b->resource_view("https://tabs.test/a.css", Hummingbird::Engine::ResourceType::Stylesheet));
+}
+
+// While a navigation is in flight the tab's security state describes where it
+// is GOING. It used to be computed from the URL being navigated away from, so
+// leaving an https page for an http one kept showing the padlock until the new
+// document committed (and a fresh tab's first https navigation showed none).
+TEST(TabManagerTest, NavigationInFlightReportsTheTargetsSecurityState) {
+    auto manager = make_manager("<!doctype html><html><body>tab</body></html>");
+    auto* tab = manager.tab_by_id(manager.create_tab());
+    ASSERT_NE(tab, nullptr);
+    Hummingbird::Test::TestGraphicsContext graphics;
+    const Hummingbird::Layout::Rect viewport{0, 0, 800, 600};
+
+    tab->navigate("https://secure.test/");
+    EXPECT_EQ(tab->security_state(), Hummingbird::SecurityState::Secure);
+    tab->tick(graphics, viewport);
+    ASSERT_EQ(tab->security_state(), Hummingbird::SecurityState::Secure);
+
+    tab->navigate("http://plain.test/");
+    EXPECT_EQ(tab->security_state(), Hummingbird::SecurityState::InsecureHttp)
+        << "an in-flight http navigation must not inherit the previous page's padlock";
 }

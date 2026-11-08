@@ -52,15 +52,17 @@ public:
 
 private:
     struct ImageCacheKey {
-        // Keyed on the RESOURCE, not on the address of a decoded bitmap
-        // (T-GFX-IMAGE-CACHE-KEY-1). The old key was `const ImageBitmap*`, and
-        // entries outlive the bitmaps they were made from, so once a bitmap was
-        // freed and a new one landed at the same address with matching
-        // dimensions the lookup hit and drew the WRONG image. A ResourceRef is
-        // stable identity: it cannot be recycled underneath an entry.
+        // Keyed on the RESOURCE as well as the bitmap (T-GFX-IMAGE-CACHE-KEY-1).
+        // The address alone is not identity: entries outlive the bitmaps they
+        // were made from, so a freed bitmap replaced by a new one at the same
+        // address with matching dimensions hit the entry and drew the WRONG
+        // image. The ref scopes the address to one resource of one document.
         ResourceRef ref{};
-        // Caller-owned bitmaps have no ref, so they still key on the address —
-        // which is safe for them precisely because their owner outlives the draw.
+        // The resolved bitmap, for a ref as much as for a caller-owned one. One
+        // ref names several bitmaps over time: an animated image resolves to its
+        // CURRENT frame, every frame the same size, so a key without the frame
+        // served frame one forever and froze every animated GIF on screen.
+        // Caller-owned bitmaps (null ref) key on this alone.
         const ImageBitmap* image = nullptr;
         int width = 0;
         int height = 0;
@@ -122,6 +124,8 @@ private:
         size_t bytes = 0;
         size_t tick = 0;
     };
+
+    bool is_cacheable_draw(const Hummingbird::Layout::Rect& dest, float margin_factor) const;
 
     ImageCache& current_image_cache();
     bool should_cache_image(const Hummingbird::Layout::Rect& dest) const;

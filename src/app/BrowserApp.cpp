@@ -1,7 +1,5 @@
 #include "app/BrowserApp.h"
 
-#include <cctype>
-#include <cstdlib>
 #include <optional>
 #include <ostream>
 #include <string_view>
@@ -20,6 +18,7 @@
 #include "core/platform_api/NetworkFactory.h"
 #include "core/platform_api/ResourceProviderFactory.h"
 #include "core/platform_api/ScriptEngineFactory.h"
+#include "core/utils/EnvFlags.h"
 #include "core/utils/Log.h"
 #include "engine/extensions/ExtensionHost.h"
 #include "engine/tab/Tab.h"
@@ -27,25 +26,9 @@
 namespace Hummingbird::App {
 
 namespace {
-bool env_truthy(const char* name) {
-    const char* value = std::getenv(name);
-    if (!value || !value[0]) return false;
-    std::string_view view(value);
-    auto equals = [&](std::string_view needle) {
-        if (view.size() != needle.size()) return false;
-        for (size_t i = 0; i < view.size(); ++i) {
-            char a = static_cast<char>(std::tolower(static_cast<unsigned char>(view[i])));
-            char b = static_cast<char>(std::tolower(static_cast<unsigned char>(needle[i])));
-            if (a != b) return false;
-        }
-        return true;
-    };
-    return equals("1") || equals("true") || equals("yes") || equals("on");
-}
-
 NetworkBackend primary_backend_for_env() {
     // Headless smoke should avoid libcurl lifecycle/teardown variance on CI.
-    return env_truthy("HB_HEADLESS") ? NetworkBackend::Stub : NetworkBackend::Curl;
+    return Core::Utils::env_truthy("HB_HEADLESS") ? NetworkBackend::Stub : NetworkBackend::Curl;
 }
 
 Hummingbird::Engine::TabFactory make_tab_factory(NetworkBackend primary_backend) {
