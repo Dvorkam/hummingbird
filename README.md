@@ -138,6 +138,12 @@ The long-term roadmap ends with YouTube playback and a scrolling TikTok feed. Th
 are **aspirational endgame targets**, not current capabilities. See the
 [roadmap](doc/milestones/roadmap.md) for the compatibility ladder and its non-goals.
 
+### Behaviour notes
+
+- Credentials embedded in a URL (`https://user:pass@host/`) are ignored: the page
+  loads, the credentials are removed from the address and never sent, and there is
+  no HTTP-auth prompt. A `fetch()` of such a URL fails, as in other browsers.
+
 ## Try a prerelease
 
 Prebuilt artifacts are published on [GitHub Releases](https://github.com/Dvorkam/hummingbird/releases):
