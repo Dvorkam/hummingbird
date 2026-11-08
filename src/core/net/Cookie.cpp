@@ -23,15 +23,6 @@ bool is_date_delimiter(char c) {
     return (u >= 0x20 && u <= 0x2F) || (u >= 0x3B && u <= 0x40) || (u >= 0x5B && u <= 0x60) || (u >= 0x7B && u <= 0x7E);
 }
 
-// A host that is an IP literal can only ever match itself, so the subdomain
-// suffix rule must not apply to it. IPv6 arrives bracketed or colon-bearing;
-// IPv4 is digits and dots only.
-bool is_ip_literal(std::string_view host) {
-    if (host.find(':') != std::string_view::npos) return true;
-    return !host.empty() && std::all_of(host.begin(), host.end(), [](char c) { return is_digit(c) || c == '.'; }) &&
-           std::any_of(host.begin(), host.end(), is_digit);
-}
-
 // RFC 2616 token: US-ASCII minus CTLs and separators. RFC 6265 §4.1.1 requires
 // a cookie-name to be one. A name outside this set is what would let a stored
 // cookie forge a second one when the jar re-serializes it into a Cookie header.
@@ -219,8 +210,9 @@ std::optional<CookieTime> parse_cookie_date(std::string_view input) {
 bool domain_matches(std::string_view host, std::string_view domain) {
     if (host.empty() || domain.empty()) return false;
     if (Utils::equals_ignore_case(host, domain)) return true;
-    // Only a real subdomain matches, and never for an IP literal.
-    if (is_ip_literal(host)) return false;
+    // Only a real subdomain matches, and never for an IP literal: an address
+    // can only ever match itself.
+    if (is_ip_literal_host(host)) return false;
     if (host.size() <= domain.size()) return false;
     const size_t offset = host.size() - domain.size();
     if (host[offset - 1] != '.') return false;

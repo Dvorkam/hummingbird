@@ -34,6 +34,11 @@ std::string_view url_without_fragment(std::string_view url);
 // yields no navigation); we treat it as a no-op link.
 bool is_javascript_url(std::string_view url);
 
+// True when |host| is an IP literal rather than a domain name: IPv6 arrives
+// bracketed or colon-bearing, IPv4 is digits and dots only. Such a host has no
+// public suffix, and a cookie for it matches only itself.
+bool is_ip_literal_host(std::string_view host);
+
 // True when |url| uses a scheme the engine is willing to fetch from the network:
 // http or https only.
 //

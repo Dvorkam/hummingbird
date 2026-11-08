@@ -2,6 +2,8 @@
 
 #include <stddef.h>
 
+#include <algorithm>
+
 #include "core/utils/ParseUtils.h"
 #include "core/utils/StringUtils.h"
 
@@ -270,6 +272,13 @@ std::string_view url_fragment(std::string_view url) {
 std::string_view url_without_fragment(std::string_view url) {
     const auto pos = url.find('#');
     return pos == std::string_view::npos ? url : url.substr(0, pos);
+}
+
+bool is_ip_literal_host(std::string_view host) {
+    const auto is_digit = [](char c) { return c >= '0' && c <= '9'; };
+    if (host.find(':') != std::string_view::npos) return true;
+    return !host.empty() && std::all_of(host.begin(), host.end(), [&](char c) { return is_digit(c) || c == '.'; }) &&
+           std::any_of(host.begin(), host.end(), is_digit);
 }
 
 bool is_fetchable_web_url(std::string_view url) {
