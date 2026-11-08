@@ -52,3 +52,7 @@ assets/config/bookmarks.tsv
 assets/config/cookies.tsv
 assets/config/identity.tsv
 assets/config/storage/
+
+# Agent collaboration: transient room lock and headless wake logs
+memory/meeting-room/.lock/
+runs/

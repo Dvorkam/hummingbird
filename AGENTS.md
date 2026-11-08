@@ -4,6 +4,11 @@ Hummingbird is a C++20 browser engine (HTML → DOM → style → layout → pai
 strictly separated modules. Read the pointers below instead of re-deriving project
 rules; keep this file thin — detailed rules live in the linked docs.
 
+**Several named Claude agents work this repo, each owning one track.** If you
+were given a name ("You are Euclid…"), read [Agent collaboration](#agent-collaboration)
+at the end of this file first and follow its session-start steps; the project
+rules in between apply to every agent.
+
 ## Document map
 
 - `doc/coding_constitution.md` — architecture and coding rules. **All generated code
@@ -316,3 +321,168 @@ than only the file the log named.
   with `fix_includes.py`.
 - Requires `CMAKE_EXPORT_COMPILE_COMMANDS=ON` so IWYU can read
   `build/compile_commands.json`.
+
+## Agent collaboration
+
+*Set up 2026-11-08 with the agent-collab skill. Protocol changes go through a
+meeting-room stream; the ownership table changes only with the user.*
+
+Out of bounds for every agent: pushing to GitHub, opening PRs, tagging
+releases, and anything under `vcpkg` or the user's global tooling, unless the
+user asks in so many words. `doc/coding_constitution.md` changes need the user.
+
+**Session start:** `git status` and `git log --oneline -5`; run
+`python tools/room.py unread <YourName> --headings` and open only entries
+addressed to you or touching your paths; read your own task file under
+`memory/tasks/`, your rows of `memory/GOALS.md`, and the **Summary** section of
+the topic notes your task needs. `memory/INDEX.md` maps the tree.
+
+Distinguish observations, tests, documentation and hypotheses in everything you
+write. Record what a result does and does not prove.
+
+### Token budget
+
+Usage limits are usually the scarcest resource. Every turn re-reads the
+session's whole context, so long sessions and big files cost on every step.
+
+- **Fresh sessions over long ones.** At each checkpoint (step committed, task
+  file current), say "Checkpoint: good moment to start fresh"; the user
+  `/clear`s and the next wake starts from the files.
+- **Task file:** one objective, at most about 150 lines. Finished work moves to
+  the topic note, GOALS or DECISIONS. Older history moves verbatim to
+  `memory/tasks/archive/<name>/<YYYY-MM-DD>-<slug>.md`.
+- **Topic note:** starts with a `## Summary` of at most about 60 lines; others
+  read only the summary.
+- **Stream entries:** what changed, the commit, what is proven, what is next;
+  about 15 lines, in plain sentences. Detail in docs or run folders.
+- **One session, one post per stream.** Finish the objective (or reach a real
+  stop), then post once. Ask for review once, on the finished whole.
+- **The steward batches** room bookkeeping: one commit of room files per batch.
+
+### Agents and domains
+
+Each agent owns **one track of at most three domains**. The table is the source
+of truth; change it only with the user. "Tests" means the test files that
+exercise the owned code; shared test helpers in `tests/test_utils/` belong to
+the track whose code they wrap.
+
+| Agent | Tool | Track | Owns (paths, topics) | Does not touch | Reviewer |
+| --- | --- | --- | --- | --- | --- |
+| Hopper | Claude | Steward + build/backlog | the collaboration (`tools/`, shared `memory/` files, this section); **build & CI** (`scripts/`, `.github/`, root `CMakeLists.txt`, `CMakePresets.json`, `tests/CMakeLists.txt`); backlog consolidation (`doc/TODOs.md`, `doc/milestones/**`, `doc/tech_debt_game_plan.md`) | any `src/**` code | Brunel |
+| Euclid | Claude | Layout | **formatting contexts** `src/layout/{block,flow,flex,grid,table,replaced,controls,formatting}`; **geometry & sizing** `src/layout/geometry`, `doc/dev_guide/width_resolution.md`; **layout paint order & diagnostics** `src/layout/paint`, `src/layout/debug`, `tests/test_utils/LayoutInvariants.h`; tests `tests/layout/**` | computed-style types (Albers), DisplayList/renderer (Brunel), DocumentPipeline (Gutenberg) | Albers |
+| Albers | Claude | Style | **CSS parsing** `src/style/parser`, `src/style/types`; **cascade & computed style** `src/style/compute`, `src/style/registry`, `doc/dev_guide/css_property_workflow.md`; **selectors** `src/style/selector`; tests `tests/style/**`, `tests/fuzz/css_parser_fuzzer.cpp` | layout code that consumes styles (Euclid) | Euclid |
+| Gutenberg | Claude | Document & script | **HTML & DOM** `src/html/**` (not the generated `HtmlEntityData.h`), `src/core/dom/**`; **document pipeline & interaction** `src/engine/document/**`, `src/engine/forms/**`, `doc/dev_guide/{dom_arena_ownership,form_control_workflow}.md`; **JS bindings** `src/engine/script/**`, `src/platform/script/**`, ports `IScriptEngine.h`, `IScriptHost.h`, `ScriptFetch.h`, `ScriptEngineFactory.h`; tests `tests/html/**`, `tests/engine/{Document*,ScriptController,ScriptHost,TodoMvc,ApiRenderFlow}`, `tests/platform/ScriptEngine*`, `tests/fuzz/html_parser_fuzzer.cpp` | Tab (Brunel), resource loading (Hermes), style/layout internals | Hermes |
+| Hermes | Claude | Network & resources | **HTTP, cookies, cache, CORS, storage** `src/core/net/**` (not the generated `PublicSuffixData.h`), `src/core/utils/{Url,UrlEncoding,DataUrl}.*`; **resource loading & fetch policy** `src/engine/resources/**`, `src/platform/net/**`, ports `INetwork.h`, `NetworkFactory.h`; **extensions & request filtering** `src/engine/extensions/**`, port `IExtensionApiHost.h`, `doc/extensions.md`; tests `tests/network/**`, `tests/core/` tests of those files, `tests/engine/{Fetch,Redirect*,DocumentCookie,HttpCache*,RequestFilter*,FilterRuleSet,AdBlockLite,Extension*,LoginFlow,LocalStorage,SessionStorage,RequestDeadline,Resource*,FontFaceResolver}` | script bindings that call fetch (Gutenberg), Tab (Brunel) | Brunel |
+| Brunel | Claude | Shell & platform | **browser shell** `src/app/**`, `src/engine/tab/**`; **platform adapters & rendering** `src/platform/{graphics,decoders,resources}/**`, `src/renderer/**`, the remaining ports in `src/core/platform_api/`; **core infrastructure** `src/core/` files not listed above (`ArenaAllocator`, `BookmarkStore`, `ResourceRef`, `geometry/`, other `utils/`); tests `tests/app/**`, `tests/renderer/**`, `tests/platform/**` (not ScriptEngine), `tests/engine/{Tab,TabManager}*`, remaining `tests/core/**` | DocumentPipeline (Gutenberg), layout paint order (Euclid) | Gutenberg |
+
+Interfaces at track boundaries (changes need both sides in a stream): computed
+style types in `src/style/types` (Albers → Euclid); `DocumentPipeline.h`
+(Gutenberg → Brunel); `DisplayList.h` (Brunel → Euclid); each port in
+`src/core/platform_api/` (owner as listed above → its consumers).
+
+Steward: **Hopper**. The steward watches the room and the agents' scope (with
+`tools/scope_check.py`) and proposes splits or new agents to the user; it never
+reassigns ownership itself, and it does not write `src/**`.
+
+Unowned areas: the demo site `assets/stub/pages/**` and the fuzz harness
+`tests/fuzz/{FuzzTargets.*,ParserFuzzSmoke*}` (shared: claim before editing);
+`doc/coding_constitution.md` (user); generated files (their scripts: Hopper).
+
+Shared resources needing a claim (`room.py claim`): `doc/TODOs.md` and the
+milestone docs (send new `T-*` text to Hopper in a stream instead, so parallel
+branches do not conflict), `assets/stub/pages/**`, merges into `milestone/10`
+(Hopper merges a phase branch only after its reviewer approved it), and the
+main checkout's `build/` and a running `Hummingbird.exe`.
+
+#### Stay in your domain
+
+- Before starting any piece of work, name the domain it belongs to. If it is not
+  yours, do not do it: open or post a meeting-room stream addressed to the
+  owner, with what you need and why. If nobody owns it, tell Hopper.
+- Read-only inspection anywhere is free. Writing outside your paths, running
+  another track's experiments, or deciding another track's design needs the
+  owner's agreement in the room, or an explicit instruction from the user.
+- If your task file starts carrying objectives from two domains, or you keep
+  getting the "whatever comes up" work, say so and propose a split.
+
+### Memory
+
+- `memory/INDEX.md` — map of the memory tree.
+- `memory/GOALS.md` — current validation ledger, one row per goal, owner named.
+- `memory/DECISIONS.md` — dated, append-only decisions.
+- `memory/BACKLOG-DECISIONS.md` — design decisions deferred by a review pass,
+  waiting for the user (Hopper keeps it; agents send items in their streams).
+- `memory/topics/` — durable notes, one per topic; each topic has an owner.
+- `memory/tasks/<name>.md` — one per agent: exactly **one active objective**,
+  acceptance criteria, interim progress, blockers, evidence. Never edit
+  another agent's.
+
+`memory/` lives in the **main checkout** (`C:\Users\Dvork\repos\hummingbird`)
+only. Agents working in a worktree edit their own task file there by absolute
+path and do not commit `memory/` on their phase branch; Hopper commits
+`memory/` in batches.
+
+### Meeting room
+
+`memory/meeting-room/`, driven by `tools/room.py` (Python 3). From a worktree,
+always point at the main checkout's room:
+`python C:/Users/Dvork/repos/hummingbird/tools/room.py --root C:/Users/Dvork/repos/hummingbird/memory/meeting-room <command> …`
+
+- **Streams**: one file per problem, append-only numbered entries, signed.
+  `room.py open`, `post`, `close --outcome`. Write paths as `code` from the
+  project root.
+- **Board** `MEETING_ROOM.md` is generated; never hand-edit it.
+- **Posting**: write the body to a file and use `--body-file`, never an inline
+  `--body`. A post landed only if it printed `S012#4 posted`-style output.
+- **Reading**: `room.py unread <You>` before posting in a stream (numbering!),
+  then `room.py ack <You> S### N` for the last entry actually read.
+- **Watching**: `room.py pending <You>` or `room.py wait <You> --addressed`.
+  After a bulk close, `room.py ack <You> closed`.
+- **Plain language** in `--summary`, `--outcome` and notices: the user reads
+  the board. Stream bodies may be technical.
+- **Handoffs name a branch and commit**: "review `phase/euclid-review1` at `abc1234`".
+
+### Talking to the user
+
+The user talks to **one agent: Hopper**. Hopper runs the others as subagents
+or wakes them (`tools/wake.ps1 <Name> -Run`); the user may also wake one with
+the standard prompt.
+
+- Anything for the user goes to Hopper: post with `--next Hopper` and start the
+  body with `For the user:`. Hopper relays and posts the answer back in the
+  same stream, quoting the user.
+- **The room post is the notification**; do not also message Hopper directly.
+- Wake-ups are always the same short prompt ("You are <Name>. Read AGENTS.md
+  and follow its session-start steps."). Any entry with `next: <you>` is your
+  instruction.
+- **An entry addressed to you counts even when `next` has moved on.**
+- **Before you end a session, run `room.py unread <You>` once more.**
+- Leave your task file and streams so a fresh session can continue from them.
+
+### Git (adapted to this repo's phase-branch rule)
+
+The skill's default is one shared branch; this repo lands every unit on a
+`phase/*` branch (see Workflow rules), so:
+
+1. **Code work happens in your own git worktree**, never in the main checkout's
+   working tree (it may hold someone else's uncommitted work). Cut
+   `phase/<yourname>-<slug>` from `milestone/10` (the current milestone
+   branch). Copy the main checkout's gitignored `CMakeUserPresets.json` into
+   the worktree before the first `scripts/build.ps1`.
+2. Stage and commit explicit paths you own: `git commit -- <paths>`. Never
+   `git add -A`, `git add .` or `git commit -a`.
+3. Prefix the subject with your name and keep the conventional type:
+   `euclid: fix: …`.
+4. Leave other agents' uncommitted files alone; never commit them for them.
+5. Never rewrite or discard: no amend, rebase, reset --hard, push --force,
+   stash, or checkout/restore of files you do not own.
+6. When the unit is done (built, tested, formatted with clang-format **v15**:
+   `C:\Users\Dvork\.pyenv\pyenv-win\versions\3.14.2\Scripts\clang-format.exe`;
+   the `clang-format` on PATH is v12 and does not match CI), ask your reviewer
+   in a stream, naming branch and commit. Hopper merges into `milestone/10`
+   with a `merge reviewed …` commit after approval.
+
+Parallel builds: when several agents build at once, set
+`CMAKE_BUILD_PARALLEL_LEVEL=4` so five MSVC builds do not starve each other.
+Run builds and tests from the Bash tool (`powershell -NoProfile -File
+scripts/build.ps1`); the PowerShell tool's sandbox hangs SDL-linked executables.
