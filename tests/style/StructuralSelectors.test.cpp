@@ -433,3 +433,17 @@ TEST_F(StructuralSelectorTest, TypeSelectorsAreCaseInsensitive) {
     EXPECT_EQ(matched("Ul > li:last-child", kList), (Ids{"e"}));
     EXPECT_TRUE(matched("li:not(LI)", kList).empty());
 }
+
+// Attribute selectors are not implemented, so a rule using one must match
+// NOTHING. The tokenizer used to drop `[`, `]`, `=` and quotes outright, which
+// left the rest of the selector to be read as if the brackets were never there
+// -- and the parser's one-token recovery then applied the selector's TAIL as a
+// rule of its own. `[dir=rtl] .x` arrived as `dir rtl .x` and styled every `.x`
+// on the page; `:not([hidden])` became `:not(hidden)` and matched everything.
+TEST_F(StructuralSelectorTest, AnAttributeSelectorDropsItsRuleRatherThanLeakingIt) {
+    const char* kBody = "<div dir='rtl'><p class='x' id='inside'>a</p></div><p class='x' id='outside'>b</p>";
+    EXPECT_TRUE(matched("[dir=rtl] .x", kBody).empty()) << "the tail `.x` was applied as a rule of its own";
+    EXPECT_TRUE(matched("[dir=\"rtl\"] .x", kBody).empty());
+    EXPECT_TRUE(matched("p:not([hidden])", kBody).empty()) << "`:not([hidden])` must not degrade to `:not(hidden)`";
+    EXPECT_TRUE(matched("[role=tab] > *", kBody).empty()) << "the tail `*` was applied to every element";
+}

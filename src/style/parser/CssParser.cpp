@@ -57,8 +57,12 @@ static bool is_selector_start(TokenType type) {
     // consumed, and the remainder parsed as a TAG selector. That is the accident
     // by which `:root` used to "work" — it matched the HTML parser's synthetic
     // wrapper element, which happens to be named `root`.
+    //
+    // `[` belongs here for the same reason: `[hidden] { }` IS a selector, one
+    // this engine cannot evaluate, and it must reach `parse_simple_selector` to
+    // be reported and dropped as such rather than fall into recovery unnamed.
     return type == TokenType::Identifier || type == TokenType::Dot || type == TokenType::Hash ||
-           type == TokenType::Star || type == TokenType::Colon;
+           type == TokenType::Star || type == TokenType::Colon || type == TokenType::LBracket;
 }
 
 Selector Parser::parse_selector() {
@@ -354,7 +358,7 @@ SelectorPart Parser::parse_simple_selector(bool& valid, int depth) {
                 if (functional) {
                     skip_parenthesized_group();
                 }
-                note_unsupported_selector(describe_selector_context(selector, ":" + pseudo));
+                note_unsupported_selector(describe_selector_context(selector, "::" + pseudo));
                 valid = false;
                 continue;
             }
@@ -370,7 +374,7 @@ SelectorPart Parser::parse_simple_selector(bool& valid, int depth) {
                     // pseudo or a complex argument could not be read off the
                     // log at all. The source text answers it in one line.
                     note_unsupported_selector(
-                        describe_selector_context(selector, pseudo + source_between(group_start, m_pos)));
+                        describe_selector_context(selector, ":" + pseudo + source_between(group_start, m_pos)));
                     valid = false;
                 }
                 continue;
@@ -378,9 +382,35 @@ SelectorPart Parser::parse_simple_selector(bool& valid, int depth) {
             if (auto plain = lookup_plain_pseudo(pseudo)) {
                 selector.pseudo_classes.push_back(std::move(*plain));
             } else {
-                note_unsupported_selector(describe_selector_context(selector, pseudo));
+                note_unsupported_selector(describe_selector_context(selector, ":" + pseudo));
                 valid = false;
             }
+            continue;
+        }
+        if (peek().type == TokenType::LBracket) {
+            // An attribute selector (T-CSS-ATTRIBUTE-SELECTORS-1, not yet
+            // implemented). The group is consumed so the prelude still ends at
+            // its own `{`, and the rule is dropped like any other selector this
+            // engine cannot evaluate. The tokenizer does not keep `=` or quotes,
+            // so the diagnostic names the attribute and nothing after it.
+            advance();  // '['
+            skip_whitespace_tokens();
+            std::string attribute = "[";
+            if (peek().type == TokenType::Identifier) {
+                attribute += advance().lexeme;
+            }
+            skip_whitespace_tokens();
+            if (peek().type != TokenType::RBracket) {
+                attribute += "...";
+            }
+            attribute += "]";
+            while (!eof() && peek().type != TokenType::RBracket && peek().type != TokenType::LBrace &&
+                   peek().type != TokenType::RBrace && peek().type != TokenType::Semicolon) {
+                advance();
+            }
+            match(TokenType::RBracket);
+            note_unsupported_selector(describe_selector_context(selector, attribute));
+            valid = false;
             continue;
         }
         break;
@@ -450,12 +480,12 @@ void Parser::note_unsupported_selector(std::string_view text) {
 // Dropped rules are a compatibility gap the engine already reports honestly;
 // this only makes the report searchable by the class name of the element you are
 // looking at.
-std::string Parser::describe_selector_context(const SelectorPart& part, std::string_view pseudo) {
+std::string Parser::describe_selector_context(const SelectorPart& part, std::string_view unsupported) {
     std::ostringstream os;
     if (!part.tag.empty()) os << part.tag;
     if (!part.id.empty()) os << "#" << part.id;
     for (const auto& cls : part.classes) os << "." << cls;
-    os << ":" << pseudo;
+    os << unsupported;
     return os.str();
 }
 
@@ -492,7 +522,10 @@ bool Parser::consume_important_flag() {
 
 std::vector<Value> Parser::parse_value_list(bool* important) {
     std::vector<Value> values;
-    while (!eof() && peek().type != TokenType::Semicolon && peek().type != TokenType::RBrace) {
+    // A `{` ends the list too: no ordinary property value contains a block, so
+    // one here means the "declaration" was really a nested rule.
+    while (!eof() && peek().type != TokenType::Semicolon && peek().type != TokenType::RBrace &&
+           peek().type != TokenType::LBrace) {
         if (peek().type == TokenType::Whitespace) {
             advance();
             continue;
@@ -535,6 +568,16 @@ std::vector<Declaration> Parser::parse_declaration_block() {
 std::vector<Declaration> Parser::parse_declarations() {
     std::vector<Declaration> decls;
     while (!eof() && peek().type != TokenType::RBrace) {
+        // A `{}` block inside a declaration list is a NESTED RULE (CSS
+        // nesting, not implemented here) and is stepped over whole. Taken a
+        // token at a time, its `}` closed the PARENT rule early: the parent's
+        // remaining declarations spilled out to top level, and inside @media
+        // the enclosing block closed too, so every rule after it lost its
+        // condition.
+        if (peek().type == TokenType::LBrace) {
+            skip_braced_block();
+            continue;
+        }
         if (peek().type != TokenType::Identifier) {
             advance();
             continue;
@@ -1830,9 +1873,13 @@ bool Parser::consume_declaration(std::vector<Declaration>& decls) {
     }
     skip_whitespace_tokens();
     if (!match(TokenType::Colon)) {
-        while (!eof() && peek().type != TokenType::Semicolon && peek().type != TokenType::RBrace) {
+        // Not a declaration. If a `{` turns up first it is a nested rule
+        // (`.b { ... }`), which ends with its block, not at a `;`.
+        while (!eof() && peek().type != TokenType::Semicolon && peek().type != TokenType::RBrace &&
+               peek().type != TokenType::LBrace) {
             advance();
         }
+        skip_braced_block();
         match(TokenType::Semicolon);
         return false;
     }
@@ -1849,6 +1896,14 @@ bool Parser::consume_declaration(std::vector<Declaration>& decls) {
 
     bool important = false;
     std::vector<Value> values = parse_value_list(&important);
+    if (peek().type == TokenType::LBrace) {
+        // A nested rule whose selector reads like a declaration
+        // (`div:first-child { margin: 0 }`). Its block is skipped whole and
+        // nothing is emitted; reading on would apply ITS declarations to the
+        // parent rule.
+        skip_braced_block();
+        return false;
+    }
     match(TokenType::Semicolon);  // consume if present
     if (values.empty()) {
         return false;
@@ -1950,28 +2005,37 @@ std::optional<MediaCondition> Parser::parse_media_prelude() {
     return condition;
 }
 
-void Parser::skip_at_rule_block() {
-    // Consume the prelude up to either a block or a statement terminator.
-    while (!eof() && peek().type != TokenType::LBrace && peek().type != TokenType::Semicolon) {
+// Drops the rule the cursor is in: the rest of its prelude, then its `{}` block
+// whole or its terminating `;`. Used for at-rules this parser skips and for
+// qualified rules whose selector it could not read to the end.
+//
+// It stops SHORT of a `}`, because a `}` met in a prelude closes the ENCLOSING
+// block (`@media ... { a[x] }`), and eating it would pull every rule after
+// that block inside it.
+void Parser::skip_rule_remainder() {
+    while (!eof() && peek().type != TokenType::LBrace && peek().type != TokenType::Semicolon &&
+           peek().type != TokenType::RBrace) {
         advance();
     }
     if (match(TokenType::Semicolon)) {
         return;  // Statement form (@import/@charset).
     }
-    if (!match(TokenType::LBrace)) {
+    // The whole block with balanced braces, so nested rules never leak out as
+    // unconditional top-level rules.
+    skip_braced_block();
+}
+
+// Consumes a balanced `{...}` block, assuming the cursor is on its `{`.
+void Parser::skip_braced_block() {
+    if (peek().type != TokenType::LBrace) {
         return;
     }
-    // Skip the whole block with balanced braces so nested rules never leak out
-    // as unconditional top-level rules.
-    int depth = 1;
-    while (!eof() && depth > 0) {
-        if (peek().type == TokenType::LBrace) {
-            ++depth;
-        } else if (peek().type == TokenType::RBrace) {
-            --depth;
-        }
+    int depth = 0;
+    do {
+        if (peek().type == TokenType::LBrace) ++depth;
+        if (peek().type == TokenType::RBrace) --depth;
         advance();
-    }
+    } while (!eof() && depth > 0);
 }
 
 void Parser::handle_at_rule(Stylesheet& sheet, const std::optional<MediaCondition>& enclosing_media) {
@@ -2009,7 +2073,7 @@ void Parser::handle_at_rule(Stylesheet& sheet, const std::optional<MediaConditio
         }
         // Unevaluable prelude: rewind to it and skip the block conservatively.
         m_pos = prelude_start;
-        skip_at_rule_block();
+        skip_rule_remainder();
         return;
     }
 
@@ -2019,7 +2083,7 @@ void Parser::handle_at_rule(Stylesheet& sheet, const std::optional<MediaConditio
         if (match(TokenType::LBrace)) {
             parse_font_face(sheet);
         } else {
-            skip_at_rule_block();
+            skip_rule_remainder();
         }
         return;
     }
@@ -2030,7 +2094,7 @@ void Parser::handle_at_rule(Stylesheet& sheet, const std::optional<MediaConditio
     if (skipped_at_rules.should_log(name.empty() ? "@" : name)) {
         HB_LOG_WARN("[parser] Skipping unsupported at-rule: @" << name);
     }
-    skip_at_rule_block();
+    skip_rule_remainder();
 }
 
 namespace {
@@ -2143,7 +2207,18 @@ bool Parser::parse_one_rule(Stylesheet& sheet, const std::optional<MediaConditio
     }
     auto selectors = parse_selectors();
     if (!match(TokenType::LBrace)) {
-        advance();
+        // The selector list stopped short of the `{`, so part of the prelude
+        // was not understood, and the RULE is invalid (css-syntax-3: a
+        // qualified rule's prelude is everything up to its block). Recovery
+        // used to step over ONE token and parse the remainder as a fresh rule,
+        // which is how a fragment of a selector got applied on its own:
+        // `.a:foo(x) .b`'s tail, or anything after a token the selector parser
+        // does not know, became a standalone `.b` rule styling every `.b`.
+        //
+        // One deliberate leniency over the spec: a `;` also ends the skip, so
+        // a stray declaration at top level (`div color: red; p { }`) costs
+        // only itself rather than the rule after it.
+        skip_rule_remainder();
         return true;
     }
     auto declarations = parse_declarations();

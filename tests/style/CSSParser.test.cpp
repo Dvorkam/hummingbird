@@ -813,6 +813,23 @@ TEST(CSSParserTest, SkipsMalformedRuleAndContinues) {
     EXPECT_EQ(sheet.rules[0].declarations[0].property, Property::Color);
 }
 
+// A rule whose selector the parser cannot read to its `{` is dropped WHOLE --
+// prelude and block -- and the skip stops at a `}` that closes an enclosing
+// block, so the rules after it keep their own @media condition (or lack of one).
+TEST(CSSParserTest, AnUnreadablePreludeDropsItsWholeRule) {
+    Parser parser(R"(
+        a[href] span { color: red; }
+        @media (max-width: 100px) { .in-media { color: red; } [x] }
+        .after { color: green; }
+    )");
+    auto sheet = parser.parse();
+    ASSERT_EQ(sheet.rules.size(), 2u) << "a fragment of the attribute selector survived as a rule";
+    EXPECT_EQ(sheet.rules[0].selectors[0].parts[0].classes.at(0), "in-media");
+    ASSERT_TRUE(sheet.rules[0].media.has_value());
+    EXPECT_EQ(sheet.rules[1].selectors[0].parts[0].classes.at(0), "after");
+    EXPECT_FALSE(sheet.rules[1].media.has_value()) << "the @media block's `}` was eaten by the skip";
+}
+
 TEST(CSSParserTest, SkipsAtRuleBlocksWithoutLeakingInnerRules) {
     Parser parser(R"(
         @charset "utf-8";
@@ -1309,4 +1326,36 @@ TEST(CssParserTest, InsetTakesTheOneToFourValueEdgeForm) {
     EXPECT_FLOAT_EQ(right, 2.0f);
     EXPECT_FLOAT_EQ(bottom, 3.0f);
     EXPECT_FLOAT_EQ(left, 2.0f) << "the three-value form must mirror left onto right";
+}
+
+// CSS nesting is not implemented, so a nested rule inside a declaration block
+// must be dropped WHOLE -- its `{}` block consumed as a unit. Without that, its
+// closing `}` closed the PARENT rule early: the parent's later declarations
+// spilled out to top level, and inside @media the enclosing block closed too,
+// so every rule after it lost its condition. A nested selector that begins
+// like a declaration (`div:first-child { margin: 0 }`) was worse still -- its
+// declarations were applied to the PARENT.
+TEST(CSSParserTest, ANestedRuleIsDroppedWithoutLeaking) {
+    Parser parser(R"(
+        @media (max-width: 600px) {
+            .a { color: red; .b { color: blue; } }
+            .c { color: green; }
+        }
+        .card { color: black; div:first-child { margin: 0; } padding: 4px; }
+    )");
+    auto sheet = parser.parse();
+    ASSERT_EQ(sheet.rules.size(), 3u);
+    EXPECT_EQ(sheet.rules[1].selectors[0].parts[0].classes.at(0), "c");
+    ASSERT_TRUE(sheet.rules[1].media.has_value()) << "the nested block's `}` closed the @media block";
+
+    const auto& card = sheet.rules[2];
+    EXPECT_EQ(card.selectors[0].parts[0].classes.at(0), "card");
+    bool has_margin = false;
+    bool has_padding = false;
+    for (const auto& decl : card.declarations) {
+        has_margin = has_margin || decl.property == Property::MarginTop;
+        has_padding = has_padding || decl.property == Property::PaddingTop;
+    }
+    EXPECT_FALSE(has_margin) << "the nested rule's declaration was applied to its parent";
+    EXPECT_TRUE(has_padding) << "the parent's declaration after the nested rule was lost";
 }

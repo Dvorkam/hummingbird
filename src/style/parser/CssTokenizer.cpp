@@ -264,6 +264,12 @@ bool Tokenizer::consume_simple_token(std::vector<Token>& tokens) {
         case ')':
             tokens.push_back(emit_single(TokenType::RParen, ")"));
             return true;
+        case '[':
+            tokens.push_back(emit_single(TokenType::LBracket, "["));
+            return true;
+        case ']':
+            tokens.push_back(emit_single(TokenType::RBracket, "]"));
+            return true;
         case ',':
             tokens.push_back(emit_single(TokenType::Comma, ","));
             return true;

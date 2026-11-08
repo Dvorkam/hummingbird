@@ -74,7 +74,7 @@ private:
     bool consume_custom_property_declaration(std::string_view property_name, std::vector<Declaration>& decls);
     // Reports selector syntax the engine cannot evaluate (deduped).
     void note_unsupported_selector(std::string_view text);
-    static std::string describe_selector_context(const SelectorPart& part, std::string_view pseudo);
+    static std::string describe_selector_context(const SelectorPart& part, std::string_view unsupported);
     std::string source_between(size_t from, size_t to) const;
     std::string read_one_grid_track();
     // Steps over a balanced (...) group the cursor is sitting on.
@@ -83,7 +83,10 @@ private:
     bool consume_declaration(std::vector<Declaration>& decls);
     void handle_at_rule(Stylesheet& sheet, const std::optional<MediaCondition>& enclosing_media);
     void parse_font_face(Stylesheet& sheet);
-    void skip_at_rule_block();
+    // Drops the rest of the current rule: prelude, then its block or `;`.
+    void skip_rule_remainder();
+    // Steps over a balanced {...} block the cursor is sitting on.
+    void skip_braced_block();
     std::optional<MediaCondition> parse_media_prelude();
     bool parse_one_rule(Stylesheet& sheet, const std::optional<MediaCondition>& media);
 

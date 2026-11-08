@@ -21,6 +21,12 @@ enum class TokenType {
     // indistinguishable from `var(--x, georgia)`.
     LParen,
     RParen,
+    // Real bracket tokens, for the same reason. Dropped, an attribute selector
+    // vanished WITHOUT invalidating its rule: `[dir=rtl] .x` arrived as
+    // `dir rtl .x`, the parser stopped after `dir`, recovered from the next
+    // token, and applied the rule to every `.x` on the page.
+    LBracket,
+    RBracket,
     Comma,
     Colon,
     Semicolon,
