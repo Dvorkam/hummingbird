@@ -1595,8 +1595,11 @@ JSValue QuickJSScriptEngine::js_native_fetch(JSContext* ctx, JSValueConst /*this
 
         JSValue body = JS_GetPropertyStr(ctx, argv[1], "body");
         if (!JS_IsUndefined(body) && !JS_IsNull(body)) {
-            if (const char* text = JS_ToCString(ctx, body); text) {
-                request.body = text;
+            // Length-carrying on purpose: a body is data, and a NUL inside it
+            // is a byte to send, not the end of the string.
+            size_t length = 0;
+            if (const char* text = JS_ToCStringLen(ctx, &length, body); text) {
+                request.body.assign(text, length);
                 request.has_body = true;
                 JS_FreeCString(ctx, text);
             }
@@ -1657,7 +1660,9 @@ JSValue QuickJSScriptEngine::make_fetch_payload(const ScriptFetchResponse& respo
     JS_SetPropertyStr(context_, payload, "status", JS_NewInt32(context_, static_cast<int32_t>(response.status)));
     JS_SetPropertyStr(context_, payload, "ok", JS_NewBool(context_, response.ok() ? 1 : 0));
     JS_SetPropertyStr(context_, payload, "url", JS_NewString(context_, response.url.c_str()));
-    JS_SetPropertyStr(context_, payload, "body", JS_NewString(context_, response.body.c_str()));
+    // With its length: `JS_NewString` stops at the first NUL, which silently
+    // truncated any response body that carried one.
+    JS_SetPropertyStr(context_, payload, "body", JS_NewStringLen(context_, response.body.data(), response.body.size()));
 
     // Headers as an array of [name, value] pairs, not an object: a response can
     // repeat a field (Set-Cookie), and an object would silently drop all but one.

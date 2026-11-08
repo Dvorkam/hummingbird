@@ -1,8 +1,10 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <cstdint>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "core/ArenaAllocator.h"
@@ -10,6 +12,7 @@
 #include "core/dom/Element.h"
 #include "core/dom/Text.h"
 #include "core/platform_api/ScriptEngineFactory.h"
+#include "core/platform_api/ScriptFetch.h"
 #include "core/utils/Url.h"
 #include "engine/script/DocumentScriptHost.h"
 #include "html/HtmlParser.h"
@@ -2912,4 +2915,52 @@ TEST(ScriptEngineTest, ScrollingElementRetiresRemovedRootsAndDoesNotAliasOtherHt
     EXPECT_FLOAT_EQ(root->scroll_offset().y, 90.0f);
     fixture.host.set_render_tree(nullptr);
     EXPECT_FALSE(fixture.host.scroll_metrics(selected).laid_out);
+}
+
+// A fetch body is data. Both directions went through NUL-terminated string
+// calls, so a body carrying a NUL byte was cut short at it — silently, with a
+// plausible-looking prefix delivered in its place.
+TEST(ScriptEngineTest, FetchBodiesKeepEmbeddedNulBytesInBothDirections) {
+    Hummingbird::Core::ArenaAllocator arena(1024, 1);
+    auto root = Hummingbird::DOM::Element::create(arena, "div");
+    auto out = Hummingbird::DOM::Element::create(arena, "div");
+    out->set_attribute("id", "out");
+    root->append_child(std::move(out));
+
+    Hummingbird::Engine::DocumentScriptHost host;
+    host.reset(root.get(), &arena);
+    std::vector<Hummingbird::ScriptFetchRequest> requests;
+    host.set_url_resolver([](std::string_view relative) { return "https://example.test" + std::string(relative); });
+    host.set_fetch_sink([&](const Hummingbird::ScriptFetchRequest& request) -> std::uint64_t {
+        requests.push_back(request);
+        return requests.size();
+    });
+
+    auto engine = Hummingbird::create_script_engine();
+    ASSERT_NE(engine, nullptr);
+    engine->bind_host(&host);
+
+    auto result = engine->eval(
+        "fetch('/upload', {method: 'POST', body: 'a\\u0000b'}).then(function (r) { return r.text(); })"
+        ".then(function (t) {"
+        "  document.getElementById('out').setAttribute('data-len', String(t.length));"
+        "  document.getElementById('out').setAttribute('data-last', t.charAt(t.length - 1));"
+        "});",
+        "inline");
+    ASSERT_TRUE(result.ok) << result.error;
+
+    ASSERT_EQ(requests.size(), 1u);
+    EXPECT_EQ(requests[0].body, std::string("a\0b", 3)) << "the request body was cut at its NUL";
+
+    Hummingbird::ScriptFetchResponse response;
+    response.id = 1;
+    response.status = 200;
+    response.url = "https://example.test/upload";
+    response.body = std::string("x\0yz", 4);
+    ASSERT_TRUE(engine->settle_fetch(response));
+
+    auto* found = host.get_element_by_id("out");
+    ASSERT_NE(found, nullptr);
+    EXPECT_EQ(host.get_attribute(found, "data-len"), "4") << "the response body was cut at its NUL";
+    EXPECT_EQ(host.get_attribute(found, "data-last"), "z");
 }
