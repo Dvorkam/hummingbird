@@ -2259,6 +2259,25 @@ TEST(StyleEngineTest, FontTagMapsSizeAndFace) {
     EXPECT_EQ(font_style->display, ComputedStyle::Display::Inline);
 }
 
+// `<font size="-1">` / `size="+1"` are RELATIVE to the base size 3 (HTML's
+// legacy font size rules). Read as plain integers, -1 clamped to size 1 (10px)
+// and +1 meant size 1 too -- text asked to grow got smaller.
+TEST(StyleEngineTest, FontTagRelativeSizesCountFromThree) {
+    const struct {
+        const char* size;
+        float expected;
+    } cases[] = {{"-1", 13.0f}, {"+1", 18.0f}, {"+4", 48.0f}, {"-5", 10.0f}};
+    for (const auto& test : cases) {
+        Hummingbird::Core::ArenaAllocator arena(2048);
+        auto font = DomFactory::create_element(arena, Hummingbird::Html::TagNames::Font);
+        font->set_attribute(Attr::Size, test.size);
+        StyleEngine engine;
+        Stylesheet empty_sheet;
+        engine.apply(empty_sheet, font.get());
+        EXPECT_FLOAT_EQ(font->get_computed_style()->font_size, test.expected) << "size=" << test.size;
+    }
+}
+
 TEST(StyleEngineTest, InputSizeAttributeDoesNotChangeFontSize) {
     // `size` on <input> is the field's width in characters, not a <font>-style
     // font size. HN's `<input size="20">` was mapping through the 1..7 table to
