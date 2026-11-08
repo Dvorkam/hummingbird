@@ -21,6 +21,12 @@ enum class TokenType {
     // indistinguishable from `var(--x, georgia)`.
     LParen,
     RParen,
+    // Real bracket tokens, for the same reason. Dropped, an attribute selector
+    // vanished WITHOUT invalidating its rule: `[dir=rtl] .x` arrived as
+    // `dir rtl .x`, the parser stopped after `dir`, recovered from the next
+    // token, and applied the rule to every `.x` on the page.
+    LBracket,
+    RBracket,
     Comma,
     Colon,
     Semicolon,
@@ -35,13 +41,34 @@ enum class TokenType {
     Bang,
     Slash,
     Url,
+    // A quoted string (css-syntax-3 §4.3.5), consumed WHOLE. Its lexeme is the
+    // decoded CONTENTS: quotes removed, escapes resolved. Before this token
+    // existed the quotes were dropped and the contents tokenized as CSS, so a
+    // `/*` inside `content: "/*"` opened a comment and a `{` inside
+    // `content: "{"` opened a block, each swallowing every rule after it.
+    String,
+    // A string cut short by an unescaped newline. Its lexeme is the raw source
+    // from the opening quote up to (not including) the newline, which is left
+    // to be tokenized normally — that is what confines the damage to one
+    // declaration. A declaration containing one is invalid and is dropped.
+    BadString,
     End,
 };
 
 struct Token {
     TokenType type;
+    // Normally the token's source text. The exceptions: a `String` carries its
+    // decoded contents, a `Url` the text between its parens or quotes, and an
+    // escaped identifier its decoded name. Rebuild source text with
+    // `append_source_text`, which re-quotes a `String` (it does not rebuild the
+    // `url()` around a `Url`).
     std::string_view lexeme;
 };
+
+// Appends `token` as CSS source text: a `String` is re-quoted and re-escaped
+// (CSSOM's "serialize a string"), so its contents can never be read back as
+// anything but a string. Everything else contributes its lexeme.
+void append_source_text(std::string& out, const Token& token);
 
 // Tokens plus the storage some of their lexemes point into.
 //
@@ -70,6 +97,10 @@ private:
     char advance();
     bool eof() const;
     void skip_whitespace();
+    // Each steps over one construct that produces no token at all, returning
+    // whether it did.
+    bool skip_comment();
+    bool skip_cdo_cdc();
     Token identifier(std::deque<std::string>& decoded);
     // Is there a valid escape starting `offset` characters ahead of the cursor?
     bool is_valid_escape_at(size_t offset) const;
@@ -79,7 +110,9 @@ private:
     // With the backslash already consumed: decodes one escape into `out`.
     void consume_escaped_code_point(std::string& out);
     Token number();
-    bool try_url_token(std::vector<Token>& tokens);
+    // With the cursor on an opening quote: consumes the whole string.
+    Token string_token(std::deque<std::string>& decoded);
+    bool try_url_token(TokenStream& stream);
     Token emit_single(TokenType type, std::string_view lexeme);
     bool consume_simple_token(std::vector<Token>& tokens);
 

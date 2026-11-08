@@ -193,6 +193,30 @@ TEST(StyleEngineTest, FontSrcInheritsThroughFontFamilyInheritance) {
     EXPECT_EQ(child->font_src, "fonts/icons.ttf");
 }
 
+// A custom property keeps its strings quoted (`"My Icons"`), so a family list
+// that arrives through var() is read again by the font-family reader. Taken as
+// raw text it never matched the lowercased name its @font-face registered, and
+// the page's web font was silently not used.
+TEST(StyleEngineTest, AVarSuppliedQuotedFamilyMatchesItsFontFace) {
+    Hummingbird::Core::ArenaAllocator arena(2048);
+    auto root = DomFactory::create_element(arena, Hummingbird::Html::TagNames::Div);
+    root->append_child(DomFactory::create_element(arena, Hummingbird::Html::TagNames::P));
+
+    Parser parser("div { --icons: \"My Icons\", sans-serif; } p { font-family: var(--icons); }");
+    auto sheet = parser.parse();
+
+    FontFaceRegistry fonts;
+    fonts.register_family("my icons", "fonts/icons.ttf");
+
+    StyleEngine engine;
+    engine.apply(sheet, root.get(), {}, &fonts);
+
+    auto style = root->get_children()[0]->get_computed_style();
+    ASSERT_TRUE(style);
+    EXPECT_EQ(style->font_face, "my icons,sans-serif");
+    EXPECT_EQ(style->font_src, "fonts/icons.ttf");
+}
+
 TEST(StyleEngineTest, GridTemplateAndPlacementComputed) {
     Hummingbird::Core::ArenaAllocator arena(4096);
     auto root = DomFactory::create_element(arena, Hummingbird::Html::TagNames::Div);
@@ -582,7 +606,9 @@ TEST(StyleEngineTest, ResolvesVarForFontFamily) {
 
     auto style = root->get_children()[0]->get_computed_style();
     ASSERT_TRUE(style);
-    EXPECT_EQ(style->font_face, "montserrat, sans-serif");
+    // The family-list reader's form, the same as a literal `font-family`
+    // (see AppliesFontFamilyFromCss): a var()-supplied list is re-read by it.
+    EXPECT_EQ(style->font_face, "montserrat,sans-serif");
 }
 
 TEST(StyleEngineTest, ResolvesNestedVarFallbackForFontFamily) {
@@ -600,7 +626,7 @@ TEST(StyleEngineTest, ResolvesNestedVarFallbackForFontFamily) {
 
     auto style = root->get_children()[0]->get_computed_style();
     ASSERT_TRUE(style);
-    EXPECT_EQ(style->font_face, "Georgia, serif");
+    EXPECT_EQ(style->font_face, "georgia,serif");
 }
 
 TEST(StyleEngineTest, AppliesFloatProperty) {
@@ -2259,6 +2285,25 @@ TEST(StyleEngineTest, FontTagMapsSizeAndFace) {
     EXPECT_EQ(font_style->display, ComputedStyle::Display::Inline);
 }
 
+// `<font size="-1">` / `size="+1"` are RELATIVE to the base size 3 (HTML's
+// legacy font size rules). Read as plain integers, -1 clamped to size 1 (10px)
+// and +1 meant size 1 too -- text asked to grow got smaller.
+TEST(StyleEngineTest, FontTagRelativeSizesCountFromThree) {
+    const struct {
+        const char* size;
+        float expected;
+    } cases[] = {{"-1", 13.0f}, {"+1", 18.0f}, {"+4", 48.0f}, {"-5", 10.0f}};
+    for (const auto& test : cases) {
+        Hummingbird::Core::ArenaAllocator arena(2048);
+        auto font = DomFactory::create_element(arena, Hummingbird::Html::TagNames::Font);
+        font->set_attribute(Attr::Size, test.size);
+        StyleEngine engine;
+        Stylesheet empty_sheet;
+        engine.apply(empty_sheet, font.get());
+        EXPECT_FLOAT_EQ(font->get_computed_style()->font_size, test.expected) << "size=" << test.size;
+    }
+}
+
 TEST(StyleEngineTest, InputSizeAttributeDoesNotChangeFontSize) {
     // `size` on <input> is the field's width in characters, not a <font>-style
     // font size. HN's `<input size="20">` was mapping through the 1..7 table to
@@ -3480,4 +3525,100 @@ TEST(StyleEngineTest, CopyingCustomPropertiesDoesNotShareTheWritableTable) {
     original.set("--only-on-original", "yes");
     EXPECT_EQ(copy.find("--only-on-original"), nullptr) << "writing to the original leaked into the copy";
     EXPECT_EQ(*copy.find("--brand"), "#456");
+}
+
+// A var() FIRST in a multi-value list is one component, not the whole value.
+// The parser used to read `margin: var(--gap) auto` as `var(--gap, auto)` --
+// every token after the var's name became its "fallback" -- so the box got
+// --gap on all four sides and lost the `auto` that centres it. Design-token
+// stylesheets write exactly this shape (`padding: var(--s) var(--l)`).
+TEST(StyleEngineTest, AVarLeadingAShorthandIsOneComponent) {
+    {
+        Hummingbird::Core::ArenaAllocator arena(8192);
+        auto body = style_one_div(arena, "#subject { --a: 5px; margin: var(--a) 10px; }");
+        const auto style = body->get_children()[0]->get_computed_style();
+        EXPECT_FLOAT_EQ(style->margin.top, 5.0f);
+        EXPECT_FLOAT_EQ(style->margin.right, 10.0f) << "the second component was read as the var's fallback";
+        EXPECT_FLOAT_EQ(style->margin.bottom, 5.0f);
+        EXPECT_FLOAT_EQ(style->margin.left, 10.0f);
+    }
+    {
+        Hummingbird::Core::ArenaAllocator arena(8192);
+        auto body = style_one_div(arena, "#subject { --gap: 5px; margin: var(--gap) auto; }");
+        const auto style = body->get_children()[0]->get_computed_style();
+        EXPECT_FLOAT_EQ(style->margin.top, 5.0f);
+        EXPECT_TRUE(style->margin_left_auto) << "`auto` was swallowed as the var's fallback";
+        EXPECT_TRUE(style->margin_right_auto);
+    }
+    {
+        // A var with its own fallback, followed by another component: the
+        // fallback stays inside its var, rather than becoming a third value.
+        Hummingbird::Core::ArenaAllocator arena(8192);
+        auto body = style_one_div(arena, "#subject { padding: var(--missing, 4px) 10px; }");
+        const auto style = body->get_children()[0]->get_computed_style();
+        EXPECT_FLOAT_EQ(style->padding.top, 4.0f);
+        EXPECT_FLOAT_EQ(style->padding.right, 10.0f);
+        EXPECT_FLOAT_EQ(style->padding.bottom, 4.0f);
+        EXPECT_FLOAT_EQ(style->padding.left, 10.0f);
+    }
+}
+
+// A percentage font-size is a fraction of the PARENT's font size, and a
+// percentage line-height a fraction of the element's own. Both used to fall
+// through every branch of their appliers and be dropped without a word -- so
+// `html { font-size: 62.5% }`, the idiom that makes `1rem` mean 10px, left rem
+// at 16px and every rem-sized thing on such a page 60% too big.
+TEST(StyleEngineTest, PercentFontSizeAndLineHeightResolve) {
+    {
+        Hummingbird::Core::ArenaAllocator arena(8192);
+        auto body = style_one_div(arena, "body { font-size: 20px; } #subject { font-size: 150%; line-height: 50%; }");
+        const auto style = body->get_children()[0]->get_computed_style();
+        EXPECT_FLOAT_EQ(style->font_size, 30.0f) << "150% of the parent's 20px";
+        EXPECT_FLOAT_EQ(style->line_height, 15.0f) << "50% of the element's own 30px";
+    }
+    {
+        // `normal` is the reset for an inherited line-height (0 = font metrics).
+        Hummingbird::Core::ArenaAllocator arena(8192);
+        auto body = style_one_div(arena, "body { line-height: 40px; } #subject { line-height: normal; }");
+        const auto style = body->get_children()[0]->get_computed_style();
+        EXPECT_FLOAT_EQ(style->line_height, 0.0f) << "`normal` kept the parent's 40px";
+    }
+}
+
+TEST(StyleEngineTest, PercentHtmlFontSizeMovesRem) {
+    Hummingbird::Core::ArenaAllocator arena(8192);
+    Hummingbird::Html::Parser html_parser(arena, "<html><body><div id=\"icon\"></div></body></html>");
+    auto parsed = html_parser.parse();
+    ASSERT_TRUE(parsed.dom);
+
+    Parser parser("html { font-size: 62.5%; } #icon { width: 1.6rem; }");
+    auto sheet = parser.parse();
+    StyleEngine engine;
+    engine.apply(sheet, parsed.dom.get());
+
+    const auto* icon = find_element_by_id(parsed.dom.get(), "icon");
+    ASSERT_NE(icon, nullptr);
+    auto icon_style = icon->get_computed_style();
+    ASSERT_TRUE(icon_style);
+    ASSERT_TRUE(icon_style->width.has_value());
+    EXPECT_FLOAT_EQ(icon_style->width->px, 16.0f) << "1.6rem against a 62.5% (10px) root";
+}
+
+// Values the computed style already models but the text appliers did not map,
+// so they fell through without a word and the element kept its inherited value.
+// `white-space: pre` is the same Preserve mode the UA sheet gives <pre>; and in
+// a left-to-right engine `start`/`end` ARE left/right -- ignoring them kept a
+// centred parent's alignment on a child that asked for `start`.
+TEST(StyleEngineTest, PreAndLogicalTextAlignValuesAreApplied) {
+    Hummingbird::Core::ArenaAllocator arena(8192);
+    auto body = style_one_div(arena,
+                              "body { text-align: center; } "
+                              "#subject { white-space: pre; text-align: start; }");
+    const auto style = body->get_children()[0]->get_computed_style();
+    EXPECT_EQ(style->whitespace, ComputedStyle::WhiteSpace::Preserve);
+    EXPECT_EQ(style->text_align, ComputedStyle::TextAlign::Left) << "`start` kept the parent's centring";
+
+    Hummingbird::Core::ArenaAllocator arena2(8192);
+    auto body2 = style_one_div(arena2, "#subject { text-align: end; }");
+    EXPECT_EQ(body2->get_children()[0]->get_computed_style()->text_align, ComputedStyle::TextAlign::Right);
 }

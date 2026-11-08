@@ -396,3 +396,54 @@ TEST_F(StructuralSelectorTest, TheCheckboxHackDisclosureOpens) {
     EXPECT_EQ(matched(".collapsible:has(> input:checked)", kOpen), (std::vector<std::string>{"open"}))
         << "a checked disclosure must match, or it is stuck shut — which is the reported bug";
 }
+
+// Combinators must BACKTRACK. The matcher used to take the NEAREST ancestor (or
+// earlier sibling) matching a compound and commit to it, so a selector that a
+// further one would satisfy failed. The first shape is every nested navigation
+// menu on the web: `.menu > li a` must style the sub-menu link too, because
+// the OUTER `li` is a child of `.menu` and the link is inside it -- but the
+// nearest `li` is the inner one, whose parent is a plain `ul`.
+TEST_F(StructuralSelectorTest, ChildCombinatorBacktracksPastANearerAncestor) {
+    EXPECT_EQ(matched(".menu > li a",
+                      "<ul class='menu'><li><a id='top'>t</a>"
+                      "<ul><li><a id='sub'>s</a></li></ul></li></ul>"),
+              (Ids{"top", "sub"}));
+    // The same failure one compound further left: the nearest `.b` is the
+    // inner one, and only the outer one is a child of `.a`.
+    EXPECT_EQ(matched(".a > .b .c",
+                      "<div class='a'><div class='b'><div class='b'><p class='c' id='c'>c</p></div></div></div>"),
+              (Ids{"c"}));
+}
+
+// The sibling form of the same defect: `~` committed to the NEAREST earlier
+// `.a`, whose own predecessor is not `.x`, when the earlier `.a` is.
+TEST_F(StructuralSelectorTest, SubsequentSiblingCombinatorBacktracks) {
+    EXPECT_EQ(matched(".x + .a ~ .b",
+                      "<div><p class='x'>x</p><p class='a'>a1</p><p class='a'>a2</p><p class='b' id='b'>b</p></div>"),
+              (Ids{"b"}));
+    // And the search still fails when nothing to the left can satisfy it.
+    EXPECT_TRUE(matched(".missing .a ~ .b", "<div><p class='a'>a</p><p class='b' id='b'>b</p></div>").empty());
+}
+
+// Type selectors match HTML elements case-insensitively (Selectors 4 §5.1).
+// The parser kept `LI` verbatim while the HTML parser lowercases every tag, so
+// an uppercase type selector -- ordinary in older stylesheets -- matched nothing.
+TEST_F(StructuralSelectorTest, TypeSelectorsAreCaseInsensitive) {
+    EXPECT_EQ(matched("LI:first-child", kList), (Ids{"a"}));
+    EXPECT_EQ(matched("Ul > li:last-child", kList), (Ids{"e"}));
+    EXPECT_TRUE(matched("li:not(LI)", kList).empty());
+}
+
+// Attribute selectors are not implemented, so a rule using one must match
+// NOTHING. The tokenizer used to drop `[`, `]`, `=` and quotes outright, which
+// left the rest of the selector to be read as if the brackets were never there
+// -- and the parser's one-token recovery then applied the selector's TAIL as a
+// rule of its own. `[dir=rtl] .x` arrived as `dir rtl .x` and styled every `.x`
+// on the page; `:not([hidden])` became `:not(hidden)` and matched everything.
+TEST_F(StructuralSelectorTest, AnAttributeSelectorDropsItsRuleRatherThanLeakingIt) {
+    const char* kBody = "<div dir='rtl'><p class='x' id='inside'>a</p></div><p class='x' id='outside'>b</p>";
+    EXPECT_TRUE(matched("[dir=rtl] .x", kBody).empty()) << "the tail `.x` was applied as a rule of its own";
+    EXPECT_TRUE(matched("[dir=\"rtl\"] .x", kBody).empty());
+    EXPECT_TRUE(matched("p:not([hidden])", kBody).empty()) << "`:not([hidden])` must not degrade to `:not(hidden)`";
+    EXPECT_TRUE(matched("[role=tab] > *", kBody).empty()) << "the tail `*` was applied to every element";
+}

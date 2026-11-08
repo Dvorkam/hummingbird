@@ -772,6 +772,36 @@ TEST(CSSParserTest, SkipsMalformedDeclarations) {
     EXPECT_EQ(decls[0].property, Property::BackgroundColor);
 }
 
+// A comment produces no token. Tokenized as text it APPLIED what it commented
+// out: the rule in the leading comment matched `.ghost` elements, and the
+// declaration in the trailing one overrode the live `color: red`.
+TEST(CSSParserTest, CommentsAreIgnoredWhereverTheyAppear) {
+    Parser parser(
+        "/* .ghost { color: red; } */ div { color: red; /* color: blue; */ margin: 0 /* x */ 4px; }"
+        "/* left open");
+    auto sheet = parser.parse();
+    ASSERT_EQ(sheet.rules.size(), 1u) << "the commented-out rule was parsed";
+    EXPECT_EQ(sheet.rules[0].selectors[0].parts[0].tag, "div");
+    const auto& decls = sheet.rules[0].declarations;
+    ASSERT_EQ(decls.size(), 5u) << "color + the four margin longhands";
+    EXPECT_EQ(decls[0].property, Property::Color);
+    EXPECT_EQ(decls[0].value.color.r, 255) << "the commented-out `color: blue` won";
+    EXPECT_EQ(decls[0].value.color.b, 0);
+    EXPECT_EQ(decls[2].property, Property::MarginRight);
+    EXPECT_FLOAT_EQ(decls[2].value.length.value, 4.0f) << "the comment's text became a margin component";
+}
+
+// `<!--` / `-->` around a sheet are legacy noise (CDO/CDC). Tokenized as text,
+// the `--` became the first selector of the rule after it, so that rule matched
+// nothing.
+TEST(CSSParserTest, HtmlCommentMarkersAroundASheetAreIgnored) {
+    Parser parser("<!--\n.first { color: red; }\n.second { color: red; }\n-->");
+    auto sheet = parser.parse();
+    ASSERT_EQ(sheet.rules.size(), 2u);
+    ASSERT_EQ(sheet.rules[0].selectors[0].parts.size(), 1u) << "`--` was glued onto the first selector";
+    EXPECT_EQ(sheet.rules[0].selectors[0].parts[0].classes.at(0), "first");
+}
+
 TEST(CSSParserTest, SkipsMalformedRuleAndContinues) {
     Parser parser("div color: red; p { color: blue; }");
     auto sheet = parser.parse();
@@ -781,6 +811,23 @@ TEST(CSSParserTest, SkipsMalformedRuleAndContinues) {
     EXPECT_EQ(sheet.rules[0].selectors[0].parts[0].tag, Hummingbird::Html::TagNames::P);
     ASSERT_EQ(sheet.rules[0].declarations.size(), 1u);
     EXPECT_EQ(sheet.rules[0].declarations[0].property, Property::Color);
+}
+
+// A rule whose selector the parser cannot read to its `{` is dropped WHOLE --
+// prelude and block -- and the skip stops at a `}` that closes an enclosing
+// block, so the rules after it keep their own @media condition (or lack of one).
+TEST(CSSParserTest, AnUnreadablePreludeDropsItsWholeRule) {
+    Parser parser(R"(
+        a[href] span { color: red; }
+        @media (max-width: 100px) { .in-media { color: red; } [x] }
+        .after { color: green; }
+    )");
+    auto sheet = parser.parse();
+    ASSERT_EQ(sheet.rules.size(), 2u) << "a fragment of the attribute selector survived as a rule";
+    EXPECT_EQ(sheet.rules[0].selectors[0].parts[0].classes.at(0), "in-media");
+    ASSERT_TRUE(sheet.rules[0].media.has_value());
+    EXPECT_EQ(sheet.rules[1].selectors[0].parts[0].classes.at(0), "after");
+    EXPECT_FALSE(sheet.rules[1].media.has_value()) << "the @media block's `}` was eaten by the skip";
 }
 
 TEST(CSSParserTest, SkipsAtRuleBlocksWithoutLeakingInnerRules) {
@@ -1279,4 +1326,171 @@ TEST(CssParserTest, InsetTakesTheOneToFourValueEdgeForm) {
     EXPECT_FLOAT_EQ(right, 2.0f);
     EXPECT_FLOAT_EQ(bottom, 3.0f);
     EXPECT_FLOAT_EQ(left, 2.0f) << "the three-value form must mirror left onto right";
+}
+
+// CSS nesting is not implemented, so a nested rule inside a declaration block
+// must be dropped WHOLE -- its `{}` block consumed as a unit. Without that, its
+// closing `}` closed the PARENT rule early: the parent's later declarations
+// spilled out to top level, and inside @media the enclosing block closed too,
+// so every rule after it lost its condition. A nested selector that begins
+// like a declaration (`div:first-child { margin: 0 }`) was worse still -- its
+// declarations were applied to the PARENT.
+TEST(CSSParserTest, ANestedRuleIsDroppedWithoutLeaking) {
+    Parser parser(R"(
+        @media (max-width: 600px) {
+            .a { color: red; .b { color: blue; } }
+            .c { color: green; }
+        }
+        .card { color: black; div:first-child { margin: 0; } padding: 4px; }
+    )");
+    auto sheet = parser.parse();
+    ASSERT_EQ(sheet.rules.size(), 3u);
+    EXPECT_EQ(sheet.rules[1].selectors[0].parts[0].classes.at(0), "c");
+    ASSERT_TRUE(sheet.rules[1].media.has_value()) << "the nested block's `}` closed the @media block";
+
+    const auto& card = sheet.rules[2];
+    EXPECT_EQ(card.selectors[0].parts[0].classes.at(0), "card");
+    bool has_margin = false;
+    bool has_padding = false;
+    for (const auto& decl : card.declarations) {
+        has_margin = has_margin || decl.property == Property::MarginTop;
+        has_padding = has_padding || decl.property == Property::PaddingTop;
+    }
+    EXPECT_FALSE(has_margin) << "the nested rule's declaration was applied to its parent";
+    EXPECT_TRUE(has_padding) << "the parent's declaration after the nested rule was lost";
+}
+
+// --- Strings (css-syntax-3 §4.3.5) ------------------------------------------
+// The tokenizer had no string token: it dropped the quotes and read a string's
+// contents as CSS. Once comments and nested blocks were honoured, one `/*` or
+// `{` inside a quoted string was enough to swallow every rule after it. These
+// inputs are the reviewer's, verbatim.
+
+namespace {
+
+// The first class of each rule's first selector, in order: what survived.
+std::vector<std::string> rule_classes(const Stylesheet& sheet) {
+    std::vector<std::string> classes;
+    for (const auto& rule : sheet.rules) {
+        const auto& part = rule.selectors.at(0).parts.at(0);
+        classes.push_back(part.classes.empty() ? "" : part.classes.front());
+    }
+    return classes;
+}
+
+const Declaration* find_declaration(const Rule& rule, Property property) {
+    for (const auto& decl : rule.declarations) {
+        if (decl.property == property) return &decl;
+    }
+    return nullptr;
+}
+
+}  // namespace
+
+TEST(CSSParserTest, ACommentOpenerInsideAStringIsText) {
+    Parser parser(".a { content: \"/*\"; color: red } .b { color: blue } .c { color: green }");
+    auto sheet = parser.parse();
+    EXPECT_EQ(rule_classes(sheet), (std::vector<std::string>{"a", "b", "c"}))
+        << "the `/*` in the string opened a comment that ran to the end of the sheet";
+    ASSERT_FALSE(sheet.rules.empty());
+    const Declaration* color = find_declaration(sheet.rules[0], Property::Color);
+    ASSERT_NE(color, nullptr);
+    EXPECT_EQ(color->value.color.r, 255);
+}
+
+TEST(CSSParserTest, ABraceInsideAStringIsText) {
+    // `{` read as a nested rule ate the parent's `}` and every rule after it.
+    Parser parser(".a { content: \"{\"; color: red } .b { color: blue } .c { color: green }");
+    auto sheet = parser.parse();
+    EXPECT_EQ(rule_classes(sheet), (std::vector<std::string>{"a", "b", "c"}));
+    ASSERT_FALSE(sheet.rules.empty());
+    EXPECT_NE(find_declaration(sheet.rules[0], Property::Color), nullptr);
+
+    // `}` closed the rule early, and `;` ended the declaration mid-string.
+    Parser closing(".a { content: \"}\"; font-family: 'a;b', serif; color: red } .b { color: blue }");
+    auto closing_sheet = closing.parse();
+    EXPECT_EQ(rule_classes(closing_sheet), (std::vector<std::string>{"a", "b"}));
+    ASSERT_FALSE(closing_sheet.rules.empty());
+    const Declaration* family = find_declaration(closing_sheet.rules[0], Property::FontFamily);
+    ASSERT_NE(family, nullptr) << "the `}` in the first string closed the rule";
+    EXPECT_EQ(family->value.ident, "a;b,serif");
+    EXPECT_NE(find_declaration(closing_sheet.rules[0], Property::Color), nullptr);
+}
+
+TEST(CSSParserTest, ABraceInsideAQuotedAttributeValueIsText) {
+    // The attribute selector drops its own rule (attribute matching is not
+    // implemented), and nothing else.
+    Parser parser("[title=\"{\"] { color: red } .b { color: blue } .c { color: green }");
+    auto sheet = parser.parse();
+    EXPECT_EQ(rule_classes(sheet), (std::vector<std::string>{"b", "c"}));
+}
+
+TEST(CSSParserTest, QuotesAndEscapesInsideAStringAreText) {
+    // The other kind of quote, and an escaped one of the same kind, are text.
+    Parser parser(R"(.a { font-family: 'say "{" now', "it's \"/*\" ok", serif; color: red } .b { color: blue })");
+    auto sheet = parser.parse();
+    EXPECT_EQ(rule_classes(sheet), (std::vector<std::string>{"a", "b"}));
+    ASSERT_FALSE(sheet.rules.empty());
+    const Declaration* family = find_declaration(sheet.rules[0], Property::FontFamily);
+    ASSERT_NE(family, nullptr);
+    EXPECT_EQ(family->value.ident, R"(say "{" now,it's "/*" ok,serif)");
+}
+
+TEST(CSSParserTest, AStringLeftOpenAtANewlineCostsOnlyItsDeclaration) {
+    // A newline ends an unterminated string as a BAD string: its declaration
+    // is invalid, and the next line is CSS again.
+    Parser parser(".a { font-family: \"Foo\n; color: red } .b { color: blue }");
+    auto sheet = parser.parse();
+    EXPECT_EQ(rule_classes(sheet), (std::vector<std::string>{"a", "b"}));
+    ASSERT_FALSE(sheet.rules.empty());
+    EXPECT_EQ(find_declaration(sheet.rules[0], Property::FontFamily), nullptr)
+        << "a declaration with a bad string must be dropped";
+    EXPECT_NE(find_declaration(sheet.rules[0], Property::Color), nullptr);
+}
+
+TEST(CSSParserTest, AQuotedFamilyNameIsKeptWholeAndMatchesItsFontFace) {
+    // The `5` was a number token among the words and was dropped -- the same
+    // way in both places, which hid it -- so the family was "font awesome free".
+    Parser parser(
+        "@font-face { font-family: \"Font Awesome 5 Free\"; src: url(fa.ttf) format('truetype'); }"
+        ".i { font-family: \"Font Awesome 5 Free\", sans-serif; }");
+    auto sheet = parser.parse();
+    ASSERT_EQ(sheet.font_faces.size(), 1u);
+    EXPECT_EQ(sheet.font_faces[0].family, "font awesome 5 free");
+    ASSERT_EQ(sheet.font_faces[0].sources.size(), 1u);
+    EXPECT_EQ(sheet.font_faces[0].sources[0].format, "truetype");
+    ASSERT_EQ(sheet.rules.size(), 1u);
+    const Declaration* family = find_declaration(sheet.rules[0], Property::FontFamily);
+    ASSERT_NE(family, nullptr);
+    EXPECT_EQ(family->value.ident, "font awesome 5 free,sans-serif");
+}
+
+TEST(CSSParserTest, AtRuleStringsAndQuotedUrlsAreText) {
+    // @import/@charset are skipped, but must end at their own `;`.
+    Parser parser("@import \"x{.css\"; @charset \"a;b\"; .b { color: blue }");
+    auto sheet = parser.parse();
+    EXPECT_EQ(rule_classes(sheet), (std::vector<std::string>{"b"}));
+
+    // A quoted url is a string: an escaped quote and a `)` inside it are text.
+    Parser url(R"(.u { background-image: url("a\"b).png"); color: red })");
+    auto url_sheet = url.parse();
+    ASSERT_EQ(url_sheet.rules.size(), 1u);
+    const Declaration* image = find_declaration(url_sheet.rules[0], Property::BackgroundImage);
+    ASSERT_NE(image, nullptr);
+    EXPECT_EQ(image->value.type, Value::Type::Url);
+    EXPECT_EQ(image->value.ident, "a\"b).png");
+}
+
+TEST(CSSParserTest, ACustomPropertyKeepsItsStringQuoted) {
+    // Custom properties keep source text. The string must stay a string, or
+    // its `;` would read as the end of whatever declaration it is substituted
+    // into.
+    Parser parser(".a { --x: \"a;b{\"; color: red }");
+    auto sheet = parser.parse();
+    ASSERT_EQ(sheet.rules.size(), 1u);
+    const auto& decls = sheet.rules[0].declarations;
+    ASSERT_EQ(decls.size(), 2u);
+    EXPECT_EQ(decls[0].custom_property, "--x");
+    EXPECT_EQ(decls[0].value.ident, "\"a;b{\"");
+    EXPECT_EQ(decls[1].property, Property::Color);
 }

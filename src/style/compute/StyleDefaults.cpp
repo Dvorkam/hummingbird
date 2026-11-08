@@ -274,9 +274,18 @@ void apply_legacy_attributes(const DOM::Element& element, ComputedStyle& style, 
     };
 
     auto parse_font_size_value = [](std::string_view value) -> std::optional<float> {
+        // HTML's legacy font size rules: a leading `+` or `-` is RELATIVE to
+        // the base size 3, so `size="-1"` is 2 (13px) and `size="+1"` is 4.
+        // Read as plain integers, `-1` clamped to the smallest size and `+1`
+        // to size 1, shrinking text that asked to grow.
+        value = Core::Utils::trim_ascii_whitespace(value);
+        const bool relative = !value.empty() && (value.front() == '+' || value.front() == '-');
         auto parsed = Core::Utils::parse_long(value, Core::Utils::NumberParseMode::Strict);
         if (!parsed) {
             return std::nullopt;
+        }
+        if (relative) {
+            *parsed += 3;
         }
         if (*parsed < 1) {
             *parsed = 1;

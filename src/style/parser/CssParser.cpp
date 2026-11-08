@@ -1,5 +1,6 @@
 #include "style/parser/CssParser.h"
 
+#include <cstddef>
 #include <cstdlib>
 #include <optional>
 #include <ostream>
@@ -57,8 +58,12 @@ static bool is_selector_start(TokenType type) {
     // consumed, and the remainder parsed as a TAG selector. That is the accident
     // by which `:root` used to "work" — it matched the HTML parser's synthetic
     // wrapper element, which happens to be named `root`.
+    //
+    // `[` belongs here for the same reason: `[hidden] { }` IS a selector, one
+    // this engine cannot evaluate, and it must reach `parse_simple_selector` to
+    // be reported and dropped as such rather than fall into recovery unnamed.
     return type == TokenType::Identifier || type == TokenType::Dot || type == TokenType::Hash ||
-           type == TokenType::Star || type == TokenType::Colon;
+           type == TokenType::Star || type == TokenType::Colon || type == TokenType::LBracket;
 }
 
 Selector Parser::parse_selector() {
@@ -125,9 +130,6 @@ std::optional<SelectorPart::Pseudo> lookup_plain_pseudo(std::string_view name) {
     // painter reads it and the script host writes it, so there is nothing new to
     // track — only a selector that can ask.
     if (name == "checked") return simple(PseudoClass::Checked);
-    // The state lives on the `checked` attribute, which is where the input
-    // painter reads it and the script host writes it, so there is nothing new to
-    // track — only a selector that can ask.
 
     if (name == "first-child") return positional(PseudoClass::NthChild);
     if (name == "last-child") return positional(PseudoClass::NthLastChild);
@@ -180,7 +182,7 @@ std::string Parser::read_parenthesized_text() {
             text.push_back(' ');
             continue;
         }
-        text.append(token.lexeme);
+        append_source_text(text, token);
     }
     return text;
 }
@@ -311,7 +313,12 @@ SelectorPart Parser::parse_simple_selector(bool& valid, int depth) {
     if (match(TokenType::Star)) {
         selector.tag = "*";
     } else if (peek().type == TokenType::Identifier) {
-        selector.tag = advance().lexeme;
+        // Type selectors match HTML elements ASCII-case-insensitively
+        // (Selectors 4 §5.1), and the HTML parser stores every tag name
+        // lowercased, so the selector is lowercased to meet it. Kept verbatim,
+        // `TD { }` and `A:hover { }` — ordinary in older stylesheets — matched
+        // nothing at all.
+        selector.tag = Core::Utils::to_lower(std::string(advance().lexeme));
     }
     while (true) {
         if (match(TokenType::Dot)) {
@@ -349,7 +356,7 @@ SelectorPart Parser::parse_simple_selector(bool& valid, int depth) {
                 if (functional) {
                     skip_parenthesized_group();
                 }
-                note_unsupported_selector(describe_selector_context(selector, ":" + pseudo));
+                note_unsupported_selector(describe_selector_context(selector, "::" + pseudo));
                 valid = false;
                 continue;
             }
@@ -365,7 +372,7 @@ SelectorPart Parser::parse_simple_selector(bool& valid, int depth) {
                     // pseudo or a complex argument could not be read off the
                     // log at all. The source text answers it in one line.
                     note_unsupported_selector(
-                        describe_selector_context(selector, pseudo + source_between(group_start, m_pos)));
+                        describe_selector_context(selector, ":" + pseudo + source_between(group_start, m_pos)));
                     valid = false;
                 }
                 continue;
@@ -373,9 +380,37 @@ SelectorPart Parser::parse_simple_selector(bool& valid, int depth) {
             if (auto plain = lookup_plain_pseudo(pseudo)) {
                 selector.pseudo_classes.push_back(std::move(*plain));
             } else {
-                note_unsupported_selector(describe_selector_context(selector, pseudo));
+                note_unsupported_selector(describe_selector_context(selector, ":" + pseudo));
                 valid = false;
             }
+            continue;
+        }
+        if (peek().type == TokenType::LBracket) {
+            // An attribute selector (T-CSS-ATTRIBUTE-SELECTORS-1, not yet
+            // implemented). The group is consumed so the prelude still ends at
+            // its own `{`, and the rule is dropped like any other selector this
+            // engine cannot evaluate. The tokenizer does not keep `=`, so the
+            // diagnostic names the attribute and nothing after it. A quoted
+            // value is one String token, so a `{` or `]` inside it cannot end
+            // the group early.
+            advance();  // '['
+            skip_whitespace_tokens();
+            std::string attribute = "[";
+            if (peek().type == TokenType::Identifier) {
+                attribute += advance().lexeme;
+            }
+            skip_whitespace_tokens();
+            if (peek().type != TokenType::RBracket) {
+                attribute += "...";
+            }
+            attribute += "]";
+            while (!eof() && peek().type != TokenType::RBracket && peek().type != TokenType::LBrace &&
+                   peek().type != TokenType::RBrace && peek().type != TokenType::Semicolon) {
+                advance();
+            }
+            match(TokenType::RBracket);
+            note_unsupported_selector(describe_selector_context(selector, attribute));
+            valid = false;
             continue;
         }
         break;
@@ -412,13 +447,14 @@ std::vector<Selector> Parser::parse_selectors() {
 }
 
 // The source text of a token span, for a diagnostic that has to show what it
-// could not parse. Lexemes are substrings of the source (or decoded escapes that
-// stand in for one), so concatenating them reproduces the author's spelling —
-// whitespace tokens included, which is what keeps `:has(> .x)` readable.
+// could not parse, or for a `var()` kept verbatim. Lexemes are substrings of the
+// source (or decoded escapes that stand in for one), and a string is re-quoted,
+// so concatenating them reproduces the author's spelling — whitespace tokens
+// included, which is what keeps `:has(> .x)` readable.
 std::string Parser::source_between(size_t from, size_t to) const {
     std::string text;
     for (size_t i = from; i < to && i < m_stream.tokens.size(); ++i) {
-        text += m_stream.tokens[i].lexeme;
+        append_source_text(text, m_stream.tokens[i]);
     }
     return text;
 }
@@ -445,12 +481,12 @@ void Parser::note_unsupported_selector(std::string_view text) {
 // Dropped rules are a compatibility gap the engine already reports honestly;
 // this only makes the report searchable by the class name of the element you are
 // looking at.
-std::string Parser::describe_selector_context(const SelectorPart& part, std::string_view pseudo) {
+std::string Parser::describe_selector_context(const SelectorPart& part, std::string_view unsupported) {
     std::ostringstream os;
     if (!part.tag.empty()) os << part.tag;
     if (!part.id.empty()) os << "#" << part.id;
     for (const auto& cls : part.classes) os << "." << cls;
-    os << ":" << pseudo;
+    os << unsupported;
     return os.str();
 }
 
@@ -468,6 +504,13 @@ Value Parser::parse_value() {
     }
     if (peek().type == TokenType::Identifier) return parse_identifier_value();
     if (peek().type == TokenType::Number) return parse_number_value();
+    if (peek().type == TokenType::String) {
+        // `Value` has no string type, so a string travels as an identifier
+        // holding its contents. That is what the tokenizer used to make of it
+        // anyway, minus the corruption: the `font` shorthand's quoted family
+        // names are the one real consumer.
+        return Value::identifier(std::string(advance().lexeme));
+    }
 
     advance();
     return Value::identifier("");
@@ -485,9 +528,12 @@ bool Parser::consume_important_flag() {
     return false;
 }
 
-std::vector<Value> Parser::parse_value_list(bool* important) {
+std::vector<Value> Parser::parse_value_list(bool* important, bool var_groups_whole) {
     std::vector<Value> values;
-    while (!eof() && peek().type != TokenType::Semicolon && peek().type != TokenType::RBrace) {
+    // A `{` ends the list too: no ordinary property value contains a block, so
+    // one here means the "declaration" was really a nested rule.
+    while (!eof() && peek().type != TokenType::Semicolon && peek().type != TokenType::RBrace &&
+           peek().type != TokenType::LBrace) {
         if (peek().type == TokenType::Whitespace) {
             advance();
             continue;
@@ -506,6 +552,20 @@ std::vector<Value> Parser::parse_value_list(bool* important) {
                 break;
             }
         }
+        // A `var(...)` is ONE component, kept verbatim — parens, commas and
+        // fallback included — for StyleEngine to substitute. The value list
+        // has no parens, so reading it as loose tokens lost the group's end:
+        // `margin: var(--gap) auto` and `margin: var(--gap, auto)` produced
+        // the same list, and the first was read as the second, so the box got
+        // --gap on all four sides and lost its centring.
+        if (var_groups_whole && peek().type == TokenType::Identifier && peek().lexeme == "var" &&
+            m_stream.tokens[m_pos + 1].type == TokenType::LParen) {
+            const size_t start = m_pos;
+            advance();  // "var"
+            skip_parenthesized_group();
+            values.push_back(Value::identifier(source_between(start, m_pos)));
+            continue;
+        }
         // Preserve `/` as a marker so shorthands can split on it (the
         // `background` position/size and `font` size/line-height separator).
         if (peek().type == TokenType::Slash) {
@@ -514,7 +574,7 @@ std::vector<Value> Parser::parse_value_list(bool* important) {
             continue;
         }
         if (peek().type == TokenType::Hash || peek().type == TokenType::Identifier ||
-            peek().type == TokenType::Number || peek().type == TokenType::Url) {
+            peek().type == TokenType::Number || peek().type == TokenType::Url || peek().type == TokenType::String) {
             values.push_back(parse_value());
             continue;
         }
@@ -530,11 +590,31 @@ std::vector<Declaration> Parser::parse_declaration_block() {
 std::vector<Declaration> Parser::parse_declarations() {
     std::vector<Declaration> decls;
     while (!eof() && peek().type != TokenType::RBrace) {
+        // A `{}` block inside a declaration list is a NESTED RULE (CSS
+        // nesting, not implemented here) and is stepped over whole. Taken a
+        // token at a time, its `}` closed the PARENT rule early: the parent's
+        // remaining declarations spilled out to top level, and inside @media
+        // the enclosing block closed too, so every rule after it lost its
+        // condition.
+        if (peek().type == TokenType::LBrace) {
+            skip_braced_block();
+            continue;
+        }
         if (peek().type != TokenType::Identifier) {
             advance();
             continue;
         }
+        const size_t first_token = m_pos;
+        const size_t first_decl = decls.size();
         consume_declaration(decls);
+        // A bad string (a quote left open at a newline) makes its whole
+        // declaration invalid, whichever value grammar read it.
+        for (size_t i = first_token; i < m_pos; ++i) {
+            if (m_stream.tokens[i].type == TokenType::BadString) {
+                decls.erase(decls.begin() + static_cast<std::ptrdiff_t>(first_decl), decls.end());
+                break;
+            }
+        }
     }
     return decls;
 }
@@ -789,7 +869,10 @@ std::string Parser::parse_font_family_list(bool* important) {
             push_current();
             continue;
         }
-        if (peek().type == TokenType::Identifier) {
+        // A quoted family is one name, kept whole: `"Font Awesome 5 Free"` used
+        // to lose its `5`, a number token among the words, and with it any
+        // match against the @font-face rule declaring that family.
+        if (peek().type == TokenType::Identifier || peek().type == TokenType::String) {
             std::string ident = Core::Utils::to_lower(advance().lexeme);
             if (!current.empty()) {
                 current.push_back(' ');
@@ -803,10 +886,6 @@ std::string Parser::parse_font_family_list(bool* important) {
     return list;
 }
 
-// Reads one grid track (a `<track-size>`) from the token stream and returns its
-// canonical text: "Npx" | "Nem" | "N%" | "Nfr" | "auto". The tokenizer splits
-// "100px" into Number + Identifier and "50%" into Number + Percent, so we peek
-// the unit that follows a number. Unknown/unsupported sizes collapse to "auto".
 // Consumes a balanced parenthesized group, assuming the cursor is on its '('.
 // Used to step over function arguments this parser does not model, so the
 // caller resumes at the token after the group rather than inside it.
@@ -822,6 +901,10 @@ void Parser::skip_parenthesized_group() {
     } while (!eof() && depth > 0);
 }
 
+// Reads one grid track (a `<track-size>`) from the token stream and returns its
+// canonical text: "Npx" | "Nem" | "N%" | "Nfr" | "auto". The tokenizer splits
+// "100px" into Number + Identifier and "50%" into Number + Percent, so we peek
+// the unit that follows a number. Unsupported sizes return empty and are skipped.
 std::string Parser::read_one_grid_track() {
     skip_whitespace_tokens();
     if (peek().type == TokenType::Identifier) {
@@ -1050,7 +1133,8 @@ std::string Parser::parse_custom_property_value(bool* important) {
             if (important) *important |= flagged;
             continue;
         }
-        raw.append(advance().lexeme);
+        // Quotes kept: `--x: "a;b"` must substitute as a string, not as a `;`.
+        append_source_text(raw, advance());
     }
     auto trimmed = Core::Utils::trim_ascii_whitespace(raw);
     return std::string(trimmed);
@@ -1268,18 +1352,10 @@ bool expand_border_radius(Property, std::vector<Value>& values, const ValueSink&
             break;
         }
     }
-    if (radii.empty()) {
-        return true;
-    }
-    const Value& tl = radii[0];
-    const Value& tr = radii.size() > 1 ? radii[1] : radii[0];
-    const Value& br = radii.size() > 2 ? radii[2] : radii[0];
-    const Value& bl = radii.size() > 3 ? radii[3] : (radii.size() > 1 ? radii[1] : radii[0]);
-    out.emit(Property::BorderTopLeftRadius, tl);
-    out.emit(Property::BorderTopRightRadius, tr);
-    out.emit(Property::BorderBottomRightRadius, br);
-    out.emit(Property::BorderBottomLeftRadius, bl);
-    return true;
+    // Corners take the 1-4 value pattern of the edge shorthands, clockwise from
+    // top-left, so the one helper serves both.
+    out.emit_edges(radii, Property::BorderTopLeftRadius, Property::BorderTopRightRadius,
+                   Property::BorderBottomRightRadius, Property::BorderBottomLeftRadius);
     return true;
 }
 
@@ -1343,7 +1419,6 @@ bool expand_font_shorthand(Property, std::vector<Value>& values, const ValueSink
         }
     }
     return true;
-    return true;
 }
 
 bool expand_background_image(Property, std::vector<Value>& values, const ValueSink& out) {
@@ -1357,7 +1432,6 @@ bool expand_background_image(Property, std::vector<Value>& values, const ValueSi
             return true;
         }
     }
-    return true;
     return true;
 }
 
@@ -1408,7 +1482,7 @@ bool expand_outline_shorthand(Property, std::vector<Value>& values, const ValueS
 }
 
 bool expand_clip(Property property, std::vector<Value>& values, const ValueSink& out) {
-    // Legacy `clip: rect(top, right, bottom, left)`. The tokenizer drops
+    // Legacy `clip: rect(top, right, bottom, left)`. The value list drops
     // the parens and commas, so a rect arrives as [ident "rect"] followed
     // by four edge tokens. `clip: auto` (or any non-rect) leaves it
     // unclipped; emit the identifier so apply resets a prior clip.
@@ -1435,7 +1509,6 @@ bool expand_clip(Property property, std::vector<Value>& values, const ValueSink&
     if (edge_index == 4) {
         out.emit(property, Value::clip_value(clip));
     }
-    return true;
     return true;
 }
 
@@ -1479,7 +1552,6 @@ bool expand_box_shadow(Property property, std::vector<Value>& values, const Valu
     }
 
     out.emit(property, Value::shadow_value(shadow));
-    return true;
     return true;
 }
 
@@ -1556,7 +1628,6 @@ bool expand_background_shorthand(Property, std::vector<Value>& values, const Val
             out.emit(Property::BackgroundSize, Value::identifier(std::move(size_text)));
         }
     }
-    return true;
     return true;
 }
 
@@ -1662,7 +1733,6 @@ bool expand_flex_shorthand(Property, std::vector<Value>& values, const ValueSink
     if (shrink) out.emit(Property::FlexShrink, *shrink);
     if (basis) out.emit(Property::FlexBasis, *basis);
     return true;
-    return true;
 }
 
 // The dispatch table. Adding a property's value grammar is now: write an
@@ -1756,7 +1826,10 @@ bool Parser::consume_raw_value_declaration(PropertyRegistry::ParserHook hook, Pr
         skip_whitespace_tokens();
         std::string text;
         if (peek().type == TokenType::Identifier && peek().lexeme == "var") {
-            std::vector<Value> values = parse_value_list(&important);
+            // Loose tokens on purpose: `var(--x), georgia` is approximated as
+            // `var(--x, georgia)`, since a family LIST cannot be substituted
+            // into until var() substitution works on whole value text.
+            std::vector<Value> values = parse_value_list(&important, /*var_groups_whole=*/false);
             text = build_var_expression(values);
         } else {
             text = parse_font_family_list(&important);
@@ -1825,9 +1898,13 @@ bool Parser::consume_declaration(std::vector<Declaration>& decls) {
     }
     skip_whitespace_tokens();
     if (!match(TokenType::Colon)) {
-        while (!eof() && peek().type != TokenType::Semicolon && peek().type != TokenType::RBrace) {
+        // Not a declaration. If a `{` turns up first it is a nested rule
+        // (`.b { ... }`), which ends with its block, not at a `;`.
+        while (!eof() && peek().type != TokenType::Semicolon && peek().type != TokenType::RBrace &&
+               peek().type != TokenType::LBrace) {
             advance();
         }
+        skip_braced_block();
         match(TokenType::Semicolon);
         return false;
     }
@@ -1844,22 +1921,23 @@ bool Parser::consume_declaration(std::vector<Declaration>& decls) {
 
     bool important = false;
     std::vector<Value> values = parse_value_list(&important);
+    if (peek().type == TokenType::LBrace) {
+        // A nested rule whose selector reads like a declaration
+        // (`div:first-child { margin: 0 }`). Its block is skipped whole and
+        // nothing is emitted; reading on would apply ITS declarations to the
+        // parent rule.
+        skip_braced_block();
+        return false;
+    }
     match(TokenType::Semicolon);  // consume if present
     if (values.empty()) {
         return false;
     }
 
-    // Package var() for any property (T-CSS-VAR-3): a whole-value
-    // `var(--x[, fallback])` keeps its fallback; var() terms inside longer
-    // lists (border-radius corners) merge pairwise without fallback support.
-    // The StyleEngine substitutes the custom property's value at apply time.
-    std::string var_expr = build_var_expression(values);
-    if (!var_expr.empty()) {
-        values.clear();
-        values.push_back(Value::identifier(std::move(var_expr)));
-    } else {
-        merge_var_terms(values);
-    }
+    // Each var() already arrived as one `var(...)` component (T-CSS-VAR-3), so
+    // a whole-value var is simply a one-element list, and a var inside a
+    // longer one (border-radius corners, margin sides) carries its own
+    // fallback. StyleEngine substitutes the custom property at apply time.
 
     if (property == Property::Unknown && !property_name.empty()) {
         // Unrecognized vendor-prefixed properties are non-standard; drop them
@@ -1945,28 +2023,37 @@ std::optional<MediaCondition> Parser::parse_media_prelude() {
     return condition;
 }
 
-void Parser::skip_at_rule_block() {
-    // Consume the prelude up to either a block or a statement terminator.
-    while (!eof() && peek().type != TokenType::LBrace && peek().type != TokenType::Semicolon) {
+// Drops the rule the cursor is in: the rest of its prelude, then its `{}` block
+// whole or its terminating `;`. Used for at-rules this parser skips and for
+// qualified rules whose selector it could not read to the end.
+//
+// It stops SHORT of a `}`, because a `}` met in a prelude closes the ENCLOSING
+// block (`@media ... { a[x] }`), and eating it would pull every rule after
+// that block inside it.
+void Parser::skip_rule_remainder() {
+    while (!eof() && peek().type != TokenType::LBrace && peek().type != TokenType::Semicolon &&
+           peek().type != TokenType::RBrace) {
         advance();
     }
     if (match(TokenType::Semicolon)) {
         return;  // Statement form (@import/@charset).
     }
-    if (!match(TokenType::LBrace)) {
+    // The whole block with balanced braces, so nested rules never leak out as
+    // unconditional top-level rules.
+    skip_braced_block();
+}
+
+// Consumes a balanced `{...}` block, assuming the cursor is on its `{`.
+void Parser::skip_braced_block() {
+    if (peek().type != TokenType::LBrace) {
         return;
     }
-    // Skip the whole block with balanced braces so nested rules never leak out
-    // as unconditional top-level rules.
-    int depth = 1;
-    while (!eof() && depth > 0) {
-        if (peek().type == TokenType::LBrace) {
-            ++depth;
-        } else if (peek().type == TokenType::RBrace) {
-            --depth;
-        }
+    int depth = 0;
+    do {
+        if (peek().type == TokenType::LBrace) ++depth;
+        if (peek().type == TokenType::RBrace) --depth;
         advance();
-    }
+    } while (!eof() && depth > 0);
 }
 
 void Parser::handle_at_rule(Stylesheet& sheet, const std::optional<MediaCondition>& enclosing_media) {
@@ -2004,7 +2091,7 @@ void Parser::handle_at_rule(Stylesheet& sheet, const std::optional<MediaConditio
         }
         // Unevaluable prelude: rewind to it and skip the block conservatively.
         m_pos = prelude_start;
-        skip_at_rule_block();
+        skip_rule_remainder();
         return;
     }
 
@@ -2014,7 +2101,7 @@ void Parser::handle_at_rule(Stylesheet& sheet, const std::optional<MediaConditio
         if (match(TokenType::LBrace)) {
             parse_font_face(sheet);
         } else {
-            skip_at_rule_block();
+            skip_rule_remainder();
         }
         return;
     }
@@ -2025,7 +2112,7 @@ void Parser::handle_at_rule(Stylesheet& sheet, const std::optional<MediaConditio
     if (skipped_at_rules.should_log(name.empty() ? "@" : name)) {
         HB_LOG_WARN("[parser] Skipping unsupported at-rule: @" << name);
     }
-    skip_at_rule_block();
+    skip_rule_remainder();
 }
 
 namespace {
@@ -2076,18 +2163,10 @@ void Parser::parse_font_face(Stylesheet& sheet) {
             continue;
         }
         if (descriptor == "font-family") {
-            // The tokenizer strips quotes, so a quoted family arrives as plain
-            // identifiers; join multi-word names with single spaces, lowercased.
-            std::string family;
-            while (!eof() && peek().type != TokenType::Semicolon && peek().type != TokenType::RBrace) {
-                if (peek().type == TokenType::Identifier) {
-                    if (!family.empty()) family.push_back(' ');
-                    family += Core::Utils::to_lower(std::string(advance().lexeme));
-                } else {
-                    advance();
-                }
-            }
-            rule.family = std::move(family);
+            // The same reader as the `font-family` property, so the name this
+            // rule registers is spelled exactly as the lookups that must find
+            // it, quoted or not.
+            rule.family = parse_font_family_list();
         } else if (descriptor == "src") {
             while (!eof() && peek().type != TokenType::Semicolon && peek().type != TokenType::RBrace) {
                 if (peek().type == TokenType::Url) {
@@ -2099,13 +2178,14 @@ void Parser::parse_font_face(Stylesheet& sheet) {
                            Core::Utils::to_lower(std::string(peek().lexeme)) == "format") {
                     advance();  // consume "format"
                     skip_whitespace_tokens();
-                    // `format("woff2")`. Quotes are still dropped by the
-                    // tokenizer, but the parens are real tokens since
-                    // T-CSS-PAREN-TOKENS-1 and must be stepped over — the hint
-                    // is attributed to the last url seen.
+                    // `format("woff2")`, or the legacy unquoted `format(woff2)`.
+                    // The parens are real tokens since T-CSS-PAREN-TOKENS-1 and
+                    // must be stepped over — the hint is attributed to the last
+                    // url seen.
                     match(TokenType::LParen);
                     skip_whitespace_tokens();
-                    if (peek().type == TokenType::Identifier && !rule.sources.empty()) {
+                    if ((peek().type == TokenType::String || peek().type == TokenType::Identifier) &&
+                        !rule.sources.empty()) {
                         rule.sources.back().format = Core::Utils::to_lower(std::string(advance().lexeme));
                     }
                     skip_whitespace_tokens();
@@ -2138,7 +2218,18 @@ bool Parser::parse_one_rule(Stylesheet& sheet, const std::optional<MediaConditio
     }
     auto selectors = parse_selectors();
     if (!match(TokenType::LBrace)) {
-        advance();
+        // The selector list stopped short of the `{`, so part of the prelude
+        // was not understood, and the RULE is invalid (css-syntax-3: a
+        // qualified rule's prelude is everything up to its block). Recovery
+        // used to step over ONE token and parse the remainder as a fresh rule,
+        // which is how a fragment of a selector got applied on its own:
+        // `.a:foo(x) .b`'s tail, or anything after a token the selector parser
+        // does not know, became a standalone `.b` rule styling every `.b`.
+        //
+        // One deliberate leniency over the spec: a `;` also ends the skip, so
+        // a stray declaration at top level (`div color: red; p { }`) costs
+        // only itself rather than the rule after it.
+        skip_rule_remainder();
         return true;
     }
     auto declarations = parse_declarations();

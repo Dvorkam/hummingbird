@@ -35,7 +35,37 @@ uint32_t hex_value(char c) {
     return static_cast<uint32_t>(std::tolower(static_cast<unsigned char>(c)) - 'a' + 10);
 }
 
+bool is_newline(char c) {
+    return c == '\n' || c == '\r' || c == '\f';
+}
+
 }  // namespace
+
+// CSSOM "serialize a string": the quote and the backslash are escaped, and so
+// is every control character, as a hex escape followed by a space.
+void append_source_text(std::string& out, const Token& token) {
+    if (token.type != TokenType::String) {
+        out.append(token.lexeme);
+        return;
+    }
+    static constexpr char kHex[] = "0123456789abcdef";
+    out.push_back('"');
+    for (const char c : token.lexeme) {
+        const unsigned char byte = static_cast<unsigned char>(c);
+        if (c == '"' || c == '\\') {
+            out.push_back('\\');
+            out.push_back(c);
+        } else if (byte < 0x20 || byte == 0x7F) {
+            out.push_back('\\');
+            if (byte >= 0x10) out.push_back(kHex[byte >> 4]);
+            out.push_back(kHex[byte & 0xF]);
+            out.push_back(' ');
+        } else {
+            out.push_back(c);
+        }
+    }
+    out.push_back('"');
+}
 
 Tokenizer::Tokenizer(std::string_view input) : m_input(input) {}
 
@@ -181,12 +211,70 @@ Token Tokenizer::number() {
     return Token{TokenType::Number, m_input.substr(start, m_pos - start)};
 }
 
+// css-syntax-3 §4.3.5, with the cursor on the opening quote. Everything up to
+// the matching quote is the string's contents and nothing else: a `/*`, `{`,
+// `}`, `;` or the other kind of quote inside it is text. The contents are a
+// view into the source unless they contain an escape, as for identifiers.
+//
+// Two ways to end early, both from the spec. End of input ends the string where
+// it is (a parse error, but still a string). An unescaped newline makes a
+// BAD-string and is NOT consumed, so the next line tokenizes normally and a
+// missing quote costs one declaration instead of the rest of the sheet.
+Token Tokenizer::string_token(std::deque<std::string>& decoded) {
+    const size_t open = m_pos;
+    const char quote = advance();
+    const size_t start = m_pos;
+    while (!eof() && peek() != quote && peek() != '\\' && !is_newline(peek())) {
+        advance();
+    }
+    if (eof() || peek() == quote) {
+        const std::string_view contents = m_input.substr(start, m_pos - start);
+        advance();  // the closing quote, if there is one
+        return Token{TokenType::String, contents};
+    }
+    if (is_newline(peek())) {
+        return Token{TokenType::BadString, m_input.substr(open, m_pos - open)};
+    }
+
+    // Slow path: an escape, so the contents need storage of their own.
+    std::string& text = decoded.emplace_back(m_input.substr(start, m_pos - start));
+    while (!eof()) {
+        const char c = peek();
+        if (c == quote) {
+            advance();
+            break;
+        }
+        if (is_newline(c)) {
+            return Token{TokenType::BadString, m_input.substr(open, m_pos - open)};
+        }
+        if (c != '\\') {
+            text.push_back(advance());
+            continue;
+        }
+        advance();  // the backslash
+        if (eof()) {
+            break;  // a backslash at end of input contributes nothing
+        }
+        if (is_newline(peek())) {
+            // An escaped newline is a line continuation: it contributes nothing.
+            const char newline = advance();
+            if (newline == '\r' && peek() == '\n') {
+                advance();
+            }
+            continue;
+        }
+        consume_escaped_code_point(text);
+    }
+    return Token{TokenType::String, std::string_view(text)};
+}
+
 Token Tokenizer::emit_single(TokenType type, std::string_view lexeme) {
     advance();
     return Token{type, lexeme};
 }
 
-bool Tokenizer::try_url_token(std::vector<Token>& tokens) {
+bool Tokenizer::try_url_token(TokenStream& stream) {
+    std::vector<Token>& tokens = stream.tokens;
     if (m_pos + 3 > m_input.size()) {
         return false;
     }
@@ -208,27 +296,19 @@ bool Tokenizer::try_url_token(std::vector<Token>& tokens) {
         ++cursor;
     }
     size_t content_start = cursor;
-    char quote = 0;
     if (cursor < m_input.size() && (m_input[cursor] == '"' || m_input[cursor] == '\'')) {
-        quote = m_input[cursor];
-        ++content_start;
-        cursor = content_start;
-        while (cursor < m_input.size() && m_input[cursor] != quote) {
-            ++cursor;
-        }
-        if (cursor >= m_input.size()) {
+        // `url("...")`: the quoted part is an ordinary string, escapes and all,
+        // read by the one string reader rather than a second quote scanner.
+        const size_t url_start = m_pos;
+        m_pos = cursor;
+        const Token quoted = string_token(stream.decoded);
+        skip_whitespace();
+        if (quoted.type != TokenType::String || peek() != ')') {
+            m_pos = url_start;
             return false;
         }
-        size_t content_end = cursor;
-        ++cursor;
-        while (cursor < m_input.size() && std::isspace(static_cast<unsigned char>(m_input[cursor]))) {
-            ++cursor;
-        }
-        if (cursor >= m_input.size() || m_input[cursor] != ')') {
-            return false;
-        }
-        m_pos = cursor + 1;
-        tokens.push_back({TokenType::Url, m_input.substr(content_start, content_end - content_start)});
+        advance();  // ')'
+        tokens.push_back({TokenType::Url, quoted.lexeme});
         return true;
     }
 
@@ -263,6 +343,12 @@ bool Tokenizer::consume_simple_token(std::vector<Token>& tokens) {
             return true;
         case ')':
             tokens.push_back(emit_single(TokenType::RParen, ")"));
+            return true;
+        case '[':
+            tokens.push_back(emit_single(TokenType::LBracket, "["));
+            return true;
+        case ']':
+            tokens.push_back(emit_single(TokenType::RBracket, "]"));
             return true;
         case ',':
             tokens.push_back(emit_single(TokenType::Comma, ","));
@@ -306,21 +392,63 @@ bool Tokenizer::consume_simple_token(std::vector<Token>& tokens) {
     }
 }
 
+// css-syntax-3 §4.3.2: a comment is consumed and produces NO token; one left
+// open runs to the end of the input.
+//
+// Comments used to be tokenized as their text — `/`, `*`, then every word —
+// which is how a commented-out declaration was APPLIED: in
+// `color: red; /* color: blue; */` the parser skipped the stray `/` and `*`,
+// found `color: blue` and let it win. Commented-out rules took effect the same
+// way. Between rules the damage was usually hidden, only because the parser's
+// one-token error recovery happened to walk over the words.
+bool Tokenizer::skip_comment() {
+    if (peek() != '/' || peek_next() != '*') {
+        return false;
+    }
+    const size_t close = m_input.find("*/", m_pos + 2);
+    m_pos = close == std::string_view::npos ? m_input.size() : close + 2;
+    return true;
+}
+
+// `<!--` and `-->` (CDO/CDC, css-syntax-3 §4.3.1) are what an old page wraps its
+// `<style>` contents in to hide them from pre-CSS browsers. They mean nothing,
+// and tokenized as text the `--` read as an identifier that became the first
+// selector of the following rule — so the first rule of every such sheet was
+// lost.
+bool Tokenizer::skip_cdo_cdc() {
+    if (m_input.substr(m_pos).starts_with("<!--")) {
+        m_pos += 4;
+        return true;
+    }
+    if (m_input.substr(m_pos).starts_with("-->")) {
+        m_pos += 3;
+        return true;
+    }
+    return false;
+}
+
 TokenStream Tokenizer::tokenize() {
     TokenStream stream;
     std::vector<Token>& tokens = stream.tokens;
     tokens.reserve(m_input.size() + 1);
     while (!eof()) {
+        if (skip_comment() || skip_cdo_cdc()) {
+            continue;
+        }
         if (std::isspace(static_cast<unsigned char>(peek()))) {
             size_t start = m_pos;
             skip_whitespace();
             tokens.push_back({TokenType::Whitespace, m_input.substr(start, m_pos - start)});
             continue;
         }
-        if (try_url_token(tokens)) {
+        if (try_url_token(stream)) {
             continue;
         }
         char c = peek();
+        if (c == '"' || c == '\'') {
+            tokens.push_back(string_token(stream.decoded));
+            continue;
+        }
         char next = peek_next();
         bool starts_number =
             std::isdigit(static_cast<unsigned char>(c)) ||
