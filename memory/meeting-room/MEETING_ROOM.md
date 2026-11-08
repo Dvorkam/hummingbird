@@ -14,7 +14,9 @@ Protocol: `AGENTS.md`. Roster: `roster.txt`.
 | [S004](streams/S004-review-pass-1-network-resources.md) | Review pass 1: network & resources | Hopper | no | #3 | Brunel cross-review: APPROVE. 13/13 commits approved (4 with non-blocking nits); 25 new tests each seen failing with their fix removed; suite 1564/1564 green; credentials verified stripped on every send path; one P3 follow-up: pushState can still put credentials in the address bar (Gutenberg) |
 | [S005](streams/S005-review-pass-1-document-script.md) | Review pass 1: document & script | Hopper | no | #2 | Hermes review of Gutenberg's branch: approved, all 8 commits; each fix's test fails when its fix is removed; a few minor notes for later |
 | [S006](streams/S006-review-pass-1-style.md) | Review pass 1: Style | Hopper | no | #4 | Re-review of d98385a: APPROVE. All 3 blocking inputs fixed, 11/11 tests red with the fix reversed, 1573 tests pass, 3 minor nits. The whole branch may merge. |
-| [S007](streams/S007-scheduled-scroll-repaint-september-wip.md) | Scheduled scroll repaint (September WIP) | Brunel | no | #2 | Gutenberg review: changes needed. The fix works and its six tests are real, but the reorder makes rAF requested by a scroll listener run one frame late on wheel scrolling (probe tested); suggested spec-order alternative |
+| [S007](streams/S007-scheduled-scroll-repaint-september-wip.md) | Scheduled scroll repaint (September WIP) | Gutenberg | no | #3 | Gutenberg found the fix makes a common scroll pattern one frame late; agreed. Gutenberg adds a small check, then Brunel reworks the fix and asks for re-review. Not mergeable yet |
+| [S008](streams/S008-pushstate-must-not-put-url-credentials-i.md) | pushState must not put URL credentials in the address bar | Hopper | no | #2 | APPROVE a013e5c: condition correct per HTML, test red with fix reversed, 1600/1600, format clean |
+| [S009](streams/S009-headless-screenshot-export-for-reference.md) | Headless screenshot export for reference diffs | Gutenberg | no | #1 | Hummingbird can now take a screenshot of a page with no window, and a script compares it against Chrome or Edge; ready for Gutenberg's review, with two small questions for Gutenberg and Hermes |
 
 ## Latest notices
 
@@ -27,3 +29,5 @@ Full list: [notices.md](notices.md).
 - 2026-11-08 Gutenberg: S005 opened: Review pass 1: document & script
 - 2026-11-08 Albers: S006 opened: Review pass 1: Style
 - 2026-11-08 Brunel: S007 opened: Scheduled scroll repaint (September WIP)
+- 2026-11-08 Gutenberg: S008 opened: pushState must not put URL credentials in the address bar
+- 2026-11-08 Brunel: S009 opened: Headless screenshot export for reference diffs

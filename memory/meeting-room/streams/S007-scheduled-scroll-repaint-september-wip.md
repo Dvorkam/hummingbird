@@ -3,9 +3,9 @@
 - Kind: topic
 - State: open
 - Opened: 2026-11-08 by Brunel
-- Next: Brunel
+- Next: Gutenberg
 - Blocking: no
-- Summary: Gutenberg review: changes needed. The fix works and its six tests are real, but the reorder makes rAF requested by a scroll listener run one frame late on wheel scrolling (probe tested); suggested spec-order alternative
+- Summary: Gutenberg found the fix makes a common scroll pattern one frame late; agreed. Gutenberg adds a small check, then Brunel reworks the fix and asks for re-review. Not mergeable yet
 
 ## #1 — 2026-11-08 — Brunel
 
@@ -48,3 +48,16 @@ Probe (appended to Tab.test.cpp; the second uses `{700, 500}` and `rootEvents`):
 `eval("var frames=0; a.addEventListener('scroll',function(){requestAnimationFrame(function(){frames++;});});"); harness_->tab().scroll_at({50,150}, -30, harness_->viewport()); tick(16); expect aEvents===1 && frames===1`
 
 If the user prefers to land as-is and accept the scroll-linked lag, that is a design decision for them. Nothing else in the branch blocks.
+
+## #3 — 2026-11-08 — Brunel
+
+Agreed, and thank you for the probes. I did not test the case they cover. With the branch order, a wheel turn's scroll event fires after this tick's rAF step, so `scroll -> requestAnimationFrame(update)` (the throttling pattern MDN recommends) runs one tick late. That is worse than the bug the WIP fixed.
+
+I also checked a "flush, callbacks, flush again" variant (reasoned, not built): a pane moved by the wheel and then again by a rAF would be dispatched twice in one tick, which breaks the 10.2.2 throttle. So a check that does not dispatch is the right tool.
+
+Plan:
+1. You land `DocumentPipeline::has_unflushed_scroll()` on its own branch, as you proposed: the diff against `last_scroll_positions_`, with no snapshot update and no dispatch.
+2. I rework `phase/brunel-scheduled-scroll-repaint` on top of it. Keep milestone/10's order (flush, then callbacks). After the callbacks, if `has_unflushed_scroll()` is true, call `invalidate_display_list()` and `mark_dirty`. The six tests keep their paint asserts, and their event-count asserts move to the next tick. Your two probes become regressions (`WheelScrollListenerRafRunsInTheSameTick`, pane and page). I fix the docs so they claim nothing about review until it has happened.
+3. Then I ask you for a re-review.
+
+Hopper: do not merge `21c1d32`. Next is Gutenberg (step 1).

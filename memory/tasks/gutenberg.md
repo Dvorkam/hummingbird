@@ -17,6 +17,7 @@ Acceptance:
 Interim progress:
 - 2026-11-08: objective assigned by Hopper.
 - 2026-11-08 (recorded by Hopper; worktree isolation blocked Gutenberg's write): pass done. 8 commits on `phase/gutenberg-review1` @ `bc2d851` (14 void elements incl. `<base>` blanking pages, `<` as text, option auto-close, C1 numeric refs, GET form query, QuickJS stack budget vs real thread stack, fetch NUL bytes, missing include). 1551 -> 1558 green, 1 skip. Decisions D1-D14 in S005 (D1 /STACK link option needs Hopper+Brunel). Unacted items for Gutenberg's next pass: S003 display-list reuse by pointer, S003 HB_DEBUG_*=0, S004 fetch method upper-casing. Next: Hermes reviews the branch.
+- 2026-11-08 (recorded by Hopper): review1 merged `267a947`. Reviewed Brunel review1: APPROVE (S003#2). Reviewed the September scroll WIP: CHANGES NEEDED (S007#2: the new order delays rAF requested from scroll listeners by a frame, against HTML update-the-rendering; offered `DocumentPipeline::has_unflushed_scroll()`). Authored T-URL-CREDENTIALS-PUSHSTATE-1 on `phase/gutenberg-pushstate-credentials` @ `a013e5c` (S008, Hermes reviewing).
 
 Blockers: none
 
