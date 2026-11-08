@@ -28,6 +28,29 @@ TEST(ScriptEngineTest, EvalSucceedsInQuickJsEngine) {
     EXPECT_TRUE(result.error.empty());
 }
 
+// QuickJS's default 1 MiB recursion budget is the whole of a Windows thread's
+// default stack, so this one line used to kill the process with
+// STATUS_STACK_OVERFLOW before QuickJS's own check could fire. It must be an
+// ordinary, catchable RangeError that leaves the engine usable.
+TEST(ScriptEngineTest, UnboundedRecursionThrowsRangeErrorInsteadOfOverflowingTheStack) {
+    auto engine = Hummingbird::create_script_engine();
+    ASSERT_NE(engine, nullptr);
+
+    auto uncaught = engine->eval("function f(n) { return f(n + 1) + 1; } f(0);", "inline");
+    EXPECT_FALSE(uncaught.ok);
+    EXPECT_NE(uncaught.error.find("RangeError"), std::string::npos) << uncaught.error.substr(0, 200);
+
+    // Catchable, and modest real recursion still works afterwards.
+    auto caught = engine->eval(
+        "var depth = 0; function g() { depth++; g(); }"
+        "try { g(); } catch (e) { if (!(e instanceof RangeError)) throw e; }"
+        "if (depth < 32) throw new Error('recursion budget too small: ' + depth);"
+        "function sum(n) { return n === 0 ? 0 : n + sum(n - 1); }"
+        "if (sum(30) !== 465) throw new Error('bounded recursion broke');",
+        "inline");
+    EXPECT_TRUE(caught.ok) << caught.error;
+}
+
 TEST(ScriptEngineTest, EvalReportsErrors) {
     auto engine = Hummingbird::create_script_engine();
     ASSERT_NE(engine, nullptr);

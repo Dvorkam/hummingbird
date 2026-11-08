@@ -20,6 +20,20 @@
 namespace Hummingbird::Platform {
 
 namespace {
+// QuickJS's default recursion budget is 1 MiB, measured down from where the
+// runtime was created — the size of a Windows thread's WHOLE default stack. So
+// unbounded recursion in page script overflowed the native stack before
+// QuickJS's own check fired, and `function f(){ return f() + 1 } f()` killed the
+// browser with STATUS_STACK_OVERFLOW instead of throwing a RangeError.
+//
+// Three quarters of that 1 MiB leaves 256 KiB for the native frames above the
+// runtime's creation point and for host callbacks (innerHTML parsing, focus
+// dispatch) that run below the last JS frame QuickJS checked. A JS call costs
+// about 5 KiB of native stack in an MSVC build, so this allows roughly 150
+// nested calls — fewer than any browser, which is why the real fix is a bigger
+// thread stack with a budget sized to it (see T-JS-STACK-BUDGET-1).
+constexpr size_t kMaxScriptStackBytes = 768 * 1024;
+
 // RAII: brackets one JS entry point (a script eval, an event dispatch, a single
 // timer or animation-frame callback) so the engine can tell a nested entry from
 // the outermost one. Only the outermost may run the microtask checkpoint
@@ -1742,6 +1756,7 @@ QuickJSScriptEngine::QuickJSScriptEngine() {
         HB_LOG_ERROR("[script] failed to create QuickJS runtime");
         return;
     }
+    JS_SetMaxStackSize(runtime_, kMaxScriptStackBytes);
     register_runtime_classes();
     if (!create_context()) {
         JS_FreeRuntime(runtime_);
