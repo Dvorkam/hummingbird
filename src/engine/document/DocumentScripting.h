@@ -62,6 +62,8 @@ public:
     bool scroll_fragment_into_view(DocumentModel& model, std::string_view fragment);
     // One `scroll` event per moved container per frame (10.2.2).
     DispatchResult dispatch_scroll_events(DocumentModel& model, Layout::RenderObject* render_tree);
+    // Would dispatch_scroll_events fire anything? Pure query (S007).
+    bool has_unflushed_scroll(const Layout::RenderObject* render_tree) const;
     // document.cookie accessors (8.1.5): supplied by the Tab, which is the only
     // layer that knows both the profile's jar and the current document URL.
     void set_cookie_accessors(std::function<std::string()> reader, std::function<void(std::string_view)> writer);

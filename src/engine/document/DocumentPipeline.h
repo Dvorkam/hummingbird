@@ -214,6 +214,18 @@ public:
     bool scroll_to_fragment(std::string_view url);
     // One `scroll` event per container that moved this frame (10.2.2).
     ScriptDispatchResult dispatch_scroll_events();
+    // True when the page or some scroll container has moved since the last
+    // dispatch_scroll_events(), i.e. exactly when the next flush would fire at
+    // least one `scroll` event. A pure query over the flush's own diff: it fires
+    // no event, runs no script and does not record positions, so calling it does
+    // not change what the next flush fires.
+    //
+    // For the Tab's frame (S007): after timers and animation frames have run,
+    // it says whether one of them moved a pane, which then needs a repaint this
+    // frame. Its `scroll` event still waits for the next flush, as in the spec.
+    // False without a render tree or a script engine. Costs one walk of the
+    // render tree.
+    bool has_unflushed_scroll() const;
     // Returns/clears a script-initiated location.hash change (7.7.3).
     std::optional<std::string> consume_location_change();
     // History API MVP (9.6.1). pushState/replaceState are reported for the Tab

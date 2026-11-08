@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <chrono>
 #include <fstream>
 #include <memory>
 #include <optional>
@@ -9,6 +10,7 @@
 #include <string_view>
 #include <vector>
 
+#include "core/platform_api/IScriptEngine.h"
 #include "core/platform_api/InputEvent.h"
 #include "core/platform_api/ResourceProviderFactory.h"
 #include "test_utils/HeadlessTabHarness.h"
@@ -1789,7 +1791,216 @@ void load_two_axis_page(HeadlessTabHarness& harness) {
     harness.navigate("https://scroll.test/");
     ASSERT_TRUE(harness.tick());
 }
+
+// Fixed-time driver for T-M10-REVIEW-SCHEDULED-SCROLL-1. Two 140px panes with
+// 500px content, a page larger than the viewport, and one counting `scroll`
+// listener per target. Ticks take an explicit time so timers fire on exact
+// frames.
+class ScheduledScrollTabTest : public testing::Test {
+protected:
+    void SetUp() override {
+        const std::string html = R"HTML(<!doctype html><html><head><style>
+          body { margin:0; padding:0; width:1600px; height:1200px; }
+          .pane { position:absolute; top:100px; width:140px; height:140px; overflow:auto; }
+          #a { left:10px; } #b { left:200px; }
+          .content { position:relative; width:500px; height:500px; }
+          .marker { position:absolute; left:90px; top:90px; }
+          #rootMarker { position:absolute; left:500px; top:350px; }
+          </style></head><body>
+          <div id="a" class="pane"><div class="content"><span class="marker">PANE_A</span></div></div>
+          <div id="b" class="pane"><div class="content"><span class="marker">PANE_B</span></div></div>
+          <span id="rootMarker">ROOT_MARKER</span>
+          <script>
+            var a=document.getElementById('a'), b=document.getElementById('b');
+            var aEvents=0, bEvents=0, rootEvents=0;
+            a.addEventListener('scroll',function(){aEvents++;});
+            b.addEventListener('scroll',function(){bEvents++;});
+            document.addEventListener('scroll',function(){rootEvents++;});
+          </script></body></html>)HTML";
+        auto script = Hummingbird::create_script_engine();
+        script_ = script.get();
+        harness_ = std::make_unique<HeadlessTabHarness>(
+            std::make_unique<InlineNetwork>(html), std::make_unique<InlineNetwork>(html),
+            Hummingbird::create_resource_provider(), nullptr, std::move(script));
+        harness_->navigate("https://scroll.test/");
+        ASSERT_TRUE(tick(0));
+        ASSERT_FALSE(tick(0));
+        paint();  // Establish the retained display list before any callback runs.
+    }
+
+    bool tick(int milliseconds) {
+        return harness_->tab().tick(graphics_, harness_->viewport(),
+                                    Hummingbird::Core::Clock::time_point{} + std::chrono::milliseconds(milliseconds));
+    }
+    void eval(std::string_view script) {
+        const auto result = script_->eval(script, "scheduled-scroll-test");
+        ASSERT_TRUE(result.ok) << result.error;
+    }
+    void paint() {
+        graphics_.texts.clear();
+        harness_->tab().paint(graphics_, harness_->viewport(), false);
+    }
+    void expect_move(std::string_view marker, Hummingbird::Layout::Point before, Hummingbird::Layout::Point offset) {
+        const auto after = graphics_.position(marker);
+        ASSERT_TRUE(after) << marker;
+        EXPECT_FLOAT_EQ(after->x, before.x - offset.x);
+        EXPECT_FLOAT_EQ(after->y, before.y - offset.y);
+    }
+
+    std::unique_ptr<HeadlessTabHarness> harness_;
+    Hummingbird::IScriptEngine* script_ = nullptr;
+    ViewportTextContext graphics_;
+};
 }  // namespace
+
+// A callback's scroll write paints in the tick the callback ran in; its
+// `scroll` event fires at the next tick's flush (HTML runs the scroll steps
+// before the animation-frame callbacks).
+TEST_F(ScheduledScrollTabTest, TimerPaneScrollPaintsInCurrentTick) {
+    const auto before = graphics_.position("PANE_A");
+    ASSERT_TRUE(before);
+    const auto passes = harness_->tab().style_layout_pass_count();
+    eval("setTimeout(function(){a.scrollTop=40; a.scrollTop=50; a.scrollLeft=60;},10)");
+    EXPECT_FALSE(tick(9));
+    EXPECT_TRUE(tick(10)) << "the scroll-only timer must request paint immediately";
+    EXPECT_EQ(harness_->tab().style_layout_pass_count(), passes) << "scrolling must not need a DOM rebuild";
+    paint();
+    expect_move("PANE_A", *before, {60, 50});
+    eval("if(aEvents!==0) throw new Error('the timer scroll event must wait for the next flush')");
+    (void)tick(11);
+    eval("if(aEvents!==1 || bEvents!==0 || rootEvents!==0) throw new Error('wrong next-frame event count')");
+    EXPECT_FALSE(tick(12));
+    eval("if(aEvents!==1) throw new Error('duplicate scroll event')");
+}
+
+TEST_F(ScheduledScrollTabTest, AnimationFramePaneScrollPaintsInCurrentTick) {
+    const auto before = graphics_.position("PANE_A");
+    ASSERT_TRUE(before);
+    const auto passes = harness_->tab().style_layout_pass_count();
+    eval("requestAnimationFrame(function(){a.scrollTo(60,50);})");
+    EXPECT_TRUE(tick(16)) << "the scroll-only animation callback must request paint immediately";
+    EXPECT_EQ(harness_->tab().style_layout_pass_count(), passes);
+    paint();
+    expect_move("PANE_A", *before, {60, 50});
+    eval("if(aEvents!==0) throw new Error('the frame scroll event must wait for the next flush')");
+    (void)tick(32);
+    eval("if(aEvents!==1 || bEvents!==0 || rootEvents!==0) throw new Error('wrong next-frame event count')");
+    EXPECT_FALSE(tick(48));
+}
+
+TEST_F(ScheduledScrollTabTest, ListenerScrollsPaintNowAndDispatchOncePerContainerNextTick) {
+    const auto before_a = graphics_.position("PANE_A");
+    const auto before_b = graphics_.position("PANE_B");
+    ASSERT_TRUE(before_a);
+    ASSERT_TRUE(before_b);
+    eval(R"JS(
+      a.addEventListener('scroll',function(){
+        if(aEvents===1){a.scrollTo(60,50); b.scrollTo(30,20);}
+      });
+      requestAnimationFrame(function(){a.scrollTo(20,20); b.scrollTo(10,10);});
+    )JS");
+    EXPECT_TRUE(tick(16));
+    paint();
+    expect_move("PANE_A", *before_a, {20, 20});
+    expect_move("PANE_B", *before_b, {10, 10});
+    eval("if(aEvents!==0 || bEvents!==0) throw new Error('frame moves dispatched before the next flush')");
+    EXPECT_TRUE(tick(32)) << "the listener's moves must paint in the flush's tick";
+    paint();
+    expect_move("PANE_A", *before_a, {60, 50});
+    expect_move("PANE_B", *before_b, {30, 20});
+    eval("if(aEvents!==1 || bEvents!==1) throw new Error('container dispatched twice in one frame')");
+    (void)tick(48);
+    eval("if(aEvents!==2 || bEvents!==2) throw new Error('listener moves lost their next-frame event')");
+    EXPECT_FALSE(tick(64));
+}
+
+TEST_F(ScheduledScrollTabTest, ListenerMovingAnUnqueuedPaneDefersItsEvent) {
+    const auto before_b = graphics_.position("PANE_B");
+    ASSERT_TRUE(before_b);
+    eval(R"JS(
+      a.addEventListener('scroll',function(){b.scrollTo(30,20);});
+      setTimeout(function(){a.scrollTop=20;},10);
+    )JS");
+    EXPECT_TRUE(tick(10));
+    eval("if(aEvents!==0 || bEvents!==0) throw new Error('timer move dispatched before the next flush')");
+    EXPECT_TRUE(tick(20));
+    paint();
+    expect_move("PANE_B", *before_b, {30, 20});
+    eval("if(aEvents!==1 || bEvents!==0) throw new Error('listener move dispatched in the same frame')");
+    (void)tick(30);
+    eval("if(aEvents!==1 || bEvents!==1) throw new Error('missing deferred pane event')");
+    EXPECT_FALSE(tick(40));
+}
+
+// Guard, not a repaint regression: the DOM mutation rebuilds and repaints on
+// its own. It pins that a rebuild keeps both the frame's and the listener's
+// scroll offsets and that the event timing holds across rebuilds.
+TEST_F(ScheduledScrollTabTest, CallbackAndListenerMutationsPreserveScrollAcrossRebuilds) {
+    const auto before = graphics_.position("PANE_A");
+    ASSERT_TRUE(before);
+    const auto passes = harness_->tab().style_layout_pass_count();
+    eval(R"JS(
+      a.addEventListener('scroll',function(){
+        if(aEvents===1){a.scrollTo(60,50); a.setAttribute('data-listener','yes');}
+      });
+      requestAnimationFrame(function(){a.scrollTo(20,20); a.setAttribute('data-frame','yes');});
+    )JS");
+    EXPECT_TRUE(tick(16));
+    EXPECT_EQ(harness_->tab().style_layout_pass_count(), passes + 1);
+    paint();
+    expect_move("PANE_A", *before, {20, 20});
+    eval("if(aEvents!==0 || a.scrollLeft!==20 || a.scrollTop!==20) throw new Error('rebuild lost the frame scroll')");
+    EXPECT_TRUE(tick(32));
+    EXPECT_EQ(harness_->tab().style_layout_pass_count(), passes + 2);
+    paint();
+    expect_move("PANE_A", *before, {60, 50});
+    eval(
+        "if(aEvents!==1 || a.scrollLeft!==60 || a.scrollTop!==50) throw new Error('rebuild lost the listener scroll')");
+    (void)tick(48);
+    eval("if(aEvents!==2) throw new Error('rebuild lost deferred event')");
+    EXPECT_FALSE(tick(64));
+}
+
+// Guard, not a repaint regression: a page scroll write already repaints
+// through the viewport scroll sink. It pins both axes through the root alias and
+// one `scroll` event at the next flush.
+TEST_F(ScheduledScrollTabTest, ScheduledRootAliasScrollPaintsBothAxesAndDispatchesOnce) {
+    const auto before = graphics_.position("ROOT_MARKER");
+    ASSERT_TRUE(before);
+    eval(R"JS(
+      requestAnimationFrame(function(){document.scrollingElement.scrollLeft=120;});
+      setTimeout(function(){document.scrollingElement.scrollTop=80;},10);
+    )JS");
+    EXPECT_TRUE(tick(16));
+    EXPECT_FLOAT_EQ(harness_->tab().scroll_x(), 120);
+    EXPECT_FLOAT_EQ(harness_->tab().scroll_y(), 80);
+    paint();
+    expect_move("ROOT_MARKER", *before, {120, 80});
+    eval("if(rootEvents!==0) throw new Error('root scroll dispatched before the next flush')");
+    (void)tick(32);
+    eval("if(rootEvents!==1 || aEvents!==0 || bEvents!==0) throw new Error('root alias dispatched twice')");
+    EXPECT_FALSE(tick(48));
+}
+
+// Gutenberg's S007#2 probes. HTML's "update the rendering" runs the scroll
+// steps before the animation-frame callbacks, so the MDN throttling pattern
+// `scroll -> requestAnimationFrame(update)` must run `update` in the same tick
+// as the wheel turn. Running callbacks before the flush (21c1d32) delays it a
+// tick, which makes scroll-linked effects trail the content by one frame.
+TEST_F(ScheduledScrollTabTest, PaneWheelScrollListenerRafRunsInTheSameTick) {
+    eval("var frames=0; a.addEventListener('scroll',function(){requestAnimationFrame(function(){frames++;});});");
+    harness_->tab().scroll_at({50, 150}, -30, harness_->viewport());
+    (void)tick(16);
+    eval("if(aEvents!==1 || frames!==1) throw new Error('aEvents='+aEvents+' frames='+frames)");
+}
+
+TEST_F(ScheduledScrollTabTest, PageWheelScrollListenerRafRunsInTheSameTick) {
+    eval(
+        "var frames=0; document.addEventListener('scroll',function(){requestAnimationFrame(function(){frames++;});});");
+    harness_->tab().scroll_at({700, 500}, -30, harness_->viewport());
+    (void)tick(16);
+    eval("if(rootEvents!==1 || frames!==1) throw new Error('rootEvents='+rootEvents+' frames='+frames)");
+}
 
 TEST(EngineTabTest, HorizontalViewportScrollMovesPaintAndHitTestingTogether) {
     HeadlessTabHarness harness(std::make_unique<InlineNetwork>(std::string(kTwoAxisPage)),

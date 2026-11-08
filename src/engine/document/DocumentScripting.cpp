@@ -109,6 +109,10 @@ DocumentScripting::DispatchResult DocumentScripting::dispatch_scroll_events(Docu
     return {result.handled, result.mutated, result.default_prevented};
 }
 
+bool DocumentScripting::has_unflushed_scroll(const Layout::RenderObject* render_tree) const {
+    return controller_->has_unflushed_scroll(render_tree);
+}
+
 DocumentScripting::DispatchResult DocumentScripting::run_timers(DocumentModel& model, double now_ms) {
     auto result = controller_->run_timers(model.dom_root(), model.dom_arena(), now_ms);
     return {result.handled, result.mutated, result.default_prevented};

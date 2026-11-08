@@ -143,22 +143,10 @@ bool DocumentScriptController::scroll_fragment_into_view(DOM::Node* dom_root, Co
 // Positions are keyed by DOM node, not by render object: the render tree is
 // rebuilt wholesale on mutation, so box pointers do not survive between frames
 // while the nodes they came from do.
-DocumentScriptController::ScriptDispatchResult DocumentScriptController::dispatch_scroll_events(
-    DOM::Node* dom_root, Core::ArenaAllocator* arena, Layout::RenderObject* render_tree) {
-    if (!render_tree || !script_engine_) {
-        return {};
-    }
-
-    // Collect first, dispatch second. A listener may mutate the DOM and force a
-    // render-tree rebuild, which would invalidate a walk still in progress.
-    struct Moved {
-        DOM::Node* target;  // null == the page
-        Layout::Point position;
-    };
-    std::vector<Moved> moved;
-    std::unordered_map<const DOM::Node*, Layout::Point> current;
-
-    std::function<void(Layout::RenderObject*, bool)> visit = [&](Layout::RenderObject* box, bool is_root) {
+DocumentScriptController::ScrollDiff DocumentScriptController::diff_scroll_positions(
+    const Layout::RenderObject* render_tree) const {
+    ScrollDiff diff;
+    std::function<void(const Layout::RenderObject*, bool)> visit = [&](const Layout::RenderObject* box, bool is_root) {
         if (!box) return;
         if (is_root || box->is_scroll_container()) {
             // The page reports as a null target; a pane reports as its element.
@@ -166,13 +154,13 @@ DocumentScriptController::ScriptDispatchResult DocumentScriptController::dispatc
             if (is_root || node) {
                 const Layout::Point position = box->scroll_offset();
                 const DOM::Node* key = node;
-                current[key] = position;
+                diff.positions[key] = position;
                 const auto previous = last_scroll_positions_.find(key);
                 const bool changed = previous == last_scroll_positions_.end()
                                          ? (position.x != 0.0f || position.y != 0.0f)
                                          : (previous->second.x != position.x || previous->second.y != position.y);
                 if (changed) {
-                    moved.push_back({node, position});
+                    diff.moved.push_back({node, position});
                 }
             }
         }
@@ -181,11 +169,23 @@ DocumentScriptController::ScriptDispatchResult DocumentScriptController::dispatc
         }
     };
     visit(render_tree, true);
+    return diff;
+}
+
+DocumentScriptController::ScriptDispatchResult DocumentScriptController::dispatch_scroll_events(
+    DOM::Node* dom_root, Core::ArenaAllocator* arena, Layout::RenderObject* render_tree) {
+    if (!render_tree || !script_engine_) {
+        return {};
+    }
+
+    // Collect first, dispatch second. A listener may mutate the DOM and force a
+    // render-tree rebuild, which would invalidate a walk still in progress.
+    auto diff = diff_scroll_positions(render_tree);
 
     // Record BEFORE dispatching: a listener that scrolls something else must
     // fire on the NEXT frame, not recursively on this one.
-    last_scroll_positions_ = std::move(current);
-    if (moved.empty()) {
+    last_scroll_positions_ = std::move(diff.positions);
+    if (diff.moved.empty()) {
         return {};
     }
 
@@ -193,10 +193,21 @@ DocumentScriptController::ScriptDispatchResult DocumentScriptController::dispatc
     if (!bind_host(dom_root, arena)) {
         return {};
     }
-    for (const auto& entry : moved) {
+    for (const auto& entry : diff.moved) {
         script_engine_->dispatch_scroll_event(entry.target);
     }
     return {true, script_host_.consume_mutations(), false};
+}
+
+// The same guard as the flush, so the answer is exactly "the next flush would
+// fire": without a script engine the flush fires nothing, so nothing is
+// unflushed. Read-only by construction (const): it can be called any number of
+// times between flushes without changing which events the next one fires.
+bool DocumentScriptController::has_unflushed_scroll(const Layout::RenderObject* render_tree) const {
+    if (!render_tree || !script_engine_) {
+        return false;
+    }
+    return !diff_scroll_positions(render_tree).moved.empty();
 }
 
 void DocumentScriptController::clear() {
