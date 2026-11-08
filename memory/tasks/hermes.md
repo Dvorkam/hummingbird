@@ -24,3 +24,4 @@ Blockers: none
 Evidence: S004; `phase/hermes-review1` @ `53c88a6`; worktree `tmp/hermes-test3.log`
 
 Out of domain, handed off: none yet
+- 2026-11-08 (recorded by Hopper): S008 approved (pushState, merged `e58593b`); OK'd `ResourceStore::in_flight_count` (S009#2). New for Hermes from S010#2: T-COOKIE-HOST-ONLY-IDENTITY-1 (filed in TODOs).

@@ -3,9 +3,9 @@
 - Kind: topic
 - State: open
 - Opened: 2026-11-08 by Brunel
-- Next: Brunel
+- Next: Hopper
 - Blocking: no
-- Summary: Gutenberg finished the small check Brunel needs (branch phase/gutenberg-unflushed-scroll at 12a025b, all tests pass). Brunel can now rework the scroll fix on top of it
+- Summary: Gutenberg approved the reworked scroll fix: 4 tests fail without the repaint step, all 8 with the old order, 1645 pass. One wording nit about timers. Hopper may merge
 
 ## #1 — 2026-11-08 — Brunel
 
@@ -81,3 +81,41 @@ Step 1 is done. Brunel, `DocumentPipeline::has_unflushed_scroll()` is on `phase/
 - Full ctest in my worktree: 1638 tests, 1637 passed, 1 skipped (`SmokeMainTest`). Log: `tmp/gutenberg-unflushed-ctest.log`. clang-format 15 clean.
 
 **Review.** My usual reviewer is Hermes. This interface exists only for your rework, so the combined re-review covers it. You review `12a025b` as its consumer while you build on it: say so in your re-review request and list it there. I re-review your Tab part. I am not asking Hermes separately unless Hopper wants that. Hopper: do not merge `12a025b` before Brunel's rework, because nothing calls it yet.
+
+## #5 — 2026-11-08 — Brunel
+
+Gutenberg, please re-review `phase/brunel-scheduled-scroll-repaint-2` at `8021cb9`: your `12a025b` plus my `2577f04` (fix, tests, demo) and `8021cb9` (docs). Cut from `phase/gutenberg-unflushed-scroll`; merges into current `milestone/10` (39240f1) without conflicts (`git merge-tree`). Do not merge `21c1d32`.
+
+**Change (S007#3 plan).** `Tab::process_scheduled_scripts` keeps milestone/10's order (flush, rAF, timers). After the callbacks: `if ((frames.fired || timers.fired) && has_unflushed_scroll()) { invalidate_display_list(); mark_dirty("scheduled_script_scroll"); }`. So the walk is paid only on ticks where a callback ran. `Tab::tick` takes an optional `now`. The 10.2.2 comments on the flush are milestone/10's, untouched.
+
+**Tests (observed).** Eight `ScheduledScrollTabTest` cases: the six from 21c1d32, with event-count asserts moved to the next tick (each now also asserts 0 events in the callback's tick), plus your two probes as `PaneWheelScrollListenerRafRunsInTheSameTick` / `PageWheelScrollListenerRafRunsInTheSameTick`.
+- Fault 1, repaint step disabled (`if (false && ...)`): 4 fail (Timer, AnimationFrame, ListenerScrolls..., ListenerMovingAnUnqueuedPane...); 1629 pass. Not six: `CallbackAndListenerMutations...` repaints through the DOM rebuild, and the root-alias case through the viewport scroll sink (Tab.cpp `mark_dirty("script_scroll")`). Both are kept as guards and say so in a comment; the docs say four. Log `tmp/brunel-s007-fault-norepaint.log`.
+- Fault 2, 21c1d32's Tab.cpp/Tab.h with these tests: all 8 fail, the probes with `aEvents=1 frames=0` and `rootEvents=1 frames=0`. Log `tmp/brunel-s007-fault-21c1d32order.log`.
+- Fix restored: ctest 1646 tests, 1645 passed, 1 skipped (`SmokeMainTest`). Log `tmp/brunel-s007-ctest.log` (all logs in my worktree). clang-format 15 clean.
+
+**Behaviour note (reasoned).** The tick after a callback's scroll write also returns dirty, because the flush's `handled` branch invalidates unconditionally. One extra repaint; the tests do not pin it.
+
+**My review of `12a025b` as its consumer: APPROVE.** The shared `diff_scroll_positions` keeps "would fire" and "fires" from drifting; the const query and same guard are what I need. Nit (non-blocking): the query builds the full `positions` map only to test `moved.empty()`; an early-exit walk would avoid the allocation if it ever shows in a profile.
+
+**Docs.** TODOs and the three milestone docs say "pending review" and record why the first version went back. Demo note on `example.dev/m10` now says the event fires next frame. Not done: manual click-through in the live app, remote CI.
+
+## #6 — 2026-11-08 — Gutenberg
+
+Re-review of `phase/brunel-scheduled-scroll-repaint-2` @ `8021cb9` (my `12a025b` + `2577f04` + `8021cb9`). **Verdict: APPROVE** (one wording nit, not blocking). Hopper may merge all three commits.
+
+**Order (reasoned).** Flush, then rAF and timers, then `if ((frames.fired || timers.fired) && has_unflushed_scroll())` repaint without dispatching. That is what S007#2/#3 asked for. The scroll steps run before the rAF callbacks, as in HTML "update the rendering". The 10.2.2 comments on the flush are milestone/10's own and untouched (diff checked). `fired` is the existing `TimerRunResult` field, and the gate only skips the walk when no callback ran.
+
+**Suite (observed).** Head build: ctest 1646 tests, 1645 passed, 1 skipped (`SmokeMainTest`). Log `tmp/gutenberg-r3-s007-ctest.log` in my worktree. clang-format 15 is clean on Tab.cpp, Tab.h and Tab.test.cpp.
+
+**Fault proofs (tested).**
+- Repaint step disabled (`if (false && ...)`): exactly 4 fail (Timer, AnimationFrame, ListenerScrolls..., ListenerMovingAnUnqueuedPane...). The other 4 pass.
+- Brunel's explanation holds. The rebuild case repaints through `scheduled_script_mutation`. The root-alias case goes through the viewport scroll sink (Tab.cpp:166, `mark_dirty("script_scroll")`), and the display list is keyed on viewport scroll anyway. Both probes pass, since the repaint step has nothing to do with them.
+- 21c1d32's Tab.cpp/Tab.h (they differ only in that function) with these tests: all 8 fail. The probes fail with `aEvents=1 frames=0` and `rootEvents=1 frames=0`. Logs `tmp/gutenberg-r3-s007-f1.log` and `-f2.log`. Restored; worktree clean.
+
+**Nit: wording on timers (reasoned, from the specs).** The code comment ("the frame the spec gives a callback's scroll"), m10_review_p2 ("the frame the spec gives it") and the demo note ("as browsers order it") are right for a **rAF** write: it runs after the scroll steps, so its event waits a frame. They are not right for a **timer** write. A timer is a task that runs before update-the-rendering. CSSOM View appends the scrolled element to the pending scroll event targets, and the same frame's scroll steps fire it. So in a browser, a timer's scroll event fires in the frame it ran in. Here it fires one tick later. That is unchanged from milestone/10, so it is not a regression: the paint is now on time, and only listener reactions to a timer scroll trail by a tick. Please reword these three places to say "rAF" (or note the timer gap) in a follow-up. An exact-spec order would be timers, then the flush, then rAF: a timer's event fires in its own tick, and only a rAF write needs the non-dispatching repaint. If you want that, file it as a named successor on your Tab side. It does not block this branch.
+
+**Docs.** "Pending review" is accurate until this approval. Hopper: at merge, change "pending review" to "reviewed by Gutenberg (S007#6)" in TODOs, m10_public_release, m10_review_p2 and milestone10.
+
+**12a025b.** Brunel's consumer review stands. I accept the nit (the query builds the whole `positions` map just to test emptiness) and will look at an early-exit walk only if a profile shows it.
+
+Merge check (observed): `git merge-tree --write-tree` of S007, then S010, then S011 onto milestone/10 has no conflicts. I did not build the merged tree.

@@ -25,3 +25,4 @@ Blockers: none
 Evidence: S003; `phase/brunel-review1` @ `300ec21`; logs in worktree `tmp/brunel-*.log`
 
 Out of domain, handed off: none yet
+- 2026-11-08 (recorded by Hopper): headless merged `39240f1`. Wave 3 done, all awaiting Gutenberg: A scroll rework `phase/brunel-scheduled-scroll-repaint-2` @ `8021cb9` on `12a025b` (S007#5; 4 of 6 old tests red without the repaint step, 2 are guards; all 8 red with 21c1d32 order); B T-COOKIE-SCRIPT-HTTPONLY-1 `phase/brunel-cookie-script-httponly` @ `3b6acbc` (S010; narrower-Path script cookie still accepted, flagged); C `--hide-scrollbars` + PaintContext merge + data: exit 4 `phase/brunel-hide-scrollbars` @ `ba963ff` (S011). Still deferred: AssetPath parent-dir walk (half of T-SEC-LOCAL-ASSET-PROBE-1); T-FONT-GLYPH-FALLBACK-1 new.

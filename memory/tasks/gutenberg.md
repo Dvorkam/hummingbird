@@ -25,3 +25,4 @@ Blockers: none
 Evidence: S005; `phase/gutenberg-review1` @ `bc2d851`; worktree `tmp/gutenberg-*.log`
 
 Out of domain, handed off: none yet
+- 2026-11-08 (recorded by Hopper): reviewed Brunel's wave 3, all APPROVE (S007#6, S010#2, S011#2); `12a025b` merged with the scroll rework. Watch: Brunel's timer-wording follow-up (T-SCROLL-TIMER-EVENT-ORDER-1). Deferred nit: early-exit walk in `diff_scroll_positions` only if a profile shows it. Next for Gutenberg: T-JS-WINDOW-LOAD-EVENT-1.
