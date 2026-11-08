@@ -3517,3 +3517,63 @@ TEST(StyleEngineTest, AVarLeadingAShorthandIsOneComponent) {
         EXPECT_FLOAT_EQ(style->padding.left, 10.0f);
     }
 }
+
+// A percentage font-size is a fraction of the PARENT's font size, and a
+// percentage line-height a fraction of the element's own. Both used to fall
+// through every branch of their appliers and be dropped without a word -- so
+// `html { font-size: 62.5% }`, the idiom that makes `1rem` mean 10px, left rem
+// at 16px and every rem-sized thing on such a page 60% too big.
+TEST(StyleEngineTest, PercentFontSizeAndLineHeightResolve) {
+    {
+        Hummingbird::Core::ArenaAllocator arena(8192);
+        auto body = style_one_div(arena, "body { font-size: 20px; } #subject { font-size: 150%; line-height: 50%; }");
+        const auto style = body->get_children()[0]->get_computed_style();
+        EXPECT_FLOAT_EQ(style->font_size, 30.0f) << "150% of the parent's 20px";
+        EXPECT_FLOAT_EQ(style->line_height, 15.0f) << "50% of the element's own 30px";
+    }
+    {
+        // `normal` is the reset for an inherited line-height (0 = font metrics).
+        Hummingbird::Core::ArenaAllocator arena(8192);
+        auto body = style_one_div(arena, "body { line-height: 40px; } #subject { line-height: normal; }");
+        const auto style = body->get_children()[0]->get_computed_style();
+        EXPECT_FLOAT_EQ(style->line_height, 0.0f) << "`normal` kept the parent's 40px";
+    }
+}
+
+TEST(StyleEngineTest, PercentHtmlFontSizeMovesRem) {
+    Hummingbird::Core::ArenaAllocator arena(8192);
+    Hummingbird::Html::Parser html_parser(arena, "<html><body><div id=\"icon\"></div></body></html>");
+    auto parsed = html_parser.parse();
+    ASSERT_TRUE(parsed.dom);
+
+    Parser parser("html { font-size: 62.5%; } #icon { width: 1.6rem; }");
+    auto sheet = parser.parse();
+    StyleEngine engine;
+    engine.apply(sheet, parsed.dom.get());
+
+    const auto* icon = find_element_by_id(parsed.dom.get(), "icon");
+    ASSERT_NE(icon, nullptr);
+    auto icon_style = icon->get_computed_style();
+    ASSERT_TRUE(icon_style);
+    ASSERT_TRUE(icon_style->width.has_value());
+    EXPECT_FLOAT_EQ(icon_style->width->px, 16.0f) << "1.6rem against a 62.5% (10px) root";
+}
+
+// Values the computed style already models but the text appliers did not map,
+// so they fell through without a word and the element kept its inherited value.
+// `white-space: pre` is the same Preserve mode the UA sheet gives <pre>; and in
+// a left-to-right engine `start`/`end` ARE left/right -- ignoring them kept a
+// centred parent's alignment on a child that asked for `start`.
+TEST(StyleEngineTest, PreAndLogicalTextAlignValuesAreApplied) {
+    Hummingbird::Core::ArenaAllocator arena(8192);
+    auto body = style_one_div(arena,
+                              "body { text-align: center; } "
+                              "#subject { white-space: pre; text-align: start; }");
+    const auto style = body->get_children()[0]->get_computed_style();
+    EXPECT_EQ(style->whitespace, ComputedStyle::WhiteSpace::Preserve);
+    EXPECT_EQ(style->text_align, ComputedStyle::TextAlign::Left) << "`start` kept the parent's centring";
+
+    Hummingbird::Core::ArenaAllocator arena2(8192);
+    auto body2 = style_one_div(arena2, "#subject { text-align: end; }");
+    EXPECT_EQ(body2->get_children()[0]->get_computed_style()->text_align, ComputedStyle::TextAlign::Right);
+}

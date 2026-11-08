@@ -44,6 +44,7 @@ static constexpr std::string_view Default = "default";
 static constexpr std::string_view Pointer = "pointer";
 static constexpr std::string_view Text = "text";
 static constexpr std::string_view NoWrap = "nowrap";
+static constexpr std::string_view Pre = "pre";
 static constexpr std::string_view Uppercase = "uppercase";
 static constexpr std::string_view Lowercase = "lowercase";
 static constexpr std::string_view Capitalize = "capitalize";

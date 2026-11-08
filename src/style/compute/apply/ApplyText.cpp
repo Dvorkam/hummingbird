@@ -65,11 +65,23 @@ bool apply_text_property(Property property, const Value& value, ComputedStyle& s
                 } else if (value.length.unit == Unit::Rem) {
                     style.font_size = value.length.value * context.root_font_size;
                     overrides.font_size = true;
+                } else if (value.length.unit == Unit::Percent) {
+                    // A fraction of the PARENT's size, exactly like `em`. This
+                    // branch was missing, so `html { font-size: 62.5% }` -- the
+                    // idiom that makes 1rem mean 10px -- was dropped silently.
+                    style.font_size = value.length.value / 100.0f * context.parent_font_size;
+                    overrides.font_size = true;
                 }
             }
             return true;
         case Property::LineHeight:
-            if (value.type == Value::Type::Length && value.length.unit == Unit::Px) {
+            if (value.type == Value::Type::Identifier && value.ident == ValueNames::Normal) {
+                style.line_height = 0.0f;  // 0 = from the font's metrics (see ComputedStyle)
+                overrides.line_height = true;
+            } else if (value.type == Value::Type::Length && value.length.unit == Unit::Percent) {
+                style.line_height = value.length.value / 100.0f * style.font_size;
+                overrides.line_height = true;
+            } else if (value.type == Value::Type::Length && value.length.unit == Unit::Px) {
                 style.line_height = value.length.value;
                 overrides.line_height = true;
             } else if (value.type == Value::Type::Length && value.length.unit == Unit::Em) {
@@ -85,13 +97,16 @@ bool apply_text_property(Property property, const Value& value, ComputedStyle& s
             return true;
         case Property::TextAlign:
             if (value.type == Value::Type::Identifier) {
-                if (value.ident == ValueNames::Left) {
+                // `start`/`end` ARE left/right in this left-to-right engine.
+                // Unmapped, they kept the inherited alignment, so a child
+                // asking for `start` stayed centred under a centred parent.
+                if (value.ident == ValueNames::Left || value.ident == ValueNames::Start) {
                     style.text_align = ComputedStyle::TextAlign::Left;
                     overrides.text_align = true;
                 } else if (value.ident == ValueNames::Center) {
                     style.text_align = ComputedStyle::TextAlign::Center;
                     overrides.text_align = true;
-                } else if (value.ident == ValueNames::Right) {
+                } else if (value.ident == ValueNames::Right || value.ident == ValueNames::End) {
                     style.text_align = ComputedStyle::TextAlign::Right;
                     overrides.text_align = true;
                 }
@@ -235,6 +250,12 @@ bool apply_text_property(Property property, const Value& value, ComputedStyle& s
                     overrides.whitespace = true;
                 } else if (value.ident == ValueNames::NoWrap) {
                     style.whitespace = ComputedStyle::WhiteSpace::NoWrap;
+                    overrides.whitespace = true;
+                } else if (value.ident == ValueNames::Pre) {
+                    // The mode the UA sheet gives <pre>; only CSS could not ask
+                    // for it. (`pre-wrap`/`pre-line` need a mode that both
+                    // preserves and wraps, which the computed style lacks.)
+                    style.whitespace = ComputedStyle::WhiteSpace::Preserve;
                     overrides.whitespace = true;
                 }
             }
