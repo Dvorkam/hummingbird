@@ -150,8 +150,11 @@ void ResourceLoader::fetch_for_script(const ScriptFetchRequest& request, std::st
     // Only http(s) is fetchable. Anything else — file:, data:, a relative URL the
     // host could not resolve — is rejected here rather than handed to a transport
     // that refuses schemes silently.
+    // A URL carrying credentials is a TypeError in Fetch (the Request
+    // constructor rejects it), and every browser refuses it; a navigation to
+    // one instead loads with them stripped (send_request).
     auto target = Core::parse_absolute_url(request.url);
-    if (!target || (target->scheme != "http" && target->scheme != "https")) {
+    if (!target || (target->scheme != "http" && target->scheme != "https") || Core::url_has_credentials(request.url)) {
         failure.failure = ScriptFetchFailure::BadUrl;
         failure.url = request.url;
         if (callback) callback(std::move(failure));
@@ -383,10 +386,17 @@ bool ResourceLoader::apply_deadline(RedirectChain& chain, NetworkRequestOptions&
     return true;
 }
 
-void ResourceLoader::send_request(INetwork& network, const std::string& url, NetworkRequestOptions options,
+void ResourceLoader::send_request(INetwork& network, const std::string& requested_url, NetworkRequestOptions options,
                                   std::function<void(NetworkResponse)> callback,
                                   const Core::CookieRequestContext& context, std::optional<std::string> request_body,
                                   RedirectChain chain) {
+    // Credentials embedded in the URL are ignored (T-URL-CREDENTIALS-1): the
+    // page at `https://user:pass@host/` loads, and the credentials go nowhere.
+    // Stripped first, at the one place every request and every redirect hop
+    // passes, because libcurl turns userinfo in the URL it is handed into Basic
+    // auth, and because the filter, cookie, cache and Referer code below must
+    // all see the URL that is actually requested.
+    const std::string url = Core::strip_url_credentials(requested_url);
     if (chain.visited.empty()) {
         chain.filter_initiator_host = context.initiator_host;
     }

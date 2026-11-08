@@ -11,6 +11,7 @@
 
 #include "core/net/Cors.h"
 #include "core/utils/Log.h"
+#include "core/utils/Url.h"
 #include "platform/net/CurlTlsConfig.h"
 #include "platform/net/NetworkRequestUtils.h"
 
@@ -65,7 +66,11 @@ int abort_when_stopping(void* clientp, curl_off_t, curl_off_t, curl_off_t, curl_
 void apply_common_curl_options(CURL* curl, const std::string& url, std::string& body_buffer,
                                Core::HttpHeaders& header_buffer, const NetworkRequestOptions& options,
                                const std::atomic<bool>* stopping) {
-    curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
+    // ResourceLoader strips credentials from every URL it sends; this is the
+    // backstop for a direct INetwork user, since libcurl turns `user:pass@` in
+    // the URL into Basic auth. Hummingbird never sends URL credentials.
+    // CURLOPT_URL copies the string, so the temporary is enough.
+    curl_easy_setopt(curl, CURLOPT_URL, Core::strip_url_credentials(url).c_str());
     // The ENGINE follows redirects, not curl (story 8.3.1). Letting curl do it
     // hides intermediate hops, so their Set-Cookie headers never reach the jar
     // and no per-hop cookie/method policy is possible. A 3xx is therefore

@@ -14,8 +14,21 @@ struct UrlParts {
     std::string path;
 };
 
+// Credentials in the authority (`https://user:pass@host/`) are skipped: the host
+// is what follows the last '@', and `UrlParts` does not carry them.
 std::optional<UrlParts> parse_absolute_url(std::string_view url);
 
+// |url| with any userinfo (`user:pass@`) removed from its authority, otherwise
+// unchanged. Hummingbird ignores credentials embedded in URLs: a page at such a
+// URL loads, and the credentials are never sent (libcurl would turn them into
+// Basic auth) nor shown.
+std::string strip_url_credentials(std::string_view url);
+
+// True when |url|'s authority carries userinfo.
+bool url_has_credentials(std::string_view url);
+
+// Address-bar input to a navigable URL. Credentials are dropped, as browsers
+// display a URL without them.
 std::string normalize_input_url(std::string_view input);
 
 // Resolve |href| relative to |base_url|. If |href| is absolute, returns it unchanged.

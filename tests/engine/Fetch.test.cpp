@@ -883,6 +883,30 @@ TEST(FetchTest, AuthorizationDoesNotFollowACrossOriginRedirect) {
     EXPECT_FALSE(fx.net->sent_headers[2].contains("Authorization")) << "the token followed a cross-origin redirect";
 }
 
+// Credentials in a URL (T-URL-CREDENTIALS-1). Fetch's Request constructor
+// throws a TypeError for one, which is what every browser does; the engine's
+// BadUrl is that TypeError. Nothing may be sent.
+TEST(FetchTest, AFetchOfACredentialedUrlIsRefused) {
+    CorsFixture fx{allow_any()};
+    ScriptFetchRequest request;
+    request.url = "https://user:secret@page.test/data";
+    EXPECT_EQ(fx.run(request).failure, ScriptFetchFailure::BadUrl);
+    EXPECT_TRUE(fx.net->calls.empty());
+}
+
+// A server's Location is not the page's to vet, so a credentialed one is
+// followed, with the credentials removed, like a navigation to one.
+TEST(FetchTest, ARedirectToACredentialedLocationIsFollowedWithoutThem) {
+    RedirectCorsFixture fx;
+    fx.net->redirect("https://page.test/api", "https://user:secret@page.test/v2");
+    const auto got = fx.run("https://page.test/api");
+
+    ASSERT_EQ(fx.net->visited.size(), 2u);
+    EXPECT_EQ(fx.net->visited[1], "https://page.test/v2");
+    EXPECT_FALSE(fx.net->sent_headers[1].contains("Authorization"));
+    EXPECT_EQ(got.failure, ScriptFetchFailure::None);
+}
+
 // Story 9.2.4 through the real loader: a permitted cross-origin response still
 // does not hand over every header it carries.
 TEST(FetchTest, ACrossOriginResponseExposesOnlyPermittedHeaders) {

@@ -487,6 +487,72 @@ TEST(ResourceLoaderTest, SubresourceCarriesDocumentReferer) {
               "https://example.test/page.html");
 }
 
+// --- credentials embedded in URLs (T-URL-CREDENTIALS-1) ----------------------
+// `https://user:pass@host/` loads, with the credentials removed before anything
+// is sent: no Authorization header, nothing in the URL the transport is handed
+// (libcurl turns userinfo into Basic auth), nothing in a Referer.
+
+static bool mentions_secret(const CapturingNetwork::Request& request) {
+    if (request.url.find("secret") != std::string::npos) return true;
+    for (const auto& field : request.options.headers.fields()) {
+        if (field.value.find("secret") != std::string::npos) return true;
+    }
+    return false;
+}
+
+TEST(ResourceLoaderTest, ANavigationToACredentialedUrlLoadsWithoutThem) {
+    auto network = std::make_unique<CapturingNetwork>();
+    auto* network_ptr = network.get();
+    network_ptr->body = "<html>loaded</html>";
+
+    ResourceLoader loader(std::move(network), std::make_unique<CapturingNetwork>(), nullptr, nullptr);
+    loader.navigate("https://user:secret@example.test/page");
+    auto batch = loader.consume_pending_updates();
+
+    ASSERT_EQ(network_ptr->requests.size(), 1u);
+    EXPECT_EQ(network_ptr->requests[0].url, "https://example.test/page");
+    EXPECT_FALSE(mentions_secret(network_ptr->requests[0]));
+    EXPECT_TRUE(network_ptr->requests[0].options.headers.get("Authorization").empty());
+
+    ASSERT_TRUE(batch.is_ready(ResourceType::Document));
+    // Where the tab says it landed: the address bar and history show this.
+    EXPECT_EQ(batch.effective_url, "https://example.test/page");
+    auto view = loader.view(batch.document_url, ResourceType::Document);
+    ASSERT_TRUE(view.has_value());
+    EXPECT_EQ(view->body, "<html>loaded</html>");
+}
+
+TEST(ResourceLoaderTest, ACredentialedSubresourceNeverReachesTheNetworkWithThem) {
+    auto network = std::make_unique<CapturingNetwork>();
+    auto* network_ptr = network.get();
+    network_ptr->body = "IMG";
+
+    ResourceLoader loader(std::move(network), std::make_unique<CapturingNetwork>(), nullptr, nullptr);
+    loader.request_images({"https://user:secret@cdn.test/a.png", "//secret@cdn.test/b.png"},
+                          "https://example.test/page.html");
+
+    ASSERT_EQ(network_ptr->requests.size(), 2u);
+    EXPECT_EQ(network_ptr->requests[0].url, "https://cdn.test/a.png");
+    EXPECT_EQ(network_ptr->requests[1].url, "https://cdn.test/b.png");
+    for (const auto& request : network_ptr->requests) {
+        EXPECT_FALSE(mentions_secret(request)) << request.url;
+    }
+}
+
+TEST(ResourceLoaderTest, ARefererNeverCarriesCredentials) {
+    auto network = std::make_unique<CapturingNetwork>();
+    auto* network_ptr = network.get();
+    network_ptr->body = "body { color: red; }";
+
+    ResourceLoader loader(std::move(network), std::make_unique<CapturingNetwork>(), nullptr, nullptr);
+    loader.request_stylesheets({"/style.css"}, "https://user:secret@example.test/page.html");
+
+    ASSERT_EQ(network_ptr->requests.size(), 1u);
+    EXPECT_EQ(network_ptr->requests[0].url, "https://example.test/style.css");
+    EXPECT_EQ(network_ptr->requests[0].options.headers.get("Referer"), "https://example.test/page.html");
+    EXPECT_FALSE(mentions_secret(network_ptr->requests[0]));
+}
+
 TEST(ResourceLoaderTest, StoresAnimatedImagesWhenDecoderProvidesFrames) {
     auto fallback = std::make_unique<CapturingNetwork>();
     auto* fallback_ptr = fallback.get();

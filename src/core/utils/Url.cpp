@@ -118,39 +118,61 @@ std::string base_dir(std::string_view path) {
     return std::string(path.substr(0, slash + 1));
 }
 
+// Where |url|'s authority lies, for a `scheme://authority...` URL. RFC 3986
+// §3.2: the authority ends at the first '/', '?' or '#'. Ending it only at '/'
+// made `https://evil.example?.bank.example` parse with host
+// `evil.example?.bank.example` — which domain-matches `bank.example`, so the
+// jar sent bank's cookies to a request the transport delivered to
+// evil.example, and accepted `Domain=bank.example` cookies back from it.
+struct AuthoritySpan {
+    size_t begin = 0;
+    size_t end = 0;
+};
+
+std::optional<AuthoritySpan> authority_span(std::string_view url) {
+    const size_t scheme_pos = scheme_separator(url);
+    if (scheme_pos == std::string_view::npos) return std::nullopt;
+    const size_t begin = scheme_pos + 3;
+    const size_t end = url.find_first_of("/?#", begin);
+    return AuthoritySpan{begin, end == std::string_view::npos ? url.size() : end};
+}
+
+// Where the userinfo of |url| ends, i.e. one past its last '@' (WHATWG: an '@'
+// inside the userinfo is data, so the host follows the LAST one), or nullopt
+// when the authority carries none.
+std::optional<size_t> userinfo_end(std::string_view url, const AuthoritySpan& span) {
+    const size_t at = url.substr(0, span.end).rfind('@');
+    if (at == std::string_view::npos || at < span.begin) return std::nullopt;
+    return at + 1;
+}
+
 }  // namespace
 
 std::optional<UrlParts> parse_absolute_url(std::string_view url) {
     url = Utils::trim_ascii_whitespace(url);
-    const size_t scheme_pos = scheme_separator(url);
-    if (scheme_pos == std::string_view::npos) return std::nullopt;
+    const auto span = authority_span(url);
+    if (!span) return std::nullopt;
 
     UrlParts out;
-    out.scheme = Utils::to_lower(url.substr(0, scheme_pos));
-    std::string_view rest = url.substr(scheme_pos + 3);
-    if (rest.empty()) return std::nullopt;
+    out.scheme = Utils::to_lower(url.substr(0, span->begin - 3));
+    if (span->begin >= url.size()) return std::nullopt;
 
-    // RFC 3986 §3.2: the authority ends at the first '/', '?' or '#'. Ending it
-    // only at '/' made `https://evil.example?.bank.example` parse with host
-    // `evil.example?.bank.example` — which domain-matches `bank.example`, so the
-    // jar sent bank's cookies to a request the transport delivered to
-    // evil.example, and accepted `Domain=bank.example` cookies back from it.
-    const size_t path_pos = rest.find_first_of("/?#");
-    std::string_view authority = path_pos == std::string_view::npos ? rest : rest.substr(0, path_pos);
-    if (path_pos == std::string_view::npos) {
+    std::string_view rest = url.substr(span->end);
+    if (rest.empty()) {
         out.path = "/";
-    } else if (rest[path_pos] == '/') {
-        out.path = std::string(rest.substr(path_pos));
+    } else if (rest.front() == '/') {
+        out.path = std::string(rest);
     } else {
-        out.path = "/" + std::string(rest.substr(path_pos));  // `host?q` is `host/?q`
+        out.path = "/" + std::string(rest);  // `host?q` is `host/?q`
     }
 
-    // Userinfo (`user:pass@host`) is refused rather than parsed. The transport
-    // would act on it (libcurl sends the credentials), and nothing above this
-    // layer is prepared for a URL that carries them: until that is designed, a
-    // URL with credentials is not one the engine will load. Before this check
-    // the `user@host` form parsed with the '@' inside the host.
-    if (authority.find('@') != std::string_view::npos) return std::nullopt;
+    // Credentials (`user:pass@host`) are skipped, not carried: Hummingbird
+    // ignores them (README, "Behaviour notes"). The host is what the transport
+    // contacts once ResourceLoader has stripped them (strip_url_credentials), so
+    // cookies and origins key on that host. Before 1186b0d, `user@host` parsed
+    // with the '@' inside the host.
+    const size_t host_begin = userinfo_end(url, *span).value_or(span->begin);
+    std::string_view authority = url.substr(host_begin, span->end - host_begin);
 
     size_t port_pos = authority.find(':');
     if (port_pos == std::string_view::npos) {
@@ -173,6 +195,21 @@ std::optional<UrlParts> parse_absolute_url(std::string_view url) {
     return out;
 }
 
+std::string strip_url_credentials(std::string_view url) {
+    const auto span = authority_span(url);
+    if (!span) return std::string(url);
+    const auto end = userinfo_end(url, *span);
+    if (!end) return std::string(url);
+    std::string out(url.substr(0, span->begin));
+    out.append(url.substr(*end));
+    return out;
+}
+
+bool url_has_credentials(std::string_view url) {
+    const auto span = authority_span(url);
+    return span && userinfo_end(url, *span).has_value();
+}
+
 std::string normalize_input_url(std::string_view input) {
     input = Utils::trim_ascii_whitespace(input);
     if (input.empty()) return {};
@@ -183,20 +220,22 @@ std::string normalize_input_url(std::string_view input) {
         return std::string(input);
     }
 
+    // Credentials are dropped here, so the address bar, history and the
+    // document's own URL never hold them (browsers display a URL without them).
     if (input.rfind("//", 0) == 0) {
         std::string normalized("https:");
         normalized.append(input);
-        return normalized;
+        return strip_url_credentials(normalized);
     }
 
     if (has_scheme(input)) {
-        return std::string(input);
+        return strip_url_credentials(input);
     }
 
     // If it's a bare host/path, default to https.
     std::string normalized("https://");
     normalized.append(input);
-    return normalized;
+    return strip_url_credentials(normalized);
 }
 
 std::string resolve_url(std::string_view base_url, std::string_view href) {
