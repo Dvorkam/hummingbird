@@ -383,6 +383,30 @@ TEST(ExtensionHostTest, ManifestDeclaredRulesLoadIntoTheFilter) {
     EXPECT_FALSE(filter->match(script_request("https://example.com/app.js")).blocked);
 }
 
+// rule_resources is contained to the extension's own directory, exactly as
+// background.entry always was. It used to be joined to the root unchecked, so
+// `../x` (or an absolute path) read any file the browser could open.
+TEST(ExtensionHostTest, RuleResourcesCannotLeaveTheExtensionDirectory) {
+    TempDirGuard root(std::filesystem::temp_directory_path() / "hummingbird-ext-host-test-rules-escape");
+    auto ext_root = root.path() / "escaper";
+    write_text(ext_root / "bg.js", "");
+    write_text(root.path() / "outside.json", kBlockTrackerRules);
+
+    auto ext = make_loaded_extension(ext_root, "Escaper", "bg.js", {"declarativeRequest"});
+    ext.manifest.rule_resources = {"../outside.json", (root.path() / "outside.json").string()};
+    std::vector<Hummingbird::Engine::LoadedExtension> extensions;
+    extensions.push_back(std::move(ext));
+
+    auto filter = std::make_shared<Hummingbird::Core::RequestFilter>();
+    Hummingbird::Engine::ExtensionHost host([]() { return Hummingbird::create_script_engine(); });
+    host.set_request_filter(filter);
+    host.set_extensions(std::move(extensions));
+    host.start_background_scripts();
+
+    EXPECT_FALSE(filter->match(script_request("https://tracker.net/a.js")).blocked)
+        << "rules were read from outside the extension directory";
+}
+
 // Declaring rules in the manifest must not be a way around asking for the
 // capability — otherwise the permission is a formality the JS path observes and
 // the static path ignores.

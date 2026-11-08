@@ -1,12 +1,12 @@
 #include "engine/extensions/ExtensionHost.h"
 
-#include <fstream>
-#include <iterator>
 #include <optional>
 #include <sstream>
 #include <utility>
+#include <vector>
 
 #include "core/utils/Log.h"
+#include "engine/extensions/ExtensionLoader.h"
 #include "engine/extensions/FilterRuleSet.h"
 
 namespace Hummingbird::Engine {
@@ -22,11 +22,6 @@ constexpr std::string_view kDeclarativeRequestPermission = "declarativeRequest";
 // the entire curated list, replaced by whatever one call happened to pass.
 std::string dynamic_rules_source(std::string_view id) {
     return std::string(id) + "#dynamic";
-}
-std::optional<std::string> read_file_to_string(const std::filesystem::path& path) {
-    std::ifstream file(path, std::ios::in | std::ios::binary);
-    if (!file) return std::nullopt;
-    return std::string((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
 }
 
 std::string js_string_literal(std::string_view input) {
@@ -181,7 +176,7 @@ bool ExtensionHost::start_background_script(Runtime& runtime) {
         return false;
     }
 
-    auto source = read_file_to_string(runtime.extension.background_entry_path);
+    auto source = read_extension_file(runtime.extension.background_entry_path);
     if (!source) {
         errors_.push_back(ExtensionRuntimeError{runtime.extension.manifest.name, "failed to read background script",
                                                 runtime.extension.background_entry_path});
@@ -275,10 +270,19 @@ void ExtensionHost::load_static_rules(const Runtime& runtime) {
 
     std::vector<Core::FilterRule> rules;
     for (const auto& relative : runtime.extension.manifest.rule_resources) {
-        const auto path = runtime.extension.root_dir / relative;
-        auto source = read_file_to_string(path);
+        // Contained like background.entry. Joining the manifest's string to the
+        // root directly let `../../x` or an absolute path read any file the
+        // browser can, and feed it to the parser (whose errors are logged).
+        std::vector<ExtensionLoadError> path_errors;
+        const auto path =
+            resolve_extension_file(runtime.extension.root_dir, relative, "rule_resources entry", &path_errors);
+        if (!path) {
+            HB_LOG_WARN("[ext] " << id << " ruleset " << relative << " rejected: " << path_errors.front().message);
+            continue;
+        }
+        auto source = read_extension_file(*path);
         if (!source) {
-            HB_LOG_WARN("[ext] " << id << " ruleset not readable: " << path.string());
+            HB_LOG_WARN("[ext] " << id << " ruleset not readable: " << path->string());
             continue;
         }
         auto parsed = parse_filter_rule_set(*source);
