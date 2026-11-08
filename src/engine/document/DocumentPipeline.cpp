@@ -574,6 +574,10 @@ DocumentPipeline::ScriptDispatchResult DocumentPipeline::dispatch_scroll_events(
     return {result.handled, result.mutated, result.default_prevented};
 }
 
+bool DocumentPipeline::has_unflushed_scroll() const {
+    return scripting_->has_unflushed_scroll(model_->render_tree());
+}
+
 bool DocumentPipeline::scroll_to_fragment(std::string_view url) {
     // Story 10.2.2. `#anchor` scrolls the target's NEAREST scroll container, not
     // unconditionally the page — which is the whole reason this goes through

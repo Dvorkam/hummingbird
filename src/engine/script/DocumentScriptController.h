@@ -60,6 +60,9 @@ public:
     // Fires `scroll` at every container that moved since the last frame (10.2.2).
     ScriptDispatchResult dispatch_scroll_events(DOM::Node* dom_root, Core::ArenaAllocator* arena,
                                                 Layout::RenderObject* render_tree);
+    // Whether dispatch_scroll_events would fire anything right now: the same
+    // diff, without recording positions or running script.
+    bool has_unflushed_scroll(const Layout::RenderObject* render_tree) const;
     void set_cookie_accessors(std::function<std::string()> reader, std::function<void(std::string_view)> writer);
     void set_storage_accessor(std::function<Core::StorageArea*()> accessor);
     // fetch (9.1.1): supplied by the Tab, which owns the loader and the URL.
@@ -110,6 +113,19 @@ private:
     bool bind_host(DOM::Node* dom_root, Core::ArenaAllocator* arena);
     ScriptDispatchResult eval_inline_script(DOM::Node* dom_root, Core::ArenaAllocator* arena, std::string_view script,
                                             std::string_view context_name);
+
+    // One walk of the scroll containers (the page first), compared against
+    // last_scroll_positions_. The flush and the query share it so that "would
+    // fire" and "fires" cannot drift apart.
+    struct ScrollMove {
+        DOM::Node* target;  // null == the page
+        Layout::Point position;
+    };
+    struct ScrollDiff {
+        std::vector<ScrollMove> moved;
+        std::unordered_map<const DOM::Node*, Layout::Point> positions;  // every container, moved or not
+    };
+    ScrollDiff diff_scroll_positions(const Layout::RenderObject* render_tree) const;
 
     ScriptEnginePtr script_engine_;
     DocumentScriptHost script_host_;

@@ -2112,6 +2112,129 @@ TEST(DocumentPipelineTest, ANewDocumentDoesNotInheritScrollEventState) {
         << "the new page fired a synthetic scroll event from the old page's position";
 }
 
+// has_unflushed_scroll (S007) is the flush's diff WITHOUT the flush. The Tab
+// asks it after timers and animation frames run, to repaint a pane a callback
+// moved, while the `scroll` event waits for the next frame's flush. So it must
+// (1) see every move the flush would see, (2) fire nothing, and (3) leave the
+// recorded positions alone, or the next flush would miss the event.
+namespace {
+constexpr const char* kTwoPanesHtml = R"HTML(
+<!doctype html>
+<html>
+  <head><style>
+    body { margin: 0; padding: 0; }
+    .pane { width: 100px; height: 100px; overflow: auto; }
+    .tall { height: 900px; }
+    #page { height: 2000px; }
+  </style></head>
+  <body>
+    <div id="a" class="pane"><div class="tall"></div></div>
+    <div id="b" class="pane"><div class="tall"></div></div>
+    <p id="count">0</p>
+    <div id="page"></div>
+    <script>
+      window.__scrolls = 0;
+      document.getElementById('a').addEventListener('scroll', function () {
+        window.__scrolls += 1;
+        document.getElementById('count').textContent = String(window.__scrolls);
+        // A listener that scrolls another pane: per 10.2.2 that pane's event
+        // belongs to the NEXT frame.
+        document.getElementById('b').scrollTop = 40;
+      });
+    </script>
+  </body>
+</html>
+)HTML";
+
+struct TwoPanesFixture {
+    ResourceStore store;
+    std::unique_ptr<Hummingbird::IResourceProvider> provider = Hummingbird::create_resource_provider();
+    std::unique_ptr<DocumentPipeline> pipeline;
+    TestGraphicsContext graphics;
+    Rect viewport{0, 0, 200, 200};
+
+    bool load() {
+        pipeline =
+            std::make_unique<DocumentPipeline>(&store, provider.get(), nullptr, Hummingbird::create_script_engine());
+        if (!pipeline->parse_html(kTwoPanesHtml)) return false;
+        pipeline->apply_styles_and_layout(graphics, viewport, "https://example.dev");
+        (void)pipeline->run_scripts();
+        pipeline->apply_styles_and_layout(graphics, viewport, "https://example.dev");
+        return pipeline->render_root() != nullptr;
+    }
+    Hummingbird::Layout::RenderObject* box(std::string_view id) const {
+        return const_cast<Hummingbird::Layout::RenderObject*>(find_render_by_id(pipeline->render_root(), id));
+    }
+    // The listener's counter, read from the DOM (not the render tree, which a
+    // mutation would make stale).
+    std::string scroll_count() const {
+        const auto* count = box("count");
+        const auto* element = count ? dynamic_cast<const Hummingbird::DOM::Element*>(count->get_dom_node()) : nullptr;
+        if (!element || element->get_children().empty()) return {};
+        const auto* text = dynamic_cast<const Hummingbird::DOM::Text*>(element->get_children().front().get());
+        return text ? text->get_text() : std::string{};
+    }
+};
+}  // namespace
+
+TEST(DocumentPipelineTest, HasUnflushedScrollSeesAPaneMoveWithoutFiringItsEvent) {
+    TwoPanesFixture page;
+    ASSERT_TRUE(page.load());
+    auto* pane = page.box("a");
+    ASSERT_NE(pane, nullptr);
+
+    EXPECT_FALSE(page.pipeline->has_unflushed_scroll()) << "nothing has moved yet";
+
+    pane->set_scroll_offset(Point{0.0f, 30.0f});
+    EXPECT_TRUE(page.pipeline->has_unflushed_scroll());
+    EXPECT_TRUE(page.pipeline->has_unflushed_scroll()) << "asking twice must give the same answer";
+    EXPECT_EQ(page.scroll_count(), "0") << "the query ran the scroll listener";
+
+    // The query left the recorded positions alone, so the flush still fires.
+    const auto flushed = page.pipeline->dispatch_scroll_events();
+    EXPECT_TRUE(flushed.handled) << "the query consumed the move the flush should have fired";
+    page.pipeline->apply_styles_and_layout(page.graphics, page.viewport, "https://example.dev");
+    EXPECT_EQ(page.scroll_count(), "1");
+}
+
+TEST(DocumentPipelineTest, HasUnflushedScrollIsFalseAfterAFlushUnlessAListenerMovedSomethingElse) {
+    TwoPanesFixture page;
+    ASSERT_TRUE(page.load());
+    page.box("a")->set_scroll_offset(Point{0.0f, 30.0f});
+
+    // The flush fires a's listener, which writes b.scrollTop. b's move is
+    // recorded neither as flushed nor as fired: it is next frame's event, and
+    // the query has to report it so the Tab repaints b now.
+    ASSERT_TRUE(page.pipeline->dispatch_scroll_events().handled);
+    EXPECT_TRUE(page.pipeline->has_unflushed_scroll()) << "b, moved by a's listener, waits for the next flush";
+
+    ASSERT_TRUE(page.pipeline->dispatch_scroll_events().handled);
+    EXPECT_FALSE(page.pipeline->has_unflushed_scroll()) << "a still frame after a flush has nothing unflushed";
+    EXPECT_FALSE(page.pipeline->dispatch_scroll_events().handled) << "and the flush agrees";
+}
+
+TEST(DocumentPipelineTest, HasUnflushedScrollCoversThePageAndEmptyDocuments) {
+    TwoPanesFixture page;
+    // No document yet: no render tree, nothing to diff.
+    page.pipeline = std::make_unique<DocumentPipeline>(&page.store, page.provider.get(), nullptr,
+                                                       Hummingbird::create_script_engine());
+    EXPECT_FALSE(page.pipeline->has_unflushed_scroll());
+
+    ASSERT_TRUE(page.load());
+    // The page itself (the Tab's viewport offset), not only panes.
+    page.pipeline->sync_viewport_scroll(page.viewport, {0.0f, 120.0f});
+    EXPECT_TRUE(page.pipeline->has_unflushed_scroll()) << "a page scroll is a scroll too";
+    ASSERT_TRUE(page.pipeline->dispatch_scroll_events().handled);
+    EXPECT_FALSE(page.pipeline->has_unflushed_scroll());
+
+    // A new document starts with nothing unflushed, even though the old one
+    // was left scrolled.
+    page.pipeline->reset();
+    ASSERT_TRUE(page.pipeline->parse_html("<html><body style='margin:0'>new</body></html>"));
+    page.pipeline->apply_styles_and_layout(page.graphics, page.viewport, "https://example.dev/new");
+    EXPECT_FALSE(page.pipeline->has_unflushed_scroll());
+}
+
 // A pane's scroll position must survive a DOM mutation.
 //
 // Story 10.2.1 moved scroll offsets ONTO the render objects, and the render tree
