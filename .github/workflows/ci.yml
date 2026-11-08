@@ -2,7 +2,9 @@ name: CI
 
 on:
   push:
-    branches: [ master ]
+    # Milestone branches too: GCC and Clang reject code MSVC accepts, and a
+    # milestone used to meet those compilers only at its release PR.
+    branches: [ master, "milestone/**" ]
     paths-ignore:
       - "doc/**"
       - "**.md"
@@ -167,7 +169,7 @@ jobs:
           HB_HEADLESS: "1"
           SDL_RENDER_DRIVER: "software"
 
-  # JOB 3: Parser Fuzzing (short, coverage-guided) — story 7.5.3.
+  # JOB 4: Parser Fuzzing (short, coverage-guided) — story 7.5.3.
   # Builds the libFuzzer targets with clang (ASan + coverage) and runs each for a
   # bounded time seeded from tests/fuzz/corpus. A crash fails the job and its
   # reproducer is uploaded so it can be checked into the corpus (fix-forward).
