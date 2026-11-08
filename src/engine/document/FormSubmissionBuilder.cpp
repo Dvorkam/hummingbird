@@ -101,21 +101,23 @@ void collect_associated_inputs(const DOM::Node* node, std::string_view form_id,
     }
 }
 
-std::string append_query(std::string base, std::string_view query) {
-    if (query.empty()) {
-        return base;
+// A GET submission REPLACES the action URL's query with the form data and keeps
+// its fragment (HTML "mutate action URL"). This used to append to an existing
+// query — sending `?x=1&q=...` where every browser sends `?q=...` — and wrote
+// the query after a fragment, where the server never sees it.
+std::string with_form_query(std::string action, std::string_view query) {
+    std::string fragment;
+    if (const size_t hash = action.find('#'); hash != std::string::npos) {
+        fragment = action.substr(hash);
+        action.resize(hash);
     }
-    const bool has_query = base.find('?') != std::string::npos;
-    if (!has_query) {
-        base.push_back('?');
-        base.append(query);
-        return base;
+    if (const size_t question = action.find('?'); question != std::string::npos) {
+        action.resize(question);
     }
-    if (!base.empty() && base.back() != '?' && base.back() != '&') {
-        base.push_back('&');
-    }
-    base.append(query);
-    return base;
+    action.push_back('?');
+    action.append(query);
+    action.append(fragment);
+    return action;
 }
 
 FormSubmitMethod parse_form_method(const DOM::Element& form) {
@@ -204,7 +206,7 @@ std::optional<FormSubmission> build_form_submission_from_dom(const DOM::Node* do
         return submission;
     }
 
-    submission.url = append_query(std::move(resolved_action), encoded_fields);
+    submission.url = with_form_query(std::move(resolved_action), encoded_fields);
     return submission;
 }
 

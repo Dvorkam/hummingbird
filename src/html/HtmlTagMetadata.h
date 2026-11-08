@@ -25,7 +25,7 @@ inline bool is_head_only_tag(std::string_view name) {
     return Core::Utils::equals_ignore_case(name, Hummingbird::Html::TagNames::Title) ||
            Core::Utils::equals_ignore_case(name, Hummingbird::Html::TagNames::Meta) ||
            Core::Utils::equals_ignore_case(name, Hummingbird::Html::TagNames::Link) ||
-           Core::Utils::equals_ignore_case(name, "base");
+           Core::Utils::equals_ignore_case(name, Hummingbird::Html::TagNames::Base);
 }
 
 // Escapable raw-text (RCDATA) elements: markup is likewise not recognized, but
@@ -48,10 +48,18 @@ inline bool is_text_control_tag(std::string_view name) {
     return name == Hummingbird::Html::TagNames::Input || name == Hummingbird::Html::TagNames::Textarea;
 }
 
+// The HTML spec's void elements: a CLOSED list, and every entry matters. A
+// missing one is not a missing feature — the element stays on the open-element
+// stack and swallows every following sibling as its child. For <base> that is
+// the whole page: it sits in <head>, `</head>` cannot pop it, and everything
+// after it landed inside a head that never renders.
 inline bool is_void_tag(std::string_view name) {
     static constexpr std::string_view kVoidTags[] = {
-        Hummingbird::Html::TagNames::Meta, Hummingbird::Html::TagNames::Link,  Hummingbird::Html::TagNames::Br,
-        Hummingbird::Html::TagNames::Img,  Hummingbird::Html::TagNames::Input, Hummingbird::Html::TagNames::Hr};
+        Hummingbird::Html::TagNames::Area,  Hummingbird::Html::TagNames::Base,  Hummingbird::Html::TagNames::Br,
+        Hummingbird::Html::TagNames::Col,   Hummingbird::Html::TagNames::Embed, Hummingbird::Html::TagNames::Hr,
+        Hummingbird::Html::TagNames::Img,   Hummingbird::Html::TagNames::Input, Hummingbird::Html::TagNames::Link,
+        Hummingbird::Html::TagNames::Meta,  Hummingbird::Html::TagNames::Param, Hummingbird::Html::TagNames::Source,
+        Hummingbird::Html::TagNames::Track, Hummingbird::Html::TagNames::Wbr};
     for (auto tag : kVoidTags) {
         if (tag == name) return true;
     }

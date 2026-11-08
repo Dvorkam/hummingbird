@@ -1,6 +1,7 @@
 #include "platform/script/QuickJSScriptEngine.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <string>
 #include <utility>
@@ -20,6 +21,20 @@
 namespace Hummingbird::Platform {
 
 namespace {
+// QuickJS's default recursion budget is 1 MiB, measured down from where the
+// runtime was created — the size of a Windows thread's WHOLE default stack. So
+// unbounded recursion in page script overflowed the native stack before
+// QuickJS's own check fired, and `function f(){ return f() + 1 } f()` killed the
+// browser with STATUS_STACK_OVERFLOW instead of throwing a RangeError.
+//
+// Three quarters of that 1 MiB leaves 256 KiB for the native frames above the
+// runtime's creation point and for host callbacks (innerHTML parsing, focus
+// dispatch) that run below the last JS frame QuickJS checked. A JS call costs
+// about 5 KiB of native stack in an MSVC build, so this allows roughly 150
+// nested calls — fewer than any browser, which is why the real fix is a bigger
+// thread stack with a budget sized to it (see T-JS-STACK-BUDGET-1).
+constexpr size_t kMaxScriptStackBytes = 768 * 1024;
+
 // RAII: brackets one JS entry point (a script eval, an event dispatch, a single
 // timer or animation-frame callback) so the engine can tell a nested entry from
 // the outermost one. Only the outermost may run the microtask checkpoint
@@ -1581,8 +1596,11 @@ JSValue QuickJSScriptEngine::js_native_fetch(JSContext* ctx, JSValueConst /*this
 
         JSValue body = JS_GetPropertyStr(ctx, argv[1], "body");
         if (!JS_IsUndefined(body) && !JS_IsNull(body)) {
-            if (const char* text = JS_ToCString(ctx, body); text) {
-                request.body = text;
+            // Length-carrying on purpose: a body is data, and a NUL inside it
+            // is a byte to send, not the end of the string.
+            size_t length = 0;
+            if (const char* text = JS_ToCStringLen(ctx, &length, body); text) {
+                request.body.assign(text, length);
                 request.has_body = true;
                 JS_FreeCString(ctx, text);
             }
@@ -1643,7 +1661,9 @@ JSValue QuickJSScriptEngine::make_fetch_payload(const ScriptFetchResponse& respo
     JS_SetPropertyStr(context_, payload, "status", JS_NewInt32(context_, static_cast<int32_t>(response.status)));
     JS_SetPropertyStr(context_, payload, "ok", JS_NewBool(context_, response.ok() ? 1 : 0));
     JS_SetPropertyStr(context_, payload, "url", JS_NewString(context_, response.url.c_str()));
-    JS_SetPropertyStr(context_, payload, "body", JS_NewString(context_, response.body.c_str()));
+    // With its length: `JS_NewString` stops at the first NUL, which silently
+    // truncated any response body that carried one.
+    JS_SetPropertyStr(context_, payload, "body", JS_NewStringLen(context_, response.body.data(), response.body.size()));
 
     // Headers as an array of [name, value] pairs, not an object: a response can
     // repeat a field (Set-Cookie), and an object would silently drop all but one.
@@ -1742,6 +1762,7 @@ QuickJSScriptEngine::QuickJSScriptEngine() {
         HB_LOG_ERROR("[script] failed to create QuickJS runtime");
         return;
     }
+    JS_SetMaxStackSize(runtime_, kMaxScriptStackBytes);
     register_runtime_classes();
     if (!create_context()) {
         JS_FreeRuntime(runtime_);

@@ -112,6 +112,7 @@ private:
     void maybe_close_paragraph(ParseState& state, std::string_view tag_name);
     void pop_to_matching_ancestor(ParseState& state, std::string_view tag_name);
     void maybe_close_list_item(ParseState& state, std::string_view tag_name);
+    void maybe_close_option(ParseState& state, std::string_view tag_name);
     void warn_depth_limit();
 
     Tokenizer m_tokenizer;

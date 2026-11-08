@@ -151,6 +151,26 @@ TEST(HtmlEntityDecoderTest, TheLongestNameInTheTableIsReachable) {
     EXPECT_EQ(text("&CounterClockwiseContourIntegralX;"), "&CounterClockwiseContourIntegralX;");
 }
 
+// The spec's numeric character reference end state maps 0x80-0x9F through
+// Windows-1252, because that is what every page writing `&#146;` meant. These
+// used to decode to C1 control characters and render as nothing.
+TEST(HtmlEntityDecoderTest, NumericReferencesInTheC1RangeMapThroughWindows1252) {
+    EXPECT_EQ(text("don&#146;t"), "don\xE2\x80\x99t");      // U+2019 right single quote
+    EXPECT_EQ(text("a &#150; b"), "a \xE2\x80\x93 b");      // U+2013 en dash
+    EXPECT_EQ(text("&#151;"), "\xE2\x80\x94");              // U+2014 em dash
+    EXPECT_EQ(text("&#x80;5"), "\xE2\x82\xAC" "5");         // U+20AC euro sign
+    EXPECT_EQ(text("&#147;q&#148;"), "\xE2\x80\x9Cq\xE2\x80\x9D");
+    EXPECT_EQ(text("&#x9F;"), "\xC5\xB8");                  // U+0178, the table's last entry
+    // The five unassigned holes keep their own code point.
+    EXPECT_EQ(text("&#x81;"), "\xC2\x81");
+    EXPECT_EQ(text("&#x9D;"), "\xC2\x9D");
+    // Neighbours of the range are untouched.
+    EXPECT_EQ(text("&#x7F;"), "\x7F");
+    EXPECT_EQ(text("&#xA0;"), "\xC2\xA0");
+    // Attribute values go through the same decoder.
+    EXPECT_EQ(attribute("&#146;"), "\xE2\x80\x99");
+}
+
 TEST(HtmlEntityDecoderTest, TextWithNoAmpersandIsReturnedUnchanged) {
     EXPECT_EQ(text(""), "");
     EXPECT_EQ(text("plain text"), "plain text");

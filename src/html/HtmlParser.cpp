@@ -158,6 +158,7 @@ void Parser::handle_start_tag(const StartTagToken& tag_data, ParseState& state) 
         }
     }
     maybe_close_list_item(state, lowered_name);
+    maybe_close_option(state, lowered_name);
     maybe_close_paragraph(state, lowered_name);
 
     // HTML parsers treat SVG content as "foreign content". We currently do not build a full SVG DOM/render tree
@@ -489,6 +490,20 @@ void Parser::pop_to_matching_ancestor(ParseState& state, std::string_view tag_na
     }
     if (found) {
         state.open_elements.resize(match_index);
+    }
+}
+
+// Spec "in body", start tag option/optgroup: "If the current node is an option
+// element, pop the current node off the stack of open elements." Without it the
+// common unclosed form `<option>A<option selected>B` nested B inside A, and a
+// `<select>` — which reads its direct option children — never saw B at all.
+void Parser::maybe_close_option(ParseState& state, std::string_view tag_name) {
+    if (tag_name != Hummingbird::Html::TagNames::Option && tag_name != Hummingbird::Html::TagNames::OptGroup) return;
+    if (state.open_elements.size() <= 1) return;
+    if (auto* top_el = dynamic_cast<DOM::Element*>(state.open_elements.back())) {
+        if (top_el->get_tag_name() == Hummingbird::Html::TagNames::Option) {
+            state.open_elements.pop_back();
+        }
     }
 }
 

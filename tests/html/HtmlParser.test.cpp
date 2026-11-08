@@ -6,6 +6,7 @@
 #include <string>
 
 #include "core/dom/DomDepthLimit.h"
+#include "html/HtmlTagMetadata.h"
 #include "html/HtmlTagNames.h"
 #include "style/registry/CssPropertyNames.h"
 
@@ -764,4 +765,120 @@ TEST(HtmlParserTest, ResourceLinkListsCarryDecodedUrls) {
 
     ASSERT_EQ(result.image_links.size(), 1u);
     EXPECT_EQ(result.image_links[0], "/wiki/Special:CentralAutoLogin/start?useformat=desktop&type=1x1&usesul3=1");
+}
+
+// The HTML spec's void elements are a closed list of fourteen; this parser knew
+// six. A missing one stays on the open-element stack and swallows every later
+// sibling as its child. For <base> that was the whole page: it sits in <head>,
+// `</head>` cannot pop it, and every body element landed inside a head that
+// never renders — a blank page for any site that declares a base URL.
+TEST(HtmlParserTest, EveryVoidElementClosesItselfIncludingBaseInHead) {
+    std::string_view html =
+        "<html><head><base href=\"/\"><title>t</title></head>"
+        "<body><p id=\"para\">a<wbr>b</p>"
+        "<table id=\"table\"><col><col><tr><td>x</td></tr></table>"
+        "<video><source src=\"a.mp4\"><track src=\"a.vtt\"></video>"
+        "<object><param name=\"n\" value=\"v\"></object><embed src=\"e.swf\">"
+        "<map><area href=\"#a\"></map>"
+        "<span id=\"after\">after</span></body></html>";
+    Hummingbird::Core::ArenaAllocator arena(16384);
+    Parser parser(arena, html);
+    auto result = parser.parse();
+    ASSERT_NE(result.dom, nullptr);
+    auto* body = body_of(result);
+    ASSERT_NE(body, nullptr);
+
+    // The content is in the body, not swallowed by <base> in the head.
+    const auto* para = element_by_id(result.dom.get(), "para");
+    ASSERT_NE(para, nullptr);
+    EXPECT_EQ(para->get_parent(), body);
+    EXPECT_EQ(para->get_children().size(), 3u) << "\"a\", <wbr>, \"b\" — the text after <wbr> is not inside it";
+    const auto* after = element_by_id(result.dom.get(), "after");
+    ASSERT_NE(after, nullptr);
+    EXPECT_EQ(after->get_parent(), body);
+
+    // <col> must not adopt the row that follows it.
+    const auto* table = element_by_id(result.dom.get(), "table");
+    ASSERT_NE(table, nullptr);
+    EXPECT_EQ(table->get_children().size(), 3u) << "col, col, tr as siblings";
+
+    // And generally: no void element ever has children.
+    std::function<void(const Hummingbird::DOM::Node*)> check = [&](const Hummingbird::DOM::Node* node) {
+        if (const auto* element = dynamic_cast<const Hummingbird::DOM::Element*>(node)) {
+            if (TagMetadata::is_void_tag(element->get_tag_name())) {
+                EXPECT_TRUE(element->get_children().empty()) << "<" << element->get_tag_name() << "> has children";
+            }
+        }
+        for (const auto& child : node->get_children()) check(child.get());
+    };
+    check(result.dom.get());
+    for (std::string_view tag : {"area", "base", "col", "embed", "param", "source", "track", "wbr"}) {
+        EXPECT_TRUE(TagMetadata::is_void_tag(tag)) << tag;
+    }
+}
+
+// Spec "tag open state": only an ASCII letter starts a tag. The tokenizer used
+// to accept any alphanumeric — `1<2` opened an element named "2" — and when no
+// name followed at all it swallowed everything up to the next '>' as text, so
+// `x < y <b>bold</b>` printed "<b>" literally and lost the bold.
+TEST(HtmlParserTest, LessThanNotFollowedByALetterIsTextAndKeepsTheMarkupAfterIt) {
+    std::string_view html = "<p id=\"p\">1<2 and x < y <b>bold</b> <3</p><p id=\"tail\">end<";
+    Hummingbird::Core::ArenaAllocator arena(8192);
+    Parser parser(arena, html);
+    auto result = parser.parse();
+    ASSERT_NE(result.dom, nullptr);
+
+    const auto* p = element_by_id(result.dom.get(), "p");
+    ASSERT_NE(p, nullptr);
+    const auto& children = p->get_children();
+    ASSERT_EQ(children.size(), 3u);
+    const auto* before = dynamic_cast<const Hummingbird::DOM::Text*>(children[0].get());
+    ASSERT_NE(before, nullptr);
+    EXPECT_EQ(before->get_text(), "1<2 and x < y ");
+    const auto* bold = dynamic_cast<const Hummingbird::DOM::Element*>(children[1].get());
+    ASSERT_NE(bold, nullptr);
+    EXPECT_EQ(bold->get_tag_name(), TagNames::B);
+    const auto* after = dynamic_cast<const Hummingbird::DOM::Text*>(children[2].get());
+    ASSERT_NE(after, nullptr);
+    EXPECT_EQ(after->get_text(), " <3");
+
+    // A '<' at the end of the input is text too, rather than silently dropped.
+    const auto* tail = element_by_id(result.dom.get(), "tail");
+    ASSERT_NE(tail, nullptr);
+    ASSERT_EQ(tail->get_children().size(), 1u);
+    const auto* tail_text = dynamic_cast<const Hummingbird::DOM::Text*>(tail->get_children()[0].get());
+    ASSERT_NE(tail_text, nullptr);
+    EXPECT_EQ(tail_text->get_text(), "end<");
+}
+
+// Spec "in body": an option or optgroup start tag first pops a current option.
+// The unclosed form below is common in hand-written forms; without the pop each
+// option nested inside the previous one, and `<select>` — which reads its
+// direct option children — saw only the first and lost the selected one.
+TEST(HtmlParserTest, AnOptionStartTagClosesTheOpenOption) {
+    std::string_view html =
+        "<select id=\"s\"><option>A<option selected>B<optgroup label=\"g\"><option>C<option>D</select>"
+        "<p id=\"after\">after</p>";
+    Hummingbird::Core::ArenaAllocator arena(8192);
+    Parser parser(arena, html);
+    auto result = parser.parse();
+    ASSERT_NE(result.dom, nullptr);
+
+    const auto* select = element_by_id(result.dom.get(), "s");
+    ASSERT_NE(select, nullptr);
+    const auto& options = select->get_children();
+    ASSERT_EQ(options.size(), 3u) << "option A, option B, optgroup";
+    const auto tag_of = [](const Hummingbird::DOM::Node* node) {
+        const auto* element = dynamic_cast<const Hummingbird::DOM::Element*>(node);
+        return element ? element->get_tag_name() : std::string("#text");
+    };
+    EXPECT_EQ(tag_of(options[0].get()), TagNames::Option);
+    EXPECT_EQ(options[0]->get_children().size(), 1u) << "A holds only its own text";
+    EXPECT_EQ(tag_of(options[1].get()), TagNames::Option);
+    ASSERT_EQ(tag_of(options[2].get()), TagNames::OptGroup);
+    EXPECT_EQ(options[2]->get_children().size(), 2u) << "C and D are siblings inside the group";
+
+    const auto* after = element_by_id(result.dom.get(), "after");
+    ASSERT_NE(after, nullptr);
+    EXPECT_EQ(after->get_parent(), body_of(result));
 }
