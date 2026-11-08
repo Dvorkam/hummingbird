@@ -2069,6 +2069,50 @@ TEST(ScriptEngineTest, PushStateRejectsACrossOriginUrlWithoutChangingState) {
     EXPECT_FALSE(engine->consume_history_change().has_value()) << "a rejected URL must not reach the Tab";
 }
 
+// The document URL never carries credentials: a typed or followed
+// `https://user:pass@host/` loads with them removed (README "Behaviour notes").
+// Same origin is not enough for a history URL: per HTML "can have its URL
+// rewritten", the username and password must match too, so any credentials
+// throw SecurityError. Otherwise a page could put them back into the address
+// bar and the history list with push/replaceState.
+TEST(ScriptEngineTest, PushAndReplaceStateRejectAUrlWithCredentials) {
+    Hummingbird::Core::ArenaAllocator arena(4096, 4);
+    auto root = Hummingbird::DOM::Element::create(arena, "div");
+    Hummingbird::Engine::DocumentScriptHost host;
+    host.reset(root.get(), &arena);
+    auto engine = Hummingbird::create_script_engine();
+    ASSERT_NE(engine, nullptr);
+    engine->bind_host(&host);
+    engine->set_location("https://example.dev/app/list");
+
+    const auto result = engine->eval(
+        "var urls = ['https://user:pass@example.dev/app/next', 'https://user@example.dev/',"
+        "            'https://:pass@example.dev/', '//user:pass@example.dev/app/next'];"
+        "for (var i = 0; i < urls.length; i++) {"
+        "  for (var m = 0; m < 2; m++) {"
+        "    var caught = null;"
+        "    try {"
+        "      if (m === 0) history.pushState({ n: i }, '', urls[i]);"
+        "      else history.replaceState({ n: i }, '', urls[i]);"
+        "    } catch (error) { caught = error; }"
+        "    var call = (m === 0 ? 'pushState ' : 'replaceState ') + urls[i];"
+        "    if (!caught || caught.name !== 'SecurityError') throw new Error('no SecurityError: ' + call);"
+        "    if (location.href !== 'https://example.dev/app/list') throw new Error('location changed: ' + call);"
+        "    if (history.state !== null) throw new Error('history state changed: ' + call);"
+        "  }"
+        "}",
+        "inline");
+
+    EXPECT_TRUE(result.ok) << result.error;
+    EXPECT_FALSE(engine->consume_history_change().has_value()) << "a rejected URL must not reach the Tab";
+
+    // An '@' after the authority is not userinfo: such a URL is still allowed.
+    ASSERT_TRUE(engine->eval("history.pushState(null, '', '/users/@me?cc=a@b#c@d');", "inline").ok);
+    const auto change = engine->consume_history_change();
+    ASSERT_TRUE(change.has_value());
+    EXPECT_EQ(change->url, "https://example.dev/users/@me?cc=a@b#c@d");
+}
+
 TEST(ScriptEngineTest, SynchronousPushStateCallsPreserveEveryEntryInOrder) {
     Hummingbird::Core::ArenaAllocator arena(4096, 4);
     auto root = Hummingbird::DOM::Element::create(arena, "div");
