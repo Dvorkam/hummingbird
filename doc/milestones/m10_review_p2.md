@@ -132,6 +132,36 @@ using the standards-mode answer everywhere.
 
 ### T-M10-REVIEW-SCHEDULED-SCROLL-1 — timer/rAF scrolling misses its current frame
 
+**Completed, pending review.** Written 2026-09-27 as uncommitted WIP; landed on
+`phase/brunel-scheduled-scroll-repaint-2` on 2026-11-08 after a first version
+was sent back in review (S007).
+
+The first version moved the scroll flush after the callbacks. That fixed the
+repaint but broke the spec order: HTML's "update the rendering" runs the scroll
+steps before the animation-frame callbacks, so a rAF requested by a scroll
+listener (`scroll -> requestAnimationFrame(update)`, the throttling pattern MDN
+recommends) runs in the same frame as the wheel turn. Callbacks-first delayed
+that `update` by one tick, so scroll-linked effects trailed the content.
+
+The landed fix keeps the flush first. After the timers and animation frames, if
+one of them ran and `DocumentPipeline::has_unflushed_scroll()` reports a moved
+container, the Tab invalidates the retained display list and marks itself dirty
+without dispatching. The write paints in this tick; its `scroll` event fires at
+the next tick's flush, the frame the spec gives it. The query is the flush's own
+diff (fires nothing, records nothing), so it covers every way a box can move.
+An optional tick timestamp makes scheduling deterministic in tests.
+
+Eight real Tab regressions (`ScheduledScrollTabTest`): timer due boundaries,
+rAF, painted coordinates, queued and unqueued listener moves, callback/listener
+rebuilds, both viewport axes through the root alias, and the wheel-turn
+`scroll -> requestAnimationFrame` case for a pane and for the page. Fault proofs
+on the landing branch: without the repaint step, the four pane tests fail (the
+rebuild and root-alias tests are guards: a DOM rebuild and the viewport scroll
+sink already repaint those cases); with the first version's callbacks-first
+order, all eight fail, the two wheel-turn tests with `frames=0`. Manual demo
+and remote CI remain pending: on `example.dev/m10`, use Animation frame: bottom
+to expose row 8, then Timer: top after 250ms to expose row 1.
+
 **Evidence.** `Tab::process_scheduled_scripts` diffs and invalidates scroll
 positions before running timers and animation-frame callbacks. A callback that
 only assigns `pane.scrollTop` is not a DOM mutation, so the remainder of that

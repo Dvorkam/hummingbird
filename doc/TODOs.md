@@ -148,6 +148,8 @@ inline. The full recommendation, including the M9 stories themselves, is the
 
 ## Milestone 10 (The Layouter II) - ACTIVE
 
+- [x] **[M10 P1, DONE 2026-11-08, pending review (written 2026-09-27)] T-M10-REVIEW-SCHEDULED-SCROLL-1:** the scroll flush stays before timers/rAF (HTML order); afterwards a callback's scroll-only write is repainted in the same tick without dispatching (`DocumentPipeline::has_unflushed_scroll()`), and its `scroll` event fires at the next flush. Eight real Tab regressions, including two that pin `scroll -> requestAnimationFrame` running in the wheel turn's tick. Details: [scroll review](milestones/m10_review_p2.md#t-m10-review-scheduled-scroll-1--timerraf-scrolling-misses-its-current-frame).
+
 - [x] **[M10 P1, DONE 2026-09-26] T-M10-REVIEW-SCROLLING-ELEMENT-1:** readonly live-root alias with shared viewport geometry and writes, both axes and rebuild persistence; detached/other elements stay local. M10 root policy and true-quirks deferral are explicit. Independent review approved; Release 1,550 passes/one existing GUI smoke skip. Details: [scroll review](milestones/m10_review_p2.md#t-m10-review-scrolling-element-1--the-documented-viewport-alias-is-absent).
 
 - [x] **[M10 P1, DONE 2026-09-26] T-M10-REVIEW-VIEWPORT-X-1:** two-axis viewport state/bridge, clamping and paint-cache identity. Four real Tab regressions cover drawing/clicks, fixed content, script axes, rebuild/resize, fragments and navigation; Release 1,547 passes/one existing GUI smoke skip. Details: [scroll review](milestones/m10_review_p2.md#t-m10-review-viewport-x-1--viewport-horizontal-script-scrolling-is-a-no-op).
