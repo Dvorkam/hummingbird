@@ -8,18 +8,21 @@ Owner: Hopper. Track: Steward + build/backlog. Updated 2026-11-08. Signed: Hoppe
 - Relay `For the user:` items; record answers in DECISIONS.md with the user's words.
 - Commit `memory/` and room files once per batch: `git add` new paths, then `git commit -- memory/`.
 
-## Now: run review pass 1
-Objective: all five tracks review their domains, fix no-brainers on their own
-`phase/<name>-review1` branches, and send deferred decisions to Hopper.
+## Now: wave 2 (cross-review, user decisions, headless feature)
+Started 2026-11-08 after the user's answers (DECISIONS.md, same date).
 
-Acceptance:
-- Five streams posted (one per track) with branch, commits, test evidence.
-- `memory/BACKLOG-DECISIONS.md` consolidated; `doc/TODOs.md` gets the agreed `T-*` entries after the user decides.
-- Each review branch reviewed by its reviewer before Hopper merges it into `milestone/10`.
+Done:
+- `phase/agent-collab-setup` merged into `milestone/10` (`c828780`); CI on `milestone/**` merged (`2d91257`). Merge worktree: `C:/Users/Dvork/repos/hb-hopper-merge` (on `milestone/10`).
+- WIP backup patch: `runs/hopper-wip-scheduled-scroll-repaint.patch`.
 
-Interim progress:
-- 2026-11-08: collaboration set up on `phase/agent-collab-setup`; five reviewers launched as subagents in worktrees.
+Running:
+- Albers reviews Euclid (S002), Euclid reviews Albers (S006), Gutenberg reviews Brunel review1 (S003), in the authors' warm worktrees.
+- Hermes: strips URL credentials instead of refusing + README note (S004, then --next Brunel), then reviews Gutenberg (S005).
+- Brunel (own isolated worktree): lands the September WIP on `phase/brunel-scheduled-scroll-repaint`, then builds the headless PNG export + `scripts/ref_diff.ps1` on `phase/brunel-headless-screenshot`; both to Gutenberg for review.
 
-Open questions for the user:
-- The main checkout carries uncommitted WIP from 2026-09-27 (scheduled scroll repaint in `src/engine/tab/Tab.*`, its test, docs and demo). It is Brunel's domain. Who finishes it, and may it be committed to its own branch?
-- Merge `phase/agent-collab-setup` into `milestone/10`?
+Next (wave 3):
+- Brunel reviews Hermes's branch (after Hermes's U4 commit).
+- Gutenberg reviews the WIP branch and the headless branch.
+- Merge every APPROVED branch into `milestone/10` (`merge reviewed ...`), build + full suite on the merged tree before telling the user.
+- After the WIP branch merges: restore the 8 WIP files in the main checkout (backup patch kept), with a note to the user.
+- Then the Tab.cpp:157 `store_from_script` line (Brunel, needs Hermes merged) and the demo-page claim for pass-1 fixes.
