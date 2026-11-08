@@ -1945,3 +1945,122 @@ TEST(EngineTabTest, ScrollingElementSharesBothViewportAxesAndSurvivesRebuilds) {
                         "true,200,200,160,160,400,300,1600,1200"),
               harness.context().drawn_texts.end());
 }
+
+// --- load_progress: the facts the headless screenshot settles on -----------
+
+TEST(TabLoadProgressTest, NothingIsReadyBeforeTheFirstResponse) {
+    auto network = std::make_unique<DeferredNetwork>();
+    auto* network_ptr = network.get();
+    network->defer_response("https://progress.test/", "<html><body><p>hi</p></body></html>");
+    HeadlessTabHarness harness(std::move(network), std::make_unique<DeferredNetwork>(),
+                               Hummingbird::create_resource_provider(), nullptr);
+    harness.navigate("https://progress.test/");
+    (void)harness.tick();
+
+    auto progress = harness.tab().load_progress();
+    EXPECT_FALSE(progress.document_ready);
+    EXPECT_FALSE(progress.load_event_dispatched);
+    EXPECT_EQ(progress.resources_in_flight, 1u) << "the document itself is on the wire";
+    EXPECT_FALSE(progress.idle());
+
+    network_ptr->complete("https://progress.test/");
+    (void)harness.tick();
+    progress = harness.tab().load_progress();
+    EXPECT_TRUE(progress.document_ready);
+    EXPECT_TRUE(progress.load_event_dispatched);
+    EXPECT_EQ(progress.resources_in_flight, 0u);
+    EXPECT_FALSE(progress.document_failed);
+    EXPECT_TRUE(progress.idle());
+}
+
+TEST(TabLoadProgressTest, AnImageOnTheWireKeepsThePageBusyUntilItLands) {
+    const std::string html =
+        R"(<html><body><img src="https://progress.test/a.png" width="10" height="10"></body></html>)";
+    auto network = std::make_unique<DeferredNetwork>();
+    auto* network_ptr = network.get();
+    network->set_response("https://progress.test/", html);
+    network->defer_response("https://progress.test/a.png", "png-bytes");
+    HeadlessTabHarness harness(std::move(network), std::make_unique<DeferredNetwork>(),
+                               Hummingbird::create_resource_provider(), std::make_unique<InlineImageDecoder>());
+    harness.navigate("https://progress.test/");
+    (void)harness.tick();
+
+    auto progress = harness.tab().load_progress();
+    EXPECT_TRUE(progress.document_ready);
+    EXPECT_TRUE(progress.load_event_dispatched);
+    EXPECT_EQ(progress.resources_in_flight, 1u);
+    EXPECT_FALSE(progress.idle());
+
+    network_ptr->complete("https://progress.test/a.png");
+    (void)harness.tick();
+    progress = harness.tab().load_progress();
+    EXPECT_EQ(progress.resources_in_flight, 0u);
+    EXPECT_TRUE(progress.idle());
+}
+
+TEST(TabLoadProgressTest, LoadWaitsForAnExternalScript) {
+    const std::string html =
+        R"(<html><body><script src="https://progress.test/app.js"></script><p>x</p></body></html>)";
+    auto network = std::make_unique<DeferredNetwork>();
+    auto* network_ptr = network.get();
+    network->set_response("https://progress.test/", html);
+    network->defer_response("https://progress.test/app.js", "var loaded = true;");
+    HeadlessTabHarness harness(std::move(network), std::make_unique<DeferredNetwork>(),
+                               Hummingbird::create_resource_provider(), nullptr);
+    harness.navigate("https://progress.test/");
+    (void)harness.tick();
+
+    auto progress = harness.tab().load_progress();
+    EXPECT_TRUE(progress.document_ready);
+    EXPECT_FALSE(progress.load_event_dispatched) << "load must wait for the external script";
+    EXPECT_FALSE(progress.idle());
+
+    network_ptr->complete("https://progress.test/app.js");
+    (void)harness.tick();
+    progress = harness.tab().load_progress();
+    EXPECT_TRUE(progress.load_event_dispatched);
+    EXPECT_TRUE(progress.idle());
+}
+
+TEST(TabLoadProgressTest, AFetchAwaitingItsAnswerKeepsThePageBusy) {
+    const std::string html = R"(<html><body><p id="out">waiting</p><script>
+        fetch('https://progress.test/api').then(function (r) { return r.text(); })
+          .then(function (t) { document.getElementById('out').textContent = t; });
+        </script></body></html>)";
+    auto network = std::make_unique<DeferredNetwork>();
+    auto* network_ptr = network.get();
+    network->set_response("https://progress.test/", html);
+    network->defer_response("https://progress.test/api", "answered");
+    HeadlessTabHarness harness(std::move(network), std::make_unique<DeferredNetwork>(),
+                               Hummingbird::create_resource_provider(), nullptr);
+    harness.navigate("https://progress.test/");
+    (void)harness.tick();
+
+    auto progress = harness.tab().load_progress();
+    EXPECT_TRUE(progress.load_event_dispatched);
+    EXPECT_EQ(progress.script_fetches_in_flight, 1u);
+    EXPECT_FALSE(progress.idle());
+
+    network_ptr->complete("https://progress.test/api");
+    (void)harness.tick();
+    progress = harness.tab().load_progress();
+    EXPECT_EQ(progress.script_fetches_in_flight, 0u);
+    EXPECT_TRUE(progress.idle());
+}
+
+TEST(TabLoadProgressTest, ATransportFailureIsReportedAndANewNavigationClearsIt) {
+    auto network = std::make_unique<TlsFailureNetwork>("<html><body>ok</body></html>");
+    HeadlessTabHarness harness(std::move(network), std::make_unique<InlineNetwork>("<html><body>x</body></html>"),
+                               Hummingbird::create_resource_provider(), nullptr);
+    harness.navigate("https://badcert.test");
+    (void)harness.tick();
+    auto progress = harness.tab().load_progress();
+    EXPECT_TRUE(progress.document_ready) << "the error page is a document";
+    EXPECT_TRUE(progress.document_failed);
+
+    harness.navigate("https://example.dev/");
+    progress = harness.tab().load_progress();
+    EXPECT_FALSE(progress.document_failed);
+    EXPECT_FALSE(progress.load_event_dispatched);
+    EXPECT_FALSE(progress.document_ready);
+}

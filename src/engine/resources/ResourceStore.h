@@ -97,6 +97,10 @@ public:
 
     void clear();
     size_t size() const { return resources_.size(); }
+    // Entries still waiting for an answer (Requested or Loading). The headless
+    // screenshot waits for this to reach zero before it captures, so a page is
+    // never photographed with an image or stylesheet still on the wire.
+    size_t in_flight_count() const;
 
 private:
     struct ResourceKey {
