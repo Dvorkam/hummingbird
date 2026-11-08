@@ -401,9 +401,13 @@ void GridBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
             }
             return Metrics::resolve_border_box_height(style, *resolved, insets);
         };
+        // An authored height IS the used height: tracks taller than it overflow
+        // the grid rather than growing it, as a block's content does. This was a
+        // `max` -- a floor -- so a `height: 50px` grid holding a 200px row took
+        // 200px of the page.
         if (style->height.has_value()) {
             if (auto target = resolve_height(*style->height)) {
-                m_rect.height = std::max(m_rect.height, *target);
+                m_rect.height = *target;
             }
         }
         if (style->min_height.has_value()) {

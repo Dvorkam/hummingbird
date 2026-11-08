@@ -334,3 +334,28 @@ TEST_F(PercentHeightTest, PercentageFlexBasesAreResizedWhenTheColumnIsStretchedT
     EXPECT_FLOAT_EQ(rect("b").height, 100.0f) << "50% of the 200px the stretch supplied";
     EXPECT_FLOAT_EQ(rect("b").y, 100.0f) << "the second item starts where the first ends";
 }
+
+// --- explicit heights on flex and grid containers --------------------------
+//
+// An authored `height` IS the used height (CSS 2.1 10.6.3; flexbox and grid
+// defer to it): content taller than the box overflows it. A block always did
+// this, and so did a COLUMN flex container. A row flex container and a grid
+// treated the height as a FLOOR and grew to their content instead, so a
+// `height: 50px` header holding a 200px item pushed the page down by 150px.
+TEST_F(PercentHeightTest, AnExplicitHeightOnARowFlexContainerIsItsUsedHeight) {
+    build("<div id='row'><div id='tall'></div></div><div id='after'></div>",
+          "#row { display:flex; height:50px; } #tall { height:200px; width:10px; } #after { height:10px; }");
+    EXPECT_FLOAT_EQ(rect("row").height, 50.0f) << "the row grew to its content instead of overflowing";
+    EXPECT_FLOAT_EQ(rect("after").y, 50.0f) << "the next block starts where the row's box ends";
+}
+
+TEST_F(PercentHeightTest, AnExplicitHeightOnAWrappingFlexContainerIsItsUsedHeight) {
+    build("<div id='row'><div class='i'></div><div class='i'></div></div>",
+          "#row { display:flex; flex-wrap:wrap; width:100px; height:50px; } .i { width:100px; height:40px; }");
+    EXPECT_FLOAT_EQ(rect("row").height, 50.0f) << "two 40px lines overflow a 50px container; they do not grow it";
+}
+
+TEST_F(PercentHeightTest, AnExplicitHeightOnAGridContainerIsItsUsedHeight) {
+    build("<div id='grid'><div id='tall'></div></div>", "#grid { display:grid; height:50px; } #tall { height:200px; }");
+    EXPECT_FLOAT_EQ(rect("grid").height, 50.0f) << "the grid grew to its content instead of overflowing";
+}
