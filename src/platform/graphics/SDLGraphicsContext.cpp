@@ -209,14 +209,8 @@ void SDLGraphicsContext::present() {
 
 void SDLGraphicsContext::fill_rect(const Hummingbird::Layout::Rect& rect, const Color& color) {
     if (m_renderer) {
-        // Simple viewport cull
-        if (m_viewport.width > 0 && m_viewport.height > 0) {
-            if (rect.y + rect.height < m_viewport.y || rect.y > m_viewport.y + m_viewport.height) {
-                return;
-            }
-            if (rect.x + rect.width < m_viewport.x || rect.x > m_viewport.x + m_viewport.width) {
-                return;
-            }
+        if (is_outside_viewport(m_viewport, rect.x, rect.y, rect.width, rect.height)) {
+            return;
         }
         SDL_SetRenderDrawColor(m_renderer, color.r, color.g, color.b, apply_global_alpha(color.a, global_alpha_));
         SDL_Rect sdl_rect = {(int)rect.x, (int)rect.y, (int)rect.width, (int)rect.height};
@@ -299,13 +293,20 @@ SDLGraphicsContext::ImageCache& SDLGraphicsContext::current_image_cache() {
 }
 
 bool SDLGraphicsContext::should_cache_image(const Hummingbird::Layout::Rect& dest) const {
+    return is_cacheable_draw(dest, image_cache_margin_factor_);
+}
+
+// Caching is per owner (a tab), never for owner 0 (the chrome), and only for
+// draws within `margin_factor` viewport-heights of the visible area, so a long
+// page's offscreen content does not evict what is on screen.
+bool SDLGraphicsContext::is_cacheable_draw(const Hummingbird::Layout::Rect& dest, float margin_factor) const {
     if (text_cache_owner_ == 0) {
         return false;
     }
     if (m_viewport.width <= 0.0f || m_viewport.height <= 0.0f) {
         return true;
     }
-    const float margin = m_viewport.height * image_cache_margin_factor_;
+    const float margin = m_viewport.height * margin_factor;
     Hummingbird::Layout::Rect expanded{m_viewport.x, m_viewport.y - margin, m_viewport.width,
                                        m_viewport.height + margin * 2.0f};
     return !is_outside_viewport(expanded, dest.x, dest.y, dest.width, dest.height);
@@ -345,16 +346,7 @@ SDLGraphicsContext::TextCache& SDLGraphicsContext::current_text_cache() {
 }
 
 bool SDLGraphicsContext::should_cache_text(const Hummingbird::Layout::Rect& dest) const {
-    if (text_cache_owner_ == 0) {
-        return false;
-    }
-    if (m_viewport.width <= 0.0f || m_viewport.height <= 0.0f) {
-        return true;
-    }
-    const float margin = m_viewport.height * text_cache_margin_factor_;
-    Hummingbird::Layout::Rect expanded{m_viewport.x, m_viewport.y - margin, m_viewport.width,
-                                       m_viewport.height + margin * 2.0f};
-    return !is_outside_viewport(expanded, dest.x, dest.y, dest.width, dest.height);
+    return is_cacheable_draw(dest, text_cache_margin_factor_);
 }
 
 void SDLGraphicsContext::evict_text_cache(TextCache& cache) {
@@ -425,8 +417,7 @@ void SDLGraphicsContext::draw_image_impl(const ImageBitmap& image, const Humming
 
     const size_t entry_bytes =
         static_cast<size_t>(image.width) * static_cast<size_t>(image.height) * sizeof(std::uint32_t);
-    const bool cache_allowed =
-        should_cache_image(dest) && entry_bytes <= image_cache_max_entry_bytes_ && text_cache_owner_ != 0;
+    const bool cache_allowed = should_cache_image(dest) && entry_bytes <= image_cache_max_entry_bytes_;
 
     ImageCache* cache = nullptr;
     ImageCacheKey key;

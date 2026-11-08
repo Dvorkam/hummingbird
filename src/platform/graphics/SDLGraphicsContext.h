@@ -125,6 +125,8 @@ private:
         size_t tick = 0;
     };
 
+    bool is_cacheable_draw(const Hummingbird::Layout::Rect& dest, float margin_factor) const;
+
     ImageCache& current_image_cache();
     bool should_cache_image(const Hummingbird::Layout::Rect& dest) const;
     void evict_image_cache(ImageCache& cache);
