@@ -344,78 +344,75 @@ bool matches_simple_selector(const DOM::Node* node, const SelectorPart& selector
     return true;
 }
 
+namespace {
+
+// The outcome of matching a selector's compounds from `index` leftwards. The
+// two "fails" beyond the local one are what keep backtracking affordable: they
+// say no other choice further right can succeed either, so the search stops
+// instead of retrying every ancestor (the classic WebKit/Blink formulation).
+enum class ChainMatch {
+    Matches,
+    FailsLocally,      // this node is wrong; another candidate may still work
+    FailsAllSiblings,  // no earlier sibling can work; an ancestor still may
+    FailsCompletely,   // nothing reachable from here can work
+};
+
+// Does `node` match `parts[index]`, with `parts[0..index)` matching through the
+// combinators to its left?
+//
+// This has to BACKTRACK. Taking the nearest ancestor that matches a compound
+// and moving on — which is what this used to do — fails selectors that a
+// further ancestor would satisfy: `.menu > li a` against the link of a NESTED
+// list item takes the inner `li`, whose parent is a `ul`, and gives up, when
+// the outer `li` is a child of `.menu` and the link is inside it. Every
+// sub-menu link on a site styled that way lost its rule.
+ChainMatch match_chain(const DOM::Node* node, const Selector& selector, size_t index) {
+    if (!matches_simple_selector(node, selector.parts[index])) {
+        return ChainMatch::FailsLocally;
+    }
+    if (index == 0) {
+        return ChainMatch::Matches;
+    }
+    const size_t next = index - 1;
+    const auto combinator =
+        next < selector.combinators.size() ? selector.combinators[next] : Selector::Combinator::Descendant;
+    switch (combinator) {
+        case Selector::Combinator::Child: {
+            const DOM::Node* parent = node->get_parent();
+            return parent ? match_chain(parent, selector, next) : ChainMatch::FailsCompletely;
+        }
+        case Selector::Combinator::NextSibling: {
+            const DOM::Node* sibling = previous_element_sibling(node);
+            return sibling ? match_chain(sibling, selector, next) : ChainMatch::FailsAllSiblings;
+        }
+        case Selector::Combinator::SubsequentSibling:
+            for (const DOM::Node* sibling = previous_element_sibling(node); sibling;
+                 sibling = previous_element_sibling(sibling)) {
+                const ChainMatch result = match_chain(sibling, selector, next);
+                if (result != ChainMatch::FailsLocally) {
+                    return result;
+                }
+            }
+            return ChainMatch::FailsAllSiblings;
+        case Selector::Combinator::Descendant:
+        default:
+            for (const DOM::Node* ancestor = node->get_parent(); ancestor; ancestor = ancestor->get_parent()) {
+                const ChainMatch result = match_chain(ancestor, selector, next);
+                if (result == ChainMatch::Matches || result == ChainMatch::FailsCompletely) {
+                    return result;
+                }
+            }
+            return ChainMatch::FailsCompletely;
+    }
+}
+
+}  // namespace
+
 bool matches_selector(const DOM::Node* node, const Selector& selector) {
     if (selector.parts.empty()) {
         return false;
     }
-    const DOM::Node* current = node;
-    if (!matches_simple_selector(current, selector.parts.back())) {
-        return false;
-    }
-    if (selector.parts.size() == 1) {
-        return true;
-    }
-
-    auto combinator_for = [&](size_t parent_index) {
-        if (parent_index < selector.combinators.size()) {
-            return selector.combinators[parent_index];
-        }
-        return Selector::Combinator::Descendant;
-    };
-
-    for (size_t i = selector.parts.size() - 1; i-- > 0;) {
-        const auto& part = selector.parts[i];
-        const auto combinator = combinator_for(i);
-        if (combinator == Selector::Combinator::Child) {
-            const DOM::Node* parent = current ? current->get_parent() : nullptr;
-            if (!parent || !matches_simple_selector(parent, part)) {
-                return false;
-            }
-            current = parent;
-            continue;
-        }
-
-        if (combinator == Selector::Combinator::NextSibling) {
-            const DOM::Node* sibling = previous_element_sibling(current);
-            if (!sibling || !matches_simple_selector(sibling, part)) {
-                return false;
-            }
-            current = sibling;
-            continue;
-        }
-
-        if (combinator == Selector::Combinator::SubsequentSibling) {
-            const DOM::Node* sibling = previous_element_sibling(current);
-            bool sibling_found = false;
-            while (sibling) {
-                if (matches_simple_selector(sibling, part)) {
-                    sibling_found = true;
-                    current = sibling;
-                    break;
-                }
-                sibling = previous_element_sibling(sibling);
-            }
-            if (!sibling_found) {
-                return false;
-            }
-            continue;
-        }
-
-        const DOM::Node* cursor = current ? current->get_parent() : nullptr;
-        bool found = false;
-        while (cursor) {
-            if (matches_simple_selector(cursor, part)) {
-                found = true;
-                current = cursor;
-                break;
-            }
-            cursor = cursor->get_parent();
-        }
-        if (!found) {
-            return false;
-        }
-    }
-    return true;
+    return match_chain(node, selector, selector.parts.size() - 1) == ChainMatch::Matches;
 }
 
 }  // namespace Hummingbird::Css
