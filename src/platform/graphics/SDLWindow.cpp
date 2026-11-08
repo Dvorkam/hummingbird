@@ -11,16 +11,13 @@
 #include <SDL_surface.h>
 #include <SDL_video.h>
 
-#include <algorithm>
-#include <cctype>
-#include <cstdlib>
 #include <memory>
 #include <ostream>
 #include <string>
-#include <string_view>
 #include <utility>
 
 #include "core/utils/AssetPath.h"
+#include "core/utils/EnvFlags.h"
 #include "core/utils/Log.h"
 #include "platform/graphics/SDLGraphicsContext.h"
 #include "platform/graphics/SDLInputTranslation.h"
@@ -28,19 +25,6 @@
 namespace Hummingbird::Platform {
 
 namespace {
-bool env_truthy(const char* name) {
-    const char* value = std::getenv(name);
-    if (!value || !value[0]) {
-        return false;
-    }
-    std::string_view raw(value);
-    std::string normalized;
-    normalized.reserve(raw.size());
-    std::transform(raw.begin(), raw.end(), std::back_inserter(normalized),
-                   [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
-    return normalized == "1" || normalized == "true" || normalized == "yes" || normalized == "on";
-}
-
 SDL_Surface* load_window_icon_surface() {
     static bool sdl_image_ready = false;
     if (!sdl_image_ready) {
@@ -82,7 +66,7 @@ SDLWindow::~SDLWindow() {
 }
 
 void SDLWindow::open() {
-    const bool headless = env_truthy("HB_HEADLESS");
+    const bool headless = Hummingbird::Core::Utils::env_truthy("HB_HEADLESS");
     // Resizable. The resize event was already translated and the media
     // queries already re-evaluated against the live viewport; only the flag
     // was missing, and its absence cost three rounds of comparing a fixed
