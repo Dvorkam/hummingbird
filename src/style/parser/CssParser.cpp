@@ -129,9 +129,6 @@ std::optional<SelectorPart::Pseudo> lookup_plain_pseudo(std::string_view name) {
     // painter reads it and the script host writes it, so there is nothing new to
     // track — only a selector that can ask.
     if (name == "checked") return simple(PseudoClass::Checked);
-    // The state lives on the `checked` attribute, which is where the input
-    // painter reads it and the script host writes it, so there is nothing new to
-    // track — only a selector that can ask.
 
     if (name == "first-child") return positional(PseudoClass::NthChild);
     if (name == "last-child") return positional(PseudoClass::NthLastChild);
@@ -865,10 +862,6 @@ std::string Parser::parse_font_family_list(bool* important) {
     return list;
 }
 
-// Reads one grid track (a `<track-size>`) from the token stream and returns its
-// canonical text: "Npx" | "Nem" | "N%" | "Nfr" | "auto". The tokenizer splits
-// "100px" into Number + Identifier and "50%" into Number + Percent, so we peek
-// the unit that follows a number. Unknown/unsupported sizes collapse to "auto".
 // Consumes a balanced parenthesized group, assuming the cursor is on its '('.
 // Used to step over function arguments this parser does not model, so the
 // caller resumes at the token after the group rather than inside it.
@@ -884,6 +877,10 @@ void Parser::skip_parenthesized_group() {
     } while (!eof() && depth > 0);
 }
 
+// Reads one grid track (a `<track-size>`) from the token stream and returns its
+// canonical text: "Npx" | "Nem" | "N%" | "Nfr" | "auto". The tokenizer splits
+// "100px" into Number + Identifier and "50%" into Number + Percent, so we peek
+// the unit that follows a number. Unsupported sizes return empty and are skipped.
 std::string Parser::read_one_grid_track() {
     skip_whitespace_tokens();
     if (peek().type == TokenType::Identifier) {
@@ -1330,18 +1327,10 @@ bool expand_border_radius(Property, std::vector<Value>& values, const ValueSink&
             break;
         }
     }
-    if (radii.empty()) {
-        return true;
-    }
-    const Value& tl = radii[0];
-    const Value& tr = radii.size() > 1 ? radii[1] : radii[0];
-    const Value& br = radii.size() > 2 ? radii[2] : radii[0];
-    const Value& bl = radii.size() > 3 ? radii[3] : (radii.size() > 1 ? radii[1] : radii[0]);
-    out.emit(Property::BorderTopLeftRadius, tl);
-    out.emit(Property::BorderTopRightRadius, tr);
-    out.emit(Property::BorderBottomRightRadius, br);
-    out.emit(Property::BorderBottomLeftRadius, bl);
-    return true;
+    // Corners take the 1-4 value pattern of the edge shorthands, clockwise from
+    // top-left, so the one helper serves both.
+    out.emit_edges(radii, Property::BorderTopLeftRadius, Property::BorderTopRightRadius,
+                   Property::BorderBottomRightRadius, Property::BorderBottomLeftRadius);
     return true;
 }
 
@@ -1405,7 +1394,6 @@ bool expand_font_shorthand(Property, std::vector<Value>& values, const ValueSink
         }
     }
     return true;
-    return true;
 }
 
 bool expand_background_image(Property, std::vector<Value>& values, const ValueSink& out) {
@@ -1419,7 +1407,6 @@ bool expand_background_image(Property, std::vector<Value>& values, const ValueSi
             return true;
         }
     }
-    return true;
     return true;
 }
 
@@ -1470,7 +1457,7 @@ bool expand_outline_shorthand(Property, std::vector<Value>& values, const ValueS
 }
 
 bool expand_clip(Property property, std::vector<Value>& values, const ValueSink& out) {
-    // Legacy `clip: rect(top, right, bottom, left)`. The tokenizer drops
+    // Legacy `clip: rect(top, right, bottom, left)`. The value list drops
     // the parens and commas, so a rect arrives as [ident "rect"] followed
     // by four edge tokens. `clip: auto` (or any non-rect) leaves it
     // unclipped; emit the identifier so apply resets a prior clip.
@@ -1497,7 +1484,6 @@ bool expand_clip(Property property, std::vector<Value>& values, const ValueSink&
     if (edge_index == 4) {
         out.emit(property, Value::clip_value(clip));
     }
-    return true;
     return true;
 }
 
@@ -1541,7 +1527,6 @@ bool expand_box_shadow(Property property, std::vector<Value>& values, const Valu
     }
 
     out.emit(property, Value::shadow_value(shadow));
-    return true;
     return true;
 }
 
@@ -1618,7 +1603,6 @@ bool expand_background_shorthand(Property, std::vector<Value>& values, const Val
             out.emit(Property::BackgroundSize, Value::identifier(std::move(size_text)));
         }
     }
-    return true;
     return true;
 }
 
@@ -1723,7 +1707,6 @@ bool expand_flex_shorthand(Property, std::vector<Value>& values, const ValueSink
     if (grow) out.emit(Property::FlexGrow, *grow);
     if (shrink) out.emit(Property::FlexShrink, *shrink);
     if (basis) out.emit(Property::FlexBasis, *basis);
-    return true;
     return true;
 }
 

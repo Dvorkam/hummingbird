@@ -196,6 +196,24 @@ CornerRadius value_to_corner_radius(const Value& value,
     return corner;
 }
 
+// One parsed shadow with its lengths resolved to px. `box-shadow` and
+// `text-shadow` each carried a verbatim copy of this.
+ComputedStyle::BoxShadow resolve_shadow(const Value::Shadow& shadow,
+                                        const StyleValueUtils::LengthResolutionContext& length_context) {
+    auto to_px = [&](const Length& length) {
+        if (length.unit == Unit::Px) return length.value;
+        if (length.unit == Unit::Em) return length.value * length_context.font_size;
+        if (length.unit == Unit::Rem) return length.value * length_context.root_font_size;
+        return 0.0f;
+    };
+    ComputedStyle::BoxShadow resolved;
+    resolved.offset_x = to_px(shadow.offset_x);
+    resolved.offset_y = to_px(shadow.offset_y);
+    resolved.blur = std::max(0.0f, to_px(shadow.blur));
+    resolved.color = shadow.color;
+    return resolved;
+}
+
 void apply_optional_length(std::optional<ComputedStyle::LengthValue>& target, const Value& value,
                            const StyleValueUtils::LengthResolutionContext& length_context) {
     // `auto` unsets the length. This matters when it overrides an earlier value
@@ -907,18 +925,7 @@ bool apply_layout_property(Property property, const Value& value, ComputedStyle&
                 return true;
             }
             if (value.type == Value::Type::Shadow) {
-                auto to_px = [&](const Length& length) {
-                    if (length.unit == Unit::Px) return length.value;
-                    if (length.unit == Unit::Em) return length.value * style.font_size;
-                    if (length.unit == Unit::Rem) return length.value * context.root_font_size;
-                    return 0.0f;
-                };
-                ComputedStyle::BoxShadow shadow;
-                shadow.offset_x = to_px(value.shadow.offset_x);
-                shadow.offset_y = to_px(value.shadow.offset_y);
-                shadow.blur = std::max(0.0f, to_px(value.shadow.blur));
-                shadow.color = value.shadow.color;
-                style.box_shadow = shadow;
+                style.box_shadow = resolve_shadow(value.shadow, length_context);
             }
             return true;
         case Property::TextShadow:
@@ -930,18 +937,7 @@ bool apply_layout_property(Property property, const Value& value, ComputedStyle&
                 return true;
             }
             if (value.type == Value::Type::Shadow) {
-                auto to_px = [&](const Length& length) {
-                    if (length.unit == Unit::Px) return length.value;
-                    if (length.unit == Unit::Em) return length.value * style.font_size;
-                    if (length.unit == Unit::Rem) return length.value * context.root_font_size;
-                    return 0.0f;
-                };
-                ComputedStyle::BoxShadow shadow;
-                shadow.offset_x = to_px(value.shadow.offset_x);
-                shadow.offset_y = to_px(value.shadow.offset_y);
-                shadow.blur = std::max(0.0f, to_px(value.shadow.blur));
-                shadow.color = value.shadow.color;
-                style.text_shadow = shadow;
+                style.text_shadow = resolve_shadow(value.shadow, length_context);
             }
             return true;
         case Property::Clip: {
