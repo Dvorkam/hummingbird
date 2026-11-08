@@ -186,6 +186,28 @@ TEST(CorsTest, PreflightMustAllowEveryNonSafelistedHeader) {
     EXPECT_EQ(check_preflight(response, kOrigin, Credentials::SameOrigin, "POST", wanted), Decision::Allowed);
 }
 
+TEST(CorsTest, ForbiddenRequestHeadersAndMethods) {
+    using namespace Hummingbird::Core::Cors;
+    EXPECT_TRUE(is_forbidden_request_header("Host", "x"));
+    EXPECT_TRUE(is_forbidden_request_header("cookie", "a=1"));
+    EXPECT_TRUE(is_forbidden_request_header("Sec-Fetch-Mode", "cors"));
+    EXPECT_TRUE(is_forbidden_request_header("Proxy-Authorization", "x"));
+    EXPECT_TRUE(is_forbidden_request_header("X-HTTP-Method-Override", "get, Trace"));
+    EXPECT_FALSE(is_forbidden_request_header("X-HTTP-Method-Override", "PATCH"));
+    EXPECT_FALSE(is_forbidden_request_header("Authorization", "Bearer x"));
+    EXPECT_FALSE(is_forbidden_request_header("X-Requested-With", "fetch"));
+
+    EXPECT_TRUE(is_forbidden_method("trace"));
+    EXPECT_FALSE(is_forbidden_method("PATCH"));
+    EXPECT_TRUE(is_http_token("X-Custom_1"));
+    EXPECT_FALSE(is_http_token("Bad Name"));
+    EXPECT_FALSE(is_http_token("GET\r\nX"));
+    EXPECT_FALSE(is_http_token(""));
+    EXPECT_TRUE(is_valid_header_value("text/html, */*"));
+    EXPECT_FALSE(is_valid_header_value("a\r\nb"));
+    EXPECT_FALSE(is_valid_header_value(std::string_view("a\0b", 3)));
+}
+
 // --- response header exposure (story 9.2.4) ----------------------------------
 //
 // The other direction: check_response asks what the SERVER allows for the

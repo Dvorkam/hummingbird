@@ -638,6 +638,64 @@ TEST(FetchTest, ASimpleCrossOriginRequestIsNotPreflighted) {
     EXPECT_EQ(fx.net->calls[0].method, "GET");
 }
 
+// The transport writes a page's method and headers as raw request lines. A CR
+// or LF inside one is a header the CORS checks never saw: `Accept` is
+// safelisted, so the request below used to go out cross-origin, unpreflighted,
+// carrying a second header of the page's choosing.
+TEST(FetchTest, AHeaderValueWithALineBreakIsRefusedBeforeAnythingIsSent) {
+    CorsFixture fx{allow_any()};
+    ScriptFetchRequest request;
+    request.url = "https://api.other.test/data";
+    request.headers.set("Accept", "text/plain\r\nX-Injected: 1");
+    const auto got = fx.run(request);
+
+    EXPECT_EQ(got.failure, ScriptFetchFailure::NetworkError);
+    EXPECT_TRUE(fx.net->calls.empty()) << "a request with a smuggled header line must not be sent";
+
+    ScriptFetchRequest bad_name;
+    bad_name.url = "https://page.test/data";
+    bad_name.headers.set("X-Bad Name", "1");
+    EXPECT_EQ(fx.run(bad_name).failure, ScriptFetchFailure::NetworkError);
+    EXPECT_TRUE(fx.net->calls.empty());
+}
+
+TEST(FetchTest, AForbiddenOrMalformedMethodIsRefused) {
+    CorsFixture fx{{}};
+    for (const char* method : {"TRACE", "CONNECT", "TRACK", "GET / HTTP/1.1\r\nHost: x", ""}) {
+        ScriptFetchRequest request;
+        request.url = "https://page.test/data";  // same origin: nothing else could refuse it
+        request.method = method;
+        EXPECT_EQ(fx.run(request).failure, ScriptFetchFailure::NetworkError) << "method: " << method;
+    }
+    EXPECT_TRUE(fx.net->calls.empty());
+}
+
+// Forbidden names are the engine's to set. Fetch drops them silently rather
+// than failing the request, so the ordinary header beside them still goes out.
+TEST(FetchTest, ForbiddenRequestHeadersAreDroppedAndTheRestAreSent) {
+    CorsFixture fx{{}};
+    ScriptFetchRequest request;
+    request.url = "https://page.test/data";
+    request.headers.set("Host", "internal.test");
+    request.headers.set("Content-Length", "0");
+    request.headers.set("Transfer-Encoding", "chunked");
+    request.headers.set("Sec-Fetch-Site", "same-origin");
+    request.headers.set("Proxy-Authorization", "Basic eA==");
+    request.headers.set("Cookie", "forged=1");
+    request.headers.set("X-HTTP-Method-Override", "TRACE");
+    request.headers.set("X-Wanted", "yes");
+    const auto got = fx.run(request);
+
+    ASSERT_EQ(got.failure, ScriptFetchFailure::None);
+    ASSERT_EQ(fx.net->calls.size(), 1u);
+    const auto& sent = fx.net->calls[0].headers;
+    for (const char* name : {"Host", "Content-Length", "Transfer-Encoding", "Sec-Fetch-Site", "Proxy-Authorization",
+                             "Cookie", "X-HTTP-Method-Override"}) {
+        EXPECT_FALSE(sent.contains(name)) << name << " reached the transport";
+    }
+    EXPECT_EQ(sent.get("X-Wanted"), "yes");
+}
+
 // --- CORS across redirect hops (story 9.2.3) ---------------------------------
 //
 // This is the half of CORS that is invisible in a same-origin test suite, and

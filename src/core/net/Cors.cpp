@@ -86,6 +86,60 @@ bool is_simple_request(std::string_view method, const HttpHeaders& headers) {
     return true;
 }
 
+bool is_http_token(std::string_view text) {
+    if (text.empty()) return false;
+    constexpr std::string_view kTokenSymbols = "!#$%&'*+-.^_`|~";
+    for (const char c : text) {
+        const bool alnum = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+        if (!alnum && kTokenSymbols.find(c) == std::string_view::npos) return false;
+    }
+    return true;
+}
+
+bool is_valid_header_value(std::string_view value) {
+    return value.find_first_of(std::string_view("\0\r\n", 3)) == std::string_view::npos;
+}
+
+bool is_forbidden_method(std::string_view method) {
+    return Utils::equals_ignore_case(method, "CONNECT") || Utils::equals_ignore_case(method, "TRACE") ||
+           Utils::equals_ignore_case(method, "TRACK");
+}
+
+bool is_forbidden_request_header(std::string_view name, std::string_view value) {
+    static constexpr std::string_view kForbidden[] = {"accept-charset",
+                                                      "accept-encoding",
+                                                      "access-control-request-headers",
+                                                      "access-control-request-method",
+                                                      "connection",
+                                                      "content-length",
+                                                      "cookie",
+                                                      "cookie2",
+                                                      "date",
+                                                      "dnt",
+                                                      "expect",
+                                                      "host",
+                                                      "keep-alive",
+                                                      "origin",
+                                                      "referer",
+                                                      "set-cookie",
+                                                      "te",
+                                                      "trailer",
+                                                      "transfer-encoding",
+                                                      "upgrade",
+                                                      "via"};
+    const std::string lower = Utils::to_lower(name);
+    for (const auto forbidden : kForbidden) {
+        if (lower == forbidden) return true;
+    }
+    if (lower.rfind("proxy-", 0) == 0 || lower.rfind("sec-", 0) == 0) return true;
+    if (lower == "x-http-method" || lower == "x-http-method-override" || lower == "x-method-override") {
+        for (const auto& method : split_tokens(value)) {
+            if (is_forbidden_method(method)) return true;
+        }
+    }
+    return false;
+}
+
 std::vector<std::string> headers_needing_preflight(const HttpHeaders& headers) {
     std::vector<std::string> names;
     for (const auto& field : headers.fields()) {

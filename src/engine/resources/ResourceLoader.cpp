@@ -158,8 +158,29 @@ void ResourceLoader::fetch_for_script(const ScriptFetchRequest& request, std::st
         return;
     }
 
+    // What the page may put on the wire at all, checked before anything else
+    // looks at the request. The transport writes the method and every header as
+    // raw request lines, so a CR/LF in either is a header (or a whole request)
+    // the CORS checks below never saw. Fetch rejects these with a TypeError,
+    // which is what NetworkError surfaces as.
+    if (!Core::Cors::is_http_token(request.method) || Core::Cors::is_forbidden_method(request.method)) {
+        HB_LOG_WARN("[fetch] refusing request with an invalid or forbidden method");
+        failure.failure = ScriptFetchFailure::NetworkError;
+        if (callback) callback(std::move(failure));
+        return;
+    }
     NetworkRequestOptions options;
-    options.headers = request.headers;
+    for (const auto& field : request.headers.fields()) {
+        if (!Core::Cors::is_http_token(field.name) || !Core::Cors::is_valid_header_value(field.value)) {
+            HB_LOG_WARN("[fetch] refusing request with a malformed header");
+            failure.failure = ScriptFetchFailure::NetworkError;
+            if (callback) callback(std::move(failure));
+            return;
+        }
+        // Forbidden names are the engine's to set; Fetch drops them silently.
+        if (Core::Cors::is_forbidden_request_header(field.name, field.value)) continue;
+        options.headers.add(field.name, field.value);
+    }
     options.allow_insecure = is_insecure_allowed_for_url(request.url);
     if (request.has_body) {
         // The page picked its own Content-Type if it cared; otherwise fall back
