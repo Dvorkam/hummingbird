@@ -229,6 +229,21 @@ TEST(CookieJarTest, AMalformedCookieIsSkippedWithoutLosingTheRest) {
     EXPECT_EQ(jar.cookie_header_for("https://example.dev/", now()), "good=2");
 }
 
+TEST(CookieJarTest, AQueryOrFragmentThatLooksLikeASubdomainIsNotOne) {
+    // `https://evil.test?.example.dev` goes to evil.test; the "?.example.dev" is
+    // its query. The URL parser used to end the authority only at '/', so the
+    // host read as `evil.test?.example.dev`, which domain-matches example.dev:
+    // the jar handed example.dev's domain cookies to evil.test and took
+    // `Domain=example.dev` cookies back from it.
+    CookieJar jar;
+    ASSERT_TRUE(jar.store_from_header("https://example.dev/", "session=secret; Domain=example.dev", now()));
+
+    EXPECT_TRUE(jar.cookie_header_for("https://evil.test?.example.dev", now()).empty());
+    EXPECT_TRUE(jar.cookie_header_for("https://evil.test#.example.dev", now()).empty());
+    EXPECT_FALSE(jar.store_from_header("https://evil.test?.example.dev", "session=planted; Domain=example.dev", now()));
+    EXPECT_EQ(jar.cookie_header_for("https://example.dev/", now()), "session=secret");
+}
+
 TEST(CookieJarTest, NoMatchYieldsAnEmptyHeaderNotAStrayDelimiter) {
     CookieJar jar;
     EXPECT_TRUE(jar.cookie_header_for("https://example.dev/", now()).empty());

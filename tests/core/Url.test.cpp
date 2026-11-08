@@ -79,3 +79,59 @@ TEST(UrlTest, IsJavascriptUrl) {
     EXPECT_FALSE(Hummingbird::Core::is_javascript_url("mailto:a@b.com"));
     EXPECT_FALSE(Hummingbird::Core::is_javascript_url(""));
 }
+
+TEST(UrlTest, ParseAbsoluteUrlEndsAuthorityAtQueryAndFragment) {
+    // RFC 3986 §3.2: the authority ends at the first '/', '?' or '#'. Ending it
+    // only at '/' gave `evil.example?.bank.example` as the host, which
+    // domain-matches `bank.example` and so collected bank's cookies for a
+    // request the transport sends to evil.example.
+    auto query = Hummingbird::Core::parse_absolute_url("https://evil.example?.bank.example");
+    ASSERT_TRUE(query.has_value());
+    EXPECT_EQ(query->host, "evil.example");
+    EXPECT_EQ(query->path, "/?.bank.example");
+
+    auto fragment = Hummingbird::Core::parse_absolute_url("https://evil.example#.bank.example");
+    ASSERT_TRUE(fragment.has_value());
+    EXPECT_EQ(fragment->host, "evil.example");
+    EXPECT_EQ(fragment->path, "/#.bank.example");
+
+    auto with_port = Hummingbird::Core::parse_absolute_url("http://evil.example:8080?x=1");
+    ASSERT_TRUE(with_port.has_value());
+    EXPECT_EQ(with_port->host, "evil.example");
+    ASSERT_TRUE(with_port->port.has_value());
+    EXPECT_EQ(*with_port->port, 8080u);
+    EXPECT_EQ(with_port->path, "/?x=1");
+}
+
+TEST(UrlTest, ParseAbsoluteUrlRefusesUserinfo) {
+    // `user:pass@host` already failed (its "port" did not parse); `user@host`
+    // used to parse with the '@' inside the host. Both are refused now, so no
+    // layer ever sees a host that is not the one the transport would contact.
+    EXPECT_FALSE(Hummingbird::Core::parse_absolute_url("https://bank.example@evil.example/").has_value());
+    EXPECT_FALSE(Hummingbird::Core::parse_absolute_url("https://user:pass@evil.example/").has_value());
+    // An '@' after the authority is ordinary path or query data.
+    auto in_path = Hummingbird::Core::parse_absolute_url("https://example.com/@user?mail=a@b.c");
+    ASSERT_TRUE(in_path.has_value());
+    EXPECT_EQ(in_path->host, "example.com");
+}
+
+TEST(UrlTest, SchemeMustBeValidBeforeTheSeparator) {
+    // RFC 3986 §3.1. A relative reference carrying an absolute URL in its
+    // query is still relative: Google's result links are `/url?q=https://...`.
+    std::string_view base = "https://www.example.com/search?q=x";
+    EXPECT_EQ(Hummingbird::Core::resolve_url(base, "/url?q=https://target.example/"),
+              "https://www.example.com/url?q=https://target.example/");
+    EXPECT_EQ(Hummingbird::Core::resolve_url(base, "go?to=http://target.example/"),
+              "https://www.example.com/go?to=http://target.example/");
+    EXPECT_FALSE(Hummingbird::Core::parse_absolute_url("/url?q=https://target.example/").has_value());
+    // Only the path is dot-segment-normalized; the query is data.
+    EXPECT_EQ(Hummingbird::Core::resolve_url(base, "/a/../find?path=x/../y//z"),
+              "https://www.example.com/find?path=x/../y//z");
+    EXPECT_EQ(Hummingbird::Core::resolve_url(base, "./?x=1"), "https://www.example.com/?x=1");
+    EXPECT_EQ(Hummingbird::Core::normalize_input_url("example.com/?next=https://a.example"),
+              "https://example.com/?next=https://a.example");
+    // Valid scheme characters still parse.
+    auto plus = Hummingbird::Core::parse_absolute_url("view-source+x.y://example.com/");
+    ASSERT_TRUE(plus.has_value());
+    EXPECT_EQ(plus->scheme, "view-source+x.y");
+}

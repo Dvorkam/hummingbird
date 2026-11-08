@@ -9,8 +9,29 @@ namespace Hummingbird::Core {
 
 namespace {
 
+bool is_ascii_alpha(char c) {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+}
+
+// Where the "://" after a valid scheme starts, or npos. RFC 3986 §3.1: a scheme
+// is ALPHA *( ALPHA / DIGIT / "+" / "-" / "." ). Finding "://" ANYWHERE was the
+// old test, which made a relative reference carrying an absolute URL in its
+// query — Google's `/url?q=https://example.com/` — look absolute, so it was
+// never resolved against the base.
+size_t scheme_separator(std::string_view url) {
+    const size_t pos = url.find("://");
+    if (pos == std::string_view::npos || pos == 0 || !is_ascii_alpha(url[0])) return std::string_view::npos;
+    for (size_t i = 1; i < pos; ++i) {
+        const char c = url[i];
+        if (!is_ascii_alpha(c) && !(c >= '0' && c <= '9') && c != '+' && c != '-' && c != '.') {
+            return std::string_view::npos;
+        }
+    }
+    return pos;
+}
+
 bool has_scheme(std::string_view url) {
-    return url.find("://") != std::string_view::npos;
+    return scheme_separator(url) != std::string_view::npos;
 }
 
 // Case-insensitive check that |url| begins with |prefix| (an ASCII scheme like
@@ -74,6 +95,19 @@ std::string normalize_path(std::string_view path) {
     return out;
 }
 
+// normalize_path for a reference that may carry a query or fragment: only the
+// path is dot-segment-normalized (RFC 3986 §5.2.4). Normalizing the whole
+// reference collapsed the "//" inside `?q=https://x/` and resolved `..` in a
+// query string.
+std::string normalize_reference(std::string_view reference) {
+    const size_t tail = reference.find_first_of("?#");
+    if (tail == std::string_view::npos) return normalize_path(reference);
+    std::string out = normalize_path(reference.substr(0, tail));
+    if (out.empty()) out = "/";
+    out.append(reference.substr(tail));
+    return out;
+}
+
 std::string base_dir(std::string_view path) {
     if (path.empty()) return "/";
     size_t slash = path.find_last_of('/');
@@ -86,7 +120,7 @@ std::string base_dir(std::string_view path) {
 
 std::optional<UrlParts> parse_absolute_url(std::string_view url) {
     url = Utils::trim_ascii_whitespace(url);
-    const size_t scheme_pos = url.find("://");
+    const size_t scheme_pos = scheme_separator(url);
     if (scheme_pos == std::string_view::npos) return std::nullopt;
 
     UrlParts out;
@@ -94,9 +128,27 @@ std::optional<UrlParts> parse_absolute_url(std::string_view url) {
     std::string_view rest = url.substr(scheme_pos + 3);
     if (rest.empty()) return std::nullopt;
 
-    size_t path_pos = rest.find('/');
+    // RFC 3986 §3.2: the authority ends at the first '/', '?' or '#'. Ending it
+    // only at '/' made `https://evil.example?.bank.example` parse with host
+    // `evil.example?.bank.example` — which domain-matches `bank.example`, so the
+    // jar sent bank's cookies to a request the transport delivered to
+    // evil.example, and accepted `Domain=bank.example` cookies back from it.
+    const size_t path_pos = rest.find_first_of("/?#");
     std::string_view authority = path_pos == std::string_view::npos ? rest : rest.substr(0, path_pos);
-    out.path = path_pos == std::string_view::npos ? "/" : std::string(rest.substr(path_pos));
+    if (path_pos == std::string_view::npos) {
+        out.path = "/";
+    } else if (rest[path_pos] == '/') {
+        out.path = std::string(rest.substr(path_pos));
+    } else {
+        out.path = "/" + std::string(rest.substr(path_pos));  // `host?q` is `host/?q`
+    }
+
+    // Userinfo (`user:pass@host`) is refused rather than parsed. The transport
+    // would act on it (libcurl sends the credentials), and nothing above this
+    // layer is prepared for a URL that carries them: until that is designed, a
+    // URL with credentials is not one the engine will load. Before this check
+    // the `user@host` form parsed with the '@' inside the host.
+    if (authority.find('@') != std::string_view::npos) return std::nullopt;
 
     size_t port_pos = authority.find(':');
     if (port_pos == std::string_view::npos) {
@@ -178,7 +230,7 @@ std::string resolve_url(std::string_view base_url, std::string_view href) {
     std::string_view path_only = base_path.substr(0, base_path.find_first_of("?#"));
 
     if (href.front() == '/') {
-        std::string path = normalize_path(href);
+        std::string path = normalize_reference(href);
         std::string resolved = base->scheme + "://" + base->host;
         if (base->port) {
             resolved += ":" + std::to_string(*base->port);
@@ -200,7 +252,7 @@ std::string resolve_url(std::string_view base_url, std::string_view href) {
 
     std::string dir = base_dir(path_only);
     std::string combined = dir + std::string(href);
-    std::string path = normalize_path(combined);
+    std::string path = normalize_reference(combined);
 
     std::string resolved = base->scheme + "://" + base->host;
     if (base->port) {
