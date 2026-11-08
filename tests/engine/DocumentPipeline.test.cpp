@@ -818,6 +818,47 @@ TEST(DocumentPipelineTest, SubmitEventPreventDefaultReported) {
     EXPECT_TRUE(result.mutated);  // the handler also set an attribute
 }
 
+// HTML "mutate action URL": a GET submission REPLACES the action's query with
+// the form data and keeps the fragment. It used to append to an existing query
+// (`?x=1&q=...`, which no browser sends) and wrote the query after a fragment,
+// where the server never sees it.
+TEST(DocumentPipelineTest, GetSubmissionReplacesTheActionQueryAndKeepsTheFragment) {
+    const std::string html = R"HTML(
+<html><body>
+  <form action="/search?stale=1&amp;x=2"><input id="replace" name="q" value="saturn v"></form>
+  <form action="/page#results"><input id="fragment" name="q" value="moon"></form>
+  <form action="/find?old=1#top"><input id="both" name="q" value="mars"></form>
+  <form action="/empty?old=1"><input id="nameless" value="dropped"></form>
+</body></html>
+)HTML";
+    Hummingbird::Engine::DocumentModel model;
+    ASSERT_TRUE(model.parse_html(html).ok);
+
+    std::function<const Hummingbird::DOM::Element*(const Hummingbird::DOM::Node*, std::string_view)> by_id =
+        [&](const Hummingbird::DOM::Node* node, std::string_view id) -> const Hummingbird::DOM::Element* {
+        if (const auto* element = dynamic_cast<const Hummingbird::DOM::Element*>(node)) {
+            if (const auto* value = element->find_attribute("id"); value && *value == id) return element;
+        }
+        for (const auto& child : node->get_children()) {
+            if (const auto* found = by_id(child.get(), id)) return found;
+        }
+        return nullptr;
+    };
+    const auto submit = [&](std::string_view id) {
+        const auto* input = by_id(model.dom_root(), id);
+        EXPECT_NE(input, nullptr) << id;
+        auto submission = input ? model.build_form_submission(*input, "https://example.dev/start?from=here")
+                                : std::optional<Hummingbird::Engine::FormSubmission>{};
+        return submission ? submission->url : std::string("<none>");
+    };
+
+    EXPECT_EQ(submit("replace"), "https://example.dev/search?q=saturn+v");
+    EXPECT_EQ(submit("fragment"), "https://example.dev/page?q=moon#results");
+    EXPECT_EQ(submit("both"), "https://example.dev/find?q=mars#top");
+    // No successful controls still replaces the query — with an empty one.
+    EXPECT_EQ(submit("nameless"), "https://example.dev/empty?");
+}
+
 TEST(DocumentPipelineTest, TodoDemoAssetsDriveTheFullFlow) {
     // End-to-end check of the shipped interactive demo (assets/stub/pages/todo.*):
     // the external script builds the seeded list, and Enter adds a new todo.
