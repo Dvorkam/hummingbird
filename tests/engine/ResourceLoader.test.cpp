@@ -11,6 +11,7 @@
 
 #include "engine/resources/NetworkErrorPage.h"
 #include "engine/resources/ResourceRequestPlanner.h"
+#include "engine/resources/ResourceSecurityPolicy.h"
 #include "engine/resources/ResourceUrl.h"
 #include "platform/decoders/CompositeImageDecoder.h"
 #include "platform/net/StubNetwork.h"
@@ -781,6 +782,17 @@ TEST(NetworkErrorPageTest, EscapesTheUrlSoItCannotInjectMarkup) {
     auto page = Hummingbird::Engine::NetworkErrorPage::build("https://x/\"><script>evil()</script>",
                                                              Hummingbird::NetworkError::CurlError);
     EXPECT_EQ(page.find("<script>evil"), std::string::npos) << "the url must be escaped";
+}
+
+// The TLS-failure page is the same kind of document -- it renders as the failed
+// URL -- but built elsewhere, and it pasted the URL in raw. A link to any https
+// host with a bad certificate could then run script in that host's origin.
+TEST(NetworkErrorPageTest, TheTlsFailurePageEscapesTheUrlToo) {
+    auto page = Hummingbird::Engine::ResourceSecurityPolicy::build_tls_error_body(
+        "https://self-signed.intranet.test/?<script>evil()</script>");
+    EXPECT_EQ(page.find("<script>evil"), std::string::npos) << "the url must be escaped";
+    EXPECT_NE(page.find("self-signed.intranet.test/?&lt;script&gt;"), std::string::npos)
+        << "the url is still shown, escaped";
 }
 
 TEST(NetworkErrorPageTest, DistinguishesRedirectFailuresFromUnreachable) {
