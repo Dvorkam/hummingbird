@@ -193,4 +193,14 @@ bool translate_event(const SDL_Event& e, InputEvent& out) {
     }
 }
 
+bool poll_translated_event(InputEvent& out) {
+    SDL_Event e;
+    while (SDL_PollEvent(&e)) {
+        if (translate_event(e, out)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 }  // namespace Hummingbird::Platform::SDLInput

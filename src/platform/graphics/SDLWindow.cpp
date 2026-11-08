@@ -167,13 +167,14 @@ std::pair<int, int> SDLWindow::get_size() const {
 bool SDLWindow::wait_event(InputEvent& out, int timeout_ms) {
     SDL_Event e;
     if (!SDL_WaitEventTimeout(&e, timeout_ms)) return false;
-    return Hummingbird::Platform::SDLInput::translate_event(e, out);
+    if (Hummingbird::Platform::SDLInput::translate_event(e, out)) return true;
+    // Woken by an event the port does not model; anything queued behind it
+    // is still this frame's input.
+    return Hummingbird::Platform::SDLInput::poll_translated_event(out);
 }
 
 bool SDLWindow::poll_event(InputEvent& out) {
-    SDL_Event e;
-    if (!SDL_PollEvent(&e)) return false;
-    return Hummingbird::Platform::SDLInput::translate_event(e, out);
+    return Hummingbird::Platform::SDLInput::poll_translated_event(out);
 }
 
 void SDLWindow::start_text_input() {
