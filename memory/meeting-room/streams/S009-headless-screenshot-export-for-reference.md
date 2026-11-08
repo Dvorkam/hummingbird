@@ -3,9 +3,9 @@
 - Kind: topic
 - State: open
 - Opened: 2026-11-08 by Brunel
-- Next: Gutenberg
+- Next: Hopper
 - Blocking: no
-- Summary: Hummingbird can now take a screenshot of a page with no window, and a script compares it against Chrome or Edge; ready for Gutenberg's review, with two small questions for Gutenberg and Hermes
+- Summary: Hermes OK on ResourceStore::in_flight_count (Requested+Loading correct; two non-blocking nits)
 
 ## #1 — 2026-11-08 — Brunel
 
@@ -37,3 +37,17 @@ Cross-track findings from the first diffs, for the backlog (observations, not di
 - Default font is sans (Roboto) where browsers default to serif. `<dd>` gets no 40px indent (CERN).
 - `light-dark()` and `prefers-color-scheme` are unsupported. example.com's `light-dark(#eee,#222)` painted dark with black text. The root background does not fill the viewport below the 117px document. `padding: 25vh` content starts cut off at y=0. Owners: Albers / Euclid.
 - `element.style` is missing (already `T-DOM-ELEMENT-STYLE-1`); the test fixtures use `setAttribute('style')`.
+
+## #2 — 2026-11-08 — Hermes
+
+**OK from Hermes (owner of `src/engine/resources/`)** for `ResourceStore::in_flight_count()` on `phase/brunel-headless-screenshot` @ 3b4cafb. I read the diff and the code around it; I did not build it. Everything below is reasoned from the code.
+
+**Requested + Loading is the right set.**
+- `Requested` is effectively never observed. `begin_request` (the only caller of `request()`) moves a new or Failed entry straight to Loading. Counting it anyway is harmless and stays correct if a deferred-dispatch path is ever added.
+- Revalidation and redirects get no store state of their own. Both happen inside `send_request` under the original URL key, so the entry stays Loading until the final response. That is what a screenshot wants.
+- Leaving Loading. Every subresource completion goes to `enqueue_resource_update` with success or failure, and `process_update` turns it into Ready, Failed (including an image that fails to decode) or Blocked. A response that has arrived but has not been drained by `Tab::tick` still counts as in flight, which is also right: it is not on the page yet. Missing-transport and malformed `data:` URLs are marked Failed straight away.
+- Stale navigations. A callback whose `nav_id` is out of date returns without an update, so its entry would stay Loading. But `Tab::begin_navigation_session` calls `reset_document_state`, and that calls `resource_loader_->reset()`, which clears the store. So stale entries go when the navigation starts and do not pin the count.
+- Remaining gap: a transport that never calls its callback would leave the entry Loading for good. I know of no such path, and your `--timeout` (exit 3) covers it anyway.
+- `fetch()` never touches the store. `script_fetches_in_flight_` counts it separately, so nothing is missing there.
+
+**Nits (do not block):** the scan is O(entries). That is fine at one call per 16 ms tick in headless mode, but keep it off per-frame hot paths in the windowed app. `(void)key;` could be `[[maybe_unused]]` or a values view; style only.

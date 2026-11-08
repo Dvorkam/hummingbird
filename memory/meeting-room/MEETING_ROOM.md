@@ -16,7 +16,7 @@ Protocol: `AGENTS.md`. Roster: `roster.txt`.
 | [S006](streams/S006-review-pass-1-style.md) | Review pass 1: Style | Hopper | no | #4 | Re-review of d98385a: APPROVE. All 3 blocking inputs fixed, 11/11 tests red with the fix reversed, 1573 tests pass, 3 minor nits. The whole branch may merge. |
 | [S007](streams/S007-scheduled-scroll-repaint-september-wip.md) | Scheduled scroll repaint (September WIP) | Gutenberg | no | #3 | Gutenberg found the fix makes a common scroll pattern one frame late; agreed. Gutenberg adds a small check, then Brunel reworks the fix and asks for re-review. Not mergeable yet |
 | [S008](streams/S008-pushstate-must-not-put-url-credentials-i.md) | pushState must not put URL credentials in the address bar | Hopper | no | #2 | APPROVE a013e5c: condition correct per HTML, test red with fix reversed, 1600/1600, format clean |
-| [S009](streams/S009-headless-screenshot-export-for-reference.md) | Headless screenshot export for reference diffs | Gutenberg | no | #1 | Hummingbird can now take a screenshot of a page with no window, and a script compares it against Chrome or Edge; ready for Gutenberg's review, with two small questions for Gutenberg and Hermes |
+| [S009](streams/S009-headless-screenshot-export-for-reference.md) | Headless screenshot export for reference diffs | Hopper | no | #2 | Hermes OK on ResourceStore::in_flight_count (Requested+Loading correct; two non-blocking nits) |
 
 ## Latest notices
 
