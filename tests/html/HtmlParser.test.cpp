@@ -816,3 +816,37 @@ TEST(HtmlParserTest, EveryVoidElementClosesItselfIncludingBaseInHead) {
         EXPECT_TRUE(TagMetadata::is_void_tag(tag)) << tag;
     }
 }
+
+// Spec "tag open state": only an ASCII letter starts a tag. The tokenizer used
+// to accept any alphanumeric — `1<2` opened an element named "2" — and when no
+// name followed at all it swallowed everything up to the next '>' as text, so
+// `x < y <b>bold</b>` printed "<b>" literally and lost the bold.
+TEST(HtmlParserTest, LessThanNotFollowedByALetterIsTextAndKeepsTheMarkupAfterIt) {
+    std::string_view html = "<p id=\"p\">1<2 and x < y <b>bold</b> <3</p><p id=\"tail\">end<";
+    Hummingbird::Core::ArenaAllocator arena(8192);
+    Parser parser(arena, html);
+    auto result = parser.parse();
+    ASSERT_NE(result.dom, nullptr);
+
+    const auto* p = element_by_id(result.dom.get(), "p");
+    ASSERT_NE(p, nullptr);
+    const auto& children = p->get_children();
+    ASSERT_EQ(children.size(), 3u);
+    const auto* before = dynamic_cast<const Hummingbird::DOM::Text*>(children[0].get());
+    ASSERT_NE(before, nullptr);
+    EXPECT_EQ(before->get_text(), "1<2 and x < y ");
+    const auto* bold = dynamic_cast<const Hummingbird::DOM::Element*>(children[1].get());
+    ASSERT_NE(bold, nullptr);
+    EXPECT_EQ(bold->get_tag_name(), TagNames::B);
+    const auto* after = dynamic_cast<const Hummingbird::DOM::Text*>(children[2].get());
+    ASSERT_NE(after, nullptr);
+    EXPECT_EQ(after->get_text(), " <3");
+
+    // A '<' at the end of the input is text too, rather than silently dropped.
+    const auto* tail = element_by_id(result.dom.get(), "tail");
+    ASSERT_NE(tail, nullptr);
+    ASSERT_EQ(tail->get_children().size(), 1u);
+    const auto* tail_text = dynamic_cast<const Hummingbird::DOM::Text*>(tail->get_children()[0].get());
+    ASSERT_NE(tail_text, nullptr);
+    EXPECT_EQ(tail_text->get_text(), "end<");
+}
