@@ -30,6 +30,7 @@ void DocumentPainter::paint(const Layout::RenderObject* render_tree, IGraphicsCo
         Renderer::PaintOptions opts;
         opts.debug_outlines = debug_outlines;
         opts.viewport = viewport;
+        opts.scroll_indicators = scroll_indicators_visible_;
 
         Renderer::DisplayListRecorder recorder(display_list_, graphics);
         painter_.paint(*render_tree, recorder, opts);
@@ -52,6 +53,12 @@ void DocumentPainter::paint(const Layout::RenderObject* render_tree, IGraphicsCo
 
     display_list_.replay(graphics);
     input_controller.paint_controls(render_tree, graphics, viewport, scroll_offset.y, false);
+}
+
+void DocumentPainter::set_scroll_indicators_visible(bool visible) {
+    if (visible == scroll_indicators_visible_) return;
+    scroll_indicators_visible_ = visible;
+    invalidate_display_list();
 }
 
 void DocumentPainter::invalidate_display_list() {

@@ -257,6 +257,14 @@ void DocumentPipeline::invalidate_display_list() {
     renderer_->invalidate_display_list();
 }
 
+void DocumentPipeline::set_scroll_indicators_visible(bool visible) {
+    renderer_->set_scroll_indicators_visible(visible);
+}
+
+bool DocumentPipeline::scroll_indicators_visible() const {
+    return renderer_->scroll_indicators_visible();
+}
+
 Layout::RenderObject* DocumentPipeline::render_tree_for_scroll() {
     return model_->render_tree();
 }
@@ -416,14 +424,13 @@ void DocumentPipeline::relayout(IGraphicsContext& graphics, const Layout::Rect& 
 
 void DocumentPipeline::paint(IGraphicsContext& graphics, const PaintContext& context) {
     bind_resource_resolver(graphics);
-    renderer_->paint(graphics, {context.viewport, context.debug_outlines, context.scroll_y});
+    renderer_->paint(graphics, context);
 }
 
 void DocumentPipeline::paint_controls(IGraphicsContext& graphics, const PaintContext& context,
                                       bool repaint_background) {
     bind_resource_resolver(graphics);
-    renderer_->paint_controls(graphics, {context.viewport, context.debug_outlines, context.scroll_y},
-                              repaint_background);
+    renderer_->paint_controls(graphics, context, repaint_background);
 }
 
 std::optional<std::string> DocumentPipeline::hit_test_link(const HitTestContext& context) const {

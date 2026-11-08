@@ -180,6 +180,9 @@ public:
         }
     };
     LoadProgress load_progress() const;
+    // Whether overlay scroll thumbs are painted (default true); kept across
+    // navigations. Headless `--hide-scrollbars` turns it off.
+    void set_scroll_indicators_visible(bool visible);
 
     float scroll_x() const { return layout_state_.scroll_offset.x; }
     float scroll_y() const { return layout_state_.scroll_offset.y; }

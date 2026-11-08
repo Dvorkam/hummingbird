@@ -293,3 +293,36 @@ TEST_F(HeadlessCaptureTest, AnUnwritablePathIsAFailureNotACrash) {
     EXPECT_EQ(result.exit, HeadlessExit::Failure);
     EXPECT_NE(result.message.find("could not write"), std::string::npos) << result.message;
 }
+
+// `--hide-scrollbars` (S009#3): the page's overlay thumb is a translucent
+// 6px bar 2px in from the right edge, so in a 100px-wide shot of a 1000px
+// document it covers x 92..97 from y 2. Two captures of the same page: with
+// the flag that strip is white, without it the thumb is there.
+TEST_F(HeadlessCaptureTest, HideScrollbarsLeavesOutTheScrollThumb) {
+    const std::string page = R"(<!doctype html><html><head><style>
+      html, body { margin: 0; padding: 0; background: #ffffff; } #tall { height: 1000px; }
+      </style></head><body><div id="tall"></div></body></html>)";
+
+    auto shown_tab = make_tab(std::make_unique<Hummingbird::Test::InlineNetwork>(page));
+    const auto shown = Hummingbird::App::capture_screenshot(*shown_tab, options(100, 100), 20);
+    shown_tab->shutdown();
+    EXPECT_EQ(shown.exit, HeadlessExit::Ok) << shown.message;
+    ASSERT_TRUE(load_png());
+    const Rgb thumb = pixel(95, 12);
+    EXPECT_FALSE(thumb.r == 255 && thumb.g == 255 && thumb.b == 255) << "without the flag the thumb is painted";
+    expect_pixel(80, 12, {255, 255, 255}, "left of the thumb");
+
+    auto hidden_tab = make_tab(std::make_unique<Hummingbird::Test::InlineNetwork>(page));
+    auto opts = options(100, 100);
+    opts.hide_scrollbars = true;
+    const auto hidden = Hummingbird::App::capture_screenshot(*hidden_tab, opts, 20);
+    hidden_tab->shutdown();
+    EXPECT_EQ(hidden.exit, HeadlessExit::Ok) << hidden.message;
+    EXPECT_EQ(hidden.message.find("not honoured"), std::string::npos) << hidden.message;
+    ASSERT_TRUE(load_png());
+    for (int y = 2; y < 26; ++y) {
+        for (int x = 92; x < 98; ++x) {
+            expect_pixel(x, y, {255, 255, 255}, "--hide-scrollbars");
+        }
+    }
+}

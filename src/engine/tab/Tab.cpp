@@ -509,6 +509,10 @@ size_t Tab::style_layout_pass_count() const {
     return document_pipeline_->style_layout_pass_count();
 }
 
+void Tab::set_scroll_indicators_visible(bool visible) {
+    document_pipeline_->set_scroll_indicators_visible(visible);
+}
+
 Tab::LoadProgress Tab::load_progress() const {
     LoadProgress progress;
     progress.document_ready = document_pipeline_->has_render_tree();

@@ -37,8 +37,10 @@ void Painter::paint(const Layout::RenderObject& root, IGraphicsContext& context,
         }
         context.set_global_alpha(entry.alpha);
         if (entry.kind == Layout::Stacking::PaintEntry::Kind::ScrollIndicator) {
-            Layout::PaintUtils::draw_rounded_fill(context, entry.absolute, Layout::Scroll::ThumbMetrics::kRadius,
-                                                  kThumbColor);
+            if (options.scroll_indicators) {
+                Layout::PaintUtils::draw_rounded_fill(context, entry.absolute, Layout::Scroll::ThumbMetrics::kRadius,
+                                                      kThumbColor);
+            }
         } else if (entry.node) {
             // `visibility` is inherited, so a hidden ancestor has already marked
             // its descendants hidden; a descendant that sets `visible` again

@@ -20,7 +20,7 @@ constexpr int kMaxDimension = 16384;
 
 // Chrome flags a reference-diff script passes to both browsers that change
 // nothing for us. Matched on the name before any `=`. `--hide-scrollbars` is
-// handled separately: it should change something, and does not yet.
+// handled separately: it changes what is painted.
 constexpr std::array<std::string_view, 8> kIgnoredChromeFlags{
     "force-device-scale-factor", "disable-gpu",        "no-sandbox", "no-first-run",
     "no-default-browser-check",  "disable-extensions", "mute-audio", "run-all-compositor-stages-before-draw",
@@ -100,7 +100,7 @@ HeadlessCommandLine parse_headless_command_line(const std::vector<std::string_vi
             continue;
         }
         if (name == "hide-scrollbars") {
-            options.hide_scrollbars_requested = true;
+            options.hide_scrollbars = true;
             continue;
         }
         if (name == "full-page") {
@@ -136,9 +136,9 @@ std::string headless_usage() {
            "Loads <url> with no window, waits until the page settles (or the timeout passes)\n"
            "and writes the content viewport as PNG. Exit codes: 0 settled, 1 failure,\n"
            "2 bad arguments, 3 timed out (PNG still written), 4 navigation failed (PNG of\n"
-           "the error page still written). Chrome's --disable-gpu and\n"
-           "--force-device-scale-factor=1 are accepted and ignored; --hide-scrollbars is\n"
-           "accepted but not yet honoured (overlay scroll thumbs are still painted).";
+           "the error page still written). --hide-scrollbars leaves out the overlay\n"
+           "scroll thumbs. Chrome's --disable-gpu and\n"
+           "--force-device-scale-factor=1 are accepted and ignored.";
 }
 
 }  // namespace Hummingbird::App
