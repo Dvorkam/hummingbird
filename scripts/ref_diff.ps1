@@ -15,9 +15,7 @@
 # which Hummingbird accepts for exactly this reason:
 #   --headless --hide-scrollbars --force-device-scale-factor=1 --disable-gpu
 #   --window-size=W,H --screenshot=<png> --timeout=<ms> <url>
-# Hummingbird still paints its overlay scroll thumb despite --hide-scrollbars
-# (it says so in its result line); expect a thin sliver of mismatch at the
-# right edge of a scrollable page.
+# Both honour --hide-scrollbars: Hummingbird leaves out its overlay thumbs.
 #
 # The reference additionally gets, because these are about the machine rather
 # than the screenshot:

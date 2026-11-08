@@ -14,6 +14,7 @@
 
 #include "core/platform_api/IScriptEngine.h"
 #include "core/platform_api/ScriptFetch.h"
+#include "engine/document/DocumentPaintContext.h"
 #include "engine/document/ExternalScriptLookup.h"
 #include "engine/forms/FormSubmission.h"
 #include "layout/geometry/Geometry.h"
@@ -59,11 +60,7 @@ public:
         int click_count = 1;  // 2 on a double-click (drives the dblclick event)
     };
 
-    struct PaintContext {
-        Layout::Rect viewport;
-        bool debug_outlines = false;
-        float scroll_y = 0.0f;
-    };
+    using PaintContext = DocumentPaintContext;
 
     struct InputEditResult {
         bool handled = false;
@@ -111,6 +108,12 @@ public:
     Layout::RenderObject* render_tree_for_scroll();
     // See DocumentRenderer::invalidate_display_list.
     void invalidate_display_list();
+    // Whether overlay scroll thumbs (story 10.2.3) are painted; default true.
+    // A setting of the tab, not of the document: it survives reset() and so
+    // every navigation. Changing it drops the retained display list. Headless
+    // `--hide-scrollbars` turns it off.
+    void set_scroll_indicators_visible(bool visible);
+    bool scroll_indicators_visible() const;
 
     // Unimplemented APIs this document's scripts touched (7.5.2 telemetry,
     // surfaced by 9.5.2). Valid until the next reset() clears it.

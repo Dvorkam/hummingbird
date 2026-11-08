@@ -39,7 +39,8 @@ Each run gets its own folder under `runs\refdiff\` (gitignored):
   page can be all red over a single root cause.
 - **`hummingbird_said` matters.** Exit `3` means the page never settled; the
   line names what it was waiting for ("2 resource(s) in flight"). Exit `4`
-  means Hummingbird's screenshot is its own error page.
+  means Hummingbird's screenshot is its own error page, or blank when it
+  refused the URL outright (a `data:` URL, for one); that exit is immediate.
 - **Rerun once if a network page's result looks strange.** A slow server can
   time out one run and not the next.
 
@@ -57,8 +58,11 @@ Not held equal, and visible in every diff:
 - **Fonts.** Hummingbird draws with bundled Roboto; Chrome uses the system
   fonts the page asks for (Arial, Segoe UI). Text-heavy pages show a few
   percent of mismatch from this alone.
-- **The overlay scroll thumb.** Hummingbird still paints it under
-  `--hide-scrollbars`, a sliver at the right edge of a scrollable page.
+- **`--full-page` and `vh`.** Hummingbird's full-page capture resizes the
+  viewport to the document height, so a `100vh` box grows to the whole
+  document. Chrome's beyond-viewport capture keeps the window's `vh`. A page
+  with viewport-height sections differs below the first screen for that reason
+  alone.
 - **`example.dev` URLs inside demo pages.** Only Hummingbird serves that host,
   so absolute links to it resolve in Hummingbird and fail in the reference.
 - **Script-driven content** behaves as each engine's JavaScript allows; a

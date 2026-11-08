@@ -1,5 +1,6 @@
 #pragma once
 
+#include "engine/document/DocumentPaintContext.h"
 #include "engine/document/DocumentPainter.h"
 #include "layout/geometry/Geometry.h"
 
@@ -14,11 +15,7 @@ class DocumentModel;
 
 class DocumentRenderer {
 public:
-    struct PaintContext {
-        Layout::Rect viewport;
-        bool debug_outlines = false;
-        float scroll_y = 0.0f;
-    };
+    using PaintContext = DocumentPaintContext;
 
     DocumentRenderer(DocumentModel& model, DocumentInteraction& interaction);
 
@@ -32,6 +29,9 @@ public:
     void invalidate_display_list();
     void paint(IGraphicsContext& graphics, const PaintContext& context);
     void paint_controls(IGraphicsContext& graphics, const PaintContext& context, bool repaint_background);
+    // See DocumentPipeline::set_scroll_indicators_visible. reset() keeps it.
+    void set_scroll_indicators_visible(bool visible) { painter_.set_scroll_indicators_visible(visible); }
+    bool scroll_indicators_visible() const { return painter_.scroll_indicators_visible(); }
 
     float content_height() const { return content_height_; }
 

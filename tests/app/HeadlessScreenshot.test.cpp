@@ -101,6 +101,20 @@ TEST(SettleTrackerTest, TimesOutAndSaysWhatItWasWaitingFor) {
     EXPECT_EQ(no_document.waiting_for(), "the document");
 }
 
+TEST(SettleTrackerTest, AFailedNavigationWithNoPageSettlesAtOnce) {
+    SettleTracker tracker(at(0), 5000, 200);
+    Tab::LoadProgress failed;
+    failed.document_failed = true;
+    EXPECT_EQ(tracker.observe(at(16), failed, {}), SettleTracker::State::Settled)
+        << "no document will ever arrive, so there is nothing to wait for";
+
+    // An error page IS a document: it settles like any other page.
+    SettleTracker error_page(at(0), 5000, 200);
+    auto shown = idle_progress();
+    shown.document_failed = true;
+    EXPECT_EQ(error_page.observe(at(16), shown, {1, 100}), SettleTracker::State::Waiting);
+}
+
 TEST(SettleTrackerTest, SettledWinsOverATimeoutDueInTheSameObservation) {
     SettleTracker tracker(at(0), 300, 100);
     EXPECT_EQ(tracker.observe(at(200), idle_progress(), {1, 100}), SettleTracker::State::Waiting);
@@ -292,4 +306,57 @@ TEST_F(HeadlessCaptureTest, AnUnwritablePathIsAFailureNotACrash) {
     tab->shutdown();
     EXPECT_EQ(result.exit, HeadlessExit::Failure);
     EXPECT_NE(result.message.find("could not write"), std::string::npos) << result.message;
+}
+
+// `--hide-scrollbars` (S009#3): the page's overlay thumb is a translucent
+// 6px bar 2px in from the right edge, so in a 100px-wide shot of a 1000px
+// document it covers x 92..97 from y 2. Two captures of the same page: with
+// the flag that strip is white, without it the thumb is there.
+TEST_F(HeadlessCaptureTest, HideScrollbarsLeavesOutTheScrollThumb) {
+    const std::string page = R"(<!doctype html><html><head><style>
+      html, body { margin: 0; padding: 0; background: #ffffff; } #tall { height: 1000px; }
+      </style></head><body><div id="tall"></div></body></html>)";
+
+    auto shown_tab = make_tab(std::make_unique<Hummingbird::Test::InlineNetwork>(page));
+    const auto shown = Hummingbird::App::capture_screenshot(*shown_tab, options(100, 100), 20);
+    shown_tab->shutdown();
+    EXPECT_EQ(shown.exit, HeadlessExit::Ok) << shown.message;
+    ASSERT_TRUE(load_png());
+    const Rgb thumb = pixel(95, 12);
+    EXPECT_FALSE(thumb.r == 255 && thumb.g == 255 && thumb.b == 255) << "without the flag the thumb is painted";
+    expect_pixel(80, 12, {255, 255, 255}, "left of the thumb");
+
+    auto hidden_tab = make_tab(std::make_unique<Hummingbird::Test::InlineNetwork>(page));
+    auto opts = options(100, 100);
+    opts.hide_scrollbars = true;
+    const auto hidden = Hummingbird::App::capture_screenshot(*hidden_tab, opts, 20);
+    hidden_tab->shutdown();
+    EXPECT_EQ(hidden.exit, HeadlessExit::Ok) << hidden.message;
+    EXPECT_EQ(hidden.message.find("not honoured"), std::string::npos) << hidden.message;
+    ASSERT_TRUE(load_png());
+    for (int y = 2; y < 26; ++y) {
+        for (int x = 92; x < 98; ++x) {
+            expect_pixel(x, y, {255, 255, 255}, "--hide-scrollbars");
+        }
+    }
+}
+
+// S009#3 nit: a URL the tab refuses to open (`data:` is not a web scheme here)
+// used to wait out the whole timeout and exit 3 "waiting for the document".
+// Nothing more can arrive for it, so it exits 4 at once with a blank picture.
+TEST_F(HeadlessCaptureTest, AUrlTheTabCannotOpenFailsAtOnce) {
+    auto tab = make_tab(std::make_unique<Hummingbird::Test::InlineNetwork>(kBlocksPage));
+    auto opts = options(40, 30);
+    opts.url = "data:text/html,<p>hello</p>";
+    opts.timeout_ms = 5000;
+    const auto started = std::chrono::steady_clock::now();
+    const auto result = Hummingbird::App::capture_screenshot(*tab, opts, 50);
+    const auto took = std::chrono::steady_clock::now() - started;
+    tab->shutdown();
+
+    EXPECT_EQ(result.exit, HeadlessExit::NavigationFailed) << result.message;
+    EXPECT_NE(result.message.find("no page to show"), std::string::npos) << result.message;
+    EXPECT_LT(took, std::chrono::milliseconds(2000)) << "must not wait out the 5000 ms timeout";
+    ASSERT_TRUE(load_png()) << "a failed capture still leaves a picture";
+    expect_pixel(20, 15, {255, 255, 255}, "blank: there is no document");
 }

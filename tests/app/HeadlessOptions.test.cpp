@@ -32,7 +32,7 @@ TEST(HeadlessOptionsTest, TheChromeCommandLineParsesToTheSameRequest) {
     EXPECT_EQ(result.options->height, 800);
     EXPECT_EQ(result.options->timeout_ms, 5000);
     EXPECT_FALSE(result.options->full_page);
-    EXPECT_TRUE(result.options->hide_scrollbars_requested) << "recorded so the result can say it is not honoured";
+    EXPECT_TRUE(result.options->hide_scrollbars);
 }
 
 TEST(HeadlessOptionsTest, DefaultsMatchChromeHeadless) {

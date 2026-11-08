@@ -15,9 +15,9 @@ namespace Hummingbird::App {
 //
 // Chrome flags that are already true of us (`--force-device-scale-factor=1`:
 // we paint at scale 1; `--disable-gpu`: the capture is software-rendered; the
-// profile and sandbox flags) are accepted and ignored. `--hide-scrollbars` is
-// accepted but NOT yet honoured — the overlay scroll thumbs are still painted —
-// and the result line says so rather than pretending otherwise. Anything else
+// profile and sandbox flags) are accepted and ignored. `--hide-scrollbars`
+// leaves out the overlay scroll thumbs, as Chrome leaves out its scrollbars.
+// Anything else
 // is an error rather than being silently ignored the way Chrome does, because
 // a misspelt `--screenshot` that quietly produces no file is the worst
 // possible outcome for a test.
@@ -39,9 +39,8 @@ struct HeadlessOptions {
     // effect by sizing Chrome's window to the height we report).
     bool full_page = false;
     int timeout_ms = kDefaultTimeoutMs;
-    // `--hide-scrollbars` was passed. Recorded only so the result can say it
-    // was not honoured; see the comment above.
-    bool hide_scrollbars_requested = false;
+    // `--hide-scrollbars`: paint no overlay scroll thumbs.
+    bool hide_scrollbars = false;
 };
 
 struct HeadlessCommandLine {

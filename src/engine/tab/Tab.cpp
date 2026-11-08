@@ -529,6 +529,10 @@ size_t Tab::style_layout_pass_count() const {
     return document_pipeline_->style_layout_pass_count();
 }
 
+void Tab::set_scroll_indicators_visible(bool visible) {
+    document_pipeline_->set_scroll_indicators_visible(visible);
+}
+
 Tab::LoadProgress Tab::load_progress() const {
     LoadProgress progress;
     progress.document_ready = document_pipeline_->has_render_tree();
@@ -834,6 +838,13 @@ void Tab::consume_pending_resources(IGraphicsContext& graphics, const Layout::Re
     if (result.is_ready(ResourceType::Document)) {
         handle_document_ready(result.document_url, result.effective_url, result.document_error, graphics, viewport);
         return;
+    }
+    // A document update that is not ready is a navigation that failed with no
+    // page to show (the loader refused the scheme, or a built-in page had no
+    // body). Nothing else will arrive for it, so say so rather than leave the
+    // tab looking as if it were still loading.
+    if (!result.document_url.empty() && result.document_url == navigation_lifecycle_.requested_url()) {
+        document_failed_ = true;
     }
     process_incremental_resource_updates(result, graphics, viewport);
 }

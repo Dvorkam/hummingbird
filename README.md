@@ -313,8 +313,9 @@ argument list drives both browsers:
 | `--screenshot[=FILE]` | Output PNG (default `screenshot.png`, as in Chrome). |
 | `--window-size=W,H` | Viewport in CSS pixels (default 800,600, as in Chrome). |
 | `--timeout=MS` | Give up waiting after MS milliseconds (default 30000) and capture anyway. |
-| `--full-page` | Capture the whole document height (Hummingbird only). |
-| `--hide-scrollbars`, `--disable-gpu`, `--force-device-scale-factor=1` | Accepted so Chrome's argument list works unchanged. `--hide-scrollbars` is not honoured yet: the overlay scroll thumb is still painted, and the result line says so. |
+| `--full-page` | Capture the whole document height (Hummingbird only). The viewport grows to the document, so `100vh` boxes grow with it, unlike Chrome. |
+| `--hide-scrollbars` | Leave out the overlay scroll thumbs, as Chrome leaves out its scrollbars. |
+| `--disable-gpu`, `--force-device-scale-factor=1` | Accepted and ignored, so Chrome's argument list works unchanged. |
 
 "Settled" means: document parsed and built, `load` dispatched, no document,
 stylesheet, image, font or script still on the wire, no `fetch()` waiting for
@@ -323,7 +324,8 @@ never stop (a carousel) do not hold the capture. Each run starts from an empty
 profile and writes nothing back to yours.
 
 Exit codes: `0` settled, `1` failure (no PNG), `2` bad arguments, `3` timed out
-(PNG still written), `4` navigation failed (PNG of the error page written).
+(PNG still written), `4` navigation failed (PNG of the error page written, or a
+blank one at once for a URL Hummingbird does not open, such as `data:`).
 Unknown flags are an error, so a misspelt flag cannot silently produce no file.
 
 `scripts\ref_diff.ps1` screenshots the same page in Hummingbird and Chrome (or

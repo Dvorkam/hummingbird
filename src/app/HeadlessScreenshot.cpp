@@ -59,6 +59,9 @@ SettleTracker::SettleTracker(Core::Clock::time_point start, int timeout_ms, int 
 SettleTracker::State SettleTracker::observe(Core::Clock::time_point now, const Engine::Tab::LoadProgress& progress,
                                             const Activity& activity) {
     last_progress_ = progress;
+    // A navigation that failed with no page will never become idle: nothing
+    // more is coming, so waiting out the timeout would only delay exit code 4.
+    if (progress.document_failed && !progress.document_ready) return State::Settled;
     if (!progress.idle() || (quiet_started_ && !(activity == last_activity_))) {
         quiet_started_ = false;
     }
@@ -101,6 +104,7 @@ HeadlessResult capture_screenshot(Engine::Tab& tab, const HeadlessOptions& optio
     // headless screenshot covers.
     Layout::Rect viewport{0.0f, 0.0f, static_cast<float>(options.width), static_cast<float>(options.height)};
 
+    tab.set_scroll_indicators_visible(!options.hide_scrollbars);
     const auto start = Core::Clock::now();
     SettleTracker tracker(start, options.timeout_ms, quiet_ms);
     tab.navigate(options.url);
@@ -158,16 +162,15 @@ HeadlessResult capture_screenshot(Engine::Tab& tab, const HeadlessOptions& optio
                 << tracker.waiting_for();
     } else if (progress.document_failed) {
         result.exit = HeadlessExit::NavigationFailed;
-        message << "NAVIGATION FAILED for " << options.url << " (the PNG shows the error page)";
+        message << "NAVIGATION FAILED for " << options.url
+                << (progress.document_ready ? " (the PNG shows the error page)"
+                                            : " (no page to show, the PNG is blank)");
     } else {
         result.exit = HeadlessExit::Ok;
         message << "settled in " << static_cast<long long>(elapsed) << " ms";
     }
     message << "; wrote " << options.screenshot_path << " (" << pixels.width << "x" << pixels.height
             << ", document height " << static_cast<long long>(std::ceil(tab.content_height())) << ")" << note;
-    if (options.hide_scrollbars_requested) {
-        message << "; --hide-scrollbars not honoured yet, overlay scroll thumbs are painted";
-    }
     result.message = message.str();
     return result;
 }

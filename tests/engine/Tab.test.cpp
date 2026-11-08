@@ -13,6 +13,7 @@
 #include "core/platform_api/IScriptEngine.h"
 #include "core/platform_api/InputEvent.h"
 #include "core/platform_api/ResourceProviderFactory.h"
+#include "layout/geometry/ScrollContainer.h"
 #include "test_utils/HeadlessTabHarness.h"
 #include "test_utils/TestFakes.h"
 
@@ -2207,6 +2208,60 @@ TEST(TabLoadProgressTest, AnImageOnTheWireKeepsThePageBusyUntilItLands) {
     progress = harness.tab().load_progress();
     EXPECT_EQ(progress.resources_in_flight, 0u);
     EXPECT_TRUE(progress.idle());
+}
+
+namespace {
+// Records fills so a test can find the overlay scroll thumb: the page's thumb
+// is the only thing painted in the 6px strip 2px in from the right edge.
+class FillRecordingContext final : public Hummingbird::Test::TestGraphicsContext {
+public:
+    void fill_rect(const Hummingbird::Layout::Rect& rect, const Hummingbird::Color& /*color*/) override {
+        fills.push_back(rect);
+    }
+    int thumb_fills(const Hummingbird::Layout::Rect& viewport) const {
+        using Metrics = Hummingbird::Layout::Scroll::ThumbMetrics;
+        const float left = viewport.x + viewport.width - Metrics::kThickness - Metrics::kMargin;
+        const float right = viewport.x + viewport.width - Metrics::kMargin;
+        int count = 0;
+        for (const auto& rect : fills) {
+            if (rect.x >= left - 0.5f && rect.x + rect.width <= right + 0.5f && rect.width > 0.0f) ++count;
+        }
+        return count;
+    }
+    std::vector<Hummingbird::Layout::Rect> fills;
+};
+}  // namespace
+
+// S009#3: hiding the scroll thumbs is a setting of the TAB, not of the
+// document, so it must survive navigation; and changing it must drop the
+// retained display list, or a page already painted keeps its old thumbs.
+TEST(EngineTabTest, HiddenScrollIndicatorsStayHiddenAcrossNavigation) {
+    const std::string page =
+        "<!doctype html><html><body style='margin:0'><div style='height:3000px'></div></body></html>";
+    HeadlessTabHarness harness(std::make_unique<InlineNetwork>(page), std::make_unique<InlineNetwork>(page),
+                               Hummingbird::create_resource_provider());
+    auto paint_thumbs = [&harness]() {
+        FillRecordingContext graphics;
+        harness.tab().paint(graphics, harness.viewport(), false);
+        return graphics.thumb_fills(harness.viewport());
+    };
+    auto load = [&harness](std::string_view url) {
+        harness.navigate(url);
+        for (int i = 0; i < 8 && harness.tick(); ++i) {
+        }
+    };
+
+    load("https://thumbs.test/a");
+    EXPECT_GT(paint_thumbs(), 0) << "control: a tall page paints its thumb by default";
+
+    harness.tab().set_scroll_indicators_visible(false);
+    EXPECT_EQ(paint_thumbs(), 0) << "the retained list must be dropped when the setting changes";
+
+    load("https://thumbs.test/b");
+    EXPECT_EQ(paint_thumbs(), 0) << "the setting must survive navigation";
+
+    harness.tab().set_scroll_indicators_visible(true);
+    EXPECT_GT(paint_thumbs(), 0);
 }
 
 TEST(TabLoadProgressTest, LoadWaitsForAnExternalScript) {
