@@ -51,7 +51,8 @@ private:
     std::vector<Selector> parse_selectors();
     Property parse_property();
     Value parse_value();
-    std::vector<Value> parse_value_list(bool* important = nullptr);
+    // `var_groups_whole`: read each `var(...)` as one verbatim component.
+    std::vector<Value> parse_value_list(bool* important = nullptr, bool var_groups_whole = true);
     bool consume_important_flag();
     std::vector<Declaration> parse_declarations();
     Property parse_property_name(std::string_view name) const;

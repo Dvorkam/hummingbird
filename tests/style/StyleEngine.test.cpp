@@ -3481,3 +3481,39 @@ TEST(StyleEngineTest, CopyingCustomPropertiesDoesNotShareTheWritableTable) {
     EXPECT_EQ(copy.find("--only-on-original"), nullptr) << "writing to the original leaked into the copy";
     EXPECT_EQ(*copy.find("--brand"), "#456");
 }
+
+// A var() FIRST in a multi-value list is one component, not the whole value.
+// The parser used to read `margin: var(--gap) auto` as `var(--gap, auto)` --
+// every token after the var's name became its "fallback" -- so the box got
+// --gap on all four sides and lost the `auto` that centres it. Design-token
+// stylesheets write exactly this shape (`padding: var(--s) var(--l)`).
+TEST(StyleEngineTest, AVarLeadingAShorthandIsOneComponent) {
+    {
+        Hummingbird::Core::ArenaAllocator arena(8192);
+        auto body = style_one_div(arena, "#subject { --a: 5px; margin: var(--a) 10px; }");
+        const auto style = body->get_children()[0]->get_computed_style();
+        EXPECT_FLOAT_EQ(style->margin.top, 5.0f);
+        EXPECT_FLOAT_EQ(style->margin.right, 10.0f) << "the second component was read as the var's fallback";
+        EXPECT_FLOAT_EQ(style->margin.bottom, 5.0f);
+        EXPECT_FLOAT_EQ(style->margin.left, 10.0f);
+    }
+    {
+        Hummingbird::Core::ArenaAllocator arena(8192);
+        auto body = style_one_div(arena, "#subject { --gap: 5px; margin: var(--gap) auto; }");
+        const auto style = body->get_children()[0]->get_computed_style();
+        EXPECT_FLOAT_EQ(style->margin.top, 5.0f);
+        EXPECT_TRUE(style->margin_left_auto) << "`auto` was swallowed as the var's fallback";
+        EXPECT_TRUE(style->margin_right_auto);
+    }
+    {
+        // A var with its own fallback, followed by another component: the
+        // fallback stays inside its var, rather than becoming a third value.
+        Hummingbird::Core::ArenaAllocator arena(8192);
+        auto body = style_one_div(arena, "#subject { padding: var(--missing, 4px) 10px; }");
+        const auto style = body->get_children()[0]->get_computed_style();
+        EXPECT_FLOAT_EQ(style->padding.top, 4.0f);
+        EXPECT_FLOAT_EQ(style->padding.right, 10.0f);
+        EXPECT_FLOAT_EQ(style->padding.bottom, 4.0f);
+        EXPECT_FLOAT_EQ(style->padding.left, 10.0f);
+    }
+}

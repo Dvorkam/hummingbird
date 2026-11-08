@@ -520,7 +520,7 @@ bool Parser::consume_important_flag() {
     return false;
 }
 
-std::vector<Value> Parser::parse_value_list(bool* important) {
+std::vector<Value> Parser::parse_value_list(bool* important, bool var_groups_whole) {
     std::vector<Value> values;
     // A `{` ends the list too: no ordinary property value contains a block, so
     // one here means the "declaration" was really a nested rule.
@@ -543,6 +543,20 @@ std::vector<Value> Parser::parse_value_list(bool* important) {
             if (lookahead < m_stream.tokens.size() && m_stream.tokens[lookahead].type == TokenType::Colon) {
                 break;
             }
+        }
+        // A `var(...)` is ONE component, kept verbatim — parens, commas and
+        // fallback included — for StyleEngine to substitute. The value list
+        // has no parens, so reading it as loose tokens lost the group's end:
+        // `margin: var(--gap) auto` and `margin: var(--gap, auto)` produced
+        // the same list, and the first was read as the second, so the box got
+        // --gap on all four sides and lost its centring.
+        if (var_groups_whole && peek().type == TokenType::Identifier && peek().lexeme == "var" &&
+            m_stream.tokens[m_pos + 1].type == TokenType::LParen) {
+            const size_t start = m_pos;
+            advance();  // "var"
+            skip_parenthesized_group();
+            values.push_back(Value::identifier(source_between(start, m_pos)));
+            continue;
         }
         // Preserve `/` as a marker so shorthands can split on it (the
         // `background` position/size and `font` size/line-height separator).
@@ -1804,7 +1818,10 @@ bool Parser::consume_raw_value_declaration(PropertyRegistry::ParserHook hook, Pr
         skip_whitespace_tokens();
         std::string text;
         if (peek().type == TokenType::Identifier && peek().lexeme == "var") {
-            std::vector<Value> values = parse_value_list(&important);
+            // Loose tokens on purpose: `var(--x), georgia` is approximated as
+            // `var(--x, georgia)`, since a family LIST cannot be substituted
+            // into until var() substitution works on whole value text.
+            std::vector<Value> values = parse_value_list(&important, /*var_groups_whole=*/false);
             text = build_var_expression(values);
         } else {
             text = parse_font_family_list(&important);
@@ -1909,17 +1926,10 @@ bool Parser::consume_declaration(std::vector<Declaration>& decls) {
         return false;
     }
 
-    // Package var() for any property (T-CSS-VAR-3): a whole-value
-    // `var(--x[, fallback])` keeps its fallback; var() terms inside longer
-    // lists (border-radius corners) merge pairwise without fallback support.
-    // The StyleEngine substitutes the custom property's value at apply time.
-    std::string var_expr = build_var_expression(values);
-    if (!var_expr.empty()) {
-        values.clear();
-        values.push_back(Value::identifier(std::move(var_expr)));
-    } else {
-        merge_var_terms(values);
-    }
+    // Each var() already arrived as one `var(...)` component (T-CSS-VAR-3), so
+    // a whole-value var is simply a one-element list, and a var inside a
+    // longer one (border-radius corners, margin sides) carries its own
+    // fallback. StyleEngine substitutes the custom property at apply time.
 
     if (property == Property::Unknown && !property_name.empty()) {
         // Unrecognized vendor-prefixed properties are non-standard; drop them
