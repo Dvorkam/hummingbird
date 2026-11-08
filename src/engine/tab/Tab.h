@@ -105,7 +105,10 @@ public:
 
     // Processes pending navigation results and keeps layout in sync with the viewport.
     // Returns true if the document changed in a way that needs repainting.
-    bool tick(IGraphicsContext& graphics, const Layout::Rect& viewport);
+    // `now` drives the JS timer/animation-frame clock; tests pass a fixed time
+    // to make scheduling deterministic.
+    bool tick(IGraphicsContext& graphics, const Layout::Rect& viewport,
+              Core::Clock::time_point now = Core::Clock::now());
 
     // Paints the current document into the given viewport using the current scroll offset.
     void paint(IGraphicsContext& graphics, const Layout::Rect& viewport, bool debug_outlines);
@@ -196,7 +199,8 @@ private:
     void process_animation_updates();
     // Fires due JS timers (7.3.1) + requestAnimationFrame callbacks (7.3.3) once
     // per frame on the shared document-relative clock; rebuilds on DOM mutation.
-    void process_scheduled_scripts(IGraphicsContext& graphics, const Layout::Rect& viewport);
+    void process_scheduled_scripts(IGraphicsContext& graphics, const Layout::Rect& viewport,
+                                   Core::Clock::time_point now);
     // Picks up a script-initiated location.hash change (7.7.3): syncs the tab's
     // requested URL and queues a URL-bar update for the app.
     void process_script_url_change();

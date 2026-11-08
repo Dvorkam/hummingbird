@@ -654,6 +654,14 @@
           <button id="scroll-bottom">scrollTop = 1e9</button>
           <button id="scroll-into">row 5.scrollIntoView()</button>
         </p>
+        <p>
+          <button id="scroll-timer">Timer: top after 250ms</button>
+          <button id="scroll-frame">Animation frame: bottom</button>
+        </p>
+        <p class="note">Added in M10: timer and <code>requestAnimationFrame</code> callbacks that only
+        scroll repaint in that same tick. The timer exposes row 1; the animation frame exposes row 8.
+        These callbacks change no text or styles. Their <code>scroll</code> event fires on the next frame,
+        as browsers order it, and the listener updates the readout, at most once per container per frame.</p>
         <p class="readout" id="scroll-readout">scrollTop 0 &middot; scrollHeight 0 &middot; clientHeight 0</p>
         <p class="readout" id="scroll-events">scroll events: 0 &middot; window.scrollY: 0</p>
         <p class="readout" id="viewport-scroll-events">viewport scroll events: 0 &middot; scroll this page to see the event path</p>
@@ -780,6 +788,12 @@
           document.getElementById('scroll-up').addEventListener('click', function () { pane.scrollBy({ top: -60 }); refresh(); });
           document.getElementById('scroll-top').addEventListener('click', function () { pane.scrollTo({ top: 0 }); refresh(); });
           document.getElementById('scroll-bottom').addEventListener('click', function () { pane.scrollTop = 1e9; refresh(); });
+          document.getElementById('scroll-timer').addEventListener('click', function () {
+            setTimeout(function () { pane.scrollTop = 0; }, 250);
+          });
+          document.getElementById('scroll-frame').addEventListener('click', function () {
+            requestAnimationFrame(function () { pane.scrollTop = pane.scrollHeight; });
+          });
           document.getElementById('scroll-into').addEventListener('click', function () {
             document.getElementById('scroll-target').scrollIntoView();
             refresh();

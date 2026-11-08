@@ -382,7 +382,7 @@ void Tab::navigate(const FormSubmission& submission) {
     resource_loader_->navigate(navigation_lifecycle_.requested_url(), request);
 }
 
-bool Tab::tick(IGraphicsContext& graphics, const Layout::Rect& viewport) {
+bool Tab::tick(IGraphicsContext& graphics, const Layout::Rect& viewport, Core::Clock::time_point now) {
     if (shutting_down_.load(std::memory_order_relaxed)) return false;
 
     consume_pending_resources(graphics, viewport);
@@ -392,7 +392,7 @@ bool Tab::tick(IGraphicsContext& graphics, const Layout::Rect& viewport) {
     apply_extension_css_if_needed(graphics, viewport);
     relayout_if_viewport_changed(graphics, viewport);
     process_animation_updates();
-    process_scheduled_scripts(graphics, viewport);
+    process_scheduled_scripts(graphics, viewport, now);
     process_script_url_change();
 
     bool dirty = dirty_;
@@ -445,7 +445,8 @@ bool Tab::advance_animation_tick() {
     return resource_loader_->store().tick_animations(*ready_delta_ms) && document_pipeline_->has_render_tree();
 }
 
-void Tab::process_scheduled_scripts(IGraphicsContext& graphics, const Layout::Rect& viewport) {
+void Tab::process_scheduled_scripts(IGraphicsContext& graphics, const Layout::Rect& viewport,
+                                    Core::Clock::time_point now) {
     // Scroll events first, and OUTSIDE the timer gate below: a page can scroll
     // with no timer or animation frame pending at all, and gating this on those
     // would mean a wheel turn fires `scroll` only if something else happened to
@@ -473,7 +474,6 @@ void Tab::process_scheduled_scripts(IGraphicsContext& graphics, const Layout::Re
         }
     }
 
-    const auto now = Core::Clock::now();
     const bool active = document_pipeline_->has_dom_tree() && (document_pipeline_->has_pending_timers() ||
                                                                document_pipeline_->has_pending_animation_frames());
     if (!timer_has_tick_ || !active) {
@@ -486,14 +486,31 @@ void Tab::process_scheduled_scripts(IGraphicsContext& graphics, const Layout::Re
     timer_clock_ms_ += Core::duration_ms(timer_last_tick_, now);
     timer_last_tick_ = now;
 
-    bool mutated = false;
     // requestAnimationFrame callbacks run once per frame before paint; timers are
     // ordinary tasks. Run the frame callbacks first, then any due timers.
-    mutated |= document_pipeline_->run_animation_frames(timer_clock_ms_).mutated;
-    mutated |= document_pipeline_->run_timers(timer_clock_ms_).mutated;
-    if (mutated) {
+    const auto frames = document_pipeline_->run_animation_frames(timer_clock_ms_);
+    const auto timers = document_pipeline_->run_timers(timer_clock_ms_);
+    if (frames.mutated || timers.mutated) {
         (void)rebuild_document_and_sync_layout(graphics, viewport, "tick:scheduled_script_mutation");
         mark_dirty("scheduled_script_mutation");
+    }
+
+    // A callback whose only effect is a scroll write (`pane.scrollTop = 0` in a
+    // timer or animation frame) is not a DOM mutation, and the flush above has
+    // already run, so nothing else in this tick would repaint it: the move
+    // would show one tick late (T-M10-REVIEW-SCHEDULED-SCROLL-1). Repaint it
+    // now WITHOUT dispatching. The flush stays first because HTML's "update the
+    // rendering" runs the scroll steps before the animation-frame callbacks, so
+    // a rAF requested by a scroll listener (`scroll -> requestAnimationFrame`)
+    // runs in the same frame as the wheel turn that caused it. This write's
+    // `scroll` event fires at the next tick's flush, which is the frame the
+    // spec gives a callback's scroll. The query only diffs positions; it fires
+    // nothing and records nothing, and it costs one render-tree walk, paid only
+    // on ticks where a callback actually ran. Like the flush, it covers every
+    // way a box can move rather than enumerating script writes.
+    if ((frames.fired || timers.fired) && document_pipeline_->has_unflushed_scroll()) {
+        document_pipeline_->invalidate_display_list();
+        mark_dirty("scheduled_script_scroll");
     }
 }
 
