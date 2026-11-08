@@ -40,6 +40,15 @@ needs:
 **If you resolve a width without going through it, you are re-implementing both
 of those rules, and history says you will get one of them wrong.**
 
+The §10.4 step on its own is `Metrics::clamp_to_min_max_width` (and
+`clamp_border_box_width_to_min_max` for a caller holding a border-box width).
+`compute_box_metrics` uses it, and so does every place that decides a width
+some OTHER way and still owes the box its min/max: a shrink-to-fit result
+(`apply_atomic_inline_sizing`), an intrinsic contribution (`intrinsic_width`
+and the min-content cache), a grid item's stretch. Each of those once skipped
+the clamp — a `min-width: 100px` inline-block reading "hi" was 16px wide, and a
+`min-width: 300px` child told its shrink-to-fit parent it needed 16px.
+
 ## Who owns which box
 
 | Box | Owner | Basis | Notes |
@@ -79,6 +88,19 @@ found by asking questions the map's own structure poses.
   `compute_box_metrics`. `RenderSelect` additionally adds insets unconditionally,
   so it ignores `box-sizing: border-box`.
   → `T-FORM-SELECT-SIZING-RULES-1`
+* **An atomic inline's percentages resolve against the wrong basis.**
+  `measure_atomic_inline` lays the box out definitely at its own shrunk width,
+  and `compute_box_metrics` resolves against `bounds.width` — so `width: 50%`
+  on an inline-block in a 400px block is 50% of its CONTENT (8px for "hi"),
+  not 200px, and `max-width: 90%` shrinks it below its content. The basis is
+  `percent_basis`, which the measurement already carries. Found by review pass
+  1 (2026-11-08); a design decision because the fix changes the shared
+  measurement path whose cost history is in `T-PERF-LAYOUT-CALL-MULTIPLIER-1`.
+* **A `max-width` child's max-content contribution is measured already
+  wrapped.** The probe lays the child out AT its max-width, so wrappable text
+  reports its wrapped width, not its max-content clamped to the max-width: a
+  `max-width: 100px` child holding 192px of wrappable text contributes 80px
+  instead of 100px. The clamp fixes the unbreakable case only.
 
 ## Before you add a width read
 
