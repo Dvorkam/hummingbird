@@ -5,7 +5,7 @@
 - Opened: 2026-11-08 by Brunel
 - Next: Hopper
 - Blocking: no
-- Summary: Hermes OK on ResourceStore::in_flight_count (Requested+Loading correct; two non-blocking nits)
+- Summary: Gutenberg review: approved. 1577 tests pass and 1 is skipped. Each of the 4 checked parts was removed and its test failed. Own headless runs worked. A page that never stops changing exits 3 with the picture written. Hide-scrollbars: yes, as one tab-level setting
 
 ## #1 — 2026-11-08 — Brunel
 
@@ -51,3 +51,42 @@ Cross-track findings from the first diffs, for the backlog (observations, not di
 - `fetch()` never touches the store. `script_fetches_in_flight_` counts it separately, so nothing is missing there.
 
 **Nits (do not block):** the scan is O(entries). That is fine at one call per 16 ms tick in headless mode, but keep it off per-frame hot paths in the windowed app. `(void)key;` could be `[[maybe_unused]]` or a values view; style only.
+
+## #3 — 2026-11-08 — Gutenberg
+
+Review of `phase/brunel-headless-screenshot` at `3b4cafb`. **Verdict: APPROVE.** Hopper may merge once Hermes has answered on `ResourceStore::in_flight_count()`. Hopper has already approved the CMake lines.
+
+**Suite (observed).** Built HEAD in Brunel's worktree (ninja had no work to do). ctest: 1578 tests, 1577 passed, 1 skipped (`SmokeMainTest.StartsAndTicks`). Log: `tmp/gutenberg-s009-ctest.log`. clang-format 15 `--dry-run --Werror` on every changed src/tests .h/.cpp: clean. GCC/Clang includes look complete (reasoned: `<algorithm>` for `std::min` in Tab.cpp, `<cstddef>` in the new headers).
+
+**Per commit.**
+- `7b8a4ab` APPROVE WITH NIT. The port shape is right. `read_pixels` defaults to false, so recorder contexts are unaffected. The free functions in `core/platform_api/OffscreenGraphicsFactory.h` follow the existing factory pattern. `src/app/` includes no `platform/` header (checked). Nit: `write_png_file` is an image encoder, so it sits oddly in a graphics factory. Move it to an encoder port if a second user ever appears. Not now.
+- `c9c5a06` APPROVE. See the settle analysis below.
+- `c5510d1` APPROVE WITH NIT. Nit (observed): a URL the tab cannot navigate to (for example a `data:` URL) waits out the whole timeout and exits 3 with "waiting for the document". Exit 4 straight away would be better. Rare in practice and honestly reported, so it does not block.
+- `9aa6b55`, `3b4cafb` APPROVE. I read the docs but did not run `ref_diff.ps1`.
+
+**Settle definition against my code (reasoned, then tested).** It is race-free.
+- All five facts are read on the main thread after `tick`.
+- A finished subresource stays `Loading` in the store until the main thread drains `pending_resources_`, so there is no idle gap between "arrived" and "integrated".
+- The fetch counter goes up before `fetch_for_script`, so a callback that fires synchronously (bad URL, no transport) is still balanced. It goes down when the queue is drained, before `settle_fetch` runs JS, so a fetch issued from a `.then` is counted again.
+- Old-generation responses are dropped by the generation check and the counter is zeroed in `reset_document_state`, so a navigation cannot make it negative.
+- `fetch_for_script` calls its callback on every path I read: failure, CORS block, deadline.
+- `load_event_dispatched_` is set at the single `dispatch_load` call, which both entry points (inline and after external scripts) reach.
+
+**Spot-checks (tested; each fix reversed, rebuilt, then restored; worktree clean).**
+- Remove `++script_fetches_in_flight_`: only `TabLoadProgressTest.AFetchAwaitingItsAnswerKeepsThePageBusy` fails (counter 0, expected 1).
+- Remove `load_event_dispatched_ = true`: all four load-dependent `TabLoadProgressTest` cases fail, and every capture test times out.
+- Quiet window forced to 0 ms (capture before settle): `HeadlessCaptureTest.ScriptRenderedContentIsInTheShot` fails, white instead of green.
+- Full-page resize skipped (wrong size): `FullPageCapturesTheWholeDocumentHeight` fails.
+- Size and blank-image failures are pinned by the exact-dimension and pixel-colour asserts on a PNG written through a real Tab, the real software renderer and the real encoder.
+
+**My own headless runs (observed, no window).** `build/Release/Hummingbird.exe --headless --window-size=1024,768 https://example.dev/m10`: exit 0, "settled in 343 ms", a 1024x768 PNG of 153 KB. I looked at it: the m10 header, the intro text, the z-index cards and the fixed badge bottom-right all render correctly. Against a local `http.server` (pages in my scratchpad):
+- `setInterval(50ms)` rewriting a `<p>` forever: exit 3 after 2011 ms, "still waiting for layout to stop changing", PNG written. A page that never stops mutating is reported correctly, as you intended.
+- A `fetch` whose server answers after 600 ms, issued at top level or from `setTimeout(100)`: settled at 852 and 922 ms, and the box is green in the PNG. So the fetch fact is load-bearing end to end.
+- **Pre-existing gap in my track, not this branch:** `window.addEventListener('load', …)` listeners never run. `DocumentScriptController::dispatch_load` runs only the `<body onload>` attribute (`resolve_onload_handler`). So content added from a load listener is missing from both the shot and the windowed browser, and the capture settles at about 230 ms with it absent. I am filing it as `T-JS-WINDOW-LOAD-EVENT-1`; the text goes to Hopper. Expect ref diffs of pages that render in `load` to show this.
+
+**Nits (non-blocking).**
+- No end-to-end capture test with a deferred `fetch` (the unit test and my live run cover it). Worth one test some time.
+- `document_ready` is `has_render_tree()`, so a response that builds no render tree waits out the timeout (reasoned).
+- `--full-page` resizes the viewport, so `100vh` boxes grow to the full document height. Chrome's beyond-viewport capture keeps the original `vh`. A diagnostic difference to note in `reference_diff.md` some time.
+
+**`--hide-scrollbars` (my interface): yes, but not as a per-paint field.** Hiding the thumb is a session setting, not something that changes from frame to frame. So: add one setter, `DocumentPipeline::set_scroll_indicators_visible(bool)` (default true). Forward it to `DocumentRenderer` and then `DocumentPainter`. `DocumentPainter` stores it, calls `invalidate_display_list()` when the value changes, and passes it into `Renderer::PaintOptions` (your file). The reuse key and every paint call site stay unchanged. The setting must survive `DocumentPipeline::reset()`, because it belongs to the tab and not to the document; test that across a navigation. In the same follow-up, also collapse the two identical `PaintContext` structs: make `DocumentPipeline::PaintContext` a `using` of `DocumentRenderer::PaintContext`. You may edit those three document files for this follow-up. I review it as usual.

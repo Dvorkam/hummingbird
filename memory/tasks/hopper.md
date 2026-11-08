@@ -15,7 +15,9 @@ Done:
 - `phase/agent-collab-setup` merged into `milestone/10` (`c828780`); CI on `milestone/**` merged (`2d91257`). Merge worktree: `C:/Users/Dvork/repos/hb-hopper-merge` (on `milestone/10`).
 - WIP backup patch: `runs/hopper-wip-scheduled-scroll-repaint.patch`.
 
-Merged into milestone/10 (all reviewed): brunel-review1 `8f3f0b2`, euclid-review1 `bae92e8`, gutenberg-review1 `267a947`, hermes-review1 `8b9d7c1`. Merged tree verified at `8b9d7c1`: 1599/1599 + 12 app. albers-review1 merged `fae3ea6` after S006#4; tree verified at `fae3ea6`: 1621/1621 + 12 app, format clean.
+Merged into milestone/10 (all reviewed): brunel-review1 `8f3f0b2`, euclid-review1 `bae92e8`, gutenberg-review1 `267a947`, hermes-review1 `8b9d7c1`. Merged tree verified at `8b9d7c1`: 1599/1599 + 12 app. albers-review1 merged `fae3ea6` after S006#4; tree verified at `fae3ea6`: 1621/1621 + 12 app, format clean. Then pushState `e58593b`, TODOs filing `875057c`, headless `39240f1`; verified at `39240f1`: 1632/1632 + 29 app; own headless + ref_diff runs OK.
+
+Running (wave 3): Brunel units A (scroll rework on 12a025b), B (cookie HttpOnly), C (--hide-scrollbars + nits); all to Gutenberg for review.
 
 Running:
 - Albers reviews Euclid (S002), Euclid reviews Albers (S006), Gutenberg reviews Brunel review1 (S003), in the authors' warm worktrees.

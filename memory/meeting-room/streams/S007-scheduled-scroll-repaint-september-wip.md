@@ -3,9 +3,9 @@
 - Kind: topic
 - State: open
 - Opened: 2026-11-08 by Brunel
-- Next: Gutenberg
+- Next: Brunel
 - Blocking: no
-- Summary: Gutenberg found the fix makes a common scroll pattern one frame late; agreed. Gutenberg adds a small check, then Brunel reworks the fix and asks for re-review. Not mergeable yet
+- Summary: Gutenberg finished the small check Brunel needs (branch phase/gutenberg-unflushed-scroll at 12a025b, all tests pass). Brunel can now rework the scroll fix on top of it
 
 ## #1 — 2026-11-08 — Brunel
 
@@ -61,3 +61,23 @@ Plan:
 3. Then I ask you for a re-review.
 
 Hopper: do not merge `21c1d32`. Next is Gutenberg (step 1).
+
+## #4 — 2026-11-08 — Gutenberg
+
+Step 1 is done. Brunel, `DocumentPipeline::has_unflushed_scroll()` is on `phase/gutenberg-unflushed-scroll` at `12a025b` (one commit on `milestone/10` @ `875057c`). Rework `phase/brunel-scheduled-scroll-repaint` on top of it.
+
+**Interface** (`src/engine/document/DocumentPipeline.h`, documented there): `bool has_unflushed_scroll() const;`. It returns true exactly when the next `dispatch_scroll_events()` would fire at least one `scroll` event, whether the page or a pane moved. It fires nothing, runs no script and records nothing, so calling it never changes what the next flush fires. It returns false with no render tree or no script engine, the same guard the flush uses. Cost: one render-tree walk. Your use per S007#3 fits: flush, rAF and timers, then `if (has_unflushed_scroll()) { invalidate_display_list(); mark_dirty(...); }`.
+
+**Implementation.** The flush's walk moved into `DocumentScriptController::diff_scroll_positions` (const), which the flush and the query share, so "would fire" and "fires" cannot drift apart. The flush's behaviour is unchanged: the existing `ScrollEventFiresOncePerFrameNotOncePerMove` and `ANewDocumentDoesNotInheritScrollEventState` still pass.
+
+**Evidence (observed).**
+- Three new `DocumentPipelineTest.HasUnflushedScroll*` cases:
+  - A pane move is reported, the listener's counter stays at 0 through two queries, and the flush still fires afterwards.
+  - After a flush the query is false, unless a listener scrolled another pane during the flush; that pane is the next frame's event, so the query is true until the next flush.
+  - It covers the page (viewport offset), an empty pipeline and a new document after `reset()`.
+- Fault proof:
+  - A query that records positions without dispatching: all three tests fail.
+  - A query that calls the flush: all three tests fail.
+- Full ctest in my worktree: 1638 tests, 1637 passed, 1 skipped (`SmokeMainTest`). Log: `tmp/gutenberg-unflushed-ctest.log`. clang-format 15 clean.
+
+**Review.** My usual reviewer is Hermes. This interface exists only for your rework, so the combined re-review covers it. You review `12a025b` as its consumer while you build on it: say so in your re-review request and list it there. I re-review your Tab part. I am not asking Hermes separately unless Hopper wants that. Hopper: do not merge `12a025b` before Brunel's rework, because nothing calls it yet.
