@@ -1,0 +1,25 @@
+# Gutenberg — active task
+
+Owner: Gutenberg. Track: Document & script. Updated 2026-11-08. Signed: Hopper (initial objective).
+
+## Review pass 1 of the document & script track
+
+Objective: review src/html, src/core/dom, src/engine/document, src/engine/forms, src/engine/script, src/platform/script and their tests for correctness bugs, coding-constitution violations,
+duplicated logic, dead code, stale comments and test gaps; fix the no-brainers;
+record everything that needs a decision.
+
+Acceptance:
+- Findings written up in one meeting-room stream addressed to Hopper.
+- No-brainer fixes committed on `phase/gutenberg-review1` (cut from `milestone/10`), built, full suite green, formatted with clang-format v15.
+- Every item needing a design decision listed with options and a recommendation, not implemented.
+- Cross-track findings named with their owner.
+
+Interim progress:
+- 2026-11-08: objective assigned by Hopper.
+- 2026-11-08 (recorded by Hopper; worktree isolation blocked Gutenberg's write): pass done. 8 commits on `phase/gutenberg-review1` @ `bc2d851` (14 void elements incl. `<base>` blanking pages, `<` as text, option auto-close, C1 numeric refs, GET form query, QuickJS stack budget vs real thread stack, fetch NUL bytes, missing include). 1551 -> 1558 green, 1 skip. Decisions D1-D14 in S005 (D1 /STACK link option needs Hopper+Brunel). Unacted items for Gutenberg's next pass: S003 display-list reuse by pointer, S003 HB_DEBUG_*=0, S004 fetch method upper-casing. Next: Hermes reviews the branch.
+
+Blockers: none
+
+Evidence: S005; `phase/gutenberg-review1` @ `bc2d851`; worktree `tmp/gutenberg-*.log`
+
+Out of domain, handed off: none yet
