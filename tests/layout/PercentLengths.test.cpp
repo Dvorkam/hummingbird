@@ -699,3 +699,64 @@ TEST_F(PercentLengthTest, ARulesPercentageWidthIgnoresItsOwnMargin) {
 
     EXPECT_FLOAT_EQ(rect("rule").width, 500.0f) << "400 is 50% of the 800px left after the margin";
 }
+
+// --- T-LAYOUT-INPUT-PERCENT-SIZE-1, the half the basis fix closes -----------
+//
+// Gutenberg's `pct.html` (S012), verbatim: a text input in a 600x48 block,
+// `border: 3px solid blue`. seznam.cz's search field is
+// `.search-form__input { width: 100%; height: 100%; padding: 0 1.5rem }` and
+// laid out about 54x6. A percentage HEIGHT arms the input's definite pass,
+// and that pass resolved `width: 100%` against the input's own probe width;
+// with the containing block as the basis it is the block's width. The UA
+// input padding here is 4px 8px (StyleDefaults), so a content-box input is
+// 600 + 16 + 6 wide.
+class PercentSizedInputTest : public PercentLengthTest {
+protected:
+    void build_in_box(const std::string& input_style) {
+        build("<div class='w'><input id='in' style='" + input_style + "'></div>",
+              ".w { width:600px; height:48px; } input { border:3px solid blue; }");
+    }
+};
+
+TEST_F(PercentSizedInputTest, CaseAWidthAndHeight100Percent) {
+    build_in_box("width:100%;height:100%");
+    EXPECT_FLOAT_EQ(rect("in").width, 622.0f) << "600 content + 16 padding + 6 border; ~30 is the probe width";
+    EXPECT_FLOAT_EQ(rect("in").height, 62.0f) << "48 content + 8 padding + 6 border";
+}
+
+TEST_F(PercentSizedInputTest, CaseBWithSidePadding) {
+    build_in_box("width:100%;height:100%;padding:0 24px");
+    EXPECT_FLOAT_EQ(rect("in").width, 654.0f);
+    EXPECT_FLOAT_EQ(rect("in").height, 54.0f);
+}
+
+TEST_F(PercentSizedInputTest, CaseDBorderBoxFillsTheBlockExactly) {
+    build_in_box("box-sizing:border-box;position:relative;left:0;top:0;width:100%;height:100%;padding:0 24px");
+    EXPECT_FLOAT_EQ(rect("in").width, 600.0f);
+    EXPECT_FLOAT_EQ(rect("in").height, 48.0f);
+}
+
+TEST_F(PercentSizedInputTest, CaseFPixelWidthWasAlwaysRight) {
+    build_in_box("width:300px;height:40px");
+    EXPECT_FLOAT_EQ(rect("in").width, 322.0f);
+    EXPECT_FLOAT_EQ(rect("in").height, 54.0f);
+}
+
+// The seznam.cz search form with its stylesheet rules verbatim, and the
+// `<label>` given the `display: inline` every browser's UA sheet gives it.
+// This engine still defaults `<label>` to block (T-STYLE-UA-DISPLAY-DEFAULT-1,
+// Albers); once it does not, this is the live page's shape.
+TEST_F(PercentLengthTest, TheSeznamSearchInputFillsItsFormInsideAnInlineLabel) {
+    build(
+        "<form style='width:600px;height:48px'><div class='search-form__input-wrap'><label style='display:inline'>"
+        "<input id='q' class='search-form__input'></label></div></form>",
+        ".search-form__input-wrap{display:block;position:static;margin:0 6rem 0 0;height:100%}"
+        ".search-form__input{position:relative;left:0;top:0;border-right:none;border-radius:28px 0 0 28px;"
+        "padding:0 1.5rem;width:100%;height:100%;font-size:1.125rem;line-height:1.5rem}");
+
+    // 504 (the wrap) + 48 (padding). Chrome adds the 1px left border; here
+    // `ComputedStyle::border_style` is one field for all four sides, so
+    // `border-right: none` takes the left border with it.
+    EXPECT_FLOAT_EQ(rect("q").width, 552.0f);
+    EXPECT_FLOAT_EQ(rect("q").height, 48.0f) << "the wrap's 100% of the 48px form";
+}
