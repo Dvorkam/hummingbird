@@ -142,14 +142,15 @@ function Invoke-Browser([string]$path, [string[]]$arguments, [string]$stdout, [s
 
 # Chrome 157 (seen 2026-11-15) returns from chrome.exe within ~0.1 s and writes
 # the screenshot from a detached browser process a moment later, so "the
-# launcher exited" no longer means "the PNG is written". Wait, within the same
-# time limit, until no process is using this run's throwaway profile any more,
+# launcher exited" no longer means "the PNG is written". Wait (for at most the
+# launch limit again) until no process is using this run's throwaway profile,
 # then until the PNG exists and its size has stopped changing. Before this, the
 # script reported "wrote no screenshot" while the PNG landed a second later, and
 # deleted the profile under the running browser.
 function Wait-ReferenceBrowser([string]$profileDir, [string]$png, [int]$limitMs) {
     $deadline = (Get-Date).AddMilliseconds($limitMs)
-    $needle = $profileDir.ToLowerInvariant()
+    # Full path: a relative -OutRoot would not match the browser's command line.
+    $needle = [IO.Path]::GetFullPath($profileDir).ToLowerInvariant()
     while ((Get-Date) -lt $deadline) {
         $alive = Get-CimInstance Win32_Process -Filter "Name='chrome.exe' or Name='msedge.exe'" -ErrorAction SilentlyContinue |
             Where-Object { $_.CommandLine -and $_.CommandLine.ToLowerInvariant().Contains($needle) }
