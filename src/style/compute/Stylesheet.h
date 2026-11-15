@@ -1,6 +1,8 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
+#include <cstddef>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -22,13 +24,39 @@ enum class Property {
 #undef HB_CSS_PROPERTY
 };
 
+// Every unit a dimension may carry. Turning a length unit into px is
+// `StyleValueUtils::length_to_px`, and only there.
+//
+// `Other` is a valid CSS unit that is not a length (an angle, a time, a
+// frequency, a resolution, `fr`): such a declaration is kept, because it is
+// valid and must still win the cascade, and length appliers ignore it as they
+// always did. `Unknown` is everything else: a unit that is not CSS at all
+// (`10qq`), or a length unit this engine cannot resolve (`ex`, `ch`, `cqw`).
+// A declaration carrying one is DROPPED at parse time (T-CSS-VIEWPORT-UNITS-1),
+// so the valid declaration before it applies, and no applier ever sees one.
 enum class Unit {
     Px,
     Em,
     Rem,
+    // Viewport-percentage lengths (css-values-4 §6.1.2): 1vw is 1% of the
+    // viewport's width. Absolute at computed-value time, so they resolve in the
+    // cascade like `rem`, and a viewport resize has to restyle.
+    Vw,
+    Vh,
+    Vmin,
+    Vmax,
+    // The physical units (css-values-4 §6.2): fixed multiples of the px.
+    Cm,
+    Mm,
+    Q,
+    In,
+    Pt,
+    Pc,
     Percent,
+    Other,
     Unknown,
 };
+inline constexpr std::size_t kUnitCount = static_cast<std::size_t>(Unit::Unknown) + 1;
 
 struct Length {
     float value = 0.0f;
@@ -56,13 +84,17 @@ struct Value {
         PendingSubstitution,
     };
 
-    // A resolved additive calc() expression: an absolute px part plus a
-    // percentage part (e.g. calc(100% - 20px) => {px:-20, percent:100}). Only the
-    // subset px/% with +/- is supported; anything else fails to parse.
+    // An additive calc() expression: an absolute px part, a percentage part
+    // (e.g. calc(100% - 20px) => {px:-20, percent:100}) and the terms whose px
+    // value only the cascade knows (em, rem, vw, vh, vmin, vmax), summed per
+    // unit in `relative` and folded into px by `StyleValueUtils::calc_px` when
+    // the value is applied. Only + and - are supported; `*`, `/` and nested
+    // groups fail to parse, and such a declaration is dropped.
     struct Calc {
         float px = 0.0f;
         float percent = 0.0f;
         bool has_percent = false;
+        std::array<float, kUnitCount> relative{};
     };
 
     struct Shadow {

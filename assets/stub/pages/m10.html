@@ -1426,6 +1426,31 @@
       </div>
 
       <div class="card">
+        <h2>Lengths in <code>vw</code>, <code>vh</code>, <code>vmin</code>, <code>vmax</code></h2>
+        <p class="card-lead">Viewport units were unknown, and a declaration with an unknown unit still won
+          over the one before it, so <code>width:100%; width:100vw</code> left seznam.cz's fixed header with
+          no width at all. Each bar states what it asks for; compare it with the window.</p>
+        <div style="width:25vw;height:14px;background:#6366f1;margin:6px 0"></div>
+        <p class="note" style="margin-top:0">Indigo: <code>width: 25vw</code>, a quarter of the window's width.</p>
+        <div style="width:calc(25vw + 60px);height:14px;background:#16a34a;margin:6px 0"></div>
+        <p class="note" style="margin-top:0">Green: <code>width: calc(25vw + 60px)</code>, 60px longer than
+          the indigo bar.</p>
+        <div style="width:10vmin;height:10vmin;background:#f59e0b;margin:6px 0"></div>
+        <p class="note" style="margin-top:0">Amber: a square of <code>10vmin</code>, a tenth of the window's
+          shorter side.</p>
+        <div style="width:40%;width:10qq;height:14px;background:#dc2626;margin:6px 0"></div>
+        <p class="note" style="margin-top:0">Red: <code>width: 40%; width: 10qq</code>. The unit
+          <code>qq</code> does not exist, so that declaration is dropped and the bar is 40% of the card.</p>
+        <p class="note">Added in M10: <code>vw</code>, <code>vh</code>, <code>vmin</code> and <code>vmax</code>
+          (and their <code>dvh</code>/<code>svh</code>/<code>lvh</code> forms, the same on a desktop window),
+          the physical units <code>in</code>, <code>cm</code>, <code>mm</code>, <code>pt</code>,
+          <code>pc</code>, <code>q</code>, and all of them inside <code>calc()</code> next to <code>em</code>
+          and <code>rem</code>; a declaration with an unknown or unsupported length unit is dropped. Not yet:
+          resizing the window does not re-resolve them until the page is restyled (the pipeline half), and
+          <code>ex</code>/<code>ch</code> are dropped rather than resolved.</p>
+      </div>
+
+      <div class="card">
         <h2><code>display: table</code> wraps its content</h2>
         <p class="card-lead">Outside a real <code>&lt;table&gt;</code>, <code>display: table</code> used to
           be an unknown value, so the box fell back to a full-width block and the

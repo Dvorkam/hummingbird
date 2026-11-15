@@ -3,7 +3,9 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <cstddef>
 #include <string>
+#include <vector>
 
 #include "html/HtmlTagNames.h"
 #include "style/registry/CssPropertyRegistry.h"
@@ -449,6 +451,80 @@ TEST(CSSParserTest, DropsUnsupportedCalcMultiplication) {
     for (const auto& decl : sheet.rules[0].declarations) {
         EXPECT_NE(decl.value.type, Value::Type::Calc);
     }
+}
+
+// T-CSS-VIEWPORT-UNITS-1. A declaration the engine cannot use is INVALID and
+// must be dropped at parse time, so the valid declaration written before it as
+// a fallback still applies. Kept, it won the cascade and then set nothing:
+// `.ribbon{width:100%;width:100vw}` left novinky.cz's fixed header with no
+// width at all.
+TEST(CSSParserTest, AnUnknownUnitDropsTheDeclarationAndKeepsTheFallback) {
+    Parser parser(
+        "div { width: 100%; width: 10qq; margin: 5px; margin: 1qq 2px; height: 10px; height: calc(2 * 6px); }");
+    auto sheet = parser.parse();
+    ASSERT_EQ(sheet.rules.size(), 1u);
+    const auto& decls = sheet.rules[0].declarations;
+    std::vector<Property> properties;
+    for (const auto& decl : decls) {
+        properties.push_back(decl.property);
+        EXPECT_FALSE(decl.value.type == Value::Type::Length && decl.value.length.unit == Unit::Unknown)
+            << "an unknown unit reached the cascade";
+        EXPECT_FALSE(decl.value.type == Value::Type::Identifier && decl.value.ident == "calc")
+            << "an unsupported calc() reached the cascade";
+    }
+    EXPECT_EQ(std::count(properties.begin(), properties.end(), Property::Width), 1) << "only width: 100% survives";
+    EXPECT_EQ(std::count(properties.begin(), properties.end(), Property::MarginLeft), 1)
+        << "the whole shorthand is dropped, not just its bad part";
+    EXPECT_EQ(std::count(properties.begin(), properties.end(), Property::Height), 1);
+    ASSERT_FALSE(decls.empty());
+    EXPECT_EQ(decls[0].property, Property::Width);
+    EXPECT_EQ(decls[0].value.length.unit, Unit::Percent);
+}
+
+TEST(CSSParserTest, ParsesTheViewportUnits) {
+    Parser parser("div { width: 100vw; height: 50VH; min-width: 10vmin; max-width: 20vmax; min-height: 100dvh; }");
+    auto sheet = parser.parse();
+    ASSERT_EQ(sheet.rules.size(), 1u);
+    const auto& decls = sheet.rules[0].declarations;
+    ASSERT_EQ(decls.size(), 5u);
+    EXPECT_EQ(decls[0].value.length.unit, Unit::Vw);
+    EXPECT_EQ(decls[1].value.length.unit, Unit::Vh) << "units are case-insensitive";
+    EXPECT_EQ(decls[2].value.length.unit, Unit::Vmin);
+    EXPECT_EQ(decls[3].value.length.unit, Unit::Vmax);
+    EXPECT_EQ(decls[4].value.length.unit, Unit::Vh) << "a desktop window's dynamic viewport is its viewport";
+}
+
+// A VALID unit that is not a length (time, angle, ...) keeps its declaration:
+// it is valid CSS and must still win the cascade. Dropping these would have
+// thrown away every `transition` and `rotate()` on seznam.cz (seen in the
+// first live run of this change).
+TEST(CSSParserTest, AValidNonLengthUnitKeepsItsDeclaration) {
+    Parser parser("div { transition: opacity .4s ease; transform: rotate(180deg); width: 1ch; height: 2pt; }");
+    auto sheet = parser.parse();
+    ASSERT_EQ(sheet.rules.size(), 1u);
+    std::vector<Property> properties;
+    for (const auto& decl : sheet.rules[0].declarations) {
+        properties.push_back(decl.property);
+    }
+    EXPECT_NE(std::find(properties.begin(), properties.end(), Property::Transition), properties.end());
+    EXPECT_NE(std::find(properties.begin(), properties.end(), Property::Transform), properties.end());
+    EXPECT_EQ(std::find(properties.begin(), properties.end(), Property::Width), properties.end())
+        << "ch is a length unit this engine cannot resolve: dropped";
+    EXPECT_NE(std::find(properties.begin(), properties.end(), Property::Height), properties.end())
+        << "pt is a physical unit and resolves";
+}
+
+// calc() terms in em, rem and the viewport units are kept per unit for the
+// cascade to resolve; seznam.cz's `calc(100vh - 3.1875rem - .75rem)`, verbatim.
+TEST(CSSParserTest, CalcKeepsRelativeTermsForTheCascade) {
+    Parser parser("div { height: calc(100vh - 3.1875rem - .75rem); }");
+    auto sheet = parser.parse();
+    ASSERT_EQ(sheet.rules.size(), 1u);
+    const auto& value = sheet.rules[0].declarations.at(0).value;
+    ASSERT_EQ(value.type, Value::Type::Calc);
+    EXPECT_FLOAT_EQ(value.calc.px, 0.0f);
+    EXPECT_FLOAT_EQ(value.calc.relative[static_cast<std::size_t>(Unit::Vh)], 100.0f);
+    EXPECT_FLOAT_EQ(value.calc.relative[static_cast<std::size_t>(Unit::Rem)], -3.9375f);
 }
 
 TEST(CSSParserTest, ParsesLegacyClipRect) {

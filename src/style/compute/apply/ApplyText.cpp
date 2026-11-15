@@ -1,5 +1,7 @@
 #include "style/compute/apply/ApplyText.h"
 
+#include <optional>
+
 #include "style/compute/StyleValueUtils.h"
 #include "style/registry/CssValueNames.h"
 
@@ -45,24 +47,21 @@ void apply_color_value(const Value& value, ComputedStyle& style, StyleDefaults::
 
 bool apply_text_property(Property property, const Value& value, ComputedStyle& style,
                          StyleDefaults::StyleOverrides& overrides, Context& context) {
-    const StyleValueUtils::LengthResolutionContext length_context{style.font_size, context.root_font_size};
+    const StyleValueUtils::LengthResolutionContext length_context = Apply::length_context(style, context);
     switch (property) {
         case Property::FontSize:
             if (value.type == Value::Type::Length) {
-                if (value.length.unit == Unit::Px) {
-                    style.font_size = value.length.value;
-                    overrides.font_size = true;
-                } else if (value.length.unit == Unit::Em) {
-                    style.font_size = value.length.value * context.parent_font_size;
-                    overrides.font_size = true;
-                } else if (value.length.unit == Unit::Rem) {
-                    style.font_size = value.length.value * context.root_font_size;
-                    overrides.font_size = true;
-                } else if (value.length.unit == Unit::Percent) {
+                // `em` on font-size is the PARENT's size (CSS Fonts 4 §2.5), so
+                // the resolution context is the parent's, not the element's.
+                const StyleValueUtils::LengthResolutionContext parent_context{context.parent_font_size, context.basis};
+                if (value.length.unit == Unit::Percent) {
                     // A fraction of the PARENT's size, exactly like `em`. This
                     // branch was missing, so `html { font-size: 62.5% }` -- the
                     // idiom that makes 1rem mean 10px -- was dropped silently.
                     style.font_size = value.length.value / 100.0f * context.parent_font_size;
+                    overrides.font_size = true;
+                } else if (const auto px = StyleValueUtils::length_to_px(value.length, parent_context)) {
+                    style.font_size = *px;
                     overrides.font_size = true;
                 }
             }
@@ -74,14 +73,10 @@ bool apply_text_property(Property property, const Value& value, ComputedStyle& s
             } else if (value.type == Value::Type::Length && value.length.unit == Unit::Percent) {
                 style.line_height = value.length.value / 100.0f * style.font_size;
                 overrides.line_height = true;
-            } else if (value.type == Value::Type::Length && value.length.unit == Unit::Px) {
-                style.line_height = value.length.value;
-                overrides.line_height = true;
-            } else if (value.type == Value::Type::Length && value.length.unit == Unit::Em) {
-                style.line_height = value.length.value * style.font_size;
-                overrides.line_height = true;
-            } else if (value.type == Value::Type::Length && value.length.unit == Unit::Rem) {
-                style.line_height = value.length.value * context.root_font_size;
+            } else if (const auto px = value.type == Value::Type::Length
+                                           ? StyleValueUtils::length_to_px(value.length, length_context)
+                                           : std::nullopt) {
+                style.line_height = *px;
                 overrides.line_height = true;
             } else if (value.type == Value::Type::Number) {
                 style.line_height = value.number * style.font_size;

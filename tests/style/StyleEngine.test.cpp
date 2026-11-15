@@ -831,6 +831,149 @@ TEST(StyleEngineTest, HtmlTableTagsStillComputeBlockFromTheUaDefaults) {
     EXPECT_EQ(display_of("tr"), ComputedStyle::Display::Block) << "no author display: the UA default, as before";
 }
 
+// --- Viewport-percentage lengths (T-CSS-VIEWPORT-UNITS-1) -------------------
+//
+// vw, vh, vmin and vmax are absolute at computed-value time (css-values-4
+// §6.1.2): 1vw is 1% of the viewport's width. They resolve in the cascade, like
+// rem, against the viewport `StyleEngine::apply` is given.
+namespace {
+struct ViewportFixture {
+    Hummingbird::Core::ArenaAllocator arena{1 << 16};
+    Hummingbird::Html::Parser::Result parsed;
+    StyleEngine engine;
+    Stylesheet sheet;
+
+    ViewportFixture(const char* html, const char* css) {
+        Hummingbird::Html::Parser html_parser(arena, html);
+        parsed = html_parser.parse();
+        Parser parser(css);
+        sheet = parser.parse();
+    }
+
+    void apply(float width, float height) { engine.apply(sheet, parsed.dom.get(), MediaContext{width, height}); }
+
+    std::shared_ptr<const ComputedStyle> style(std::string_view id) const {
+        const auto* element = find_element_by_id(parsed.dom.get(), id);
+        EXPECT_NE(element, nullptr) << id;
+        return element ? element->get_computed_style() : nullptr;
+    }
+
+    float width_px(std::string_view id) const {
+        const auto s = style(id);
+        EXPECT_TRUE(s && s->width) << id;
+        return s && s->width ? s->width->px : -1.0f;
+    }
+};
+}  // namespace
+
+TEST(StyleEngineTest, EachViewportUnitResolvesAgainstTheViewport) {
+    ViewportFixture page(
+        "<html><body><div id=\"vw\"></div><div id=\"vh\"></div><div id=\"vmin\"></div><div id=\"vmax\"></div>"
+        "<div id=\"font\">x</div><div id=\"calc\"></div><div id=\"box\"></div><div id=\"phys\"></div></body></html>",
+        "#vw{width:50vw} #vh{width:50vh} #vmin{width:10vmin} #vmax{width:10vmax}"
+        "#font{font-size:2vw;line-height:5vh;margin-left:1vw;padding-top:1vh}"
+        "#calc{width:calc(100vw - 2rem - 10px);height:calc(100vh - 3.1875rem - .75rem)}"
+        "#box{border:1vmin solid red;outline:1vw solid red;transform:translateY(90vh)}"
+        "#phys{width:1in;height:12pt;min-width:2.54cm;max-width:6pc}");
+    page.apply(1280.0f, 800.0f);
+    EXPECT_FLOAT_EQ(page.width_px("vw"), 640.0f);
+    EXPECT_FLOAT_EQ(page.width_px("vh"), 400.0f);
+    EXPECT_FLOAT_EQ(page.width_px("vmin"), 80.0f) << "10% of the smaller side, 800";
+    EXPECT_FLOAT_EQ(page.width_px("vmax"), 128.0f) << "10% of the larger side, 1280";
+
+    const auto font = page.style("font");
+    ASSERT_TRUE(font);
+    EXPECT_FLOAT_EQ(font->font_size, 25.6f);
+    EXPECT_FLOAT_EQ(font->line_height, 40.0f);
+    EXPECT_FLOAT_EQ(font->margin.left, 12.8f);
+    EXPECT_FLOAT_EQ(font->padding.top, 8.0f);
+
+    const auto calc = page.style("calc");
+    ASSERT_TRUE(calc && calc->width && calc->height);
+    EXPECT_FLOAT_EQ(calc->width->px, 1280.0f - 32.0f - 10.0f);
+    EXPECT_FALSE(calc->width->has_percent);
+    EXPECT_FLOAT_EQ(calc->height->px, 800.0f - 63.0f) << "seznam.cz's calc(100vh - 3.1875rem - .75rem)";
+
+    // Through the grammars that keep source text: the border and outline
+    // shorthands and transform.
+    const auto box = page.style("box");
+    ASSERT_TRUE(box);
+    EXPECT_FLOAT_EQ(box->border_width.left, 8.0f);
+    EXPECT_FLOAT_EQ(box->outline_width, 12.8f);
+    EXPECT_FLOAT_EQ(box->transform_translate_y, 720.0f) << "seznam.cz's translateY(90vh)";
+    EXPECT_TRUE(page.engine.viewport_dependent());
+
+    // The physical units (css-values-4 §6.2), through the same resolver.
+    const auto phys = page.style("phys");
+    ASSERT_TRUE(phys && phys->width && phys->height && phys->min_width && phys->max_width);
+    EXPECT_FLOAT_EQ(phys->width->px, 96.0f);
+    EXPECT_FLOAT_EQ(phys->height->px, 16.0f);
+    EXPECT_FLOAT_EQ(phys->min_width->px, 96.0f);
+    EXPECT_FLOAT_EQ(phys->max_width->px, 96.0f);
+}
+
+// The two ribbon fixtures from the S012 seznam-family diagnosis
+// (`euclid-rib-b.html`, `euclid-rib-c.html`), their CSS verbatim: a fixed
+// header written `width:100%` and then `width:100vw`, the second inside a
+// min-width media block in the -c variant. Both header boxes must be the
+// viewport's width.
+TEST(StyleEngineTest, TheSeznamRibbonIsTheViewportsWidth) {
+    const char* html =
+        "<html><body><div class=\"ogm-ribbon\" style=\"height:56px\"><div class=\"ribbon_wrapper\">"
+        "<header class=\"ribbon ribbon--base\" id=\"ribbon\"><div class=\"ribbon__start\"><span>START</span></div>"
+        "</header></div></div></body></html>";
+    const char* base =
+        "body{margin:0;font:16px sans-serif}"
+        ".ribbon{display:flex;position:fixed;left:0;top:0;z-index:9000;box-sizing:border-box;padding:0 16px;"
+        "width:100%;height:56px;background:#fff;border-bottom:2px solid red}";
+    const std::string rib_b = std::string(base) + ".ribbon{width:100vw}";
+    const std::string rib_c =
+        std::string(base) +
+        "@media all and (min-width: 600px){.ribbon:not(.ribbon--unfixed){padding-right:31px;width:100vw}}";
+    for (const std::string& css : {rib_b, rib_c}) {
+        ViewportFixture page(html, css.c_str());
+        page.apply(1280.0f, 800.0f);
+        EXPECT_FLOAT_EQ(page.width_px("ribbon"), 1280.0f) << css;
+    }
+}
+
+// A viewport unit is resolved for the viewport `apply` was given, so a resize
+// has to restyle: applying again at the new size re-resolves it, and
+// `viewport_dependent` is what tells the caller a restyle is needed at all.
+TEST(StyleEngineTest, AResizeReresolvesTheViewportUnits) {
+    ViewportFixture page("<html><body><div id=\"vw\"></div><div id=\"pct\"></div></body></html>",
+                         "#vw{width:100vw;height:50vh} #pct{width:100%}");
+    page.apply(1280.0f, 800.0f);
+    EXPECT_FLOAT_EQ(page.width_px("vw"), 1280.0f);
+    EXPECT_TRUE(page.engine.viewport_dependent());
+    page.apply(800.0f, 600.0f);
+    EXPECT_FLOAT_EQ(page.width_px("vw"), 800.0f);
+    const auto vw = page.style("vw");
+    ASSERT_TRUE(vw && vw->height);
+    EXPECT_FLOAT_EQ(vw->height->px, 300.0f);
+
+    ViewportFixture plain("<html><body><div id=\"pct\"></div></body></html>", "#pct{width:100%;margin:1rem}");
+    plain.apply(1280.0f, 800.0f);
+    EXPECT_FALSE(plain.engine.viewport_dependent()) << "no viewport unit, so a resize needs no restyle";
+}
+
+// The same rule seen through the cascade: the fallback before an unusable
+// declaration is what applies.
+TEST(StyleEngineTest, AFallbackSurvivesAnUnusableDeclarationAfterIt) {
+    ViewportFixture page("<html><body><div id=\"d\"></div><div id=\"c\"></div></body></html>",
+                         "#d{width:100%;width:10qq;margin-left:4px;margin-left:1ch}"
+                         "#c{width:50%;width:calc(16 * 2px)}");
+    page.apply(1280.0f, 800.0f);
+    const auto d = page.style("d");
+    ASSERT_TRUE(d && d->width);
+    EXPECT_TRUE(d->width->has_percent);
+    EXPECT_FLOAT_EQ(d->width->percent, 100.0f);
+    EXPECT_FLOAT_EQ(d->margin.left, 4.0f);
+    const auto c = page.style("c");
+    ASSERT_TRUE(c && c->width);
+    EXPECT_FLOAT_EQ(c->width->percent, 50.0f) << "an unsupported calc() is dropped the same way";
+}
+
 // --- ::before / ::after (T-CSS-GENERATED-CONTENT-1, geometry slice) --------
 //
 // seznam.cz's feed thumbnails and clearfix, verbatim where the rule is

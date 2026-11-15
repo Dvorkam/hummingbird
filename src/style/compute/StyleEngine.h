@@ -83,8 +83,16 @@ public:
     };
     static const Stats& last_apply_stats();
 
+    // Whether the last `apply` resolved any length in a viewport unit (`vw`,
+    // `vh`, `vmin`, `vmax`). Those are absolute at computed-value time, so
+    // the styles it produced are only right for the viewport size it was given:
+    // when this is true, a resize must restyle, exactly as when a media
+    // condition flips.
+    bool viewport_dependent() const { return viewport_dependent_; }
+
 private:
     Core::Utils::CompatibilityWarnings* compatibility_warnings_ = nullptr;
+    bool viewport_dependent_ = false;
 };
 
 }  // namespace Hummingbird::Css
