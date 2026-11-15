@@ -64,6 +64,7 @@ enum class HeadlessExit : int {
     Usage = 2,
     Timeout = 3,           // PNG written of whatever was there when time ran out
     NavigationFailed = 4,  // PNG written of the engine's error page
+    AssetsMissing = 5,     // no PNG: ua.css or a default font was not found (main.cpp)
 };
 
 struct HeadlessResult {
