@@ -66,6 +66,18 @@ jobs:
         shell: pwsh
         run: ./scripts/update_html_entities.ps1 -Check
 
+  # Pinned by Unicode VERSION (published UCD files are immutable) plus content
+  # hash. Feeds text-transform's case mapping (T-TEXT-TRANSFORM-UNICODE-1).
+  unicode_case:
+    name: Check Unicode Case Data
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Verify generated table matches its pinned Unicode version
+        shell: pwsh
+        run: ./scripts/update_unicode_case.ps1 -Check
+
   # JOB 3: Build & Test
   build:
     name: ${{ matrix.os }} Build
