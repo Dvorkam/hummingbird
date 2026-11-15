@@ -80,7 +80,33 @@ struct ComputedStyle {
         float resolve(float reference) const { return px + (has_percent ? percent * 0.01f * reference : 0.0f); }
     };
 
-    enum class Display { Block, Inline, InlineBlock, ListItem, Flex, InlineFlex, Grid, None };
+    // The table family (`Table` .. `TableCaption`, CSS 2.1 §17.2) is parsed into
+    // values of its own and never folded into `Block` here. Which BOX each one
+    // gets is layout's decision, made in one place (T-CSS-DISPLAY-TABLE-VALUE-1);
+    // until real table layout serves them (T-LAYOUT-DISPLAY-TABLE-FAMILY-1), the
+    // HTML table tags still get their table boxes from the TAG and still compute
+    // `Block` from the UA defaults, so nothing that switches on this enum may
+    // treat a table value as "unknown, therefore block" by accident: name it.
+    enum class Display {
+        Block,
+        Inline,
+        InlineBlock,
+        ListItem,
+        Flex,
+        InlineFlex,
+        Grid,
+        Table,
+        InlineTable,
+        TableRowGroup,
+        TableHeaderGroup,
+        TableFooterGroup,
+        TableRow,
+        TableCell,
+        TableColumnGroup,
+        TableColumn,
+        TableCaption,
+        None
+    };
     Display display = Display::Block;
     // `display` as the cascade produced it, before blockification (CSS 2.1
     // §9.7: floats and absolutely positioned boxes; CSS Display §2.7: flex
@@ -96,9 +122,18 @@ struct ComputedStyle {
     std::optional<Display> blockified_from;
     Display static_position_display() const { return blockified_from.value_or(display); }
     // The inline-level displays (outer display type `inline`), in one place.
-    // `inline-grid` and `inline-table` belong here the day they exist.
+    // `inline-grid` belongs here the day it exists.
+    //
+    // This predicate decides box behaviour (`RenderObject::is_inline_level`:
+    // line splitting, paint order, an out-of-flow box's static position), so a
+    // value joins it only together with an inline-level box for it.
+    // `InlineTable` joined with its atomic inline box (T-CSS-DISPLAY-TABLE-
+    // VALUE-1, layout half). An HTML `<table>` still builds a block-level
+    // `RenderTable` from its TAG whatever it computes, so that box answers
+    // `is_inline_level` for itself rather than asking this.
     static bool is_inline_level(Display value) {
-        return value == Display::Inline || value == Display::InlineBlock || value == Display::InlineFlex;
+        return value == Display::Inline || value == Display::InlineBlock || value == Display::InlineFlex ||
+               value == Display::InlineTable;
     }
     enum class FlexDirection { Row, RowReverse, Column, ColumnReverse };
     FlexDirection flex_direction = FlexDirection::Row;

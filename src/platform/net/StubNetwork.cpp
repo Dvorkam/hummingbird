@@ -10,6 +10,7 @@
 #include "core/utils/AssetLoader.h"
 #include "core/utils/ParseUtils.h"
 #include "core/utils/StringUtils.h"
+#include "core/utils/Url.h"
 #include "platform/net/NetworkRequestUtils.h"
 
 namespace Hummingbird::Platform {
@@ -34,6 +35,19 @@ std::optional<std::string> try_load_example_asset(const std::string& url) {
 
     if (!rest.starts_with("assets/")) {
         return std::nullopt;
+    }
+
+    // Any website can request https://example.dev/assets/... (an <img>, a
+    // <script src>, a fetch), and this answers from the user's install, so it
+    // serves exactly the public subtrees and nothing else
+    // (T-SEC-STUB-SERVES-CONFIG-1): `assets/config/cookies.tsv` used to come
+    // back as a 200, and as a <script src> its bytes ran in the remote page.
+    // The one shared grammar also refuses `..`, `%2e`, backslashes and
+    // drive or stream colons before anything touches the filesystem. A
+    // refused path answers 404 with no body (see run_stub_request), never the
+    // demo "failed to load" page.
+    if (!Hummingbird::Core::is_public_asset_reference(rest)) {
+        return std::string{};
     }
 
     return Hummingbird::Core::Utils::load_asset_bytes(rest, false);
@@ -218,8 +232,13 @@ std::string build_stub_body(const std::string& url, std::string_view post_body =
         // perfectly (story 9.6.1).
         std::string_view first_segment = page.substr(0, page.find('/'));
         std::string page_path = "assets/stub/pages/" + std::string(first_segment) + ".html";
-        if (auto html = Hummingbird::Core::Utils::load_asset_text(page_path, false)) {
-            return *html;
+        // The page name comes from the URL, so it passes the same public-asset
+        // grammar as every other path the stub reads: no separators, colons
+        // (an NTFS stream) or escapes inside the segment.
+        if (Hummingbird::Core::is_public_asset_reference(page_path)) {
+            if (auto html = Hummingbird::Core::Utils::load_asset_text(page_path, false)) {
+                return *html;
+            }
         }
     }
 
@@ -528,7 +547,8 @@ void run_stub_request(const std::string& url, std::function<void(NetworkResponse
 
     if (auto asset_body = try_load_example_asset(url)) {
         NetworkResponse response = Hummingbird::Platform::make_response_with_effective_url(url);
-        response.status = 200;
+        // Empty means refused (not a public asset): a 404 with no body.
+        response.status = asset_body->empty() ? 404 : 200;
         response.body = std::move(*asset_body);
         if (cb) cb(std::move(response));
         return;

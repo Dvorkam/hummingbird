@@ -520,11 +520,34 @@ ComputedStyle::Display blockify(ComputedStyle::Display display) {
             return ComputedStyle::Display::Block;
         case ComputedStyle::Display::InlineFlex:
             return ComputedStyle::Display::Flex;
-        // `list-item` and `table` blockify to themselves; `none` generates no
-        // box to blockify.
-        default:
+        case ComputedStyle::Display::InlineTable:
+            return ComputedStyle::Display::Table;
+        // A table-INTERNAL box (and a caption) loses its table role entirely:
+        // CSS 2.1 §9.7's table lists each of them as computing to `block`, and
+        // CSS Display §2.7 says the same thing as "its inner display type
+        // converts to flow". A floated `table-cell` is a block, not a cell
+        // looking for a row.
+        case ComputedStyle::Display::TableRowGroup:
+        case ComputedStyle::Display::TableHeaderGroup:
+        case ComputedStyle::Display::TableFooterGroup:
+        case ComputedStyle::Display::TableRow:
+        case ComputedStyle::Display::TableCell:
+        case ComputedStyle::Display::TableColumnGroup:
+        case ComputedStyle::Display::TableColumn:
+        case ComputedStyle::Display::TableCaption:
+            return ComputedStyle::Display::Block;
+        // Already block-level, so their own equivalent; `none` generates no
+        // box to blockify. Listed rather than defaulted, so a display added
+        // later has to be placed here on purpose.
+        case ComputedStyle::Display::Block:
+        case ComputedStyle::Display::ListItem:
+        case ComputedStyle::Display::Flex:
+        case ComputedStyle::Display::Grid:
+        case ComputedStyle::Display::Table:
+        case ComputedStyle::Display::None:
             return display;
     }
+    return display;
 }
 
 // FLEX only, though the spec blockifies grid items by exactly the same rule.

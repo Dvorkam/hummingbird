@@ -139,6 +139,7 @@ add_library(Core STATIC
     src/core/utils/DataUrl.cpp
     src/core/utils/Log.cpp
     src/core/utils/TextEditBuffer.cpp
+    src/core/utils/UnicodeCase.cpp
     src/core/utils/Url.cpp
 )
 target_include_directories(Core

@@ -24,6 +24,13 @@ This document lists third-party components used by Hummingbird and where their l
   recorded in the generated header and refreshed by
   `scripts/update_html_entities.ps1`.
   License text: <https://creativecommons.org/licenses/by/4.0/>
+- Unicode case mappings (`src/core/utils/UnicodeCaseData.h`, generated) — derived
+  from the Unicode Character Database (`UnicodeData.txt`, `SpecialCasing.txt`),
+  Unicode License v3.
+  Source: <https://www.unicode.org/Public/16.0.0/ucd/>, pinned to the version and
+  content hashes recorded in the generated header and refreshed by
+  `scripts/update_unicode_case.ps1`.
+  License text: <https://www.unicode.org/license.txt>
 
 ## Dependencies (via vcpkg)
 

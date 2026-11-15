@@ -1124,7 +1124,7 @@ TEST(LocalAssetProbeTest, ADemoPageReadsOnlyPublicBundledFiles) {
                               std::move(disk), std::make_unique<Hummingbird::Test::InlineImageDecoder>());
         request_as_every_type(loader, {ref}, "https://example.dev/m10");
         EXPECT_TRUE(disk_ptr->queried.empty()) << "a demo page read the non-public path " << ref;
-        EXPECT_FALSE(Planning::is_public_asset_reference(ref)) << ref;
+        EXPECT_FALSE(Hummingbird::Core::is_public_asset_reference(ref)) << ref;
     }
 
     // What the demo pages really reference (assets/stub/pages/*.html) still

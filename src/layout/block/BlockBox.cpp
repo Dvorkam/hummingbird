@@ -19,6 +19,7 @@
 #include "layout/flow/inline/InlineVerticalAlignUtils.h"
 #include "layout/geometry/PositioningUtils.h"
 #include "layout/geometry/metrics/InlineBaselineUtils.h"
+#include "layout/geometry/metrics/IntrinsicProbe.h"
 #include "layout/geometry/metrics/LayoutMetricsUtils.h"
 #include "style/types/ComputedStyle.h"
 
@@ -306,6 +307,59 @@ void apply_atomic_inline_sizing(RenderObject& box, const LayoutInput& input) {
 void InlineBlockBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
     BlockBox::layout_impl(context, input);
     apply_atomic_inline_sizing(*this, input);
+}
+
+void ShrinkToFitBlockBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
+    // Being MEASURED -- an ancestor's intrinsic pass, or the probes below: the
+    // box's size is its content's, which is exactly what an atomic inline
+    // reports under a probe, so it is the same sizing and not a copy of it.
+    if (is_intrinsic_measurement(input.constraint)) {
+        BlockBox::layout_impl(context, input);
+        apply_atomic_inline_sizing(*this, input);
+        return;
+    }
+
+    // A width somebody decided -- the author's, or the caller's (a flex row
+    // imposes the flexed size) -- is the width; there is nothing to fit.
+    const auto* style = get_computed_style();
+    const std::optional<float> percent_basis = Metrics::definite_percent_basis(input);
+    const bool width_is_definite =
+        input.imposed_width.has_value() ||
+        (style && style->width.has_value() && (!style->width->has_percent || percent_basis.has_value()));
+    if (width_is_definite) {
+        BlockBox::layout_impl(context, input);
+        return;
+    }
+
+    // CSS 2.1 §10.3.5: min(max(min-content, available), max-content). The
+    // max-content size alone is NOT the answer when it does not fit: content
+    // wider than the space takes all of the space and wraps inside it, and the
+    // widest wrapped line is narrower than the box it wrapped in. Min-content
+    // is only measured in that case, since it can only matter there.
+    //
+    // Both probes are cached for the pass, so an ancestor that measures this
+    // box too pays for the subtree once; and both leave measuring geometry
+    // behind that the layout below overwrites, which is what the provisional
+    // scope promises the boxes inside. The probes resolve a percentage padding
+    // to zero (no containing block), so the definite pass adds it back, as
+    // `measure_atomic_inline` does.
+    const float available = input.bounds.width;
+    const float percent_padding = percent_basis ? Metrics::percent_padding_inline(style, *percent_basis) : 0.0f;
+    float used = 0.0f;
+    {
+        Metrics::ProvisionalGeometryScope provisional(true);
+        used = Metrics::probe_max_content(context, *this).width + percent_padding;
+        if (used > available) {
+            used = std::max(Metrics::probe_min_content(context, *this) + percent_padding, available);
+        }
+    }
+
+    // The probes went through `layout()` and left their own used padding and
+    // constraint on this box; restate this pass's before laying out for real.
+    LayoutInput fitted = input;
+    fitted.bounds.width = used;
+    begin_direct_layout_pass(fitted);
+    BlockBox::layout_impl(context, fitted);
 }
 
 void InlineFlexBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) {

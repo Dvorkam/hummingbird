@@ -22,6 +22,15 @@ public:
 
     void layout_impl(IGraphicsContext& context, const LayoutInput& input) override;
 
+    // Block-level whatever the element computes. An HTML `<table>` gets this box
+    // from its TAG, so `<table style="display:inline-table">` (or `inline-block`)
+    // is still laid out as a block -- and a box that answered "inline-level"
+    // from its style would stop an inline around it from splitting, leaving the
+    // table a child of an inline that never lays it out. The display values get
+    // the table layout, inline-level included, with
+    // T-LAYOUT-DISPLAY-TABLE-FAMILY-1.
+    bool is_inline_level() const override { return false; }
+
 private:
     explicit RenderTable(const DOM::Node* dom_node) : BlockBox(dom_node) {}
 };
