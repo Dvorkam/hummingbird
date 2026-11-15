@@ -245,6 +245,10 @@
       @media (min-width: 48.0625rem) { .mq-row .mq-wide { display: inline-block; } }
       @media (max-width: 48rem) { .mq-row .mq-narrow { display: inline-block; } }
       @media (min-width: 30em) and (max-width: 1200px) { .mq-row .mq-mid { display: inline-block; } }
+      .bf-row { position: relative; overflow: hidden; border: 1px solid #cbd5e1; padding: 8px;
+                margin-top: 8px; background: #f8fafc; }
+      .bf-thumb { float: left; width: 30%; height: 48px; margin-right: 12px; background: #6366f1; }
+      .bf-pin { position: absolute; right: 8px; top: 8px; width: 60px; height: 20px; background: #16a34a; }
     </style>
   </head>
   <body>
@@ -1321,6 +1325,43 @@
           attributes HTML matches case-insensitively without a flag (<code>type</code> and friends)
           are not special-cased yet. A namespace prefix (<code>[xlink|href]</code>) still drops its
           rule.</p>
+      </div>
+
+      <div class="card">
+        <h2>A floated link keeps its size</h2>
+        <p class="card-lead">A float, and an absolutely positioned box, is always block-level: CSS
+          turns its <code>display</code> into the block equivalent (CSS 2.1 &sect;9.7), so a floated
+          <code>&lt;a&gt;</code> takes the width and height it is given. The engine only did this
+          for flex items, so a floated link stayed an inline box, which has no width or height at
+          all, and painted nothing. Every article thumbnail on seznam.cz is a floated link sized
+          this way.</p>
+        <div class="bf-row"><a class="bf-thumb"></a>The indigo box on the left is an empty
+          <code>&lt;a&gt;</code> with <code>float: left; width: 30%; height: 48px</code>, and this
+          text wraps beside it.</div>
+        <div class="bf-row" style="height: 36px">The green box at the top right is an empty
+          <code>&lt;span&gt;</code> with <code>position: absolute; width: 60px; height: 20px</code>.<span
+            class="bf-pin"></span></div>
+        <p class="note">Added in M10: floats and absolutely positioned boxes are blockified. Both
+          boxes should show; before, neither did. The seznam.cz thumbnails also need a
+          <code>::before</code> box for their height, which is a separate change.</p>
+      </div>
+
+      <div class="card">
+        <h2>Elements the browser does not list are inline</h2>
+        <p class="card-lead">CSS gives <code>display</code> the initial value <code>inline</code>, so
+          an element the browser&rsquo;s own stylesheet does not mention flows inside its line. The
+          engine had it the other way round: block unless one of ten tags. A
+          <code>&lt;time&gt;</code>, <code>&lt;small&gt;</code> or <code>&lt;label&gt;</code> broke the
+          line around itself, so novinky.cz&rsquo;s &ldquo;Dnes 17:32&rdquo; sat on a line of its own,
+          and seznam.cz&rsquo;s search field had no height.</p>
+        <p>Published <time>Dnes 17:32</time> by <small>the desk</small>, filed under
+          <label>news</label>, with <abbr>CSS</abbr>, <mark>a highlight</mark>, <kbd>Ctrl</kbd>,
+          x<sup>2</sup> and H<sub>2</sub>O.</p>
+        <div>A custom element, <my-badge>my-badge</my-badge>, stays in its sentence too.</div>
+        <p class="note">Added in M10: unlisted elements default to inline. The paragraph above should
+          be one flowing sentence, wrapping only where the card is too narrow. <code>&lt;source&gt;</code>,
+          <code>&lt;template&gt;</code> and their kind make no box at all; <code>&lt;noscript&gt;</code>
+          is still rendered, on purpose, until scripts can write their own stylesheets in.</p>
       </div>
 
       <div class="card">

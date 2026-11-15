@@ -331,7 +331,7 @@ InlineLayoutResult apply_inline_fragments(const std::vector<InlineLine>& lines, 
             auto& run = runs[resolved.run_index];
             if (run.static_position) {
                 run.owner->set_static_position(
-                    {run.owner->is_inline_level() ? resolved.rect.x : base_x, resolved.rect.y});
+                    {run.owner->static_position_is_inline() ? resolved.rect.x : base_x, resolved.rect.y});
                 continue;
             }
             if (capture_fragments) {

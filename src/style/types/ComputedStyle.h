@@ -80,6 +80,24 @@ struct ComputedStyle {
 
     enum class Display { Block, Inline, InlineBlock, ListItem, Flex, InlineFlex, Grid, None };
     Display display = Display::Block;
+    // `display` as the cascade produced it, before blockification (CSS 2.1
+    // §9.7: floats and absolutely positioned boxes; CSS Display §2.7: flex
+    // items) rewrote it. `display` is the value every box decision reads; this
+    // one answers exactly one question, where an out-of-flow box's STATIC
+    // position is. CSS 2.1 §10.3.7 puts it where the box would have been with
+    // `position: static`, and a box that is not absolutely positioned is not
+    // blockified, so an absolute `display: inline` span keeps its place inside
+    // the line it interrupts rather than dropping to the start of the next one.
+    // Set only when blockification changed `display`; ask
+    // `static_position_display()` rather than reading it, so a style built by
+    // hand (tests, anonymous boxes) answers with its own `display`.
+    std::optional<Display> blockified_from;
+    Display static_position_display() const { return blockified_from.value_or(display); }
+    // The inline-level displays (outer display type `inline`), in one place.
+    // `inline-grid` and `inline-table` belong here the day they exist.
+    static bool is_inline_level(Display value) {
+        return value == Display::Inline || value == Display::InlineBlock || value == Display::InlineFlex;
+    }
     enum class FlexDirection { Row, RowReverse, Column, ColumnReverse };
     FlexDirection flex_direction = FlexDirection::Row;
     enum class FlexWrap { NoWrap, Wrap, WrapReverse };

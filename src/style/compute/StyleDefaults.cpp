@@ -1,6 +1,8 @@
 #include "style/compute/StyleDefaults.h"
 
 #include <algorithm>
+#include <cstddef>
+#include <iterator>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -62,6 +64,51 @@ bool hidden_attribute_hides(const DOM::Element& element) {
     return hidden && !Core::Utils::equals_ignore_case(*hidden, "until-found") &&
            element.get_tag_name() != Hummingbird::Html::TagNames::Embed;
 }
+
+// The rendering section's block elements, this engine's document `root`
+// (`TagNames::Root`), and the table family (see `ua_display_for`).
+constexpr std::string_view kUaBlockTags[] = {
+    "root",   "html",     "body",    "address", "article", "aside",    "blockquote", "center",  "dd",       "details",
+    "dialog", "dir",      "div",     "dl",      "dt",      "fieldset", "figcaption", "figure",  "footer",   "form",
+    "frame",  "frameset", "h1",      "h2",      "h3",      "h4",       "h5",         "h6",      "header",   "hgroup",
+    "hr",     "legend",   "listing", "main",    "menu",    "nav",      "noscript",   "ol",      "p",        "plaintext",
+    "pre",    "search",   "section", "summary", "ul",      "xmp",      "table",      "caption", "colgroup", "col",
+    "thead",  "tbody",    "tfoot",   "tr",      "td",      "th"};
+
+// Elements the rendering section never renders.
+constexpr std::string_view kUaNoneTags[] = {"area",   "base",    "basefont", "datalist", "head", "link",
+                                            "meta",   "noembed", "noframes", "param",    "rp",   "script",
+                                            "source", "style",   "template", "title",    "track"};
+
+// Replaced elements this engine does not render (see `ua_display_for`).
+constexpr std::string_view kUnrenderedReplacedTags[] = {"canvas", "embed", "iframe", "object", "video"};
+
+template <std::size_t N>
+bool tag_in(std::string_view tag, const std::string_view (&tags)[N]) {
+    return std::find(std::begin(tags), std::end(tags), tag) != std::end(tags);
+}
+
+ComputedStyle::Display ua_display_for(const DOM::Element& element) {
+    const std::string_view tag = element.get_tag_name();
+    if (tag == Hummingbird::Html::TagNames::Li) {
+        return ComputedStyle::Display::ListItem;
+    }
+    if (tag_in(tag, kUaBlockTags)) {
+        return ComputedStyle::Display::Block;
+    }
+    if (tag_in(tag, kUaNoneTags)) {
+        return ComputedStyle::Display::None;
+    }
+    if (tag == "audio") {
+        // `audio:not([controls]) { display: none }`; with controls it is a
+        // replaced element like the rest below.
+        return element.find_attribute("controls") ? ComputedStyle::Display::InlineBlock : ComputedStyle::Display::None;
+    }
+    if (tag_in(tag, kUnrenderedReplacedTags)) {
+        return ComputedStyle::Display::InlineBlock;
+    }
+    return ComputedStyle::Display::Inline;
+}
 }  // namespace
 
 void apply_user_agent_defaults(const DOM::Element& element, ComputedStyle& style, StyleOverrides& overrides,
@@ -84,12 +131,6 @@ void apply_user_agent_defaults(const DOM::Element& element, ComputedStyle& style
             // `[hidden]` would outrank an author's `div { display: block }`.
             // Ignored, seznam.cz painted 55 hidden checked checkboxes.
             style.display = ComputedStyle::Display::None;
-        } else if (tag == Hummingbird::Html::TagNames::A || tag == Hummingbird::Html::TagNames::Span ||
-                   tag == Hummingbird::Html::TagNames::Strong || tag == Hummingbird::Html::TagNames::Em ||
-                   tag == Hummingbird::Html::TagNames::B || tag == Hummingbird::Html::TagNames::I ||
-                   tag == Hummingbird::Html::TagNames::Code || tag == Hummingbird::Html::TagNames::Img ||
-                   tag == Hummingbird::Html::TagNames::Svg || tag == Hummingbird::Html::TagNames::Font) {
-            style.display = ComputedStyle::Display::Inline;
         } else if (tag == Hummingbird::Html::TagNames::Input && input_type_is_hidden(element)) {
             // `input[type=hidden]` carries form state (parent id, CSRF token, …)
             // and is never rendered — the UA sheet forces display:none. Without
@@ -106,8 +147,8 @@ void apply_user_agent_defaults(const DOM::Element& element, ComputedStyle& style
         } else if (tag == Hummingbird::Html::TagNames::Input || tag == Hummingbird::Html::TagNames::Textarea ||
                    tag == Hummingbird::Html::TagNames::Button || tag == Hummingbird::Html::TagNames::Select) {
             style.display = ComputedStyle::Display::InlineBlock;
-        } else if (tag == Hummingbird::Html::TagNames::Li) {
-            style.display = ComputedStyle::Display::ListItem;
+        } else {
+            style.display = ua_display_for(element);
         }
     }
 
