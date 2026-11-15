@@ -169,3 +169,41 @@ TEST(UnicodeCaseTest, AppendReportsBytesConsumedFromTheOriginal) {
     EXPECT_EQ(out, "FIX");
     EXPECT_EQ(append_case_mapped(out, text, 4, CaseMapping::Upper), 0u);
 }
+
+// From Gutenberg's review (S027#2, N1): the rejection tests above cannot see a
+// decoder that rejects too MUCH, because a rejected valid character is copied
+// unchanged and looks unmapped. These watch the other direction.
+TEST(UnicodeCaseTest, MicroSignUppercasesToGreekMu) {
+    EXPECT_EQ(to_upper_utf8("\xC2\xB5"), "\xCE\x9C");  // the only C2-lead code point that maps
+}
+
+TEST(Utf8DecodeTest, EdgeValuesAreValid) {
+    const std::string_view cases[] = {"\xC2\x80", "\xDF\xBF", "\xE0\xA0\x80", "\xED\x9F\xBF", "\xEE\x80\x80",
+                                      "\xEF\xBF\xBF", "\xF0\x90\x80\x80", "\xF4\x8F\xBF\xBF"};
+    for (std::string_view text : cases) {
+        auto decoded = decode_utf8(text, 0);
+        EXPECT_TRUE(decoded.valid) << "first byte 0x" << std::hex << int(static_cast<unsigned char>(text[0]));
+        EXPECT_EQ(decoded.length, text.size());
+    }
+}
+
+TEST(Utf8DecodeTest, TruncationIsJudgedByTheViewNotTheBuffer) {
+    const std::string_view full = "\xC4\x9B";  // the byte after the view IS a valid continuation
+    auto decoded = decode_utf8(full.substr(0, 1), 0);
+    EXPECT_FALSE(decoded.valid);
+    EXPECT_EQ(decoded.length, 1u);
+    EXPECT_EQ(to_upper_utf8(full.substr(0, 1)), "\xC4");
+}
+
+// N2: map_case promises count >= 1 only because no generated row has an empty
+// direction; a future generator change that produced one would make
+// append_case_mapped drop the character while reporting it consumed.
+TEST(UnicodeCaseTest, EveryFullMappingDirectionIsNonEmpty) {
+    namespace Data = Hummingbird::Core::UnicodeCaseData;
+    for (std::size_t i = 0; i < Data::kFullCaseCount; ++i) {
+        const auto& row = Data::kFullCases[i];
+        EXPECT_NE(row.lower[0], 0u) << "row " << i;
+        EXPECT_NE(row.title[0], 0u) << "row " << i;
+        EXPECT_NE(row.upper[0], 0u) << "row " << i;
+    }
+}
