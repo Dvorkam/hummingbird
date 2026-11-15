@@ -135,12 +135,18 @@ if ($SetupReferenceProfile) {
     Write-Host "Accept the site's consent, close that window, then run ref_diff with -ReferenceProfile (or set HB_REFDIFF_PROFILE)."
     exit 0
 }
+# Absolute once, here: Chrome, Test-Path and robocopy would each resolve a
+# relative path against their own idea of the current directory.
+if ($ReferenceProfile) { $ReferenceProfile = [IO.Path]::GetFullPath((Join-Path (Get-Location) $ReferenceProfile)) }
 if ($ReferenceProfile -and -not (Test-Path $ReferenceProfile -PathType Container)) {
     throw "No reference profile at $ReferenceProfile (create it with -SetupReferenceProfile)."
 }
 
 # --- run directory ----------------------------------------------------------
 if (-not $OutRoot) { $OutRoot = Join-Path $repo "runs\refdiff" }
+# Absolute: the profile cleanup below runs rd with the \\?\ prefix, which takes
+# no relative path.
+$OutRoot = [IO.Path]::GetFullPath((Join-Path (Get-Location) $OutRoot))
 $slugSource = if ($serveFile) { $serveFile } else { $Target -replace '^https?://', '' }
 $slug = ($slugSource -replace '[^A-Za-z0-9]+', '-').Trim('-').ToLowerInvariant()
 if ($slug.Length -gt 40) { $slug = $slug.Substring(0, 40).Trim('-') }
@@ -265,7 +271,7 @@ try {
         # robocopy, not Copy-Item: profile paths nested under a run directory
         # pass 260 characters, which Windows PowerShell 5.1's Copy-Item cannot
         # create. Exit codes below 8 mean success.
-        $null = & robocopy $ReferenceProfile $profileDir /E /XF "Singleton*" "lockfile" /R:0 /W:0 /NFL /NDL /NJH /NJS /NP
+        $null = & robocopy $ReferenceProfile $profileDir /E /XF "Singleton*" "lockfile" /XD "Cache" "Code Cache" "GPUCache" "CacheStorage" /R:0 /W:0 /NFL /NDL /NJH /NJS /NP
         if ($LASTEXITCODE -ge 8) { throw "Copying the reference profile $ReferenceProfile failed (robocopy exit $LASTEXITCODE)." }
     }
     $refArgs = $shared + @("--window-size=$width,$refHeight", "--screenshot=$refPng", "--timeout=$TimeoutMs",
@@ -384,7 +390,7 @@ $summary = [ordered]@{
     reference         = $ReferencePath
     reference_profile = if ($ReferenceProfile) { $ReferenceProfile } else { "(empty)" }
     reference_settle  = $ReferenceSettleMs
-    hummingbird_size  ="$($a.Width) x $($a.Height)"
+    hummingbird_size  = "$($a.Width) x $($a.Height)"
     reference_size    = "$($b.Width) x $($b.Height)"
     tolerance         = $Tolerance
     pixels_compared   = $r[0]
