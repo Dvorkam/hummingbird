@@ -16,16 +16,22 @@ inline bool is_raw_text_tag(std::string_view name) {
            Core::Utils::equals_ignore_case(name, Hummingbird::Html::TagNames::Style);
 }
 
-// Metadata content that belongs in <head> when it appears before any body
-// content (T-HTML-TREE-SKELETON-1). Deliberately excludes <script> and <style>:
-// both are legal in the body, both are common there, and a <script>'s position
-// in the tree is observable to the script itself — moving one would change
-// behaviour to buy tidiness.
+// Start tags that go into <head> when they appear before any body content (the
+// spec's "in head" insertion mode; T-HTML-TREE-SKELETON-1). <script> and
+// <style> are included (T-HTML-IMPLIED-BODY-1): every browser puts them in
+// the head there, and a script's position in the tree is observable to the
+// script itself, which is exactly why it has to match. They used to be
+// excluded, and the result depended on what came first: after a <meta> they
+// went to the head, without one to the body. Once body content has started
+// they stay where they are written, as in the spec. Not yet included from the
+// spec's list: noscript, template, noframes, basefont, bgsound.
 inline bool is_head_only_tag(std::string_view name) {
     return Core::Utils::equals_ignore_case(name, Hummingbird::Html::TagNames::Title) ||
            Core::Utils::equals_ignore_case(name, Hummingbird::Html::TagNames::Meta) ||
            Core::Utils::equals_ignore_case(name, Hummingbird::Html::TagNames::Link) ||
-           Core::Utils::equals_ignore_case(name, Hummingbird::Html::TagNames::Base);
+           Core::Utils::equals_ignore_case(name, Hummingbird::Html::TagNames::Base) ||
+           Core::Utils::equals_ignore_case(name, Hummingbird::Html::TagNames::Style) ||
+           Core::Utils::equals_ignore_case(name, Hummingbird::Html::TagNames::Script);
 }
 
 // Escapable raw-text (RCDATA) elements: markup is likewise not recognized, but

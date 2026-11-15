@@ -308,7 +308,9 @@ TEST(HtmlParserTest, TextareaContentDoesNotCloseTheEnclosingForm) {
 // Raw text is literal all the way down: expanding entities here would rewrite the
 // source the JS engine executes.
 TEST(HtmlParserTest, ScriptBodyKeepsCharacterReferencesLiteral) {
-    std::string_view html = "<script>var s = \"&amp;\";</script>";
+    // Written inside <body>: a <script> before any body content belongs in the
+    // head (T-HTML-IMPLIED-BODY-1), and placement is not what this test is about.
+    std::string_view html = "<body><script>var s = \"&amp;\";</script>";
     Hummingbird::Core::ArenaAllocator arena(4096);
     Parser parser(arena, html);
     auto result = parser.parse();
