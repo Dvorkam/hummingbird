@@ -150,11 +150,21 @@ void Parser::handle_start_tag(const StartTagToken& tag_data, ParseState& state) 
     // too, where the spec would move it to head. Nothing reads title out of the
     // tree (the parser collects it separately), so the divergence is inert —
     // recorded rather than silently accepted.
-    if (state.in_head_phase && state.open_elements.back() == state.body_element) {
+    //
+    // The insertion point is the body OR the head here: once a head-only tag
+    // has moved it into the head, the next ordinary start tag must move it back
+    // (the spec's "in head" -> "anything else": pop the head, insert the body,
+    // reprocess). Checking only the body case left every later element of a
+    // page that never writes <body> inside the display:none head, so the page
+    // painted nothing (T-HTML-IMPLIED-BODY-1).
+    const bool at_skeleton =
+        state.open_elements.back() == state.body_element || state.open_elements.back() == state.head_element;
+    if (state.in_head_phase && at_skeleton) {
         if (TagMetadata::is_head_only_tag(lowered_name)) {
             state.open_elements.back() = state.head_element;
         } else {
             state.in_head_phase = false;
+            state.open_elements.back() = state.body_element;
         }
     }
     maybe_close_list_item(state, lowered_name);

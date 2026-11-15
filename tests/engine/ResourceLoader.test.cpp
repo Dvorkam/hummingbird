@@ -59,6 +59,7 @@ public:
         response.url = url;
         response.effective_url = url;
         response.body = body;
+        response.status = status;
         response.error = error;
         response.headers = response_headers;
         if (callback) callback(std::move(response));
@@ -71,6 +72,7 @@ public:
         response.url = url;
         response.effective_url = url;
         response.body = body;
+        response.status = status;
         response.error = error;
         response.headers = response_headers;
         if (callback) callback(std::move(response));
@@ -87,6 +89,9 @@ public:
 
     std::vector<Request> requests;
     std::string body;
+    // A real server always sends a status; a double that sent none (0) would
+    // be a response no transport produces (T-NET-SUBRESOURCE-HTTP-STATUS-1).
+    long status = 200;
     Hummingbird::Core::HttpHeaders response_headers;
     NetworkError error = NetworkError::None;
 };
@@ -1220,4 +1225,151 @@ TEST(LocalAssetProbeTest, TheRealProviderGivesARemotePageNothing) {
     ASSERT_TRUE(demo.has_value());
     EXPECT_EQ(demo->state, ResourceState::Ready) << "the demo site lost its bundled icon";
     EXPECT_GT(demo->body.size(), 1000u);
+}
+
+// --- T-NET-SUBRESOURCE-HTTP-STATUS-1 ----------------------------------------
+//
+// A subresource used to be Ready whenever its body was non-empty, so a 404's
+// HTML error page was stored as the stylesheet, run as the script and cached
+// as the font. Checked in Chrome (2026-11-15, a server answering 404 WITH a
+// valid body): the stylesheet is not applied, the script does not run, the
+// font is not used, and the image IS painted. These tests pin that split.
+
+namespace {
+
+struct StatusCase {
+    long status;
+    NetworkError error;
+    const char* body;
+};
+
+// Requests one subresource of |type| from a server answering |answer|, and
+// returns the resulting store state (and body, through |body_out|).
+Hummingbird::Engine::ResourceState load_one(ResourceType type, const StatusCase& answer, std::string* body_out) {
+    auto network = std::make_unique<CapturingNetwork>();
+    network->status = answer.status;
+    network->error = answer.error;
+    network->body = answer.body;
+    ResourceLoader loader(std::move(network), std::make_unique<CapturingNetwork>(), nullptr,
+                          std::make_unique<Hummingbird::Test::InlineImageDecoder>());
+    const std::string page = "https://site.test/page.html";
+    const std::string url = "https://site.test/sub/resource";
+    switch (type) {
+        case ResourceType::Stylesheet:
+            loader.request_stylesheets({url}, page);
+            break;
+        case ResourceType::Script:
+            loader.request_scripts({url}, page);
+            break;
+        case ResourceType::Font:
+            loader.request_fonts({url}, page);
+            break;
+        case ResourceType::Image:
+            loader.request_images({url}, page);
+            break;
+        default:
+            ADD_FAILURE() << "not a subresource type";
+            return Hummingbird::Engine::ResourceState::Failed;
+    }
+    (void)loader.consume_pending_updates();
+    auto view = loader.view(url, type);
+    if (!view) {
+        ADD_FAILURE() << "no store entry";
+        return Hummingbird::Engine::ResourceState::Failed;
+    }
+    if (body_out) *body_out = std::string(view->body);
+    return view->state;
+}
+
+const char* type_name(ResourceType type) {
+    return Hummingbird::Engine::ResourceRequestPlanning::request_options_for(type).type_label.data();
+}
+
+}  // namespace
+
+TEST(SubresourceStatusTest, AnErrorStatusIsAFailedLoadForStylesheetsScriptsAndFonts) {
+    const char* error_page = "<html><body><h1>404 Not Found</h1></body></html>";
+    const std::vector<StatusCase> failures = {
+        {404, NetworkError::None, error_page},
+        {500, NetworkError::None, error_page},
+        {403, NetworkError::None, "body { color: red }"},
+        {410, NetworkError::None, "alert(1)"},
+        // A redirect the policy did not follow (no Location) is the final
+        // answer, and it is not the resource.
+        {301, NetworkError::None, "moved"},
+        // 1xx never reaches here from a real server; it is still not "ok".
+        {199, NetworkError::None, "x"},
+        {300, NetworkError::None, "x"},
+        // No HTTP response at all.
+        {0, NetworkError::None, "bytes from nowhere"},
+        // A transfer that broke off: the bytes are a prefix, not the resource.
+        {200, NetworkError::Timeout, "body { col"},
+        {200, NetworkError::CurlError, "partial"},
+    };
+    for (auto type : {ResourceType::Stylesheet, ResourceType::Script, ResourceType::Font}) {
+        for (const auto& answer : failures) {
+            std::string body;
+            EXPECT_EQ(load_one(type, answer, &body), Hummingbird::Engine::ResourceState::Failed)
+                << type_name(type) << " answered " << answer.status;
+            EXPECT_TRUE(body.empty()) << type_name(type) << " kept the " << answer.status << " body: " << body;
+        }
+        // The control: every 2xx is a load.
+        for (long ok : {200L, 203L, 206L, 299L}) {
+            std::string body;
+            EXPECT_EQ(load_one(type, {ok, NetworkError::None, "real bytes"}, &body),
+                      Hummingbird::Engine::ResourceState::Ready)
+                << type_name(type) << " answered " << ok;
+            EXPECT_EQ(body, "real bytes");
+        }
+    }
+}
+
+TEST(SubresourceStatusTest, AnImageServedWithAnErrorStatusStillPaintsLikeInBrowsers) {
+    // Chrome paints a valid PNG served with 404 (and HTML's image fetch never
+    // looks at the status), so the decoder decides, not the status. A 404 HTML
+    // page simply fails to decode, as it does in Chrome.
+    for (long status : {200L, 404L, 500L}) {
+        std::string body;
+        EXPECT_EQ(load_one(ResourceType::Image, {status, NetworkError::None, "PNGDATA"}, &body),
+                  Hummingbird::Engine::ResourceState::Ready)
+            << "image answered " << status;
+    }
+    // ...but not something that is not an HTTP response, nor a broken transfer.
+    EXPECT_EQ(load_one(ResourceType::Image, {0, NetworkError::None, "PNGDATA"}, nullptr),
+              Hummingbird::Engine::ResourceState::Failed);
+    EXPECT_EQ(load_one(ResourceType::Image, {200, NetworkError::Timeout, "PNG"}, nullptr),
+              Hummingbird::Engine::ResourceState::Failed);
+}
+
+TEST(SubresourceStatusTest, OnlyImagesAcceptAnErrorStatus) {
+    using Hummingbird::Engine::kResourceTypeCount;
+    using Hummingbird::Engine::ResourceRequestPlanning::request_options_for;
+    for (size_t i = 0; i < kResourceTypeCount; ++i) {
+        const auto type = static_cast<ResourceType>(i);
+        EXPECT_EQ(request_options_for(type).accepts_error_status, type == ResourceType::Image) << type_name(type);
+    }
+}
+
+// Through the stub, which is a real transport: a demo page's missing bundled
+// file and an unknown demo path are 404s now, so neither becomes a stylesheet.
+TEST(SubresourceStatusTest, TheStubsMissingFilesAreFailedLoads) {
+    ResourceLoader loader(nullptr, std::make_unique<Hummingbird::Platform::StubNetwork>(), nullptr, nullptr);
+    const std::string page = "https://example.dev/m10";
+    loader.request_stylesheets({"https://example.dev/assets/stub/no-such.css", "https://example.dev/no-such-page.css"},
+                               page);
+    for (int i = 0; i < 200; ++i) {
+        (void)loader.consume_pending_updates();
+        auto a = loader.view("https://example.dev/assets/stub/no-such.css", ResourceType::Stylesheet);
+        auto b = loader.view("https://example.dev/no-such-page.css", ResourceType::Stylesheet);
+        if (a && b && a->state == Hummingbird::Engine::ResourceState::Failed &&
+            b->state == Hummingbird::Engine::ResourceState::Failed) {
+            return;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    auto a = loader.view("https://example.dev/assets/stub/no-such.css", ResourceType::Stylesheet);
+    auto b = loader.view("https://example.dev/no-such-page.css", ResourceType::Stylesheet);
+    ASSERT_TRUE(a && b);
+    EXPECT_EQ(a->state, Hummingbird::Engine::ResourceState::Failed) << a->body;
+    EXPECT_EQ(b->state, Hummingbird::Engine::ResourceState::Failed) << b->body;
 }

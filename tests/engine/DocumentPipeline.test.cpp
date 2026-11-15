@@ -3,6 +3,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <cctype>
 #include <fstream>
 #include <functional>
 #include <iostream>
@@ -2455,5 +2456,68 @@ TEST(DocumentPipelineTest, APageWithoutViewportUnitsDoesNotRestyleOnResize) {
     EXPECT_FLOAT_EQ(laid_out_width(pipeline, "half"), laid_out_width(fresh, "half"));
     EXPECT_GT(laid_out_width(pipeline, "half"), 400.0f) << "the percentage box did not follow the window";
     fresh.reset();
+    pipeline.reset();
+}
+
+// T-HTML-IMPLIED-BODY-1, asserted on what is PAINTED: Albers's page omits
+// <html>, <head> and <body>, and its paragraphs were built inside the
+// display:none head, so the page painted no text at all. The fixture is the
+// reported file verbatim; the UA stylesheet is the real one.
+TEST(DocumentPipelineTest, APageWithoutHtmlHeadOrBodyTagsPaintsItsParagraphs) {
+    std::ifstream file(std::string(HB_TEST_FIXTURE_DIR) + "/html/implied_body_cap.html", std::ios::binary);
+    std::ostringstream buffer;
+    buffer << file.rdbuf();
+    const std::string html = buffer.str();
+    ASSERT_FALSE(html.empty()) << "fixture missing";
+
+    ResourceStore store;
+    auto provider = Hummingbird::create_resource_provider();
+    ASSERT_NE(provider, nullptr);
+    auto engine = Hummingbird::create_script_engine();
+    ASSERT_NE(engine, nullptr);
+    DocumentPipeline pipeline(&store, provider.get(), nullptr, std::move(engine));
+    RecordingGraphicsContext graphics;
+    Rect viewport{0, 0, 800, 600};
+
+    ASSERT_TRUE(pipeline.parse_html(html));
+    pipeline.apply_styles_and_layout(graphics, viewport, "http://127.0.0.1:8000/cap.html");
+    pipeline.paint(graphics, {viewport, false, 0.0f});
+
+    // Compared case-insensitively: the page's own `text-transform: capitalize`
+    // decides the case, and that is not what this test is about.
+    std::string painted;
+    for (const auto& text : graphics.drawn_texts) painted += text + " ";
+    std::transform(painted.begin(), painted.end(), painted.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    for (const char* expected : {"iphone", "hello", "1st", "stop-me", "foo_bar", "co"}) {
+        EXPECT_NE(painted.find(expected), std::string::npos) << expected << " not painted; painted: " << painted;
+    }
+    pipeline.reset();
+}
+
+// Hermes's fault in S043#2: the viewport-units flag was made sticky (never
+// reset), and the suite still passed. One pipeline that styled a vw page and
+// then a page without viewport units must not keep restyling on resize.
+TEST(DocumentPipelineTest, TheViewportUnitFlagDoesNotOutliveThePageThatSetIt) {
+    const std::string with_vw =
+        "<html><head><style>body{margin:0} #half{width:50vw;height:10px}</style></head>"
+        "<body><div id=\"half\"></div></body></html>";
+    const std::string without_vw =
+        "<html><head><style>body{margin:0} #half{width:50%;height:10px}</style></head>"
+        "<body><div id=\"half\"></div></body></html>";
+    ResourceStore store;
+    auto provider = Hummingbird::create_resource_provider();
+    DocumentPipeline pipeline(&store, provider.get(), nullptr, Hummingbird::create_script_engine());
+    TestGraphicsContext graphics;
+
+    ASSERT_TRUE(pipeline.parse_html(with_vw));
+    pipeline.apply_styles_and_layout(graphics, {0, 0, 800, 600}, "https://example.dev");
+    ASSERT_TRUE(pipeline.needs_restyle_for_viewport({0, 0, 1000, 600}));
+
+    pipeline.reset();
+    ASSERT_TRUE(pipeline.parse_html(without_vw));
+    pipeline.apply_styles_and_layout(graphics, {0, 0, 800, 600}, "https://example.dev");
+    EXPECT_FALSE(pipeline.needs_restyle_for_viewport({0, 0, 1000, 600}))
+        << "the previous page's viewport units still force a restyle";
     pipeline.reset();
 }

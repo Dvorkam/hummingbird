@@ -22,7 +22,7 @@ size_t Blend2DFontCache::FontKeyHash::operator()(const FontKey& key) const {
     return path_hash ^ (size_hash + 0x9e3779b97f4a7c15ULL + (path_hash << 6) + (path_hash >> 2));
 }
 
-const FontSetup* Blend2DFontCache::get_or_load(const std::string& font_path, float font_size, bool include_error) {
+const FontSetup* Blend2DFontCache::get_or_load(const std::string& font_path, float font_size) {
     std::lock_guard<std::mutex> lock(mutex_);
     FontKey key{font_path, font_size};
     auto it = entries_.find(key);
@@ -31,8 +31,17 @@ const FontSetup* Blend2DFontCache::get_or_load(const std::string& font_path, flo
         return &it->second.setup;
     }
 
+    const auto mtime = modification_time(font_path);
+    if (auto failed = failed_.find(font_path); failed != failed_.end()) {
+        if (failed->second == mtime) {
+            return nullptr;
+        }
+        failed_.erase(failed);  // the file changed since it failed: try it again
+    }
+
     Entry entry;
-    if (!load_font_setup(font_path, font_size, entry.setup, include_error)) {
+    if (!load_font_setup(font_path, font_size, entry.setup)) {
+        failed_[font_path] = mtime;
         return nullptr;
     }
     entry.last_used = ++tick_;
@@ -61,15 +70,25 @@ bool Blend2DFontCache::has_entry(const std::string& font_path, float font_size) 
     return entries_.find(key) != entries_.end();
 }
 
-bool Blend2DFontCache::load_font_setup(const std::string& font_path, float font_size, FontSetup& out,
-                                       bool include_error) {
+bool Blend2DFontCache::has_failed(const std::string& font_path) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return failed_.find(font_path) != failed_.end();
+}
+
+std::filesystem::file_time_type Blend2DFontCache::modification_time(const std::string& font_path) {
+    std::error_code ec;
+    const auto time = std::filesystem::last_write_time(
+        std::filesystem::path(std::u8string(font_path.begin(), font_path.end())), ec);  // Blend2D reads it as UTF-8
+    return ec ? std::filesystem::file_time_type{} : time;
+}
+
+bool Blend2DFontCache::load_font_setup(const std::string& font_path, float font_size, FontSetup& out) {
     BLResult err = out.face.createFromFile(font_path.c_str());
     if (err != BL_SUCCESS) {
-        if (include_error) {
-            HB_LOG_ERROR("[platform] Failed to load font: " << font_path << " (err=" << err << ")");
-        } else {
-            HB_LOG_ERROR("[platform] Failed to load font: " << font_path);
-        }
+        // WARN, once per file (get_or_load remembers it): the text still paints,
+        // in the caller's fallback face.
+        HB_LOG_WARN("[font] cannot load font '" << font_path << "' (err=" << err
+                                                << "); its text falls back to the default face");
         return false;
     }
 

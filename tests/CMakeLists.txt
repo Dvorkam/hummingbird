@@ -65,6 +65,7 @@ add_executable(HummingbirdTests
     html/HtmlTokenizer.test.cpp
     html/HtmlEntityDecoder.test.cpp
     html/HtmlParser.test.cpp
+    html/HtmlParserImpliedTags.test.cpp
     layout/TreeBuilder.test.cpp
     layout/ScrollContainer.test.cpp
     layout/BlockBox.test.cpp
@@ -103,6 +104,7 @@ add_executable(HummingbirdTests
     style/StylesheetSource.test.cpp
     layout/LayoutStyleIntegration.test.cpp
     engine/DocumentPipeline.test.cpp
+    engine/DocumentFontFaceLocalFile.test.cpp
     engine/DocumentInputController.test.cpp
     engine/DocumentPainter.test.cpp
     engine/ResourceLoader.test.cpp
