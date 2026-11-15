@@ -21,7 +21,8 @@
 # than the screenshot:
 #   --user-data-dir=<throwaway>  never touch, or collide with, a Chrome the user
 #                                has open (Hummingbird always starts from an
-#                                empty in-memory profile);
+#                                empty in-memory profile); with -ReferenceProfile
+#                                the throwaway starts as a copy of that seed;
 #   --blink-settings=preferredColorScheme=1
 #                                light colour scheme. Hummingbird has no dark
 #                                mode, and without this a Windows set to dark
@@ -57,7 +58,23 @@ param(
     [int]$Tolerance = 16,
     [int]$TimeoutMs = 30000,
     [string]$Config = "Release",
-    [string]$OutRoot = ""
+    [string]$OutRoot = "",
+    # A seed Chrome profile (a --user-data-dir) the reference starts from, for
+    # sites that put a consent wall in front of their pages: Seznam's articles
+    # show "To proceed, we require your consent..." to an empty profile, and
+    # Hummingbird, which does not run the consent script, shows the article.
+    # Each run COPIES the seed, so the seed never changes and runs never share
+    # a live profile. Default: $env:HB_REFDIFF_PROFILE. Create it with
+    # -SetupReferenceProfile.
+    [string]$ReferenceProfile = $env:HB_REFDIFF_PROFILE,
+    # Opens a normal (visible) Chrome window on -Target with -ReferenceProfile,
+    # so a person can accept the consent once; then close the window. Captures
+    # nothing.
+    [switch]$SetupReferenceProfile,
+    # Chrome's --virtual-time-budget in ms: lets the reference's scripts run
+    # that long (in virtual time) before the capture. 0 = Chrome's default,
+    # capture at load.
+    [int]$ReferenceSettleMs = 0
 )
 $ErrorActionPreference = "Stop"
 $repo = Split-Path -Parent $PSScriptRoot
@@ -108,8 +125,28 @@ if ($Target -match '^https?://') {
     $serveFile = "$Target.html"
 }
 
+if ($SetupReferenceProfile) {
+    if (-not $ReferenceProfile) { throw "-SetupReferenceProfile needs -ReferenceProfile <dir> (or HB_REFDIFF_PROFILE)." }
+    if (-not $url) { throw "-SetupReferenceProfile needs an http(s) URL, the site whose consent to accept." }
+    New-Item -ItemType Directory -Force -Path $ReferenceProfile | Out-Null
+    Start-Process -FilePath $ReferencePath -ArgumentList @("--user-data-dir=`"$ReferenceProfile`"", "--no-first-run",
+        "--no-default-browser-check", $url) | Out-Null
+    Write-Host "Opened $ReferencePath on $url with the profile $ReferenceProfile."
+    Write-Host "Accept the site's consent, close that window, then run ref_diff with -ReferenceProfile (or set HB_REFDIFF_PROFILE)."
+    exit 0
+}
+# Absolute once, here: Chrome, Test-Path and robocopy would each resolve a
+# relative path against their own idea of the current directory.
+if ($ReferenceProfile) { $ReferenceProfile = [IO.Path]::GetFullPath((Join-Path (Get-Location) $ReferenceProfile)) }
+if ($ReferenceProfile -and -not (Test-Path $ReferenceProfile -PathType Container)) {
+    throw "No reference profile at $ReferenceProfile (create it with -SetupReferenceProfile)."
+}
+
 # --- run directory ----------------------------------------------------------
 if (-not $OutRoot) { $OutRoot = Join-Path $repo "runs\refdiff" }
+# Absolute: the profile cleanup below runs rd with the \\?\ prefix, which takes
+# no relative path.
+$OutRoot = [IO.Path]::GetFullPath((Join-Path (Get-Location) $OutRoot))
 $slugSource = if ($serveFile) { $serveFile } else { $Target -replace '^https?://', '' }
 $slug = ($slugSource -replace '[^A-Za-z0-9]+', '-').Trim('-').ToLowerInvariant()
 if ($slug.Length -gt 40) { $slug = $slug.Substring(0, 40).Trim('-') }
@@ -228,15 +265,29 @@ try {
     }
 
     $profileDir = Join-Path $runDir "reference-profile"
+    if ($ReferenceProfile) {
+        # A copy, not the seed: Chrome rewrites its profile on every run, and the
+        # Singleton* files would make a second run think the first still owns it.
+        # robocopy, not Copy-Item: profile paths nested under a run directory
+        # pass 260 characters, which Windows PowerShell 5.1's Copy-Item cannot
+        # create. Exit codes below 8 mean success.
+        $null = & robocopy $ReferenceProfile $profileDir /E /XF "Singleton*" "lockfile" /XD "Cache" "Code Cache" "GPUCache" "CacheStorage" /R:0 /W:0 /NFL /NDL /NJH /NJS /NP
+        if ($LASTEXITCODE -ge 8) { throw "Copying the reference profile $ReferenceProfile failed (robocopy exit $LASTEXITCODE)." }
+    }
     $refArgs = $shared + @("--window-size=$width,$refHeight", "--screenshot=$refPng", "--timeout=$TimeoutMs",
         "--user-data-dir=$profileDir", "--no-first-run", "--no-default-browser-check",
-        "--blink-settings=preferredColorScheme=1", $url)
+        "--blink-settings=preferredColorScheme=1")
+    if ($ReferenceSettleMs -gt 0) { $refArgs += "--virtual-time-budget=$ReferenceSettleMs" }
+    $refArgs += $url
     Write-Host "reference:   $ReferencePath"
     $refExit = Invoke-Browser $ReferencePath $refArgs (Join-Path $runDir "reference-stdout.txt") `
         (Join-Path $runDir "reference-stderr.txt") $limit
     Write-Host "  exit $refExit"
     $null = Wait-ReferenceBrowser $profileDir $refPng $limit
     Remove-Item -Recurse -Force $profileDir -ErrorAction SilentlyContinue
+    # A copied seed profile nests past 260 characters, which Remove-Item
+    # cannot delete on Windows PowerShell 5.1; `rd` with the \\?\ prefix can.
+    if (Test-Path $profileDir) { cmd /c rd /s /q "\\?\$profileDir" 2>$null }
     if (-not (Test-Path $refPng)) { throw "The reference browser wrote no screenshot (exit $refExit). See $runDir." }
 } finally {
     if ($server -and -not $server.HasExited) { Stop-Process -Id $server.Id -Force -ErrorAction SilentlyContinue }
@@ -337,6 +388,8 @@ $summary = [ordered]@{
     viewport          = "$width x $height"
     full_page         = [bool]$FullPage
     reference         = $ReferencePath
+    reference_profile = if ($ReferenceProfile) { $ReferenceProfile } else { "(empty)" }
+    reference_settle  = $ReferenceSettleMs
     hummingbird_size  = "$($a.Width) x $($a.Height)"
     reference_size    = "$($b.Width) x $($b.Height)"
     tolerance         = $Tolerance
