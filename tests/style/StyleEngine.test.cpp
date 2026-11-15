@@ -454,6 +454,83 @@ TEST(StyleEngineTest, HiddenInputIsNotRendered) {
     EXPECT_EQ(style->display, ComputedStyle::Display::None);
 }
 
+// The `hidden` attribute (T-STYLE-UA-HIDDEN-ATTRIBUTE-1). Rows from the S012
+// probe (`albers-seznam.html` row O) and the seznam.cz feed checkbox, verbatim:
+// a `hidden` element computes `display: none` at UA level, and an author
+// `display` overrides it, whatever the author selector's specificity.
+TEST(StyleEngineTest, TheHiddenAttributeHidesUnlessAuthorDisplayOverrides) {
+    Hummingbird::Core::ArenaAllocator arena(16384);
+    Hummingbird::Html::Parser html_parser(arena,
+                                          "<html><body>"
+                                          "<div id=\"inline\" hidden style=\"display:inline\">VISIBLE</div>"
+                                          "<span id=\"span\" hidden>not honoured</span>"
+                                          "<input id=\"box\" type=\"checkbox\" hidden=\"\" checked=\"\">"
+                                          "<p id=\"flexed\" class=\"f\" hidden>flex</p>"
+                                          "<p id=\"found\" hidden=\"until-found\">until-found</p>"
+                                          "<p id=\"shown\">shown</p>"
+                                          "</body></html>");
+    auto parsed = html_parser.parse();
+    ASSERT_TRUE(parsed.dom);
+
+    // A TYPE selector (specificity 1) still beats the UA rule: origin decides
+    // before specificity does.
+    Parser parser("p { display: flex; } #found, #shown { display: block; }");
+    auto sheet = parser.parse();
+    StyleEngine engine;
+    engine.apply(sheet, parsed.dom.get());
+
+    const auto display_of = [&](std::string_view id) {
+        const auto* element = find_element_by_id(parsed.dom.get(), id);
+        EXPECT_NE(element, nullptr) << id;
+        const auto style = element ? element->get_computed_style() : nullptr;
+        EXPECT_TRUE(style) << id;
+        return style ? style->display : ComputedStyle::Display::Block;
+    };
+    EXPECT_EQ(display_of("inline"), ComputedStyle::Display::Inline) << "an inline style attribute is author origin";
+    EXPECT_EQ(display_of("span"), ComputedStyle::Display::None);
+    EXPECT_EQ(display_of("box"), ComputedStyle::Display::None) << "seznam.cz's feed checkbox painted";
+    EXPECT_EQ(display_of("flexed"), ComputedStyle::Display::Flex);
+    EXPECT_EQ(display_of("shown"), ComputedStyle::Display::Block);
+}
+
+TEST(StyleEngineTest, HiddenUntilFoundIsNotDisplayNone) {
+    Hummingbird::Core::ArenaAllocator arena(8192);
+    Hummingbird::Html::Parser html_parser(arena,
+                                          "<html><body><div id=\"found\" hidden=\"UNTIL-FOUND\">x</div></body></html>");
+    auto parsed = html_parser.parse();
+    ASSERT_TRUE(parsed.dom);
+    StyleEngine engine;
+    Stylesheet empty_sheet;
+    engine.apply(empty_sheet, parsed.dom.get());
+    const auto* found = find_element_by_id(parsed.dom.get(), "found");
+    ASSERT_NE(found, nullptr);
+    ASSERT_TRUE(found->get_computed_style());
+    EXPECT_NE(found->get_computed_style()->display, ComputedStyle::Display::None)
+        << "`hidden=until-found` hides by content-visibility, not display (HTML rendering section)";
+}
+
+// Script toggles `hidden` through the attribute (`el.hidden = true` reflects to
+// it), and every restyle re-applies the whole sheet, so setting and removing
+// the attribute between two applies is the shape a script produces.
+TEST(StyleEngineTest, SettingAndRemovingHiddenRestylesTheElement) {
+    Hummingbird::Core::ArenaAllocator arena(1024);
+    auto div = DomFactory::create_element(arena, Hummingbird::Html::TagNames::Div);
+    StyleEngine engine;
+    Stylesheet empty_sheet;
+
+    engine.apply(empty_sheet, div.get());
+    ASSERT_TRUE(div->get_computed_style());
+    EXPECT_EQ(div->get_computed_style()->display, ComputedStyle::Display::Block);
+
+    div->set_attribute("hidden", "");
+    engine.apply(empty_sheet, div.get());
+    EXPECT_EQ(div->get_computed_style()->display, ComputedStyle::Display::None);
+
+    div->remove_attribute("hidden");
+    engine.apply(empty_sheet, div.get());
+    EXPECT_EQ(div->get_computed_style()->display, ComputedStyle::Display::Block);
+}
+
 TEST(StyleEngineTest, TableCellsUseDefaultPaddingForReadability) {
     Hummingbird::Core::ArenaAllocator arena(1024);
     auto td = DomFactory::create_element(arena, Hummingbird::Html::TagNames::Td);
