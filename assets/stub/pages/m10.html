@@ -185,6 +185,19 @@
       .disclosure:has(> input:checked) .open-label { display: inline; }
       .rel-demo p { border: 1px solid #cbd5e1; padding: 4px; margin: 4px 0; }
       .rel-demo p:has(.tag) { background: #e0e7ff; }
+      .attr-demo span { display: inline-block; border: 1px solid #cbd5e1; padding: 2px 6px;
+                        margin: 2px; color: #64748b; }
+      .attr-demo [data-flag] { background: #dcfce7; color: #14532d; }
+      .attr-demo [data-state=on] { background: #dbeafe; color: #1e3a8a; }
+      .attr-demo [data-state="off" i] { background: #fce7f3; color: #831843; }
+      .attr-demo [data-tags~=new] { font-weight: bold; }
+      .attr-demo [lang|=en] { border-color: #f59e0b; }
+      .attr-demo [href^="https:"] { background: #fef3c7; }
+      .attr-demo [href$=".pdf"] { color: #b91c1c; }
+      .attr-demo [href*=example] { background: #ede9fe; color: #4c1d95; }
+      .feed-card { border: 1px solid #cbd5e1; padding: 6px; width: 320px; margin: 8px 0; }
+      .feed-card .feed-body { max-height: 0; overflow: hidden; opacity: 0; }
+      .feed-card:has(>input[type=checkbox]:checked) .feed-body { max-height: none; opacity: 1; }
       .amin-row, .amin-crush, .gap-row, .gap-none { display: flex; width: 260px;
         border: 1px solid #cbd5e1; margin: 8px 0; }
       .amin-row a, .amin-crush a, .gap-row span, .gap-none span { background: #e0e7ff;
@@ -1146,6 +1159,41 @@
           not. A selector that highlighted both would be matching the tag&rsquo;s ANCESTORS
           generally rather than answering the containment question, and the second paragraph is what
           stops that passing.</p>
+      </div>
+
+      <div class="card">
+        <h2>Attribute selectors</h2>
+        <p class="card-lead">Every rule with a <code>[&hellip;]</code> in its selector used to be
+          dropped. That is how seznam.cz&rsquo;s whole news feed painted as empty frames: each card
+          is closed by a base rule and opened by
+          <code>.atm-collapsible:has(&gt;input[type=checkbox]:checked)</code>, and the opening rule
+          never arrived.</p>
+        <div class="feed-card"><input type="checkbox" checked style="display:none">
+          <div class="feed-body">A feed card, opened by a <code>[type=checkbox]</code> rule.</div></div>
+        <p class="note">The framed line above should show its text. An empty frame means the
+          opening rule was dropped.</p>
+        <p class="card-lead">Each swatch below is styled by one operator and nothing else, so each
+          one looks different from the plain grey one at the start.</p>
+        <div class="attr-demo">
+          <span>no attribute (plain)</span>
+          <span data-flag>[data-flag]: green</span>
+          <span data-state="on">[data-state=on]: blue</span>
+          <span data-state="OFF">[data-state="off" i]: pink</span>
+          <span data-tags="hot new">[data-tags~=new]: bold</span>
+          <span lang="en-GB">[lang|=en]: amber border</span>
+        </div>
+        <div class="attr-demo">
+          <span href="https://a.test/">[href^="https:"]: yellow</span>
+          <span href="/doc.pdf">[href$=".pdf"]: red text</span>
+          <span href="/example/page">[href*=example]: violet</span>
+        </div>
+        <p class="note">Added in M10: attribute selectors &mdash; presence, <code>=</code>,
+          <code>~=</code>, <code>|=</code>, <code>^=</code>, <code>$=</code>, <code>*=</code> and the
+          <code>i</code>/<code>s</code> flags &mdash; including inside <code>:has()</code> and
+          <code>:not()</code>. Values compare case-sensitively unless <code>i</code> is given; the
+          attributes HTML matches case-insensitively without a flag (<code>type</code> and friends)
+          are not special-cased yet. A namespace prefix (<code>[xlink|href]</code>) still drops its
+          rule.</p>
       </div>
 
       <div class="card">

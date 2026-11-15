@@ -59,9 +59,10 @@ static bool is_selector_start(TokenType type) {
     // by which `:root` used to "work" — it matched the HTML parser's synthetic
     // wrapper element, which happens to be named `root`.
     //
-    // `[` belongs here for the same reason: `[hidden] { }` IS a selector, one
-    // this engine cannot evaluate, and it must reach `parse_simple_selector` to
-    // be reported and dropped as such rather than fall into recovery unnamed.
+    // `[` belongs here for the same reason: `[hidden] { }` IS a selector, and
+    // it must reach `parse_simple_selector` to be parsed (or, for a form this
+    // engine cannot evaluate, reported and dropped) rather than fall into
+    // recovery unnamed.
     return type == TokenType::Identifier || type == TokenType::Dot || type == TokenType::Hash ||
            type == TokenType::Star || type == TokenType::Colon || type == TokenType::LBracket;
 }
@@ -308,6 +309,76 @@ bool Parser::parse_functional_pseudo(const std::string& name, SelectorPart& part
     return true;
 }
 
+// An attribute selector (Selectors 4 §6). The value is an identifier or a
+// string; a number (`[width=100]`) is invalid per spec and is rejected, as are a
+// namespace prefix (`[xlink|href]`) and any flag other than `i` or `s`.
+std::optional<SelectorPart::Attribute> Parser::parse_attribute_selector() {
+    using Match = SelectorPart::Attribute::Match;
+    const auto is_delim = [](const Token& token, std::string_view text) {
+        return token.type == TokenType::Delim && token.lexeme == text;
+    };
+
+    advance();  // '['
+    skip_whitespace_tokens();
+    if (peek().type != TokenType::Identifier) {
+        return std::nullopt;
+    }
+    SelectorPart::Attribute attribute;
+    attribute.name = Core::Utils::to_lower(std::string(advance().lexeme));
+    skip_whitespace_tokens();
+    if (match(TokenType::RBracket)) {
+        return attribute;
+    }
+
+    // `=` alone, or one of `~ * ^ $ |` IMMEDIATELY followed by `=`. A
+    // whitespace token between them makes it something else, which is rejected.
+    if (is_delim(peek(), "=")) {
+        attribute.match = Match::Equals;
+    } else {
+        const Token& op = peek();
+        if (op.type == TokenType::Tilde) {
+            attribute.match = Match::Includes;
+        } else if (op.type == TokenType::Star) {
+            attribute.match = Match::Substring;
+        } else if (is_delim(op, "^")) {
+            attribute.match = Match::Prefix;
+        } else if (is_delim(op, "$")) {
+            attribute.match = Match::Suffix;
+        } else if (is_delim(op, "|")) {
+            attribute.match = Match::DashMatch;
+        } else {
+            return std::nullopt;
+        }
+        advance();
+        if (!is_delim(peek(), "=")) {
+            return std::nullopt;
+        }
+    }
+    advance();  // '='
+    skip_whitespace_tokens();
+    if (peek().type != TokenType::Identifier && peek().type != TokenType::String) {
+        return std::nullopt;
+    }
+    attribute.value = std::string(advance().lexeme);
+    skip_whitespace_tokens();
+    if (peek().type == TokenType::Identifier) {
+        const std::string flag = Core::Utils::to_lower(std::string(advance().lexeme));
+        if (flag != "i" && flag != "s") {
+            return std::nullopt;
+        }
+        attribute.case_insensitive = flag == "i";
+        if (attribute.case_insensitive) {
+            // Lowered once here; the matcher lowers only the element's side.
+            attribute.value = Core::Utils::to_lower(attribute.value);
+        }
+        skip_whitespace_tokens();
+    }
+    if (!match(TokenType::RBracket)) {
+        return std::nullopt;
+    }
+    return attribute;
+}
+
 SelectorPart Parser::parse_simple_selector(bool& valid, int depth) {
     SelectorPart selector;
     if (match(TokenType::Star)) {
@@ -386,30 +457,23 @@ SelectorPart Parser::parse_simple_selector(bool& valid, int depth) {
             continue;
         }
         if (peek().type == TokenType::LBracket) {
-            // An attribute selector (T-CSS-ATTRIBUTE-SELECTORS-1, not yet
-            // implemented). The group is consumed so the prelude still ends at
-            // its own `{`, and the rule is dropped like any other selector this
-            // engine cannot evaluate. The tokenizer does not keep `=`, so the
-            // diagnostic names the attribute and nothing after it. A quoted
+            const size_t group_start = m_pos;
+            if (auto attribute = parse_attribute_selector()) {
+                selector.attributes.push_back(std::move(*attribute));
+                continue;
+            }
+            // Not understood (a namespace prefix, a number value, an unknown
+            // flag or operator): the group is consumed so the prelude still
+            // ends at its own `{`, and only this rule is dropped. A quoted
             // value is one String token, so a `{` or `]` inside it cannot end
             // the group early.
-            advance();  // '['
-            skip_whitespace_tokens();
-            std::string attribute = "[";
-            if (peek().type == TokenType::Identifier) {
-                attribute += advance().lexeme;
-            }
-            skip_whitespace_tokens();
-            if (peek().type != TokenType::RBracket) {
-                attribute += "...";
-            }
-            attribute += "]";
+            m_pos = group_start + 1;
             while (!eof() && peek().type != TokenType::RBracket && peek().type != TokenType::LBrace &&
                    peek().type != TokenType::RBrace && peek().type != TokenType::Semicolon) {
                 advance();
             }
             match(TokenType::RBracket);
-            note_unsupported_selector(describe_selector_context(selector, attribute));
+            note_unsupported_selector(describe_selector_context(selector, source_between(group_start, m_pos)));
             valid = false;
             continue;
         }

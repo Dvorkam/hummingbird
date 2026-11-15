@@ -434,16 +434,145 @@ TEST_F(StructuralSelectorTest, TypeSelectorsAreCaseInsensitive) {
     EXPECT_TRUE(matched("li:not(LI)", kList).empty());
 }
 
-// Attribute selectors are not implemented, so a rule using one must match
-// NOTHING. The tokenizer used to drop `[`, `]`, `=` and quotes outright, which
-// left the rest of the selector to be read as if the brackets were never there
-// -- and the parser's one-token recovery then applied the selector's TAIL as a
-// rule of its own. `[dir=rtl] .x` arrived as `dir rtl .x` and styled every `.x`
-// on the page; `:not([hidden])` became `:not(hidden)` and matched everything.
-TEST_F(StructuralSelectorTest, AnAttributeSelectorDropsItsRuleRatherThanLeakingIt) {
-    const char* kBody = "<div dir='rtl'><p class='x' id='inside'>a</p></div><p class='x' id='outside'>b</p>";
-    EXPECT_TRUE(matched("[dir=rtl] .x", kBody).empty()) << "the tail `.x` was applied as a rule of its own";
-    EXPECT_TRUE(matched("[dir=\"rtl\"] .x", kBody).empty());
-    EXPECT_TRUE(matched("p:not([hidden])", kBody).empty()) << "`:not([hidden])` must not degrade to `:not(hidden)`";
-    EXPECT_TRUE(matched("[role=tab] > *", kBody).empty()) << "the tail `*` was applied to every element";
+/// --- Attribute selectors (T-CSS-ATTRIBUTE-SELECTORS-1) ------------------------
+//
+// These used to be dropped whole, and before THAT the tokenizer threw away `[`,
+// `]`, `=` and quotes, so `[dir=rtl] .x` arrived as `dir rtl .x` and styled
+// every `.x` on the page and `:not([hidden])` became `:not(hidden)`. Those two
+// shapes are kept below as positive cases: each must now match what it says and
+// nothing more.
+TEST_F(StructuralSelectorTest, AnAttributeSelectorMatchesWhatItSaysAndNothingMore) {
+    const char* kBody =
+        "<div dir='rtl'><p class='x' id='inside'>a</p></div><p class='x' id='outside'>b</p>"
+        "<p class='x' id='hidden' hidden>c</p>";
+    EXPECT_EQ(matched("[dir=rtl] .x", kBody), (Ids{"inside"})) << "the tail `.x` was applied on its own";
+    EXPECT_EQ(matched("[dir=\"rtl\"] .x", kBody), (Ids{"inside"}));
+    EXPECT_EQ(matched("p:not([hidden])", kBody), (Ids{"inside", "outside"}))
+        << "`:not([hidden])` must not degrade to `:not(hidden)`";
+    EXPECT_TRUE(matched("[role=tab] > *", kBody).empty()) << "no element has role=tab";
+}
+
+TEST_F(StructuralSelectorTest, PresenceMatchesAnyValueIncludingEmpty) {
+    const char* kBody =
+        "<p id='bare' data-x>a</p><p id='empty' data-x=''>b</p><p id='valued' data-x='1'>c</p><p id='none'>d</p>";
+    EXPECT_EQ(matched("[data-x]", kBody), (Ids{"bare", "empty", "valued"}));
+    EXPECT_EQ(matched("p[data-x]", kBody), (Ids{"bare", "empty", "valued"}));
+    // HTML attribute names are ASCII case-insensitive.
+    EXPECT_EQ(matched("[DATA-X]", kBody), (Ids{"bare", "empty", "valued"}));
+    EXPECT_EQ(matched("[ data-x ]", kBody), (Ids{"bare", "empty", "valued"})) << "whitespace inside the brackets";
+}
+
+TEST_F(StructuralSelectorTest, ExactValueMatchesUnquotedAndQuotedAlike) {
+    const char* kBody =
+        "<input id='box' type='checkbox'><input id='radio' type='radio'><input id='upper' type='CheckBox'>";
+    EXPECT_EQ(matched("[type=checkbox]", kBody), (Ids{"box"}));
+    EXPECT_EQ(matched("[type=\"checkbox\"]", kBody), (Ids{"box"}));
+    EXPECT_EQ(matched("[type='checkbox']", kBody), (Ids{"box"}));
+    EXPECT_EQ(matched("input[type = checkbox]", kBody), (Ids{"box"}));
+    // Values compare case-sensitively unless the `i` flag says otherwise.
+    EXPECT_EQ(matched("[type=checkbox i]", kBody), (Ids{"box", "upper"}));
+    EXPECT_EQ(matched("[type=\"CHECKBOX\"i]", kBody), (Ids{"box", "upper"}));
+    EXPECT_EQ(matched("[type=checkbox s]", kBody), (Ids{"box"}));
+    EXPECT_TRUE(matched("[type=check]", kBody).empty()) << "`=` is not a prefix match";
+}
+
+// The other operators fall out of the same parser and matcher, so each has its
+// own case, including the spec's empty-value rule: `^=`, `$=`, `*=` and `~=`
+// with an empty value match NOTHING (otherwise `[a^=""]` would be `[a]`).
+TEST_F(StructuralSelectorTest, EachValueOperatorMatchesPerSpec) {
+    const char* kBody =
+        "<p id='one' data-v='alpha beta'>1</p>"
+        "<p id='two' data-v='alpha-beta'>2</p>"
+        "<p id='three' data-v='beta'>3</p>"
+        "<p id='four' data-v=''>4</p>";
+    EXPECT_EQ(matched("[data-v~=beta]", kBody), (Ids{"one", "three"}));
+    EXPECT_TRUE(matched("[data-v~=\"alpha beta\"]", kBody).empty()) << "a `~=` value with whitespace matches nothing";
+    EXPECT_EQ(matched("[data-v|=alpha]", kBody), (Ids{"two"}));
+    EXPECT_EQ(matched("[data-v|=beta]", kBody), (Ids{"three"}));
+    EXPECT_EQ(matched("[data-v^=alpha]", kBody), (Ids{"one", "two"}));
+    EXPECT_EQ(matched("[data-v$=beta]", kBody), (Ids{"one", "two", "three"}));
+    EXPECT_EQ(matched("[data-v*=ha-b]", kBody), (Ids{"two"}));
+    EXPECT_EQ(matched("[data-v^=ALPHA i]", kBody), (Ids{"one", "two"}));
+    for (const char* empty : {"[data-v^=\"\"]", "[data-v$=\"\"]", "[data-v*=\"\"]", "[data-v~=\"\"]"}) {
+        EXPECT_TRUE(matched(empty, kBody).empty()) << empty << " must match nothing";
+    }
+    EXPECT_EQ(matched("[data-v=\"\"]", kBody), (Ids{"four"})) << "but `=` with an empty value is an ordinary match";
+}
+
+TEST_F(StructuralSelectorTest, AttributeSelectorsWorkInsideHasAndNot) {
+    const char* kBody =
+        "<div class='c' id='open'><input type='checkbox' checked><div>x</div></div>"
+        "<div class='c' id='radio'><input type='radio' checked><div>y</div></div>"
+        "<div class='c' id='shut'><input type='checkbox'><div>z</div></div>";
+    EXPECT_EQ(matched(".c:has(>input[type=checkbox]:checked)", kBody), (Ids{"open"}));
+    EXPECT_EQ(matched(".c:has([type=radio])", kBody), (Ids{"radio"}));
+    EXPECT_EQ(matched(".c:not(:has([type=radio]))", kBody), (Ids{"open", "shut"}));
+    EXPECT_EQ(matched("div:not([class])", "<div id='bare'>a</div><div class='k' id='classed'>b</div>"), (Ids{"bare"}));
+}
+
+// A selector this engine cannot evaluate still drops ONLY its own rule: an
+// operator it does not know, a number where a value belongs, a namespace
+// prefix, an unknown flag, a missing value, an unclosed bracket.
+TEST_F(StructuralSelectorTest, AnUnsupportedAttributeFormDropsOnlyItsOwnRule) {
+    const char* kBody = "<p id='p' data-x='1' width='100'>a</p>";
+    for (const char* bad : {"[data-x%=1]", "[width=100]", "[xlink|data-x]", "[data-x=\"1\" q]", "[data-x=]",
+                            "[data-x==1]", "[data-x ^ = 1]", "[=1]"}) {
+        EXPECT_TRUE(matched(bad, kBody).empty()) << bad << " must drop its rule";
+    }
+    Parser parser("[data-x%=1] { color: red } [data-x=1 { color: red } .b { color: blue } [data-x] { color: green }");
+    auto sheet = parser.parse();
+    ASSERT_FALSE(sheet.rules.empty());
+    ASSERT_FALSE(sheet.rules.back().selectors.at(0).parts.at(0).attributes.empty());
+    EXPECT_EQ(sheet.rules.back().selectors.at(0).parts.at(0).attributes.at(0).name, "data-x")
+        << "the rules after a malformed bracket must survive";
+}
+
+// An attribute selector weighs as a class (Selectors 4 §17), inside `:not()`
+// too, since `:not()` takes its argument's weight.
+TEST(StructuralSelectorSpecificityTest, AnAttributeSelectorWeighsAsAClass) {
+    Parser parser(
+        "[type=checkbox] { color: red } .x { color: blue } p:not([hidden]) { color: red } p.x { color: blue }");
+    auto sheet = parser.parse();
+    ASSERT_EQ(sheet.rules.size(), 4u);
+    EXPECT_EQ(sheet.rules[0].selectors[0].specificity(), sheet.rules[1].selectors[0].specificity());
+    EXPECT_EQ(sheet.rules[2].selectors[0].specificity(), sheet.rules[3].selectors[0].specificity());
+}
+
+// The seznam.cz feed card, rules and markup verbatim from the page (S012 probe
+// 2 row Q). Each card is closed by its base rule and opened by a `:has()` whose
+// argument carries `[type=checkbox]`; with that rule dropped every card on the
+// page painted as an empty frame.
+TEST(AttributeSelectorPipelineTest, TheSeznamFeedCardOpens) {
+    Hummingbird::Core::ArenaAllocator arena(65536);
+    Hummingbird::Html::Parser html_parser(
+        arena,
+        "<html><body><div class=\"atm-collapsible\" style=\"display:inline-block\"><input type=\"checkbox\" "
+        "hidden=\"\" checked=\"\"><div class=\"atm-collapsible-content\">FEED ARTICLE TEXT</div></div>"
+        "</body></html>");
+    auto parsed = html_parser.parse();
+    ASSERT_NE(parsed.dom, nullptr);
+    Parser css_parser(
+        ".atm-collapsible .atm-collapsible-content{min-height:0;max-height:0;overflow:hidden;opacity:0}\n"
+        ".atm-collapsible:has(>input[type=checkbox]:checked) .atm-collapsible-content{max-height:none;opacity:1}");
+    auto sheet = css_parser.parse();
+    ASSERT_EQ(sheet.rules.size(), 2u) << "the opening rule was dropped";
+    StyleEngine engine;
+    engine.apply(sheet, parsed.dom.get());
+
+    const Element* content = nullptr;
+    std::vector<const Node*> stack{parsed.dom.get()};
+    while (!stack.empty() && !content) {
+        const Node* node = stack.back();
+        stack.pop_back();
+        if (const auto* element = dynamic_cast<const Element*>(node)) {
+            const auto* cls = element->find_attribute("class");
+            if (cls && *cls == "atm-collapsible-content") content = element;
+        }
+        for (const auto& child : node->get_children()) stack.push_back(child.get());
+    }
+    ASSERT_NE(content, nullptr);
+    const auto style = content->get_computed_style();
+    ASSERT_TRUE(style);
+    EXPECT_FLOAT_EQ(style->opacity, 1.0f) << "the card stayed transparent: its opening rule did not apply";
+    EXPECT_FALSE(style->max_height.has_value()) << "the card stayed clamped to max-height:0";
 }

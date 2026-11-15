@@ -78,6 +78,11 @@ struct RuleIndex {
     std::unordered_map<std::string, std::vector<RuleCandidate>> by_id;
     std::unordered_map<std::string, std::vector<RuleCandidate>> by_class;
     std::unordered_map<std::string, std::vector<RuleCandidate>> by_tag;
+    // Keyed by attribute NAME, for a key compound with no id, class or tag
+    // (`[hidden]`, `[type=checkbox]:checked`). Without it every such rule sat in
+    // `universal` and was tested against every element, and attribute
+    // selectors are common on modern pages (`[data-*]`, `[aria-*]`).
+    std::unordered_map<std::string, std::vector<RuleCandidate>> by_attribute;
     std::vector<RuleCandidate> universal;
 };
 
@@ -117,6 +122,8 @@ RuleIndex build_rule_index(const Stylesheet& sheet, const MediaContext& media) {
                 index.by_class[key.classes.front()].push_back(candidate);
             } else if (!key.tag.empty() && key.tag != "*") {
                 index.by_tag[key.tag].push_back(candidate);
+            } else if (!key.attributes.empty()) {
+                index.by_attribute[key.attributes.front().name].push_back(candidate);
             } else {
                 index.universal.push_back(candidate);
             }
@@ -167,7 +174,8 @@ MatchedDeclarations collect_matched_properties(const RuleIndex& index, const DOM
     const MatchTimer timer;
 
     // Gather the candidate selectors whose key part could match this element:
-    // its id bucket, one bucket per class, its tag bucket, and the universal set.
+    // its id bucket, one bucket per class, its tag bucket, one bucket per
+    // attribute it carries, and the universal set.
     std::vector<const RuleCandidate*> candidates;
     auto append_bucket = [&](const std::unordered_map<std::string, std::vector<RuleCandidate>>& buckets,
                              const std::string& key) {
@@ -188,6 +196,11 @@ MatchedDeclarations collect_matched_properties(const RuleIndex& index, const DOM
         }
     }
     append_bucket(index.by_tag, std::string(element->get_tag_name()));
+    if (!index.by_attribute.empty()) {
+        for (const auto& attribute : element->get_attributes()) {
+            append_bucket(index.by_attribute, attribute.first);
+        }
+    }
     for (const auto& candidate : index.universal) {
         candidates.push_back(&candidate);
     }

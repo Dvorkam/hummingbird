@@ -66,6 +66,50 @@ bool has_all_classes(const DOM::Element& element, const std::vector<std::string>
     return true;
 }
 
+// Selectors 4 §6. The three substring operators and `~=` match nothing for an
+// empty value, and `~=` nothing for a value containing whitespace: the spec
+// says so explicitly, because otherwise `[a^=""]` would match every `[a]`.
+bool attribute_value_matches(std::string_view actual, const SelectorPart::Attribute& attribute) {
+    using Match = SelectorPart::Attribute::Match;
+    const std::string_view expected = attribute.value;
+    switch (attribute.match) {
+        case Match::Exists:
+            return true;
+        case Match::Equals:
+            return actual == expected;
+        case Match::Includes:
+            if (expected.empty() || expected.find_first_of(" \t\n\f\r") != std::string_view::npos) {
+                return false;
+            }
+            return Core::Utils::contains_ascii_whitespace_token(actual, expected);
+        case Match::DashMatch:
+            return actual == expected ||
+                   (actual.size() > expected.size() && actual.starts_with(expected) && actual[expected.size()] == '-');
+        case Match::Prefix:
+            return !expected.empty() && actual.starts_with(expected);
+        case Match::Suffix:
+            return !expected.empty() && actual.ends_with(expected);
+        case Match::Substring:
+            return !expected.empty() && actual.find(expected) != std::string_view::npos;
+    }
+    return false;
+}
+
+bool matches_attribute(const DOM::Element& element, const SelectorPart::Attribute& attribute) {
+    const auto* value = element.find_attribute(attribute.name);
+    if (!value) {
+        return false;
+    }
+    if (!attribute.case_insensitive || attribute.match == SelectorPart::Attribute::Match::Exists) {
+        return attribute_value_matches(*value, attribute);
+    }
+    // The `i` flag: ASCII case-insensitive. The parser stored the selector's
+    // value lowercased, so lowering the element's side and reusing the one
+    // matcher keeps a single definition of each operator; the copy is paid only
+    // by selectors that carry the flag.
+    return attribute_value_matches(Core::Utils::to_lower(*value), attribute);
+}
+
 // Element siblings only: text/comment nodes between elements are ignored,
 // matching how CSS sibling combinators are defined.
 const DOM::Node* previous_element_sibling(const DOM::Node* node) {
@@ -269,6 +313,11 @@ bool matches_simple_selector(const DOM::Node* node, const SelectorPart& selector
     }
     if (!has_all_classes(*element, selector.classes)) {
         return false;
+    }
+    for (const auto& attribute : selector.attributes) {
+        if (!matches_attribute(*element, attribute)) {
+            return false;
+        }
     }
 
     for (const auto& pseudo : selector.pseudo_classes) {

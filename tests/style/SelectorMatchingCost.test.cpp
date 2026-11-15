@@ -196,3 +196,52 @@ TEST(SelectorMatchingCostTest, HasRulesAreBucketedByTheirKeyLikeAnyOther) {
         << "a `:has()` rule landed in the universal bucket, which every element walks — and for this selector that "
            "means every element's SUBTREE";
 }
+
+// An attribute-keyed rule (`[data-x]`, `[type=checkbox]:checked`) has no id,
+// class or tag to bucket on, and was headed for the universal bucket that every
+// element walks (T-CSS-ATTRIBUTE-SELECTORS-1 asks for something narrower). It
+// is bucketed by attribute NAME, so a rule naming an attribute no element
+// carries reaches nobody, exactly like an unmatchable class.
+TEST(SelectorMatchingCostTest, AttributeRulesAreBucketedByAttributeName) {
+    BigPage plain;
+    plain.build(200, 0, 1000);
+    StyleEngine plain_engine;
+    plain_engine.apply(plain.sheet, plain.body.get());
+    const StyleEngine::Stats plain_stats = StyleEngine::last_apply_stats();
+
+    BigPage keyed;
+    keyed.build(200, 0, 1000);
+    std::string extra;
+    for (size_t i = 0; i < 200; ++i) {
+        extra += "[data-zz" + std::to_string(i) + "] { color: rgb(9,9,9); }\n";
+        extra += "[data-qq" + std::to_string(i) + "=x]:checked { color: rgb(9,9,9); }\n";
+    }
+    Parser extra_parser(extra);
+    Stylesheet extra_sheet = extra_parser.parse();
+    ASSERT_EQ(extra_sheet.rules.size(), 400u) << "the attribute rules must parse, or this measures nothing";
+    for (auto& rule : extra_sheet.rules) {
+        keyed.sheet.rules.push_back(std::move(rule));
+    }
+    StyleEngine keyed_engine;
+    keyed_engine.apply(keyed.sheet, keyed.body.get());
+    const StyleEngine::Stats keyed_stats = StyleEngine::last_apply_stats();
+
+    ASSERT_EQ(keyed_stats.elements, plain_stats.elements);
+    EXPECT_EQ(keyed_stats.candidates, plain_stats.candidates)
+        << "400 rules on attributes nobody carries added " << (keyed_stats.candidates - plain_stats.candidates)
+        << " candidate tests";
+    EXPECT_EQ(keyed_stats.universal_candidates, plain_stats.universal_candidates)
+        << "an attribute rule landed in the universal bucket, which every element walks";
+
+    // And the bucket is reached by the elements that DO carry the attribute:
+    // every element in the page has a `class`, so a `[class]` rule is a
+    // candidate (and a match) exactly once per element.
+    Parser class_parser("[class] { letter-spacing: 1px; }");
+    Stylesheet class_sheet = class_parser.parse();
+    ASSERT_EQ(class_sheet.rules.size(), 1u);
+    keyed.sheet.rules.push_back(std::move(class_sheet.rules.front()));
+    keyed_engine.apply(keyed.sheet, keyed.body.get());
+    const StyleEngine::Stats class_stats = StyleEngine::last_apply_stats();
+    EXPECT_EQ(class_stats.candidates - keyed_stats.candidates, 1000u);
+    EXPECT_EQ(class_stats.selector_matches - keyed_stats.selector_matches, 1000u);
+}
