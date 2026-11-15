@@ -199,3 +199,27 @@ TEST(StubNetworkTest, SubRouteFallbackDoesNotInventPagesOrShadowApis) {
     const auto traversal = fetch_body("https://example.dev/../secrets/x");
     EXPECT_NE(traversal.find("Failed to load"), std::string::npos);
 }
+
+// T-SEC-LOCAL-ASSET-PROBE-1: the demo site is the one origin whose pages may
+// read bundled assets, so any request bytes it echoes must come back as text.
+// Any website can link or post to example.dev/search; unescaped, its query
+// would be markup running on the privileged origin.
+TEST(StubNetworkTest, EchoedRequestBytesNeverBecomeMarkup) {
+    const std::string payload = "<img src=\"assets/config/cookies.tsv\" onerror=\"x()\">";
+
+    auto search = fetch_body("https://example.dev/search?q=" + payload);
+    EXPECT_EQ(search.find("<img"), std::string::npos) << search;
+    EXPECT_NE(search.find("&lt;img"), std::string::npos) << search;
+
+    Hummingbird::Platform::StubNetwork net;
+    std::promise<std::string> posted;
+    auto posted_body = posted.get_future();
+    net.post("https://example.dev/search", "q=" + payload,
+             [&](NetworkResponse response) { posted.set_value(std::move(response.body)); });
+    const std::string post = posted_body.get();
+    EXPECT_EQ(post.find("<img"), std::string::npos) << post;
+
+    auto missing = fetch_body("https://example.dev/no-such-page/" + payload);
+    EXPECT_EQ(missing.find("<img"), std::string::npos) << missing;
+    EXPECT_NE(missing.find("Failed to load"), std::string::npos) << missing;
+}
