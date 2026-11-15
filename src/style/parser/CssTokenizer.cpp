@@ -387,6 +387,21 @@ bool Tokenizer::consume_simple_token(std::vector<Token>& tokens) {
         case '/':
             tokens.push_back(emit_single(TokenType::Slash, "/"));
             return true;
+        // The attribute-selector operators (`=`, `^=`, `$=`, `|=`; `~=` and
+        // `*=` reuse Tilde and Star). Every other character with no token of
+        // its own is still skipped.
+        case '=':
+            tokens.push_back(emit_single(TokenType::Delim, "="));
+            return true;
+        case '^':
+            tokens.push_back(emit_single(TokenType::Delim, "^"));
+            return true;
+        case '$':
+            tokens.push_back(emit_single(TokenType::Delim, "$"));
+            return true;
+        case '|':
+            tokens.push_back(emit_single(TokenType::Delim, "|"));
+            return true;
         default:
             return false;
     }

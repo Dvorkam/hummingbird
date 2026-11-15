@@ -235,15 +235,41 @@ struct SelectorPart {
         std::vector<SelectorCombinator> argument_combinators;
     };
 
+    // An attribute selector (Selectors 4 §6, T-CSS-ATTRIBUTE-SELECTORS-1):
+    // `[name]`, or `[name <op> value]` with an optional `i`/`s` flag.
+    struct Attribute {
+        enum class Match {
+            Exists,     // [a]
+            Equals,     // [a=v]
+            Includes,   // [a~=v]  v is one of a whitespace-separated list
+            DashMatch,  // [a|=v]  v exactly, or v followed by '-'
+            Prefix,     // [a^=v]
+            Suffix,     // [a$=v]
+            Substring,  // [a*=v]
+        };
+        // Lowercased: HTML attribute names are ASCII case-insensitive and the
+        // DOM stores them lowercased.
+        std::string name;
+        std::string value;
+        Match match = Match::Exists;
+        // The `i` flag (and then `value` is stored lowercased). Values
+        // otherwise compare case-sensitively, including
+        // the attributes HTML lists as case-insensitive (`type`, `dir`, ...),
+        // which is a known gap rather than an oversight.
+        bool case_insensitive = false;
+    };
+
     std::string tag;
     std::string id;
     std::vector<std::string> classes;
+    std::vector<Attribute> attributes;
     std::vector<Pseudo> pseudo_classes;
 
     int specificity() const {
         int spec = 0;
         if (!id.empty()) spec += 100;
-        spec += static_cast<int>(classes.size()) * 10;
+        // An attribute selector weighs as a class (Selectors 4 §17).
+        spec += static_cast<int>(classes.size() + attributes.size()) * 10;
         for (const auto& pseudo : pseudo_classes) {
             // `:not()` and `:has()` both contribute the specificity of their
             // most specific ARGUMENT and none of their own (Selectors 4 §17), so

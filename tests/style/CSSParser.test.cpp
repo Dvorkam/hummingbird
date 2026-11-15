@@ -818,7 +818,7 @@ TEST(CSSParserTest, SkipsMalformedRuleAndContinues) {
 // block, so the rules after it keep their own @media condition (or lack of one).
 TEST(CSSParserTest, AnUnreadablePreludeDropsItsWholeRule) {
     Parser parser(R"(
-        a[href] span { color: red; }
+        a[ns|href] span { color: red; }
         @media (max-width: 100px) { .in-media { color: red; } [x] }
         .after { color: green; }
     )");
@@ -1418,11 +1418,22 @@ TEST(CSSParserTest, ABraceInsideAStringIsText) {
 }
 
 TEST(CSSParserTest, ABraceInsideAQuotedAttributeValueIsText) {
-    // The attribute selector drops its own rule (attribute matching is not
-    // implemented), and nothing else.
+    // The quoted value is one String token, so its `{` neither opens the block
+    // nor ends the selector: the attribute selector parses with `{` as its
+    // value, and the rules after it are untouched.
     Parser parser("[title=\"{\"] { color: red } .b { color: blue } .c { color: green }");
     auto sheet = parser.parse();
-    EXPECT_EQ(rule_classes(sheet), (std::vector<std::string>{"b", "c"}));
+    EXPECT_EQ(rule_classes(sheet), (std::vector<std::string>{"", "b", "c"}));
+    ASSERT_FALSE(sheet.rules.empty());
+    const auto& attributes = sheet.rules[0].selectors.at(0).parts.at(0).attributes;
+    ASSERT_EQ(attributes.size(), 1u);
+    EXPECT_EQ(attributes[0].name, "title");
+    EXPECT_EQ(attributes[0].value, "{");
+
+    // An attribute selector this engine does not evaluate (a namespace prefix)
+    // still drops its own rule, and nothing else.
+    Parser rejected("[ns|title=\"{\"] { color: red } .b { color: blue } .c { color: green }");
+    EXPECT_EQ(rule_classes(rejected.parse()), (std::vector<std::string>{"b", "c"}));
 }
 
 TEST(CSSParserTest, QuotesAndEscapesInsideAStringAreText) {

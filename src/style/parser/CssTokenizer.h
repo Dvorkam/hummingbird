@@ -52,6 +52,11 @@ enum class TokenType {
     // to be tokenized normally — that is what confines the damage to one
     // declaration. A declaration containing one is invalid and is dropped.
     BadString,
+    // One of the attribute-selector operator characters `=`, `^`, `$` or `|`
+    // (css-syntax-3's delim-token, for just these four). They used to be
+    // skipped as unknown characters, which made `[a=v]` indistinguishable from
+    // `[a v]` and `[a^=v]` from `[a=v]`; the lexeme is the character.
+    Delim,
     End,
 };
 
