@@ -9,45 +9,9 @@
 #include <optional>
 #include <string>
 
-namespace {
-void set_env_var(const char* name, const std::string& value) {
-#ifdef _WIN32
-    _putenv_s(name, value.c_str());
-#else
-    setenv(name, value.c_str(), 1);
-#endif
-}
+#include "test_utils/ScopedEnv.h"
 
-void unset_env_var(const char* name) {
-#ifdef _WIN32
-    _putenv_s(name, "");
-#else
-    unsetenv(name);
-#endif
-}
-
-class EnvVarGuard {
-public:
-    EnvVarGuard(const char* name, const std::string& value) : name_(name) {
-        if (const char* current = std::getenv(name_)) {
-            previous_ = current;
-        }
-        set_env_var(name_, value);
-    }
-
-    ~EnvVarGuard() {
-        if (previous_) {
-            set_env_var(name_, *previous_);
-        } else {
-            unset_env_var(name_);
-        }
-    }
-
-private:
-    const char* name_;
-    std::optional<std::string> previous_;
-};
-}  // namespace
+using Hummingbird::Test::EnvVarGuard;
 
 TEST(AssetPathTest, ResolvesFontFromRepoRoot) {
     auto path = Hummingbird::Core::Utils::resolve_asset_path("assets/fonts/Roboto-Regular.ttf");
@@ -156,9 +120,9 @@ TEST(AssetPathTest, PathsOutsideTheAssetTreeNeverReachTheDisk) {
     tree.touch("assets/inside.txt");
     CwdGuard cwd(tree.root() / "assets");  // so "../Pictures/x.png" would exist too
 
-    for (const char* id : {"Pictures/x.png", "./Pictures/x.png", "../Pictures/x.png", "assets/../Pictures/x.png",
-                           "assets/x/../../Pictures/x.png", "assets\\..\\Pictures\\x.png", "assets/C:x.png", "assets/",
-                           "assets", ""}) {
+    for (const char* id :
+         {"Pictures/x.png", "./Pictures/x.png", "../Pictures/x.png", "assets/../Pictures/x.png",
+          "assets/x/../../Pictures/x.png", "assets\\..\\Pictures\\x.png", "assets/C:x.png", "assets/", "assets", ""}) {
         EXPECT_FALSE(is_asset_id(id)) << id;
         EXPECT_TRUE(resolve_asset_path(id).empty()) << id;
     }
