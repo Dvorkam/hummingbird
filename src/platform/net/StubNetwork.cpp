@@ -50,7 +50,12 @@ std::optional<std::string> try_load_example_asset(const std::string& url) {
         return std::string{};
     }
 
-    return Hummingbird::Core::Utils::load_asset_bytes(rest, false);
+    // A public path that is not there is a 404 too, like any server's missing
+    // file. It used to fall through to the "failed to load" HTML with a 200,
+    // which the loader then stored as the stylesheet or script it stood for
+    // (T-NET-SUBRESOURCE-HTTP-STATUS-1); the demo's deliberately broken image
+    // (`assets/icons/not-a-real-file.png`) is this case.
+    return Hummingbird::Core::Utils::load_asset_bytes(rest, false).value_or(std::string{});
 }
 
 // A JSON endpoint for the fetch demo (story 9.1.1). The stub otherwise only
@@ -168,7 +173,9 @@ std::string html_escape(std::string_view text) {
     return out;
 }
 
-std::string build_stub_body(const std::string& url, std::string_view post_body = {}) {
+// |status| is set to 404 for the demo "failed to load" page, the one answer here
+// that stands for a missing resource; every other answer leaves it at 200.
+std::string build_stub_body(const std::string& url, std::string_view post_body, long& status) {
     if (url.rfind("http://example.dev/search", 0) == 0 || url.rfind("https://example.dev/search", 0) == 0) {
         std::string query;
         auto query_pos = url.find('?');
@@ -253,6 +260,7 @@ std::string build_stub_body(const std::string& url, std::string_view post_body =
         // HTML would make an unblocked tracker look like it worked.
         return {};
     }
+    status = 404;
     return "<html><body><p>Failed to load, try to refresh?: " + html_escape(url) + "</p></body></html>";
 }
 
@@ -547,16 +555,17 @@ void run_stub_request(const std::string& url, std::function<void(NetworkResponse
 
     if (auto asset_body = try_load_example_asset(url)) {
         NetworkResponse response = Hummingbird::Platform::make_response_with_effective_url(url);
-        // Empty means refused (not a public asset): a 404 with no body.
+        // Empty means refused or missing: a 404 with no body.
         response.status = asset_body->empty() ? 404 : 200;
         response.body = std::move(*asset_body);
         if (cb) cb(std::move(response));
         return;
     }
 
-    std::string body = build_stub_body(url, post_body);
+    long status = 200;
+    std::string body = build_stub_body(url, post_body, status);
     NetworkResponse response = Hummingbird::Platform::make_response_with_effective_url(url);
-    response.status = 200;
+    response.status = status;
     response.body = std::move(body);
     if (cb) cb(std::move(response));
 }

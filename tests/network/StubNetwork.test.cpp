@@ -318,3 +318,20 @@ TEST(StubNetworkTest, DemoPagesStillGetTheirBundledAssets) {
     }
     EXPECT_NE(fetch_body("https://example.dev/m10").find("<html"), std::string::npos);
 }
+
+// T-NET-SUBRESOURCE-HTTP-STATUS-1: a missing file is a 404, like on any
+// server. It used to be the demo "failed to load" HTML with a 200, which the
+// loader stored as the stylesheet or script it stood in for.
+TEST(StubNetworkTest, MissingFilesAndPagesAnswer404) {
+    NetworkResponse asset = fetch_response("https://example.dev/assets/icons/not-a-real-file.png");
+    EXPECT_EQ(asset.status, 404);
+    EXPECT_TRUE(asset.body.empty());
+
+    // A document still shows the demo's note, but says what it is.
+    NetworkResponse page = fetch_response("https://example.dev/no-such-page");
+    EXPECT_EQ(page.status, 404);
+    EXPECT_NE(page.body.find("Failed to load"), std::string::npos);
+
+    EXPECT_EQ(fetch_response("https://example.dev/m10").status, 200);
+    EXPECT_EQ(fetch_response("https://example.dev/assets/stub.css").status, 200);
+}

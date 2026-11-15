@@ -1180,9 +1180,17 @@ void ResourceLoader::request_resources(const std::vector<std::string>& links, st
         chain.destination = filter_destination_for(options.type);
         send_request(
             *fetcher, url, request_options,
-            [this, nav_id, url, type = options.type, type_label](NetworkResponse response) {
+            [this, nav_id, url, options, type = options.type, type_label](NetworkResponse response) {
                 if (nav_id != active_nav_.load(std::memory_order_acquire)) return;
-                bool success = !response.body.empty();
+                const bool success = ResourceRequestPlanning::is_successful_response(
+                    options, response.status, response.error, response.body.empty());
+                if (!success && !response.body.empty()) {
+                    // The server answered, with an error status: what came back
+                    // is its error page, not the resource. Dropped so a 404's
+                    // HTML is never parsed as CSS, run as script or cached as a
+                    // font (T-NET-SUBRESOURCE-HTTP-STATUS-1).
+                    response.body.clear();
+                }
                 // A filtered request produces no body, but it is not a failure
                 // and must not be logged as one (story 9.4.1). `[filter]
                 // blocked` has already reported it, with the rule that decided
@@ -1191,7 +1199,8 @@ void ResourceLoader::request_resources(const std::vector<std::string>& links, st
                 // the requests it was installed to prevent is how real warnings
                 // stop being read.
                 if (!success && response.error != NetworkError::BlockedByFilter) {
-                    HB_LOG_WARN("[resource] " << type_label << " fetch failed: " << url);
+                    HB_LOG_WARN("[resource] " << type_label << " fetch failed: " << url
+                                              << " status=" << response.status);
                 }
                 enqueue_resource_update(type, url, std::move(response.body), success, {}, response.error);
             },
