@@ -4117,3 +4117,21 @@ TEST(StyleEngineTest, AnExponentiallyLongSubstitutionIsRefused) {
     auto body = style_one_div(arena, css);
     EXPECT_FLOAT_EQ(subject_style(body)->margin.top, 0.0f);
 }
+
+// The same shape with a fallback at every level. A level that grows past the
+// length cap is invalid, so the next one is built from short fallbacks and the
+// cap never fires again, while the work still doubled per level: thirty levels
+// took about ten minutes per element until each custom property was resolved
+// once and remembered (Euclid, S022#2). The value at the top is a run of
+// `2px`s.
+TEST(StyleEngineTest, AnExponentialSubstitutionThroughFallbacksFinishes) {
+    std::string css = "#subject { --v0: 1px 1px 1px 1px 1px 1px 1px 1px;";
+    for (int i = 1; i <= 30; ++i) {
+        const std::string previous = "var(--v" + std::to_string(i - 1) + ", 2px)";
+        css += " --v" + std::to_string(i) + ": " + previous + " " + previous + ";";
+    }
+    css += " margin: var(--v30); }";
+    Hummingbird::Core::ArenaAllocator arena(8192);
+    auto body = style_one_div(arena, css);
+    EXPECT_FLOAT_EQ(subject_style(body)->margin.top, 2.0f);
+}
