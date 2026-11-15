@@ -209,3 +209,29 @@ TEST(AssetPathTest, MissingRequiredAssetsNamesWhatIsMissing) {
     }
     EXPECT_TRUE(missing_required_assets().empty()) << "run the suite from the repository root";
 }
+
+// From Gutenberg's review (S032#2, N1). The backslash refusal is the one check
+// that stops a real traversal on Windows: `\..\` is not a "/"-separated ".."
+// component, so without it this id passed and resolved to a real file outside
+// `assets/`. The earlier `assets\..\` case could not see that, because it
+// already fails the "assets/" prefix.
+TEST(AssetPathTest, BackslashTraversalAfterTheAssetsPrefixIsRefused) {
+    ScratchTree tree("backslash");
+    tree.touch("Pictures/x.png");
+    tree.touch("assets/a/inside.txt");
+    CwdGuard cwd(tree.root());
+    const char* id = R"(assets/a\..\..\Pictures\x.png)";
+    EXPECT_FALSE(is_asset_id(id));
+    const auto resolved = resolve_asset_path(id);
+    EXPECT_FALSE(!resolved.empty() && fs::exists(resolved)) << "reached " << resolved.string();
+}
+
+// A string-prefix containment test would accept `<tree>-evil`; only a
+// component-wise comparison refuses it.
+TEST(AssetPathTest, SiblingsOfTrustedTreesAreRefused) {
+    const fs::path font_sibling =
+        fs::path(Hummingbird::Core::Utils::downloaded_font_directory().string() + "-evil") / "x.ttf";
+    EXPECT_TRUE(resolve_asset_path(font_sibling.string()).empty()) << font_sibling.string();
+    const fs::path asset_sibling = fs::current_path() / "assets-evil" / "x.ttf";
+    EXPECT_TRUE(resolve_asset_path(asset_sibling.string()).empty()) << asset_sibling.string();
+}

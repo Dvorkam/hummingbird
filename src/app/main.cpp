@@ -60,17 +60,20 @@ int main(int argc, char* argv[]) {
     std::vector<std::string_view> args;
     for (int i = 1; i < argc; ++i) args.emplace_back(argv[i]);
     const auto command_line = Hummingbird::App::parse_headless_command_line(args);
+    // A usage error needs no assets, so it is answered before the asset check:
+    // asking for the usage text in a directory without assets prints it rather
+    // than exiting 5.
+    if (command_line.headless && !command_line.options) {
+        std::cerr << "[headless] " << command_line.error << "\n" << Hummingbird::App::headless_usage() << std::endl;
+        Hummingbird::Core::Log::stop_file_logging();
+        return static_cast<int>(Hummingbird::App::HeadlessExit::Usage);
+    }
     if (!bundled_assets_present()) {
         Hummingbird::Core::Log::stop_file_logging();
         return static_cast<int>(Hummingbird::App::HeadlessExit::AssetsMissing);
     }
     if (command_line.headless) {
-        int exit_code = static_cast<int>(Hummingbird::App::HeadlessExit::Usage);
-        if (command_line.options) {
-            exit_code = Hummingbird::App::run_headless(*command_line.options);
-        } else {
-            std::cerr << "[headless] " << command_line.error << "\n" << Hummingbird::App::headless_usage() << std::endl;
-        }
+        const int exit_code = Hummingbird::App::run_headless(*command_line.options);
         Hummingbird::Core::Log::stop_file_logging();
         return exit_code;
     }

@@ -40,8 +40,14 @@ const std::string& resolve_asset_path_string(std::string_view asset_id);
 // True when `path` is an asset id as defined above.
 bool is_asset_id(std::string_view path);
 
-// Records the directory holding the running executable (root 3). Called once
-// at startup, before anything is resolved; clears the resolution cache.
+// Records the directory holding the running executable (root 3).
+//
+// Contract: call it once, at startup, BEFORE any other thread runs. It
+// re-resolves every cached entry in place, and resolve_asset_path_string
+// hands out references to those cached strings; a thread reading one while
+// this rewrites it would race. main() is the only production caller and calls
+// it before anything is resolved. Tests may call it again while they are the
+// only thread.
 void set_executable_directory(const std::filesystem::path& directory);
 
 // Where the engine writes web fonts it downloaded (under the OS temp
