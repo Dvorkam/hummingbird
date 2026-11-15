@@ -41,6 +41,26 @@ inline const char* display(ComputedStyle::Display value) {
             return "inline-flex";
         case ComputedStyle::Display::Grid:
             return "grid";
+        case ComputedStyle::Display::Table:
+            return "table";
+        case ComputedStyle::Display::InlineTable:
+            return "inline-table";
+        case ComputedStyle::Display::TableRowGroup:
+            return "table-row-group";
+        case ComputedStyle::Display::TableHeaderGroup:
+            return "table-header-group";
+        case ComputedStyle::Display::TableFooterGroup:
+            return "table-footer-group";
+        case ComputedStyle::Display::TableRow:
+            return "table-row";
+        case ComputedStyle::Display::TableCell:
+            return "table-cell";
+        case ComputedStyle::Display::TableColumnGroup:
+            return "table-column-group";
+        case ComputedStyle::Display::TableColumn:
+            return "table-column";
+        case ComputedStyle::Display::TableCaption:
+            return "table-caption";
         case ComputedStyle::Display::None:
             return "none";
     }

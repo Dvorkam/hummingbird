@@ -1,6 +1,7 @@
 #include "style/compute/apply/ApplyLayout.h"
 
 #include <algorithm>
+#include <iterator>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -414,58 +415,82 @@ void apply_opacity_value(ComputedStyle& style, const Value& value) {
     style.opacity = std::clamp(opacity, 0.0f, 1.0f);
 }
 
+// Every `display` keyword this engine parses, in one table. The table family
+// is here in full (CSS 2.1 §17.2), each as a value of its own: whether a box
+// can honour `table-cell` is layout's question, and it can only ask it if the
+// cascade did not answer "block" first (T-CSS-DISPLAY-TABLE-VALUE-1).
+std::optional<ComputedStyle::Display> display_keyword(std::string_view ident) {
+    struct Keyword {
+        std::string_view name;
+        ComputedStyle::Display display;
+    };
+    static constexpr Keyword kKeywords[] = {
+        {ValueNames::None, ComputedStyle::Display::None},
+        {ValueNames::Inline, ComputedStyle::Display::Inline},
+        {ValueNames::InlineBlock, ComputedStyle::Display::InlineBlock},
+        {ValueNames::ListItem, ComputedStyle::Display::ListItem},
+        {ValueNames::Block, ComputedStyle::Display::Block},
+        {ValueNames::Flex, ComputedStyle::Display::Flex},
+        {ValueNames::InlineFlex, ComputedStyle::Display::InlineFlex},
+        {ValueNames::Grid, ComputedStyle::Display::Grid},
+        {ValueNames::Table, ComputedStyle::Display::Table},
+        {ValueNames::InlineTable, ComputedStyle::Display::InlineTable},
+        {ValueNames::TableRowGroup, ComputedStyle::Display::TableRowGroup},
+        {ValueNames::TableHeaderGroup, ComputedStyle::Display::TableHeaderGroup},
+        {ValueNames::TableFooterGroup, ComputedStyle::Display::TableFooterGroup},
+        {ValueNames::TableRow, ComputedStyle::Display::TableRow},
+        {ValueNames::TableCell, ComputedStyle::Display::TableCell},
+        {ValueNames::TableColumnGroup, ComputedStyle::Display::TableColumnGroup},
+        {ValueNames::TableColumn, ComputedStyle::Display::TableColumn},
+        {ValueNames::TableCaption, ComputedStyle::Display::TableCaption},
+    };
+    const auto* match = std::find_if(std::begin(kKeywords), std::end(kKeywords),
+                                     [&](const Keyword& keyword) { return keyword.name == ident; });
+    if (match == std::end(kKeywords)) {
+        return std::nullopt;
+    }
+    return match->display;
+}
+
+// An unrecognised `display` used to be dropped in SILENCE, leaving the element
+// at whatever its tag defaults to — and a `<div>` defaults to `block`, which is
+// the single most consequential wrong answer this engine can give. `display:
+// contents` means the box does not exist at all and its children participate
+// in the parent's formatting context; treating it as `block` is the opposite.
+// `inline-flex`, `table` and `flow-root` were the same shape of mistake (the
+// first two are values now; `flow-root` is still one).
+//
+// Unsupported PROPERTIES have warned since T-CSS-COMPAT-ALIAS-1; an
+// unsupported VALUE of a supported property was invisible, which is worse,
+// because the property looks handled. Chasing an 18px gap on seznam.cz cost
+// several rounds partly because nothing anywhere said "there is a display here
+// I do not understand". Keyed on value AND element, because "which box has it"
+// is the half of the question a deduplicated value alone cannot answer.
+void warn_unsupported_display(std::string_view ident, const DOM::Element* element) {
+    static Core::Utils::WarnOnce unknown_display;
+    std::string subject(ident);
+    if (element) {
+        subject += " on <" + std::string(element->get_tag_name()) + ">";
+        if (const auto* classes = element->find_attribute(Hummingbird::Html::AttributeNames::Class);
+            classes && !classes->empty()) {
+            subject += " class='" + std::string(*classes) + "'";
+        }
+    }
+    if (unknown_display.should_log(subject)) {
+        HB_LOG_WARN("[style] Unsupported CSS display value, element keeps its default: " << subject);
+    }
+}
+
 bool apply_display_value(ComputedStyle& style, const Value& value, const DOM::Element* element) {
     if (value.type != Value::Type::Identifier) {
         return false;
     }
-
-    const auto& ident = value.ident;
-    if (ident == ValueNames::None) {
-        style.display = ComputedStyle::Display::None;
-    } else if (ident == ValueNames::Inline) {
-        style.display = ComputedStyle::Display::Inline;
-    } else if (ident == ValueNames::InlineBlock) {
-        style.display = ComputedStyle::Display::InlineBlock;
-    } else if (ident == ValueNames::ListItem) {
-        style.display = ComputedStyle::Display::ListItem;
-    } else if (ident == ValueNames::Block) {
-        style.display = ComputedStyle::Display::Block;
-    } else if (ident == ValueNames::Flex) {
-        style.display = ComputedStyle::Display::Flex;
-    } else if (ident == ValueNames::InlineFlex) {
-        style.display = ComputedStyle::Display::InlineFlex;
-    } else if (ident == ValueNames::Grid) {
-        style.display = ComputedStyle::Display::Grid;
-    } else {
-        // An unrecognised `display` used to be dropped in SILENCE, leaving the
-        // element at whatever its tag defaults to — and a `<div>` defaults to
-        // `block`, which is the single most consequential wrong answer this
-        // engine can give. `display: contents` means the box does not exist at
-        // all and its children participate in the parent's formatting context;
-        // treating it as `block` is the opposite. `inline-flex`, `table` and
-        // `flow-root` are the same shape of mistake.
-        //
-        // Unsupported PROPERTIES have warned since T-CSS-COMPAT-ALIAS-1; an
-        // unsupported VALUE of a supported property was invisible, which is
-        // worse, because the property looks handled. Chasing an 18px gap on
-        // seznam.cz cost several rounds partly because nothing anywhere said
-        // "there is a display here I do not understand".
-        // Keyed on value AND element, because "which box has it" is the half of
-        // the question a deduplicated value alone cannot answer.
-        static Core::Utils::WarnOnce unknown_display;
-        std::string subject(ident);
-        if (element) {
-            subject += " on <" + std::string(element->get_tag_name()) + ">";
-            if (const auto* classes = element->find_attribute(Hummingbird::Html::AttributeNames::Class);
-                classes && !classes->empty()) {
-                subject += " class='" + std::string(*classes) + "'";
-            }
-        }
-        if (unknown_display.should_log(subject)) {
-            HB_LOG_WARN("[style] Unsupported CSS display value, element keeps its default: " << subject);
-        }
+    const auto display = display_keyword(value.ident);
+    if (!display) {
+        warn_unsupported_display(value.ident, element);
         return false;
     }
+    style.display = *display;
     return true;
 }
 
