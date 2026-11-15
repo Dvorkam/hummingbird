@@ -257,6 +257,13 @@
       .gc-fix::after { display: block; clear: both; height: 10px; background: #f59e0b; content: ""; }
       .gc-float { float: left; width: 60px; height: 48px; margin-right: 12px; background: #16a34a; }
       .gc-text::before { content: "text"; }
+      .dt-row { border: 1px solid #cbd5e1; padding: 8px; margin-top: 8px; background: #f8fafc; }
+      .dt-table { display: table; border: 2px solid #6366f1; padding: 6px; background: #eef2ff; }
+      .dt-float { float: left; width: 40px; height: 72px; margin-right: 8px; background: #16a34a; }
+      .dt-center { display: table; margin: 0 auto; border: 2px solid #f59e0b; padding: 4px 8px;
+                   background: #fffbeb; }
+      .dt-inline { display: inline-table; border: 2px solid #6366f1; padding: 0 4px; background: #eef2ff; }
+      .dt-cell { display: table-cell; border: 2px solid #94a3b8; padding: 4px; }
     </style>
   </head>
   <body>
@@ -1392,8 +1399,29 @@
           generated TEXT is not supported yet, and a <code>::before</code> with text makes no box at all
           rather than an empty one that looks handled.</p>
         <p class="note">Added in M10: empty <code>::before</code> / <code>::after</code> boxes. Text,
-          counters and images in <code>content</code> are not rendered, and a <code>display: table</code>
-          clearfix still gets no box (the engine has no <code>display: table</code>).</p>
+          counters and images in <code>content</code> are not rendered. A <code>display: table</code>
+          clearfix gets a box too now (next card).</p>
+      </div>
+
+      <div class="card">
+        <h2><code>display: table</code> wraps its content</h2>
+        <p class="card-lead">Outside a real <code>&lt;table&gt;</code>, <code>display: table</code> used to
+          be an unknown value, so the box fell back to a full-width block and the
+          <code>::after { display: table; clear: both }</code> clearfix that seznam.cz puts on every
+          article made no box at all. A table is as wide as its content and holds its floats.</p>
+        <div class="dt-row"><div class="dt-table"><div class="dt-float"></div>The indigo frame is a
+          <code>display: table</code> div:<br>it ends at its longest line, not at the card's edge,
+          and it grows to hold the green float inside it.</div></div>
+        <div class="dt-row"><div class="dt-center">Centred with <code>margin: 0 auto</code></div></div>
+        <div class="dt-row">Text before <span class="dt-inline">an inline-table</span> and text after,
+          all on one line.</div>
+        <div class="dt-row"><div class="dt-cell">This grey box says <code>display: table-cell</code>
+          but still fills the row like a block: table rows and cells outside a real table are the half
+          that has not landed.</div></div>
+        <p class="note">Added in M10: <code>display: table</code> and <code>inline-table</code> get a
+          shrink-wrapping box that contains its floats. The table-internal values
+          (<code>table-row</code>, <code>table-cell</code>, &hellip;) still lay out as plain blocks and
+          say so in the log; real table layout for them is planned for M11.</p>
       </div>
 
       <div class="card">

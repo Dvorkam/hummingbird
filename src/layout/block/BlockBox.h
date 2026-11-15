@@ -53,4 +53,29 @@ private:
     explicit InlineBlockBox(const DOM::Node* dom_node) : AtomicInlineBox<BlockBox>(dom_node) {}
 };
 
+// A BLOCK-LEVEL block container whose auto width is SHRINK-TO-FIT rather than
+// the width of its containing block: CSS 2.1 §10.3.5's
+// min(max(min-content, available), max-content), clamped by min/max-width.
+//
+// It is the box `display: table` gets today (T-CSS-DISPLAY-TABLE-VALUE-1):
+// what CSS 2.1 §17.2.1's table wrapper box amounts to for a table whose only
+// content is one anonymous cell -- block-level, a new block formatting context,
+// as wide as its content and no wider than the space unless the content cannot
+// fit. Floats it contains stay inside it and lengthen it, as they do in every
+// `BlockBox` (each lays its floats out in its own list). When the table layout
+// serves the display values (T-LAYOUT-DISPLAY-TABLE-FAMILY-1), `display: table`
+// moves to `RenderTable`; the sizing here is the general shrink-to-fit rule and
+// is not table-specific.
+class ShrinkToFitBlockBox : public BlockBox {
+public:
+    static std::unique_ptr<ShrinkToFitBlockBox> create(const DOM::Node* dom_node) {
+        return std::unique_ptr<ShrinkToFitBlockBox>(new ShrinkToFitBlockBox(dom_node));
+    }
+
+    void layout_impl(IGraphicsContext& context, const LayoutInput& input) override;
+
+private:
+    explicit ShrinkToFitBlockBox(const DOM::Node* dom_node) : BlockBox(dom_node) {}
+};
+
 }  // namespace Hummingbird::Layout

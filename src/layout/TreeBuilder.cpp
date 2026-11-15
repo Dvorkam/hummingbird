@@ -15,6 +15,8 @@
 #include "layout/geometry/PositioningUtils.h"
 #include "layout/table/RenderTable.h"
 #include "style/types/ComputedStyle.h"
+#include "style/types/ComputedStyleNames.h"
+#include "style/types/UnsupportedDisplay.h"
 
 namespace Hummingbird::Layout {
 
@@ -28,27 +30,87 @@ bool is_whitespace_only(const std::string& text) {
     return true;
 }
 
-std::unique_ptr<RenderObject> create_render_for_display(const DOM::Element* element,
-                                                        Css::ComputedStyle::Display display) {
+// THE display-to-box decision: every element that is not an HTML table tag or
+// another tag-built box (`TagRenderMap`), and every generated box, gets its box
+// here and nowhere else. `generated` names the pseudo-element when the box is
+// one; it then has no DOM node of its own and `element` is its originating
+// element.
+//
+// Every value is named and there is no `default:`, so a display added later has
+// to be placed on purpose. A value that silently became a block box is the trap
+// AGENTS.md describes ("an unsupported VALUE is more dangerous than an
+// unsupported PROPERTY"), and the table family arrived in exactly that state.
+//
+// The table family (T-CSS-DISPLAY-TABLE-VALUE-1). The cascade computes each of
+// these as itself; until the table layout serves them, they get:
+//   * `table`        -- a block-level box with a new block formatting context
+//                       and a shrink-to-fit width, which is what CSS 2.1
+//                       §17.2.1's table wrapper amounts to for a table whose only
+//                       content is one anonymous cell;
+//   * `inline-table` -- the same box inline-level: an atomic inline;
+//   * the table-internal values -- the block box they had, with a warning that
+//                       says so.
+// T-LAYOUT-DISPLAY-TABLE-FAMILY-1 swaps the `Table*` cases below to the table
+// renderers (`RenderTable` and its section/row/cell, plus the anonymous boxes
+// §17.2.1 requires) and changes nothing else in this function.
+std::unique_ptr<RenderObject> create_render_for_display(const DOM::Element& element,
+                                                        Css::ComputedStyle::Display display,
+                                                        RenderObject::GeneratedBox generated) {
+    using Display = Css::ComputedStyle::Display;
+    const DOM::Element* node = generated == RenderObject::GeneratedBox::None ? &element : nullptr;
+    std::unique_ptr<RenderObject> box;
     switch (display) {
-        case Css::ComputedStyle::Display::Inline:
-            return RenderFactory::create_inline_box(element);
-        case Css::ComputedStyle::Display::InlineBlock:
-            return RenderFactory::create_inline_block_box(element);
-        case Css::ComputedStyle::Display::ListItem:
-            return RenderFactory::create_list_item(element);
-        case Css::ComputedStyle::Display::Flex:
-            return RenderFactory::create_flex_box(element);
-        case Css::ComputedStyle::Display::InlineFlex:
-            return RenderFactory::create_inline_flex_box(element);
-        case Css::ComputedStyle::Display::Grid:
-            return RenderFactory::create_grid_box(element);
-        case Css::ComputedStyle::Display::None:
+        case Display::Block:
+            box = RenderFactory::create_block_box(node);
+            break;
+        case Display::Inline:
+            box = RenderFactory::create_inline_box(node);
+            break;
+        case Display::InlineBlock:
+            box = RenderFactory::create_inline_block_box(node);
+            break;
+        case Display::ListItem:
+            box = RenderFactory::create_list_item(node);
+            break;
+        case Display::Flex:
+            box = RenderFactory::create_flex_box(node);
+            break;
+        case Display::InlineFlex:
+            box = RenderFactory::create_inline_flex_box(node);
+            break;
+        case Display::Grid:
+            box = RenderFactory::create_grid_box(node);
+            break;
+        case Display::Table:
+            box = RenderFactory::create_shrink_to_fit_block_box(node);
+            break;
+        case Display::InlineTable:
+            box = RenderFactory::create_inline_block_box(node);
+            break;
+        case Display::TableRowGroup:
+        case Display::TableHeaderGroup:
+        case Display::TableFooterGroup:
+        case Display::TableRow:
+        case Display::TableCell:
+        case Display::TableColumnGroup:
+        case Display::TableColumn:
+        case Display::TableCaption: {
+            std::string value = Css::Names::display(display);
+            if (generated != RenderObject::GeneratedBox::None) {
+                value += generated == RenderObject::GeneratedBox::Before ? " (::before)" : " (::after)";
+            }
+            Css::warn_unsupported_display("layout", value, &element,
+                                          "laid out as a block box until T-LAYOUT-DISPLAY-TABLE-FAMILY-1");
+            box = RenderFactory::create_block_box(node);
+            break;
+        }
+        case Display::None:
             return nullptr;
-        case Css::ComputedStyle::Display::Block:
-        default:
-            return RenderFactory::create_block_box(element);
     }
+    if (box && generated != RenderObject::GeneratedBox::None) {
+        box->make_generated_box(&element, generated);
+    }
+    return box;
 }
 
 bool should_skip_text_node(const DOM::Text* text_node) {
@@ -76,7 +138,7 @@ std::unique_ptr<RenderObject> create_render_object(const DOM::Node* node) {
         }
         auto style = element_node->get_computed_style();
         if (style) {
-            return create_render_for_display(element_node, style->display);
+            return create_render_for_display(*element_node, style->display, RenderObject::GeneratedBox::None);
         }
         return RenderFactory::create_block_box(element_node);
     } else if (auto text_node = dynamic_cast<const DOM::Text*>(node)) {
@@ -155,11 +217,7 @@ std::unique_ptr<RenderObject> create_generated_box(const DOM::Element& element, 
     if (!pseudo_style) {
         return nullptr;
     }
-    auto box = create_render_for_display(nullptr, pseudo_style->display);
-    if (box) {
-        box->make_generated_box(&element, which);
-    }
-    return box;
+    return create_render_for_display(element, pseudo_style->display, which);
 }
 
 // A box whose children the layout code picks by TYPE, so a generated block

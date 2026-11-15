@@ -124,16 +124,16 @@ struct ComputedStyle {
     // The inline-level displays (outer display type `inline`), in one place.
     // `inline-grid` belongs here the day it exists.
     //
-    // `InlineTable` exists and is inline-level by its outer display, but it is
-    // NOT listed yet, on purpose: this predicate decides box behaviour
-    // (`RenderObject::is_inline_level`, line splitting, paint order), and the
-    // render tree does not build an inline-level box for it yet. Listing it
-    // first would make a `<table style="display:inline-table">` — which still
-    // gets a block-level `RenderTable` from its tag — claim to sit on a line it
-    // is not laid out on. It joins this list in the same change that gives it
-    // an inline-level box (T-CSS-DISPLAY-TABLE-VALUE-1, layout half).
+    // This predicate decides box behaviour (`RenderObject::is_inline_level`:
+    // line splitting, paint order, an out-of-flow box's static position), so a
+    // value joins it only together with an inline-level box for it.
+    // `InlineTable` joined with its atomic inline box (T-CSS-DISPLAY-TABLE-
+    // VALUE-1, layout half). An HTML `<table>` still builds a block-level
+    // `RenderTable` from its TAG whatever it computes, so that box answers
+    // `is_inline_level` for itself rather than asking this.
     static bool is_inline_level(Display value) {
-        return value == Display::Inline || value == Display::InlineBlock || value == Display::InlineFlex;
+        return value == Display::Inline || value == Display::InlineBlock || value == Display::InlineFlex ||
+               value == Display::InlineTable;
     }
     enum class FlexDirection { Row, RowReverse, Column, ColumnReverse };
     FlexDirection flex_direction = FlexDirection::Row;

@@ -13,10 +13,9 @@
 #include "core/utils/Log.h"
 #include "core/utils/ParseUtils.h"
 #include "core/utils/StringUtils.h"
-#include "core/utils/WarnOnce.h"
-#include "html/HtmlAttributeNames.h"
 #include "style/compute/StyleValueUtils.h"
 #include "style/registry/CssValueNames.h"
+#include "style/types/UnsupportedDisplay.h"
 
 namespace Hummingbird::Css::Apply {
 
@@ -452,42 +451,13 @@ std::optional<ComputedStyle::Display> display_keyword(std::string_view ident) {
     return match->display;
 }
 
-// An unrecognised `display` used to be dropped in SILENCE, leaving the element
-// at whatever its tag defaults to — and a `<div>` defaults to `block`, which is
-// the single most consequential wrong answer this engine can give. `display:
-// contents` means the box does not exist at all and its children participate
-// in the parent's formatting context; treating it as `block` is the opposite.
-// `inline-flex`, `table` and `flow-root` were the same shape of mistake (the
-// first two are values now; `flow-root` is still one).
-//
-// Unsupported PROPERTIES have warned since T-CSS-COMPAT-ALIAS-1; an
-// unsupported VALUE of a supported property was invisible, which is worse,
-// because the property looks handled. Chasing an 18px gap on seznam.cz cost
-// several rounds partly because nothing anywhere said "there is a display here
-// I do not understand". Keyed on value AND element, because "which box has it"
-// is the half of the question a deduplicated value alone cannot answer.
-void warn_unsupported_display(std::string_view ident, const DOM::Element* element) {
-    static Core::Utils::WarnOnce unknown_display;
-    std::string subject(ident);
-    if (element) {
-        subject += " on <" + std::string(element->get_tag_name()) + ">";
-        if (const auto* classes = element->find_attribute(Hummingbird::Html::AttributeNames::Class);
-            classes && !classes->empty()) {
-            subject += " class='" + std::string(*classes) + "'";
-        }
-    }
-    if (unknown_display.should_log(subject)) {
-        HB_LOG_WARN("[style] Unsupported CSS display value, element keeps its default: " << subject);
-    }
-}
-
 bool apply_display_value(ComputedStyle& style, const Value& value, const DOM::Element* element) {
     if (value.type != Value::Type::Identifier) {
         return false;
     }
     const auto display = display_keyword(value.ident);
     if (!display) {
-        warn_unsupported_display(value.ident, element);
+        warn_unsupported_display("style", value.ident, element, "element keeps its default");
         return false;
     }
     style.display = *display;
