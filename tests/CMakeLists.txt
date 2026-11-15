@@ -64,6 +64,7 @@ add_executable(HummingbirdTests
     html/HtmlTokenizer.test.cpp
     html/HtmlEntityDecoder.test.cpp
     html/HtmlParser.test.cpp
+    html/HtmlParserImpliedTags.test.cpp
     layout/TreeBuilder.test.cpp
     layout/ScrollContainer.test.cpp
     layout/BlockBox.test.cpp

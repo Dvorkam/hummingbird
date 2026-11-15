@@ -3,6 +3,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <cctype>
 #include <fstream>
 #include <functional>
 #include <iostream>
@@ -2370,4 +2371,40 @@ TEST(DocumentPipelineTest, ANewDocumentStartsUnscrolled) {
     auto* fresh = find_pane();
     ASSERT_NE(fresh, nullptr);
     EXPECT_FLOAT_EQ(fresh->scroll_offset().y, 0.0f) << "a new document must start at the top";
+}
+
+// T-HTML-IMPLIED-BODY-1, asserted on what is PAINTED: Albers's page omits
+// <html>, <head> and <body>, and its paragraphs were built inside the
+// display:none head, so the page painted no text at all. The fixture is the
+// reported file verbatim; the UA stylesheet is the real one.
+TEST(DocumentPipelineTest, APageWithoutHtmlHeadOrBodyTagsPaintsItsParagraphs) {
+    std::ifstream file(std::string(HB_TEST_FIXTURE_DIR) + "/html/implied_body_cap.html", std::ios::binary);
+    std::ostringstream buffer;
+    buffer << file.rdbuf();
+    const std::string html = buffer.str();
+    ASSERT_FALSE(html.empty()) << "fixture missing";
+
+    ResourceStore store;
+    auto provider = Hummingbird::create_resource_provider();
+    ASSERT_NE(provider, nullptr);
+    auto engine = Hummingbird::create_script_engine();
+    ASSERT_NE(engine, nullptr);
+    DocumentPipeline pipeline(&store, provider.get(), nullptr, std::move(engine));
+    RecordingGraphicsContext graphics;
+    Rect viewport{0, 0, 800, 600};
+
+    ASSERT_TRUE(pipeline.parse_html(html));
+    pipeline.apply_styles_and_layout(graphics, viewport, "http://127.0.0.1:8000/cap.html");
+    pipeline.paint(graphics, {viewport, false, 0.0f});
+
+    // Compared case-insensitively: the page's own `text-transform: capitalize`
+    // decides the case, and that is not what this test is about.
+    std::string painted;
+    for (const auto& text : graphics.drawn_texts) painted += text + " ";
+    std::transform(painted.begin(), painted.end(), painted.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    for (const char* expected : {"iphone", "hello", "1st", "stop-me", "foo_bar", "co"}) {
+        EXPECT_NE(painted.find(expected), std::string::npos) << expected << " not painted; painted: " << painted;
+    }
+    pipeline.reset();
 }
