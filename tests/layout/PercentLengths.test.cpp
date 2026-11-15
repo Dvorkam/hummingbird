@@ -608,10 +608,9 @@ TEST_F(PercentLengthTest, APercentageFlexBasisItemsContentFillsTheItem) {
 // Percentages nested through flex levels compound only as the author wrote
 // them: 50% of 50% of 1000 is 250, not 50%^4 of it.
 TEST_F(PercentLengthTest, NestedPercentageFlexItemsCompoundOncePerLevel) {
-    build(
-        "<div id='row'><div id='outer'><div id='inner'><div id='fill'></div></div></div></div>",
-        "#row { display:flex; width:1000px; } #outer { display:flex; width:50%; } #inner { width:50%; }"
-        "#fill { height:10px; }");
+    build("<div id='row'><div id='outer'><div id='inner'><div id='fill'></div></div></div></div>",
+          "#row { display:flex; width:1000px; } #outer { display:flex; width:50%; } #inner { width:50%; }"
+          "#fill { height:10px; }");
 
     EXPECT_FLOAT_EQ(rect("outer").width, 500.0f);
     EXPECT_FLOAT_EQ(rect("inner").width, 250.0f);
@@ -793,11 +792,13 @@ TEST_F(PercentLengthTest, ASelectsPercentageWidthIgnoresItsOwnMargin) {
     EXPECT_FLOAT_EQ(rect("s").width, 618.0f) << "518 is 100% of the 500px left after the margin, plus insets";
 }
 
-// The live shape as this engine builds it today: `<label>` is block here
-// (T-STYLE-UA-DISPLAY-DEFAULT-1), so it is the input's containing block and
-// has no definite height. The width now fills the label; the height waits for
-// the label to become inline, which is the test above this section.
-TEST_F(PercentLengthTest, TheSeznamSearchInputFillsABlockLabelsWidth) {
+// The live shape, with the `<label>` at its UA default. That default was
+// block until T-STYLE-UA-DISPLAY-DEFAULT-1, which made the label the input's
+// containing block: one with no definite height, so `height: 100%` resolved to
+// nothing and the field laid out a few px tall. `<label>` is inline now, as in
+// every browser, so the containing block is the wrap and this matches the
+// explicitly inline case above this section.
+TEST_F(PercentLengthTest, TheSeznamSearchInputFillsItsFormInsideADefaultLabel) {
     build(
         "<form style='width:600px;height:48px'><div class='search-form__input-wrap'><label>"
         "<input id='q' class='search-form__input'></label></div></form>",
@@ -806,4 +807,5 @@ TEST_F(PercentLengthTest, TheSeznamSearchInputFillsABlockLabelsWidth) {
         "padding:0 1.5rem;width:100%;height:100%;font-size:1.125rem;line-height:1.5rem}");
 
     EXPECT_FLOAT_EQ(rect("q").width, 552.0f) << "about 54 is the input's probe width";
+    EXPECT_FLOAT_EQ(rect("q").height, 48.0f) << "the wrap's 100% of the 48px form; a block label has no height";
 }

@@ -559,6 +559,120 @@ TEST(StyleEngineTest, FloatsAndAbsolutelyPositionedBoxesAreBlockified) {
     EXPECT_EQ(still_floated->float_type, ComputedStyle::Float::Left);
 }
 
+// T-STYLE-UA-DISPLAY-DEFAULT-1. `display`'s initial value is `inline`, so an
+// element the UA sheet does not list is inline. This engine defaulted to block
+// outside ten tags, so `<time>`, `<label>`, `<small>`... each broke its line
+// (S012 probe 4, `albers-seznam4.html`, whose tags are the inline rows here).
+TEST(StyleEngineTest, AnElementTheUaSheetDoesNotListIsInline) {
+    struct Case {
+        const char* tag;
+        ComputedStyle::Display expected;
+    };
+    using D = ComputedStyle::Display;
+    const Case cases[] = {
+        // Probe 4, verbatim tag list.
+        {"time", D::Inline},
+        {"small", D::Inline},
+        {"label", D::Inline},
+        {"sup", D::Inline},
+        {"sub", D::Inline},
+        {"abbr", D::Inline},
+        {"cite", D::Inline},
+        {"mark", D::Inline},
+        {"u", D::Inline},
+        {"s", D::Inline},
+        {"q", D::Inline},
+        {"kbd", D::Inline},
+        {"bdi", D::Inline},
+        {"data", D::Inline},
+        {"dfn", D::Inline},
+        {"var", D::Inline},
+        {"samp", D::Inline},
+        {"picture", D::Inline},
+        {"ins", D::Inline},
+        {"del", D::Inline},
+        {"big", D::Inline},
+        {"tt", D::Inline},
+        // A custom element and an element nobody has heard of.
+        {"szn-cwl", D::Inline},
+        {"blink", D::Inline},
+        // Some of the ten that were inline before.
+        {"a", D::Inline},
+        {"span", D::Inline},
+        {"img", D::Inline},
+        // Block elements from the rendering section, old and new to the list.
+        {"div", D::Block},
+        {"p", D::Block},
+        {"section", D::Block},
+        {"figure", D::Block},
+        {"figcaption", D::Block},
+        {"center", D::Block},
+        {"details", D::Block},
+        {"summary", D::Block},
+        {"address", D::Block},
+        {"fieldset", D::Block},
+        {"caption", D::Block},
+        {"li", D::ListItem},
+        // Never rendered.
+        {"source", D::None},
+        {"track", D::None},
+        {"template", D::None},
+        {"datalist", D::None},
+        {"param", D::None},
+        {"area", D::None},
+        {"rp", D::None},
+        {"link", D::None},
+        {"meta", D::None},
+        {"audio", D::None},
+        // Replaced elements this engine does not render: atomic, so an author
+        // size still reserves room.
+        {"iframe", D::InlineBlock},
+        {"video", D::InlineBlock},
+        {"canvas", D::InlineBlock},
+        {"object", D::InlineBlock},
+        // Left block on purpose: its stylesheet link is load-bearing on seznam.cz.
+        {"noscript", D::Block},
+    };
+    for (const auto& c : cases) {
+        Hummingbird::Core::ArenaAllocator arena(4096);
+        auto element = DomFactory::create_element(arena, c.tag);
+        StyleEngine engine;
+        Stylesheet empty_sheet;
+        engine.apply(empty_sheet, element.get());
+        const auto style = element->get_computed_style();
+        ASSERT_TRUE(style) << c.tag;
+        EXPECT_EQ(style->display, c.expected) << "<" << c.tag << ">";
+    }
+}
+
+TEST(StyleEngineTest, AudioWithControlsIsAnAtomicInlineAndAuthorDisplayStillWins) {
+    Hummingbird::Core::ArenaAllocator arena(16384);
+    Hummingbird::Html::Parser html_parser(arena,
+                                          "<html><body>"
+                                          "<audio id=\"audio\" controls></audio>"
+                                          "<label id=\"label\" class=\"b\">x</label>"
+                                          "<section id=\"section\" class=\"i\">y</section>"
+                                          "<source id=\"source\" class=\"b\">"
+                                          "</body></html>");
+    auto parsed = html_parser.parse();
+    ASSERT_TRUE(parsed.dom);
+    Parser parser(".b { display: block; } .i { display: inline; }");
+    auto sheet = parser.parse();
+    StyleEngine engine;
+    engine.apply(sheet, parsed.dom.get());
+    const auto display_of = [&](std::string_view id) {
+        const auto* element = find_element_by_id(parsed.dom.get(), id);
+        EXPECT_NE(element, nullptr) << id;
+        const auto style = element ? element->get_computed_style() : nullptr;
+        EXPECT_TRUE(style) << id;
+        return style ? style->display : ComputedStyle::Display::None;
+    };
+    EXPECT_EQ(display_of("audio"), ComputedStyle::Display::InlineBlock);
+    EXPECT_EQ(display_of("label"), ComputedStyle::Display::Block) << "an author display beats the UA default";
+    EXPECT_EQ(display_of("section"), ComputedStyle::Display::Inline);
+    EXPECT_EQ(display_of("source"), ComputedStyle::Display::Block);
+}
+
 TEST(StyleEngineTest, HiddenUntilFoundIsNotDisplayNone) {
     Hummingbird::Core::ArenaAllocator arena(8192);
     Hummingbird::Html::Parser html_parser(arena,

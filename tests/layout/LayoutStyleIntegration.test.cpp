@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 
 #include <memory>
+#include <string>
 #include <string_view>
 
 #include "core/ArenaAllocator.h"
@@ -482,4 +483,53 @@ TEST(LayoutStyleIntegrationTest, AFloatedOrAbsoluteInlineIsBlockifiedAndHonoursI
 
     EXPECT_FLOAT_EQ(case5->get_rect().width, 50.0f) << "the absolute inline <span> kept an inline box's width";
     EXPECT_FLOAT_EQ(case5->get_rect().height, 20.0f) << "the absolute inline <span> kept an inline box's height";
+}
+
+// T-STYLE-UA-DISPLAY-DEFAULT-1: S012 probe 4 (`albers-seznam4.html`), verbatim.
+// Every paragraph is a single short line in a browser, because every tag in it
+// is inline by default. Each one used to be a block here and broke the line
+// around itself, which is how novinky.cz's "Dnes 17:32" `<time>` came to sit on
+// a line of its own. Asserted against a paragraph of plain text, so the test
+// does not depend on the line height.
+TEST(LayoutStyleIntegrationTest, PhrasingElementsTheUaSheetDoesNotListStayOnTheirLine) {
+    Hummingbird::Core::ArenaAllocator arena(1 << 20);
+    Hummingbird::Html::Parser html_parser(
+        arena,
+        "<!doctype html><html><head><title>albers probe 4</title></head><body>"
+        "<p id=\"plain\">A B</p>"
+        "<p id=\"r1\">A <time>time</time> B</p>"
+        "<p id=\"r2\">A <small>small</small> B</p>"
+        "<p id=\"r3\">A <label>label</label> B</p>"
+        "<p id=\"r4\">A <sup>sup</sup> B <sub>sub</sub> C</p>"
+        "<p id=\"r5\">A <abbr>abbr</abbr> B <cite>cite</cite> C <mark>mark</mark> D</p>"
+        "<p id=\"r6\">A <u>u</u> B <s>s</s> C <q>q</q> D <kbd>kbd</kbd> E</p>"
+        "<p id=\"r7\">A <bdi>bdi</bdi> B <data>data</data> C <dfn>dfn</dfn> D <var>var</var> E <samp>samp</samp> F</p>"
+        "<p id=\"r8\">A <picture>picture</picture> B <ins>ins</ins> C <del>del</del> D <big>big</big> E <tt>tt</tt> "
+        "F</p>"
+        "</body></html>");
+    auto parsed = html_parser.parse();
+    ASSERT_TRUE(parsed.dom);
+    Parser parser("body{margin:8px;font-family:Arial,sans-serif;font-size:16px} p{margin:4px 0}");
+    auto sheet = parser.parse();
+    StyleEngine engine;
+    engine.apply(sheet, parsed.dom.get());
+
+    TreeBuilder builder;
+    auto render_root = builder.build(parsed.dom.get());
+    ASSERT_NE(render_root, nullptr);
+    Hummingbird::Test::TestGraphicsContext context;
+    const Rect viewport{0, 0, 1000, 600};
+    render_root->layout(context, {viewport, SizeConstraint::Definite, viewport.width});
+
+    const auto* plain = find_render_by_id(render_root.get(), "plain");
+    ASSERT_NE(plain, nullptr);
+    const float one_line = plain->get_rect().height;
+    ASSERT_GT(one_line, 0.0f);
+    for (int row = 1; row <= 8; ++row) {
+        const std::string id = "r" + std::to_string(row);
+        const auto* paragraph = find_render_by_id(render_root.get(), id);
+        ASSERT_NE(paragraph, nullptr) << id;
+        EXPECT_FLOAT_EQ(paragraph->get_rect().height, one_line)
+            << "probe 4 row " << row << " broke its line: one of its tags laid out as a block";
+    }
 }

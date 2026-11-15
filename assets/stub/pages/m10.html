@@ -1304,6 +1304,24 @@
       </div>
 
       <div class="card">
+        <h2>Elements the browser does not list are inline</h2>
+        <p class="card-lead">CSS gives <code>display</code> the initial value <code>inline</code>, so
+          an element the browser&rsquo;s own stylesheet does not mention flows inside its line. The
+          engine had it the other way round: block unless one of ten tags. A
+          <code>&lt;time&gt;</code>, <code>&lt;small&gt;</code> or <code>&lt;label&gt;</code> broke the
+          line around itself, so novinky.cz&rsquo;s &ldquo;Dnes 17:32&rdquo; sat on a line of its own,
+          and seznam.cz&rsquo;s search field had no height.</p>
+        <p>Published <time>Dnes 17:32</time> by <small>the desk</small>, filed under
+          <label>news</label>, with <abbr>CSS</abbr>, <mark>a highlight</mark>, <kbd>Ctrl</kbd>,
+          x<sup>2</sup> and H<sub>2</sub>O.</p>
+        <div>A custom element, <my-badge>my-badge</my-badge>, stays in its sentence too.</div>
+        <p class="note">Added in M10: unlisted elements default to inline. The paragraph above should
+          be one flowing sentence, wrapping only where the card is too narrow. <code>&lt;source&gt;</code>,
+          <code>&lt;template&gt;</code> and their kind make no box at all; <code>&lt;noscript&gt;</code>
+          is still rendered, on purpose, until scripts can write their own stylesheets in.</p>
+      </div>
+
+      <div class="card">
         <h2>Home, End, PageUp and PageDown</h2>
         <p class="card-lead">The wheel was the only way to move a long page, and this one is long
           on purpose. <kbd>End</kbd> should land on this card, <kbd>Home</kbd> on the title,
