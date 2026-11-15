@@ -2,6 +2,7 @@
 
 #include <gtest/gtest.h>
 
+#include <initializer_list>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -20,6 +21,7 @@
 #include "style/compute/FontFaceRegistry.h"
 #include "style/compute/StylesheetSource.h"
 #include "style/parser/CssParser.h"
+#include "style/selector/SelectorMatcher.h"
 #include "test_utils/TestGraphicsContext.h"
 
 using namespace Hummingbird::Css;
@@ -676,6 +678,144 @@ TEST(StyleEngineTest, AudioWithControlsIsAnAtomicInlineAndAuthorDisplayStillWins
     EXPECT_EQ(display_of("label"), ComputedStyle::Display::Block) << "an author display beats the UA default";
     EXPECT_EQ(display_of("section"), ComputedStyle::Display::Inline);
     EXPECT_EQ(display_of("source"), ComputedStyle::Display::Block);
+}
+
+// --- ::before / ::after (T-CSS-GENERATED-CONTENT-1, geometry slice) --------
+//
+// seznam.cz's feed thumbnails and clearfix, verbatim where the rule is
+// verbatim. The thumbnail wrapper has no height of its own: a `:before` with
+// `padding-top: 56.25%` and empty content gives it one, and without it all 150
+// feed images laid out with zero area.
+namespace {
+struct PseudoFixture {
+    Hummingbird::Core::ArenaAllocator arena{1 << 16};
+    Hummingbird::Html::Parser::Result parsed;
+
+    PseudoFixture(const char* html, const char* css) {
+        Hummingbird::Html::Parser html_parser(arena, html);
+        parsed = html_parser.parse();
+        Parser parser(css);
+        auto sheet = parser.parse();
+        StyleEngine engine;
+        engine.apply(sheet, parsed.dom.get());
+    }
+
+    std::shared_ptr<const ComputedStyle> style(std::string_view id) const {
+        const auto* element = find_element_by_id(parsed.dom.get(), id);
+        EXPECT_NE(element, nullptr) << id;
+        return element ? element->get_computed_style() : nullptr;
+    }
+};
+}  // namespace
+
+TEST(StyleEngineTest, TheSeznamThumbnailBeforeIsABlockWithAPercentagePaddingTop) {
+    PseudoFixture page(
+        "<html><body><div class=\"article article--normal-image\" id=\"article\">"
+        "<a class=\"article__img-wrap\" id=\"wrap\"><img class=\"article__img\" id=\"img\"></a></div></body></html>",
+        ".article--normal-image .article__img-wrap:before{display:block;padding-top:56.25%;content:\"\";"
+        "background-color:#ccc}"
+        ".article--normal-image .article__img-wrap{float:left;position:relative;margin:0 .875rem .3125rem 0;"
+        "width:32.9%;overflow:hidden}"
+        ".article--normal-image .article__img{position:absolute;left:0;top:0;width:100%;height:100%}");
+
+    const auto wrap = page.style("wrap");
+    ASSERT_TRUE(wrap);
+    ASSERT_TRUE(wrap->before_style) << "the thumbnail's height comes from this box";
+    const ComputedStyle& before = *wrap->before_style;
+    EXPECT_EQ(before.display, ComputedStyle::Display::Block);
+    EXPECT_EQ(before.content, ComputedStyle::Content::EmptyString);
+    EXPECT_TRUE(before.has_percent_padding) << "padding-top: 56.25% stays a percentage for layout to resolve";
+    EXPECT_FLOAT_EQ(before.padding_percent.top, 56.25f);
+    ASSERT_TRUE(before.background.has_value());
+    EXPECT_EQ(before.background->r, 0xcc);
+    EXPECT_FALSE(wrap->after_style) << "no ::after rule matched";
+
+    const auto article = page.style("article");
+    ASSERT_TRUE(article);
+    EXPECT_FALSE(article->before_style) << "the rule's key compound is the wrap, not the article";
+    EXPECT_EQ(article->padding.top, 0.0f) << "a ::before rule must not style its originating element";
+    const auto img = page.style("img");
+    ASSERT_TRUE(img);
+    EXPECT_FALSE(img->before_style);
+}
+
+TEST(StyleEngineTest, AClearfixAfterKeepsClearAndAnEmptyBox) {
+    PseudoFixture page(
+        "<html><body><div class=\"cf\" id=\"block\">x</div><div class=\"sp\" id=\"space\">x</div>"
+        "<span class=\"sp-inline\" id=\"inline-space\">x</span><div class=\"article\" id=\"table\">x</div>"
+        "</body></html>",
+        ".cf:after{content:\"\";display:block;clear:both}"
+        ".sp:after{content:\" \";display:block;clear:both}"
+        ".sp-inline:after{content:\" \"}"
+        // seznam.cz's own clearfix, verbatim. `display: table` is not a value
+        // this engine has, so the box stays inline and its space is text.
+        ".article:after{display:table;clear:both;content:\" \"}");
+
+    const auto block = page.style("block");
+    ASSERT_TRUE(block && block->after_style);
+    EXPECT_EQ(block->after_style->display, ComputedStyle::Display::Block);
+    EXPECT_EQ(block->after_style->clear, ComputedStyle::Clear::Both);
+    EXPECT_FALSE(block->before_style);
+
+    const auto space = page.style("space");
+    ASSERT_TRUE(space && space->after_style) << "a lone space in a block-level box renders nothing";
+    EXPECT_EQ(space->after_style->content, ComputedStyle::Content::EmptyString);
+
+    const auto inline_space = page.style("inline-space");
+    ASSERT_TRUE(inline_space);
+    EXPECT_FALSE(inline_space->after_style) << "an inline space is text, which this slice does not generate";
+    const auto table = page.style("table");
+    ASSERT_TRUE(table);
+    EXPECT_FALSE(table->after_style) << "display: table is unsupported, so this is an inline space too";
+}
+
+TEST(StyleEngineTest, APseudoElementWithTextOrNoContentGeneratesNoBox) {
+    PseudoFixture page(
+        "<html><body><p class=\"glyph\" id=\"glyph\">x</p><p class=\"bare\" id=\"bare\">x</p>"
+        "<p class=\"none\" id=\"none\">x</p><p class=\"hidden\" id=\"hidden\">x</p>"
+        "<p class=\"later\" id=\"later\">x</p><p class=\"gone\" id=\"gone\">x</p>"
+        "<input class=\"glyph-free\" id=\"input\"></body></html>",
+        ".glyph:before{content:\"\\2022\";display:inline-block;width:8px;height:8px}"
+        ".bare:before{display:block;height:10px}"
+        ".none:before{content:none;display:block;height:10px}"
+        ".hidden:before{content:\"\";display:none}"
+        // The LAST content declaration wins, and it is text: no empty box.
+        ".later:before{content:\"\";display:block;height:10px} .later:before{content:\"x\"}"
+        ".gone{display:none} .gone:before{content:\"\";display:block}"
+        ".glyph-free:before{content:\"\";display:block;height:10px}");
+    for (const char* id : {"glyph", "bare", "none", "hidden", "later", "gone", "input"}) {
+        const auto style = page.style(id);
+        ASSERT_TRUE(style) << id;
+        EXPECT_FALSE(style->before_style) << id << ": generated a box it must not";
+    }
+}
+
+TEST(StyleEngineTest, APseudoElementInheritsFromItsElementAndIsBlockifiedLikeAChild) {
+    PseudoFixture page(
+        "<html><body><div class=\"row\" id=\"row\" style=\"color:#00ff00\">x</div>"
+        "<span class=\"f\" id=\"float\">x</span></body></html>",
+        ".row{display:flex;font-size:20px} .row::before{content:\"\";width:2em}"
+        ".f::after{content:\"\";float:left;width:10px;height:10px}");
+    const auto row = page.style("row");
+    ASSERT_TRUE(row && row->before_style);
+    EXPECT_EQ(row->before_style->display, ComputedStyle::Display::Block) << "a flex container's child is a flex item";
+    EXPECT_EQ(row->before_style->color.g, 255) << "color inherits from the originating element";
+    ASSERT_TRUE(row->before_style->width.has_value());
+    EXPECT_FLOAT_EQ(row->before_style->width->px, 40.0f) << "em resolves against the element's font-size";
+    const auto floated = page.style("float");
+    ASSERT_TRUE(floated && floated->after_style);
+    EXPECT_EQ(floated->after_style->display, ComputedStyle::Display::Block) << "a float is blockified (§9.7)";
+}
+
+TEST(StyleEngineTest, QuerySelectorShapedMatchingNeverMatchesAPseudoElementSelector) {
+    PseudoFixture page("<html><body><p class=\"x\" id=\"p\">x</p></body></html>", "");
+    Parser parser(".x::before { content: \"\"; }");
+    auto sheet = parser.parse();
+    ASSERT_EQ(sheet.rules.size(), 1u);
+    const auto* p = find_element_by_id(page.parsed.dom.get(), "p");
+    ASSERT_NE(p, nullptr);
+    EXPECT_FALSE(matches_selector(p, sheet.rules[0].selectors[0])) << "querySelector('.x::before') finds no element";
+    EXPECT_TRUE(matches_originating_element(p, sheet.rules[0].selectors[0]));
 }
 
 TEST(StyleEngineTest, HiddenUntilFoundIsNotDisplayNone) {

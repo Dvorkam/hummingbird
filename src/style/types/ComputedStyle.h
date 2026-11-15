@@ -1,7 +1,9 @@
 #pragma once
 
+#include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
@@ -449,6 +451,72 @@ struct ComputedStyle {
     ListStyleType list_style_type = ListStyleType::Disc;
     ListStylePosition list_style_position = ListStylePosition::Outside;
     CustomProperties custom_properties;
+
+    // --- Generated content (T-CSS-GENERATED-CONTENT-1, geometry slice) ------
+    //
+    // `content`, as far as this engine renders it. Not inherited; meaningful on
+    // a `::before` / `::after` style only. `Unsupported` is every value with
+    // something to SHOW (a non-empty string, `attr()`, a counter, an image,
+    // quotes): the engine cannot render it yet, so it must not generate an
+    // empty box that looks handled. `normal` and `none` both mean "no box" on
+    // these two pseudo-elements. `Whitespace` is a string of spaces, tabs and
+    // newlines only (the `content: " "` clearfix): it renders as nothing in a
+    // block-level box whose white-space collapses, and as a space anywhere
+    // else, so the cascade decides between the two once `display` is known.
+    enum class Content { Normal, None, EmptyString, Whitespace, Unsupported };
+    Content content = Content::Normal;
+
+    // The `content` value as `consume_content_declaration` keeps it: source
+    // text, strings re-quoted with `"`. `inherit`, `initial` and `unset` read
+    // as `normal`: the initial value, and what an element's own `content`
+    // nearly always is, since `content` on an element does nothing here.
+    static constexpr std::string_view kCollapsibleSpaces = " \t\n";
+    static Content content_from_text(std::string_view text) {
+        if (text == "\"\"") return Content::EmptyString;
+        if (text.size() > 2 && text.front() == '"' && text.back() == '"' &&
+            text.substr(1, text.size() - 2).find_first_not_of(kCollapsibleSpaces) == std::string_view::npos) {
+            return Content::Whitespace;
+        }
+        std::string lowered(text);
+        for (char& c : lowered) {
+            if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+        }
+        if (lowered == "none") return Content::None;
+        if (lowered == "normal" || lowered == "initial" || lowered == "unset" || lowered == "inherit") {
+            return Content::Normal;
+        }
+        return Content::Unsupported;
+    }
+
+    // THE STYLE -> LAYOUT CONTRACT FOR GENERATED BOXES (Albers -> Euclid).
+    //
+    // Set on an ELEMENT's computed style, and only there, when its `::before`
+    // (`::after`) generates a box. Null means "no box": no rule matched, or
+    // `content` computed to anything but `EmptyString`, or `display` to
+    // `none`, or the element generates no box of its own (`display: none`), or
+    // it is a void or replaced element (`<img>`, `<input>`, `<br>`,
+    // `<select>`, `<textarea>`, `<svg>`, `<video>`, ...), which browsers give
+    // no generated content either.
+    //
+    // A non-null style is final and self-contained:
+    //   * inherited properties come from the originating element;
+    //   * `display` is already blockified where CSS says so: by float or
+    //     absolute/fixed position (CSS 2.1 §9.7), and as a flex item when the
+    //     originating element is a flex container, since the pseudo-element is
+    //     that element's child;
+    //   * `content` is always `EmptyString` (a whitespace-only string in a
+    //     block-level box with collapsing white-space is normalised to it,
+    //     since it renders nothing): the box holds NO text and no children. Its size comes from its own
+    //     width/height/padding/border, which is the whole point of this slice (`padding-top: 56.25%` aspect boxes,
+    //     `display: table; clear: both` clearfixes).
+    //
+    // Layout builds the box from `display` like any element's box, as the
+    // FIRST (`before_style`) or LAST (`after_style`) child of the originating
+    // element's principal box. It has no DOM node of its own. Copies of an
+    // element's style made for anonymous boxes must not generate boxes again;
+    // only the style the element itself carries does.
+    std::shared_ptr<const ComputedStyle> before_style;
+    std::shared_ptr<const ComputedStyle> after_style;
 };
 
 inline ComputedStyle default_computed_style() {
