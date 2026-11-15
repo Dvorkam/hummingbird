@@ -133,3 +133,76 @@ TEST(OffscreenGraphicsTest, RefusesAnEmptyCanvasAndAMalformedBitmap) {
     ImageBitmap empty;
     EXPECT_NE(Hummingbird::write_png_file(empty, "unused.png"), "");
 }
+
+namespace {
+
+// A "font" that is really an HTML error page, written where the engine keeps
+// downloaded web fonts: the shape of a remote @font-face whose server
+// answered 404 (S036).
+std::string write_junk_font(const std::string& name) {
+    const auto dir = std::filesystem::temp_directory_path() / "hummingbird" / "fonts";
+    std::filesystem::create_directories(dir);
+    const auto path = dir / name;
+    std::ofstream(path, std::ios::binary) << "<html><body><h1>404 Not Found</h1></body></html>";
+    return path.string();
+}
+
+int count_dark_pixels(const ImageBitmap& pixels) {
+    int dark = 0;
+    for (int y = 0; y < pixels.height; ++y) {
+        for (int x = 0; x < pixels.width; ++x) {
+            if (pixel_at(pixels, x, y).r < 64) ++dark;
+        }
+    }
+    return dark;
+}
+
+}  // namespace
+
+// T-FONT-FAILED-LOAD-FALLBACK-1: text whose font cannot be loaded used to
+// measure zero wide and paint nothing. Chrome draws it in a fallback face; so
+// do we, in the bundled default, and measuring agrees with painting.
+TEST(OffscreenGraphicsTest, TextWhoseFontCannotLoadIsDrawnInTheDefaultFace) {
+    const std::string unusable[] = {write_junk_font("brunel-fallback-junk.font"),
+                                    std::string("assets/fonts/does-not-exist.ttf"), std::string()};
+    Hummingbird::TextStyle reference;
+    reference.font_path = Hummingbird::Core::Utils::resolve_asset_path_string(Hummingbird::kDefaultSansFont);
+    reference.font_size = 24.0f;
+    auto graphics = Hummingbird::create_offscreen_graphics_context(160, 40);
+    ASSERT_NE(graphics, nullptr);
+    const float expected_width = graphics->measure_text("Hello", reference).width;
+    ASSERT_GT(expected_width, 0.0f);
+
+    for (const std::string& font_path : unusable) {
+        Hummingbird::TextStyle style = reference;
+        style.font_path = font_path;
+        style.color = Color{0, 0, 0, 255};
+        EXPECT_FLOAT_EQ(graphics->measure_text("Hello", style).width, expected_width) << "'" << font_path << "'";
+
+        graphics->set_viewport({0, 0, 160, 40});
+        graphics->clear(Color{255, 255, 255, 255});
+        graphics->draw_text("Hello", 4.0f, 4.0f, style);
+        ImageBitmap pixels;
+        ASSERT_TRUE(graphics->read_pixels(pixels));
+        EXPECT_GT(count_dark_pixels(pixels), 50) << "no text painted for '" << font_path << "'";
+    }
+}
+
+// Monospace text falls back to the monospace default, so a code block keeps
+// its column widths.
+TEST(OffscreenGraphicsTest, MonospaceTextFallsBackToTheMonospaceDefault) {
+    auto graphics = Hummingbird::create_offscreen_graphics_context(40, 20);
+    ASSERT_NE(graphics, nullptr);
+    Hummingbird::TextStyle mono;
+    mono.font_path = Hummingbird::Core::Utils::resolve_asset_path_string(Hummingbird::kDefaultMonospaceFont);
+    mono.font_size = 20.0f;
+    mono.monospace = true;
+    Hummingbird::TextStyle broken = mono;
+    broken.font_path = write_junk_font("brunel-fallback-junk-mono.font");
+
+    const float mono_width = graphics->measure_text("iiii", mono).width;
+    EXPECT_FLOAT_EQ(graphics->measure_text("iiii", broken).width, mono_width);
+    Hummingbird::TextStyle sans = mono;
+    sans.font_path = Hummingbird::Core::Utils::resolve_asset_path_string(Hummingbird::kDefaultSansFont);
+    EXPECT_NE(graphics->measure_text("iiii", sans).width, mono_width) << "the check could not tell the faces apart";
+}

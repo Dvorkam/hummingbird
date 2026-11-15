@@ -2,6 +2,7 @@
 
 #include <algorithm>
 
+#include "core/GraphicsTypes.h"
 #include "core/utils/AssetPath.h"
 #include "engine/tab/Tab.h"
 #include "layout/geometry/Geometry.h"
@@ -22,7 +23,7 @@ constexpr int kTabWidth = 160;
 }  // namespace
 
 TabStrip::TabStrip() {
-    style_.font_path = Hummingbird::Core::Utils::resolve_asset_path_string("assets/fonts/Roboto-Regular.ttf");
+    style_.font_path = Hummingbird::Core::Utils::resolve_asset_path_string(Hummingbird::kDefaultSansFont);
     style_.font_size = kTextSize;
     style_.color = kTabText;
 }

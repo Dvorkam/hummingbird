@@ -28,6 +28,7 @@
 #include <utility>
 #include <vector>
 
+#include "core/GraphicsTypes.h"
 #include "core/platform_api/IImageDecoder.h"
 #include "core/utils/AssetPath.h"
 #include "core/utils/Log.h"
@@ -38,6 +39,29 @@
 namespace Hummingbird::Platform {
 
 namespace {
+
+// The face a text run asked for, or the bundled default when that one cannot be
+// loaded: missing, refused by AssetPath, or not a font (a web font whose
+// download was an HTML error page). Chrome falls back the same way; before
+// this, such text measured zero wide and painted nothing
+// (T-FONT-FAILED-LOAD-FALLBACK-1). Measuring and drawing both come through
+// here, so the width layout reserves is the width of the face that paints.
+// `path` is the file actually used (the text cache keys on it).
+struct LoadedFont {
+    const FontSetup* setup = nullptr;
+    const std::string* path = nullptr;
+};
+
+LoadedFont load_text_font(const TextStyle& style) {
+    auto& cache = Blend2DFontCache::instance();
+    const std::string& requested = Hummingbird::Core::Utils::resolve_asset_path_string(style.font_path);
+    if (const FontSetup* setup = cache.get_or_load(requested, style.font_size)) {
+        return {setup, &requested};
+    }
+    const std::string& fallback =
+        Hummingbird::Core::Utils::resolve_asset_path_string(style.monospace ? kDefaultMonospaceFont : kDefaultSansFont);
+    return {cache.get_or_load(fallback, style.font_size), &fallback};
+}
 
 // Warns once per codepoint when the shaped text falls back to the missing
 // glyph (tofu), so font-coverage gaps surface in logs instead of only pixels.
@@ -541,9 +565,10 @@ void SDLGraphicsContext::draw_text_with_metrics(const std::string& text, float x
     }
     if (is_outside_viewport(m_viewport, x, y, target_width, target_height)) return;
 
-    const std::string& resolved_font = Hummingbird::Core::Utils::resolve_asset_path_string(style.font_path);
-    const FontSetup* font_setup = Blend2DFontCache::instance().get_or_load(resolved_font, style.font_size, false);
+    const LoadedFont loaded = load_text_font(style);
+    const FontSetup* font_setup = loaded.setup;
     if (!font_setup) return;
+    const std::string& resolved_font = *loaded.path;
 
     SDL_Texture* texture = nullptr;
     bool cached = false;
@@ -614,9 +639,10 @@ TextMetrics SDLGraphicsContext::measure_text(const std::string& text, const Text
         return {};
     }
 
-    const std::string& resolved_font = Hummingbird::Core::Utils::resolve_asset_path_string(style.font_path);
-    const FontSetup* font_setup = Blend2DFontCache::instance().get_or_load(resolved_font, style.font_size, true);
+    const LoadedFont loaded = load_text_font(style);
+    const FontSetup* font_setup = loaded.setup;
     if (!font_setup) return {0, 0};
+    const std::string& resolved_font = *loaded.path;
 
     BLGlyphBuffer glyphBuffer;
     glyphBuffer.setUtf8Text(text.c_str());
