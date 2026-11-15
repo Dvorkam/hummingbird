@@ -50,8 +50,12 @@ public:
     // that buckets by id/class/tag is only worth having if `universal` stays
     // small, because every element walks all of that bucket.
     struct Stats {
-        size_t nodes = 0;                 // every DOM node visited
-        size_t elements = 0;              // those that could match a selector
+        size_t nodes = 0;     // every DOM node visited
+        size_t elements = 0;  // those that could match a selector
+        // `::before` / `::after` rule lookups (the content-only probe and,
+        // when it matches, the full cascade), and how many produced a box.
+        size_t pseudo_elements = 0;
+        size_t pseudo_element_boxes = 0;
         size_t candidates = 0;            // (rule, selector) pairs considered, summed
         size_t universal_candidates = 0;  // of those, ones from the unbucketed set
         size_t selector_matches = 0;      // candidates that actually matched

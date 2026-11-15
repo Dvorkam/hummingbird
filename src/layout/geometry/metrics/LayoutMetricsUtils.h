@@ -193,16 +193,24 @@ inline float compute_available_width(const Css::ComputedStyle* style, const Rect
     return available;
 }
 
+// A `width` / `height` in the box's own box-sizing, converted to a BORDER-BOX
+// size. Under `border-box` the declared size includes padding and border, and
+// the CONTENT size it leaves is floored at zero (CSS Box Sizing 3 §3.1), so the
+// border box is never smaller than its padding plus border. Returning the
+// declared size unfloored made `height: 0; padding-top: 56.25%; box-sizing:
+// border-box` a box of height ZERO; that is every aspect-ratio thumbnail frame
+// on seznam.cz, because the page sets `*, :before, :after { box-sizing:
+// border-box }` and the frame is a `::before` declaring `height: 0`.
 inline float resolve_border_box_width(const Css::ComputedStyle* style, float width, const Insets& insets) {
     if (style && style->box_sizing == Css::ComputedStyle::BoxSizing::BorderBox) {
-        return width;
+        return std::max(width, insets.left + insets.right);
     }
     return width + insets.left + insets.right;
 }
 
 inline float resolve_border_box_height(const Css::ComputedStyle* style, float height, const Insets& insets) {
     if (style && style->box_sizing == Css::ComputedStyle::BoxSizing::BorderBox) {
-        return height;
+        return std::max(height, insets.top + insets.bottom);
     }
     return height + insets.top + insets.bottom;
 }

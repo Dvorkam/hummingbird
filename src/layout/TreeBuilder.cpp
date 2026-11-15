@@ -13,6 +13,7 @@
 #include "layout/TagRenderMap.h"
 #include "layout/flow/InlineBox.h"
 #include "layout/geometry/PositioningUtils.h"
+#include "layout/table/RenderTable.h"
 #include "style/types/ComputedStyle.h"
 
 namespace Hummingbird::Layout {
@@ -139,6 +140,68 @@ bool splits_the_inline(const RenderObject& child) {
     return !Positioning::is_out_of_flow(style);
 }
 
+// The `::before` (`::after`) box of `element`, or null when it generates
+// none. Whether it does is the cascade's decision, recorded as a non-null
+// `before_style` (`after_style`); see the contract on those fields in
+// `ComputedStyle.h`. The box is built from the pseudo-element's `display` by
+// the same mapping as an element's box, and it never has children: this slice
+// generates no text (`content: ""` only).
+std::unique_ptr<RenderObject> create_generated_box(const DOM::Element& element, RenderObject::GeneratedBox which) {
+    const auto style = element.get_computed_style();
+    if (!style) {
+        return nullptr;
+    }
+    const auto& pseudo_style = which == RenderObject::GeneratedBox::Before ? style->before_style : style->after_style;
+    if (!pseudo_style) {
+        return nullptr;
+    }
+    auto box = create_render_for_display(nullptr, pseudo_style->display);
+    if (box) {
+        box->make_generated_box(&element, which);
+    }
+    return box;
+}
+
+// A box whose children the layout code picks by TYPE, so a generated block
+// would sit in its child list and never be laid out. CSS wraps such a child in
+// anonymous table boxes (CSS 2.1 §17.2.1); this engine builds none yet, so a
+// table, row group or row generates no `::before` / `::after` box. A CELL is
+// an ordinary block container and does.
+bool lays_out_children_by_type(const RenderObject& box) {
+    return dynamic_cast<const RenderTable*>(&box) || dynamic_cast<const RenderTableSection*>(&box) ||
+           dynamic_cast<const RenderTableRow*>(&box);
+}
+
+RenderSequence build_recursive(const DOM::Node* node);
+
+// The boxes `node`'s principal box `box` contains, in order: its `::before`
+// box, the boxes of its DOM children, its `::after` box (CSS 2.1 §12.1:
+// "before and after the content of an element"). The generated boxes join the
+// sequence BEFORE an inline parent decides whether to split, so a block-level
+// `::before` inside an `<a>` splits the link like any block child would, and
+// the inline fragments keep the generated boxes at their ends.
+RenderSequence build_children(const DOM::Node* node, const RenderObject& box) {
+    RenderSequence children;
+    const auto* element = dynamic_cast<const DOM::Element*>(node);
+    const bool generates = element && !lays_out_children_by_type(box);
+    if (generates) {
+        if (auto before = create_generated_box(*element, RenderObject::GeneratedBox::Before)) {
+            children.push_back(std::move(before));
+        }
+    }
+    for (const auto& child_dom : node->get_children()) {
+        for (auto& child_render_object : build_recursive(child_dom.get())) {
+            children.push_back(std::move(child_render_object));
+        }
+    }
+    if (generates) {
+        if (auto after = create_generated_box(*element, RenderObject::GeneratedBox::After)) {
+            children.push_back(std::move(after));
+        }
+    }
+    return children;
+}
+
 RenderSequence build_recursive(const DOM::Node* node) {
     RenderSequence out;
     if (!node || is_display_none(node)) {
@@ -155,12 +218,7 @@ RenderSequence build_recursive(const DOM::Node* node) {
 
     // Built into a local list rather than appended straight onto the parent,
     // because whether this box keeps them depends on what they turn out to be.
-    RenderSequence children;
-    for (const auto& child_dom : node->get_children()) {
-        for (auto& child_render_object : build_recursive(child_dom.get())) {
-            children.push_back(std::move(child_render_object));
-        }
-    }
+    RenderSequence children = build_children(node, *render_object);
 
     // Only a `display: inline` box splits. An INLINE-BLOCK does not: it
     // establishes a block formatting context, so a block-level child is
@@ -250,13 +308,8 @@ std::unique_ptr<RenderObject> TreeBuilder::build_impl(const DOM::Node* dom_root)
         render_root->mark_as_initial_containing_block();
     }
 
-    for (const auto& child_dom : dom_root->get_children()) {
-        if (is_display_none(child_dom.get())) {
-            continue;
-        }
-        for (auto& child_render_object : build_recursive(child_dom.get())) {
-            render_root->append_child(std::move(child_render_object));
-        }
+    for (auto& child_render_object : build_children(dom_root, *render_root)) {
+        render_root->append_child(std::move(child_render_object));
     }
 
     return render_root;

@@ -3,6 +3,7 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "core/ArenaAllocator.h"
 #include "core/dom/DomFactory.h"
@@ -14,6 +15,7 @@
 #include "layout/geometry/PositioningUtils.h"
 #include "style/compute/StyleEngine.h"
 #include "style/parser/CssParser.h"
+#include "test_utils/LayoutInvariants.h"
 #include "test_utils/TestGraphicsContext.h"
 
 using namespace Hummingbird::Layout;
@@ -532,4 +534,240 @@ TEST(LayoutStyleIntegrationTest, PhrasingElementsTheUaSheetDoesNotListStayOnThei
         EXPECT_FLOAT_EQ(paragraph->get_rect().height, one_line)
             << "probe 4 row " << row << " broke its line: one of its tags laid out as a block";
     }
+}
+
+// --- Generated boxes: `::before` / `::after` with `content: ""` -------------
+//
+// T-CSS-GENERATED-CONTENT-1, geometry slice. The cascade hands layout a
+// `before_style` / `after_style` (Albers's contract on those fields); layout
+// builds a box from its `display` as the first / last child of the element's
+// box. The box has no DOM node: `get_dom_node()` is null and
+// `originating_element()` names the element.
+namespace {
+
+class GeneratedBoxTest : public ::testing::Test {
+protected:
+    Hummingbird::Core::ArenaAllocator arena{1 << 20};
+    Hummingbird::Test::TestGraphicsContext context;
+    Hummingbird::Core::ArenaPtr<Node> dom;
+    std::unique_ptr<RenderObject> root;
+    Rect viewport{0, 0, 800, 600};
+
+    void build(std::string_view html, const std::string& css) {
+        Hummingbird::Html::Parser html_parser(arena, html);
+        dom = std::move(html_parser.parse().dom);
+        apply_styles(css);
+        TreeBuilder builder;
+        root = builder.build(dom.get());
+        lay_out();
+    }
+
+    void apply_styles(const std::string& css) {
+        Parser parser(css);
+        auto sheet = parser.parse();
+        StyleEngine engine;
+        engine.apply(sheet, dom.get());
+    }
+
+    void lay_out() {
+        root->layout(context, {viewport, SizeConstraint::Definite, viewport.width});
+        Positioning::apply_positioning(*root, context, viewport);
+    }
+
+    const RenderObject* box(std::string_view id) {
+        const auto* found = find_render_by_id(root.get(), id);
+        EXPECT_NE(found, nullptr) << id;
+        return found;
+    }
+
+    // The generated children of `parent`, in tree order.
+    static std::vector<const RenderObject*> generated_children(const RenderObject* parent) {
+        std::vector<const RenderObject*> out;
+        if (!parent) return out;
+        for (const auto& child : parent->get_children()) {
+            if (child->generated_box() != RenderObject::GeneratedBox::None) out.push_back(child.get());
+        }
+        return out;
+    }
+};
+
+}  // namespace
+
+// The reported case: `euclid-float-inline.html` (S012, E3) cases 3 and 4,
+// declarations verbatim. seznam.cz's `.article__img-wrap:before{display:block;
+// padding-top:56.25%;content:""}` is the ONLY thing that gives the thumbnail
+// wrapper a height; the picture inside is absolute at 100% x 100% of it. With
+// the rule dropped the wrapper was 0 tall and so was every thumbnail on the
+// page (the zero-area invariant's 150 feed-card images). Chrome: 100.67 x 56.63.
+TEST_F(GeneratedBoxTest, TheSeznamThumbnailWrapperTakesItsHeightFromItsBeforeBox) {
+    build(
+        "<html><body>"
+        "<div class=\"box\"><span id=\"w3\" class=\"wrap\"><span id=\"p3\" class=\"pic\"></span></span>3: span</div>"
+        "<div class=\"box\"><div id=\"w4\" class=\"wrap\"><span id=\"p4\" class=\"pic\"></span></div>4: div</div>"
+        "</body></html>",
+        "body{margin:10px;font:14px sans-serif}"
+        ".box{width:306px;border:1px solid #888;margin-bottom:10px;overflow:hidden}"
+        ".wrap{float:left;position:relative;width:32.9%;overflow:hidden;margin-right:14px}"
+        ".wrap::before{display:block;padding-top:56.25%;content:\"\";background:#ccc}"
+        ".pic{display:block;position:absolute;top:0;left:0;width:100%;height:100%;background:blue}");
+
+    for (const char* id : {"w3", "w4"}) {
+        const RenderObject* wrap = box(id);
+        ASSERT_NE(wrap, nullptr);
+        EXPECT_NEAR(wrap->get_rect().width, 100.674f, 0.01f) << id;
+        EXPECT_NEAR(wrap->get_rect().height, 56.629f, 0.01f) << id << ": 56.25% of the 100.674px wrapper's width";
+        const auto generated = generated_children(wrap);
+        ASSERT_EQ(generated.size(), 1u) << id;
+        EXPECT_EQ(generated[0], wrap->get_children().front().get()) << id << ": ::before is the FIRST child";
+    }
+    ASSERT_NE(box("p3"), nullptr);
+    ASSERT_NE(box("p4"), nullptr);
+    EXPECT_NEAR(box("p3")->get_rect().height, 56.629f, 0.01f) << "the picture fills what the ::before reserved";
+    EXPECT_NEAR(box("p4")->get_rect().width, 100.674f, 0.01f);
+    EXPECT_LAYOUT_INVARIANTS(*root, viewport);
+}
+
+// The LIVE shape (seznam.cz, 2026-11-15 capture), which is not the S012 one:
+// the thumbnail is now a flex ITEM of a column flex wrapper, and the frame is
+// the `<a>` itself. Declarations from homepage.min.css and the capture
+// verbatim: `.mol-article-content__image-wrap{width:32.9%;flex:0 0 32.9%}` in a
+// `d-flex flex-wrap` row, the wrapper `d-flex flex-column position-relative`,
+// the link `d-block position-relative` with `{float:left;width:100%}` and
+// `:before{display:block;padding-top:56.25%;width:100%;height:0;content:""}`,
+// the picture `d-block position-absolute` with `{left:0;top:0;width:100%;
+// height:100%}`. Capture: wrapper 189.612 wide, link and picture 189.612 x 0.
+TEST_F(GeneratedBoxTest, TheLiveSeznamThumbnailInAColumnFlexWrapperKeepsItsBeforeHeight) {
+    build(
+        "<div class=\"content\"><div id=\"wrap\" class=\"image-wrap\"><a id=\"link\" class=\"link\">"
+        "<picture id=\"pic\" class=\"pic\"></picture></a></div><div>headline</div></div>",
+        "*,:after,:before{box-sizing:border-box}"
+        "body,div{margin:0;padding:0}"
+        ".content{display:flex;flex-wrap:wrap;position:relative;width:576.329px}"
+        ".image-wrap{display:flex;flex-direction:column;position:relative;margin-right:.75rem;width:32.9%;"
+        "flex:0 0 32.9%}"
+        ".link{display:block;position:relative;float:left;width:100%}"
+        ".link:before{display:block;padding-top:56.25%;width:100%;height:0;content:\"\";"
+        "background-color:rgba(0,0,0,.05)}"
+        ".pic{display:block;position:absolute;left:0;top:0;width:100%;height:100%}");
+
+    ASSERT_NE(box("wrap"), nullptr);
+    ASSERT_NE(box("link"), nullptr);
+    ASSERT_NE(box("pic"), nullptr);
+    EXPECT_NEAR(box("wrap")->get_rect().width, 189.612f, 0.01f);
+    ASSERT_EQ(generated_children(box("link")).size(), 1u);
+    EXPECT_NEAR(box("link")->get_rect().height, 106.657f, 0.01f) << "56.25% of the 189.612px link";
+    EXPECT_NEAR(box("pic")->get_rect().height, 106.657f, 0.01f) << "the picture fills the link";
+}
+
+// Order, identity and contribution: ::before first, ::after last, both block
+// boxes stacking with the element's own content, neither carrying a DOM node.
+TEST_F(GeneratedBoxTest, BeforeAndAfterAreTheFirstAndLastChildAndHaveNoDomNode) {
+    build("<div id=\"d\"><p id=\"p\" style=\"height:5px\"></p></div>",
+          "body,div,p{margin:0;padding:0}"
+          "#d::before{content:\"\";display:block;height:10px}"
+          "#d::after{content:\"\";display:block;height:20px}");
+
+    const RenderObject* d = box("d");
+    ASSERT_NE(d, nullptr);
+    ASSERT_EQ(d->get_children().size(), 3u);
+    const auto& before = *d->get_children().front();
+    const auto& after = *d->get_children().back();
+    EXPECT_EQ(before.generated_box(), RenderObject::GeneratedBox::Before);
+    EXPECT_EQ(after.generated_box(), RenderObject::GeneratedBox::After);
+    EXPECT_EQ(before.get_dom_node(), nullptr) << "a generated box must not pass for its element";
+    EXPECT_EQ(before.originating_element(), d->get_dom_node());
+    EXPECT_EQ(after.originating_element(), d->get_dom_node());
+    ASSERT_NE(before.get_computed_style(), nullptr);
+    EXPECT_NE(before.get_computed_style(), d->get_computed_style()) << "reads the pseudo-element's own style";
+
+    EXPECT_FLOAT_EQ(before.get_rect().height, 10.0f);
+    EXPECT_FLOAT_EQ(box("p")->get_rect().y - d->get_rect().y, 10.0f);
+    EXPECT_FLOAT_EQ(after.get_rect().y - d->get_rect().y, 15.0f);
+    EXPECT_FLOAT_EQ(d->get_rect().height, 35.0f);
+}
+
+// An inline-block `::before` (the icon shape) is an atomic inline at the start
+// of its element's line content, so what follows starts after it.
+TEST_F(GeneratedBoxTest, AnInlineBlockBeforeTakesItsPlaceAtTheStartOfTheLine) {
+    build("<div id=\"line\"><span class=\"icon\"></span><i id=\"next\"></i></div>",
+          "body,div{margin:0;padding:0}"
+          ".icon::before{content:\"\";display:inline-block;width:30px;height:10px}"
+          "#next{display:inline-block;width:5px;height:5px}");
+
+    ASSERT_NE(box("line"), nullptr);
+    ASSERT_NE(box("next"), nullptr);
+    EXPECT_NEAR(box("next")->get_rect().x - box("line")->get_rect().x, 30.0f, 0.01f)
+        << "the element after the span starts where the 30px ::before ends";
+}
+
+// A block-level `::before` inside an inline is a block child of it, so it
+// splits the inline like any block (CSS 2.1 §9.2.1.1): the link's text goes
+// on the line after the 12px block, not beside it.
+TEST_F(GeneratedBoxTest, ABlockBeforeInsideAnInlineSplitsIt) {
+    build("<div id=\"d\"><a id=\"a\">text</a></div>",
+          "body,div{margin:0;padding:0}"
+          "#a::before{content:\"\";display:block;height:12px}");
+
+    const RenderObject* d = box("d");
+    ASSERT_NE(d, nullptr);
+    ASSERT_GE(d->get_children().size(), 2u);
+    EXPECT_EQ(d->get_children().front()->generated_box(), RenderObject::GeneratedBox::Before)
+        << "hoisted out of the inline to the block container";
+    EXPECT_FLOAT_EQ(d->get_children().front()->get_rect().height, 12.0f);
+    ASSERT_NE(box("a"), nullptr);
+    EXPECT_GE(box("a")->get_rect().y - d->get_rect().y, 12.0f) << "the link's text is below the block";
+}
+
+// The clearfix shape with a display the engine has: a `display: block;
+// clear: both` `::after` is placed below the float, so the container encloses
+// it. (seznam.cz's own clearfix is `display: table`, an unsupported value:
+// T-CSS-DISPLAY-TABLE-VALUE-1.)
+//
+// The guard is the generated box's POSITION, not the container's height: this
+// engine already makes a plain block grow around a float it does not own
+// (Chrome gives the same container without the clearfix a height of 0), so the
+// height is 40 with or without the `::after`. That is a separate defect,
+// T-LAYOUT-FLOAT-CONTAINMENT-1.
+TEST_F(GeneratedBoxTest, ABlockClearfixAfterIsPlacedBelowTheFloat) {
+    build("<div id=\"c\"><div style=\"float:left;width:50px;height:40px\"></div></div>",
+          "body,div{margin:0;padding:0}"
+          "#c::after{content:\"\";display:block;clear:both}");
+
+    ASSERT_NE(box("c"), nullptr);
+    const auto generated = generated_children(box("c"));
+    ASSERT_EQ(generated.size(), 1u);
+    EXPECT_FLOAT_EQ(generated[0]->get_rect().y - box("c")->get_rect().y, 40.0f) << "cleared below the float";
+    EXPECT_FLOAT_EQ(box("c")->get_rect().height, 40.0f);
+}
+
+// No box where there must be none: `display: none` (the cascade's null), and
+// a table or row, whose children the layout picks by type (no anonymous table
+// objects yet). A cell is an ordinary block container and does get one.
+TEST_F(GeneratedBoxTest, NoBoxForDisplayNoneOrATableOrRowButACellHasOne) {
+    build("<div id=\"n\"></div><table id=\"t\"><tr id=\"r\"><td id=\"td\">x</td></tr></table>",
+          "#n::before{content:\"\";display:none;height:10px}"
+          "#t::before,#r::before,#td::before{content:\"\";display:block;height:10px}");
+
+    EXPECT_TRUE(generated_children(box("n")).empty());
+    EXPECT_TRUE(generated_children(box("t")).empty());
+    EXPECT_TRUE(generated_children(box("r")).empty());
+    EXPECT_EQ(generated_children(box("td")).size(), 1u);
+}
+
+// A style re-applied WITHOUT a rebuild replaces the element's ComputedStyle,
+// and with it the pseudo style. The generated box reads it through the node,
+// so it sees the new one (here: none, the rule is gone) rather than a pointer
+// into the freed old style; under ASan the cached-pointer version is a
+// use-after-free.
+TEST_F(GeneratedBoxTest, ARestyleWithoutARebuildDoesNotLeaveTheBoxReadingAFreedStyle) {
+    build("<div id=\"d\"></div>", "body,div{margin:0}#d::before{content:\"\";display:block;height:10px}");
+    ASSERT_NE(box("d"), nullptr);
+    ASSERT_FLOAT_EQ(box("d")->get_rect().height, 10.0f);
+
+    ASSERT_EQ(generated_children(box("d")).size(), 1u);
+    apply_styles("body,div{margin:0}");
+    const auto& before = *box("d")->get_children().front();
+    EXPECT_EQ(before.get_computed_style(), nullptr) << "the element no longer has a ::before style";
+    lay_out();
+    EXPECT_FLOAT_EQ(box("d")->get_rect().height, 0.0f);
 }

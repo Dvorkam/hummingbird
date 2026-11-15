@@ -7,6 +7,7 @@
 
 #include "html/HtmlTagNames.h"
 #include "style/registry/CssPropertyRegistry.h"
+#include "style/types/ComputedStyle.h"
 
 using namespace Hummingbird::Css;
 
@@ -1224,10 +1225,11 @@ TEST(CSSParserTest, AnUnknownPseudoClassDropsTheWholeRule) {
     EXPECT_TRUE(sheet.rules.empty()) << "the rule must be dropped, not widened to `div`";
 }
 
-TEST(CSSParserTest, APseudoElementDropsTheWholeRule) {
+TEST(CSSParserTest, AnUnsupportedPseudoElementDropsTheWholeRule) {
     // Leakage: `p::before` became `p`, so declarations meant for a generated box
-    // landed on the real element.
-    Parser parser("p::before { content: 'x'; color: red; }");
+    // landed on the real element. `::before`/`::after` are now parsed
+    // (T-CSS-GENERATED-CONTENT-1); every other pseudo-element is still dropped.
+    Parser parser("p::first-line { color: red; } p::selection { color: red; } p:first-letter { color: red; }");
     auto sheet = parser.parse();
     EXPECT_TRUE(sheet.rules.empty()) << "the rule must be dropped, not applied to every `p`";
 }
@@ -1306,7 +1308,7 @@ TEST(CSSParserTest, CheckedIsARecognisedPseudoClass) {
 TEST(CSSParserTest, OneInvalidSelectorInAListInvalidatesTheWholeRule) {
     // Per CSS Syntax the whole rule goes, not just the offending branch — so
     // the `a` here is not styled either.
-    Parser parser("a, p::before { color: red; }");
+    Parser parser("a, p::selection { color: red; }");
     auto sheet = parser.parse();
     EXPECT_TRUE(sheet.rules.empty());
 }
@@ -1602,4 +1604,53 @@ TEST(CSSParserTest, AVarAnywhereInAShorthandKeepsTheTextUnderEachLonghand) {
         EXPECT_EQ(decl.value.ident, "4px solid var(--bordeaux)");
         EXPECT_TRUE(decl.important);
     }
+}
+
+// --- ::before / ::after (T-CSS-GENERATED-CONTENT-1, geometry slice) --------
+
+TEST(CSSParserTest, BeforeAndAfterParseInBothSpellingsAndWeighAsATypeSelector) {
+    // seznam.cz writes the CSS 2 single-colon form.
+    Parser parser(
+        ".article__img-wrap:before { content: \"\"; } .a::before { content: \"\"; } "
+        ".article:after { content: \" \"; } .b::AFTER { content: none; }");
+    auto sheet = parser.parse();
+    ASSERT_EQ(sheet.rules.size(), 4u) << "a ::before/::after rule must parse, not be dropped";
+    EXPECT_EQ(sheet.rules[0].selectors[0].pseudo_element, PseudoElement::Before);
+    EXPECT_EQ(sheet.rules[1].selectors[0].pseudo_element, PseudoElement::Before);
+    EXPECT_EQ(sheet.rules[2].selectors[0].pseudo_element, PseudoElement::After);
+    EXPECT_EQ(sheet.rules[3].selectors[0].pseudo_element, PseudoElement::After);
+    EXPECT_EQ(sheet.rules[0].selectors[0].specificity(), 11) << "class 10 + pseudo-element 1";
+    ASSERT_EQ(sheet.rules[0].selectors[0].parts.size(), 1u);
+    EXPECT_EQ(sheet.rules[0].selectors[0].parts[0].classes.size(), 1u) << "the compound itself is unchanged";
+}
+
+TEST(CSSParserTest, APseudoElementAnywhereButTheEndDropsTheRule) {
+    Parser parser(
+        ".a::before .b { color: red; } .a::before:hover { color: red; } .a::before.b { color: red; } "
+        ".a:not(::before) { color: red; } .a:has(::after) { color: red; } .a::before::after { color: red; } "
+        ".a::after(x) { color: red; } .ok::after { content: \"\"; }");
+    auto sheet = parser.parse();
+    ASSERT_EQ(sheet.rules.size(), 1u) << "only the last rule is valid";
+    EXPECT_EQ(sheet.rules[0].selectors[0].parts[0].classes[0], "ok");
+}
+
+TEST(CSSParserTest, ContentKeepsItsSourceTextSoAnEmptyStringIsNotAKeyword) {
+    Parser parser(
+        "a { content: \"\"; } b { content: ''; } i { content: none; } p { content: \"none\"; } "
+        "q { content: \"\\2022\"; } s { content: attr(data-title); } u { content: \" \" !important; }");
+    auto sheet = parser.parse();
+    ASSERT_EQ(sheet.rules.size(), 7u);
+    const auto text = [&](size_t rule) {
+        EXPECT_EQ(sheet.rules[rule].declarations.size(), 1u);
+        return sheet.rules[rule].declarations.empty() ? std::string() : sheet.rules[rule].declarations[0].value.ident;
+    };
+    using C = ComputedStyle::Content;
+    EXPECT_EQ(ComputedStyle::content_from_text(text(0)), C::EmptyString);
+    EXPECT_EQ(ComputedStyle::content_from_text(text(1)), C::EmptyString) << "single quotes are the same string";
+    EXPECT_EQ(ComputedStyle::content_from_text(text(2)), C::None);
+    EXPECT_EQ(ComputedStyle::content_from_text(text(3)), C::Unsupported) << "a STRING reading none is text";
+    EXPECT_EQ(ComputedStyle::content_from_text(text(4)), C::Unsupported) << "the bullet glyph is text";
+    EXPECT_EQ(ComputedStyle::content_from_text(text(5)), C::Unsupported);
+    EXPECT_EQ(ComputedStyle::content_from_text(text(6)), C::Whitespace);
+    EXPECT_TRUE(sheet.rules[6].declarations[0].important);
 }
