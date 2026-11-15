@@ -1119,6 +1119,21 @@
       </div>
 
       <div class="card">
+        <h2>Breakpoints written in rem</h2>
+        <p class="card-lead">A media query in <code>em</code> or <code>rem</code> was skipped
+          whole, so every rule inside it was lost. seznam.cz writes all 648 of its
+          <code>@media</code> blocks that way, so its desktop layout never applied. In a media
+          query both units are the <em>initial</em> font size, 16px, whatever the page sets.</p>
+        <p class="mq-row"><span class="mq-wide">wide: min-width 48.0625rem (769px)</span><span
+            class="mq-narrow">narrow: max-width 48rem (768px)</span><span
+            class="mq-mid">mid: 30em to 1200px</span></p>
+        <p class="note">Added in M10: em and rem in <code>@media</code>. In a window wider than
+          768px the &ldquo;wide&rdquo; badge shows and &ldquo;narrow&rdquo; does not; make the
+          window narrower and they swap. &ldquo;mid&rdquo; shows between 480px and 1200px.
+          A comma list (<code>@media a, b</code>) is still skipped whole.</p>
+      </div>
+
+      <div class="card">
         <h2>A disclosure that opens without JavaScript</h2>
         <p class="card-lead">CSS gained a way to ask about an element&rsquo;s <em>contents</em>:
           <code>:has()</code> matches a box by what is inside it. That is what makes a checkbox
@@ -1212,21 +1227,6 @@
             if (!rejected) document.getElementById('depth-result').textContent = 'No limit reached';
           });
         </script>
-      </div>
-
-      <div class="card">
-        <h2>Breakpoints written in rem</h2>
-        <p class="card-lead">A media query in <code>em</code> or <code>rem</code> was skipped
-          whole, so every rule inside it was lost. seznam.cz writes all 648 of its
-          <code>@media</code> blocks that way, so its desktop layout never applied. In a media
-          query both units are the <em>initial</em> font size, 16px, whatever the page sets.</p>
-        <p class="mq-row"><span class="mq-wide">wide: min-width 48.0625rem (769px)</span><span
-            class="mq-narrow">narrow: max-width 48rem (768px)</span><span
-            class="mq-mid">mid: 30em to 1200px</span></p>
-        <p class="note">Added in M10: em and rem in <code>@media</code>. In a window wider than
-          768px the &ldquo;wide&rdquo; badge shows and &ldquo;narrow&rdquo; does not; make the
-          window narrower and they swap. &ldquo;mid&rdquo; shows between 480px and 1200px.
-          A comma list (<code>@media a, b</code>) is still skipped whole.</p>
       </div>
 
       <p class="note"><a href="https://example.dev/">&laquo; Back to the stub web</a></p>
