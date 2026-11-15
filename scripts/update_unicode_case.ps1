@@ -62,9 +62,11 @@ function Get-RecordedValue([string]$name) {
 }
 
 function Get-UpstreamBytes([string]$url) {
+    # Hash the bytes the server sent, not a re-encoding of pwsh's decoded
+    # string: SpecialCasing.txt has a non-ASCII comment line, and a charset
+    # guess would change the hash without the data changing.
     $response = Invoke-WebRequest -Uri $url -Headers @{ 'User-Agent' = 'hummingbird-unicode-updater' }
-    if ($response.Content -is [byte[]]) { return $response.Content }
-    return [System.Text.Encoding]::UTF8.GetBytes($response.Content)
+    return $response.RawContentStream.ToArray()
 }
 
 function Get-Sha256([byte[]]$bytes) {
