@@ -2373,6 +2373,92 @@ TEST(DocumentPipelineTest, ANewDocumentStartsUnscrolled) {
     EXPECT_FLOAT_EQ(fresh->scroll_offset().y, 0.0f) << "a new document must start at the top";
 }
 
+namespace {
+// The laid-out width of the element with `id`, or -1 when it has no box.
+float laid_out_width(const DocumentPipeline& pipeline, std::string_view id) {
+    std::function<float(const Hummingbird::Layout::RenderObject*)> find =
+        [&](const Hummingbird::Layout::RenderObject* box) -> float {
+        if (!box) return -1.0f;
+        const auto* element = dynamic_cast<const Hummingbird::DOM::Element*>(box->get_dom_node());
+        if (element) {
+            const auto* value = element->find_attribute("id");
+            if (value && *value == id) return box->get_rect().width;
+        }
+        for (const auto& child : box->get_children()) {
+            const float width = find(child.get());
+            if (width >= 0.0f) return width;
+        }
+        return -1.0f;
+    };
+    return find(pipeline.render_root());
+}
+
+// What Tab::relayout_if_viewport_changed does with a new window size.
+void resize_like_the_tab(DocumentPipeline& pipeline, Hummingbird::IGraphicsContext& graphics, const Rect& viewport) {
+    if (pipeline.needs_restyle_for_viewport(viewport)) {
+        pipeline.apply_styles_and_layout(graphics, viewport, "https://example.dev");
+    } else {
+        pipeline.relayout(graphics, viewport);
+    }
+}
+}  // namespace
+
+// T-CSS-VIEWPORT-UNITS-1, the resize half: vw/vh resolve to px in the cascade,
+// so a box sized in them keeps its old px after a resize unless the resize
+// restyles. Before this, only a crossed @media breakpoint did.
+TEST(DocumentPipelineTest, AViewportUnitBoxReresolvesWhenTheWindowIsResized) {
+    const std::string html =
+        "<html><head><style>body{margin:0} #half{width:50vw;height:10px}</style></head>"
+        "<body><div id=\"half\"></div></body></html>";
+    ResourceStore store;
+    auto provider = Hummingbird::create_resource_provider();
+    auto engine = Hummingbird::create_script_engine();
+    DocumentPipeline pipeline(&store, provider.get(), nullptr, std::move(engine));
+    TestGraphicsContext graphics;
+
+    ASSERT_TRUE(pipeline.parse_html(html));
+    pipeline.apply_styles_and_layout(graphics, {0, 0, 800, 600}, "https://example.dev");
+    ASSERT_FLOAT_EQ(laid_out_width(pipeline, "half"), 400.0f);
+
+    EXPECT_FALSE(pipeline.needs_restyle_for_viewport({0, 0, 800, 600})) << "same size, nothing to re-resolve";
+    EXPECT_TRUE(pipeline.needs_restyle_for_viewport({0, 0, 1000, 600}));
+    EXPECT_TRUE(pipeline.needs_restyle_for_viewport({0, 0, 800, 700})) << "vh pages depend on the height too";
+
+    resize_like_the_tab(pipeline, graphics, {0, 0, 1000, 600});
+    EXPECT_FLOAT_EQ(laid_out_width(pipeline, "half"), 500.0f);
+    resize_like_the_tab(pipeline, graphics, {0, 0, 640, 480});
+    EXPECT_FLOAT_EQ(laid_out_width(pipeline, "half"), 320.0f);
+    pipeline.reset();
+}
+
+// The cost side: a page that uses no viewport unit and no @media rule keeps the
+// plain relayout on resize. A full restyle per resized frame is real work on a
+// large page, so it is only paid where it changes something.
+TEST(DocumentPipelineTest, APageWithoutViewportUnitsDoesNotRestyleOnResize) {
+    const std::string html =
+        "<html><head><style>body{margin:0} #half{width:50%;height:10px}</style></head>"
+        "<body><div id=\"half\"></div></body></html>";
+    ResourceStore store;
+    auto provider = Hummingbird::create_resource_provider();
+    auto engine = Hummingbird::create_script_engine();
+    DocumentPipeline pipeline(&store, provider.get(), nullptr, std::move(engine));
+    TestGraphicsContext graphics;
+
+    ASSERT_TRUE(pipeline.parse_html(html));
+    pipeline.apply_styles_and_layout(graphics, {0, 0, 800, 600}, "https://example.dev");
+    EXPECT_FALSE(pipeline.needs_restyle_for_viewport({0, 0, 1000, 600}));
+    EXPECT_FALSE(pipeline.needs_restyle_for_viewport({0, 0, 800, 700}));
+    // And relayout alone gives what a full restyle at the new size gives.
+    resize_like_the_tab(pipeline, graphics, {0, 0, 1000, 600});
+    DocumentPipeline fresh(&store, provider.get(), nullptr, Hummingbird::create_script_engine());
+    ASSERT_TRUE(fresh.parse_html(html));
+    fresh.apply_styles_and_layout(graphics, {0, 0, 1000, 600}, "https://example.dev");
+    EXPECT_FLOAT_EQ(laid_out_width(pipeline, "half"), laid_out_width(fresh, "half"));
+    EXPECT_GT(laid_out_width(pipeline, "half"), 400.0f) << "the percentage box did not follow the window";
+    fresh.reset();
+    pipeline.reset();
+}
+
 // T-HTML-IMPLIED-BODY-1, asserted on what is PAINTED: Albers's page omits
 // <html>, <head> and <body>, and its paragraphs were built inside the
 // display:none head, so the page painted no text at all. The fixture is the
@@ -2406,5 +2492,32 @@ TEST(DocumentPipelineTest, APageWithoutHtmlHeadOrBodyTagsPaintsItsParagraphs) {
     for (const char* expected : {"iphone", "hello", "1st", "stop-me", "foo_bar", "co"}) {
         EXPECT_NE(painted.find(expected), std::string::npos) << expected << " not painted; painted: " << painted;
     }
+    pipeline.reset();
+}
+
+// Hermes's fault in S043#2: the viewport-units flag was made sticky (never
+// reset), and the suite still passed. One pipeline that styled a vw page and
+// then a page without viewport units must not keep restyling on resize.
+TEST(DocumentPipelineTest, TheViewportUnitFlagDoesNotOutliveThePageThatSetIt) {
+    const std::string with_vw =
+        "<html><head><style>body{margin:0} #half{width:50vw;height:10px}</style></head>"
+        "<body><div id=\"half\"></div></body></html>";
+    const std::string without_vw =
+        "<html><head><style>body{margin:0} #half{width:50%;height:10px}</style></head>"
+        "<body><div id=\"half\"></div></body></html>";
+    ResourceStore store;
+    auto provider = Hummingbird::create_resource_provider();
+    DocumentPipeline pipeline(&store, provider.get(), nullptr, Hummingbird::create_script_engine());
+    TestGraphicsContext graphics;
+
+    ASSERT_TRUE(pipeline.parse_html(with_vw));
+    pipeline.apply_styles_and_layout(graphics, {0, 0, 800, 600}, "https://example.dev");
+    ASSERT_TRUE(pipeline.needs_restyle_for_viewport({0, 0, 1000, 600}));
+
+    pipeline.reset();
+    ASSERT_TRUE(pipeline.parse_html(without_vw));
+    pipeline.apply_styles_and_layout(graphics, {0, 0, 800, 600}, "https://example.dev");
+    EXPECT_FALSE(pipeline.needs_restyle_for_viewport({0, 0, 1000, 600}))
+        << "the previous page's viewport units still force a restyle";
     pipeline.reset();
 }
