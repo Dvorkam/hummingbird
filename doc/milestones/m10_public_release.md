@@ -47,6 +47,8 @@ separate reviewable units, not one implementation branch.
 | `T-STACKING-FLEX-GRID-Z-1` | Honor z-index on existing flex/grid items without requiring positioning. Independent of full grid completion. | Paint-order and hit-test tests for both parent modes. |
 | `T-CHROME-TEXT-OVERFLOW-1` | URL caret remains reachable and chrome text stays inside its widget. | Text-edit, clipping and recorded paint tests; visual signoff later. |
 | `T-FORM-INPUT-PASTE-1`, `T-FORM-PASSWORD-MASK-1` (11.1.1/.2, owned by M10) | Paste at caret; mask painted text and caret metrics while submitting the original value. | Input, recorded paint and submission tests. Full selection/textarea work remains M11. |
+| **Release stop:** `T-SVG-IMAGE-LOCAL-FILE-1` (added 2026-11-15) | An SVG on a web page (inline or via `<img>`) can no longer make the engine open a local file; only `data:` hrefs reach lunasvg. User: "thats a release stop until resolved". | Absolute, relative, `file:` and UNC href fixtures paint nothing; `data:` still paints; each guard fault-checked. |
+| seznam.cz usable (added 2026-11-15, user-agreed order): `T-LAYOUT-PERCENT-WIDTH-BASIS-1` + `T-LAYOUT-INPUT-PERCENT-SIZE-1`; `T-CSS-ATTRIBUTE-SELECTORS-1` slice; `T-STYLE-UA-HIDDEN-ATTRIBUTE-1`; `T-STYLE-BLOCKIFY-FLOAT-ABSPOS-1` + `T-CSS-GENERATED-CONTENT-1` geometry slice; `T-CSS-MEDIA-REM-1` | Columns at Chrome's width and the search field usable; feed cards open; hidden controls hidden; thumbnails painted; desktop media rules applied. Detail: `../TODOs.md` "Found by the Seznam-family reference diff". | The S012 fixtures as regression tests; a fresh `scripts/ref_diff.ps1` run of seznam.cz after each unit, mismatch recorded. |
 
 Demo entries remain required for user-visible changes. A deterministic geometry
 or recorded-paint test can validate implementation while manual certification waits.
@@ -62,7 +64,7 @@ proper fix; a warning count or cosmetic difference alone does not.
 | `T-PERF-RELAYOUT-ON-LOAD-1`, `T-PERF-STYLESHEET-REBUILD-STORM-1` | Refresh load timings/pass counts. Fix remaining freezes or materially unusable gate loads; do not require an optimal pass count. Preserve script order, dynamic CSS and relational invalidation. | M13 for remaining load coalescing/incremental work |
 | 10.7.1 inline margins/whitespace | Keep a bounded fix if gate links/text run together. | M11 |
 | 10.8.1 inline SVG | Identify essential missing gate icons/content; either fix the captured cause or record a named renderer limitation. Existing serialization is not an unimplemented feature. | M11 correctness; M14 caching unless measured sooner |
-| `T-CSS-ATTRIBUTE-SELECTORS-1`, `T-CSS-GENERATED-CONTENT-1` | Promote only for a captured broken control or unreadable gate content. Cosmetic hlist separators/dropped-rule counts do not suffice. Unsupported syntax must stay honestly rejected. | M12 |
+| `T-CSS-ATTRIBUTE-SELECTORS-1`, `T-CSS-GENERATED-CONTENT-1` | **Gate met 2026-11-15 (S012):** the `[a]`/`[a=v]` slice (seznam.cz feed collapsed) and the geometry-only `content:""` slice (thumbnails 0x0) are promoted to the required table above. Otherwise: promote only for a captured broken control or unreadable gate content. Cosmetic hlist separators/dropped-rule counts do not suffice. Unsupported syntax must stay honestly rejected. | M12 |
 | `T-LAYOUT-GRID-INTRINSIC-WIDTH-1` | Promote if it causes captured gate collapse/overflow; do not couple it to full grid. | M11 |
 | 10.7.3 legacy tags | Retain only a demonstrated reading regression; no broad tag sweep. | M11 |
 
