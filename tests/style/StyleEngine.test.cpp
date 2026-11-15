@@ -454,6 +454,49 @@ TEST(StyleEngineTest, HiddenInputIsNotRendered) {
     EXPECT_EQ(style->display, ComputedStyle::Display::None);
 }
 
+// Euclid's S012 fixture `euclid-media.html`, verbatim, at the 1280px viewport
+// of the seznam.cz reference run: A, B, C and D are hidden, E is not.
+TEST(StyleEngineTest, RemMediaRulesApplyAtTheirBreakpoint) {
+    Hummingbird::Core::ArenaAllocator arena(16384);
+    Hummingbird::Html::Parser html_parser(arena,
+                                          "<html><body>"
+                                          "<div class=\"a\" id=\"a\">A</div>"
+                                          "<div class=\"b\" id=\"b\">B</div>"
+                                          "<div class=\"c\" id=\"c\">C</div>"
+                                          "<div class=\"d\" id=\"d\">D</div>"
+                                          "<div id=\"e\">E</div>"
+                                          "</body></html>");
+    auto parsed = html_parser.parse();
+    ASSERT_TRUE(parsed.dom);
+    Parser parser(R"(
+body{margin:0;font:20px sans-serif}
+div{height:30px}
+@media (min-width:48.0625rem){.a{display:none}}
+@media (min-width:769px){.b{display:none}}
+@media (min-width:48rem){.c{display:none}}
+@media screen and (min-width:48.0625rem){.d{display:none}}
+)");
+    auto sheet = parser.parse();
+
+    const auto display_at = [&](float viewport_width, std::string_view id) {
+        StyleEngine engine;
+        engine.apply(sheet, parsed.dom.get(), MediaContext{viewport_width, 800.0f});
+        const Element* element = find_element_by_id(parsed.dom.get(), id);
+        EXPECT_NE(element, nullptr) << id;
+        const auto style = element ? element->get_computed_style() : nullptr;
+        return style ? style->display : ComputedStyle::Display::Block;
+    };
+
+    for (const char* id : {"a", "b", "c", "d"}) {
+        EXPECT_EQ(display_at(1280.0f, id), ComputedStyle::Display::None) << id << " should be hidden at 1280px";
+    }
+    EXPECT_EQ(display_at(1280.0f, "e"), ComputedStyle::Display::Block);
+    // And the breakpoint is where 16px puts it: 768px is under 48.0625rem
+    // (769px) but meets 48rem (768px).
+    EXPECT_EQ(display_at(768.0f, "a"), ComputedStyle::Display::Block);
+    EXPECT_EQ(display_at(768.0f, "c"), ComputedStyle::Display::None);
+}
+
 TEST(StyleEngineTest, TableCellsUseDefaultPaddingForReadability) {
     Hummingbird::Core::ArenaAllocator arena(1024);
     auto td = DomFactory::create_element(arena, Hummingbird::Html::TagNames::Td);
