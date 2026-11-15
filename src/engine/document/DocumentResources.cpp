@@ -82,8 +82,7 @@ bool is_loadable_font_format(const std::string& format) {
 // (T-SEC-FONT-FACE-LOCAL-FILE-1); it is now a subresource of the page like in
 // any other browser.
 bool is_bundled_font_reference(std::string_view document_url, std::string_view src) {
-    return ResourceRequestPlanning::may_read_local_assets(document_url) &&
-           ResourceRequestPlanning::is_public_asset_reference(src);
+    return ResourceRequestPlanning::may_read_local_assets(document_url) && Core::is_public_asset_reference(src);
 }
 
 // The only fonts requested from the loader: web URLs and self-contained data

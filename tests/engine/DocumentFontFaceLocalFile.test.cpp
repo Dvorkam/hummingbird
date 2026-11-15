@@ -212,3 +212,25 @@ TEST(FontFaceLocalFileTest, TheDemoSiteGetsOnlyPublicBundledFonts) {
         }
     }
 }
+
+// Failed and Blocked are terminal answers: resolve_font_faces runs on every
+// style resolve, so a font that is re-requested after either would be fetched
+// again for as long as the page is open (Hermes's fault B in S036#2). Every
+// 404 font becomes Failed once the loader reads HTTP status.
+TEST(FontFaceLocalFileTest, AFailedOrBlockedFontIsNotRequestedAgain) {
+    for (bool blocked : {false, true}) {
+        ResourceStore store;
+        const std::string key = "http://127.0.0.1:8000/fonts/gone.ttf";
+        store.begin_request(key, ResourceType::Font);
+        if (blocked) {
+            store.mark_blocked(key, ResourceType::Font);
+        } else {
+            store.mark_failed(key, ResourceType::Font);
+        }
+        DocumentResources resources(&store, nullptr, nullptr);
+        std::vector<std::string> pending;
+        auto registry = resources.resolve_font_faces(kRemotePage, {face("probe", "fonts/gone.ttf")}, pending);
+        EXPECT_TRUE(pending.empty()) << (blocked ? "blocked" : "failed") << " font requested again";
+        EXPECT_TRUE(registry.resolve("probe").empty());
+    }
+}
