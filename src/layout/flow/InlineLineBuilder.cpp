@@ -69,7 +69,7 @@ std::vector<InlineLine> InlineLineBuilder::layout(float max_width, float start_x
             const auto& run = m_runs[fragment.run_index];
             if (run.static_position) {
                 fragment.rect.y = line_top;
-                if (!run.owner->is_inline_level() && preceding_content) {
+                if (!run.owner->static_position_is_inline() && preceding_content) {
                     fragment.rect.y += line.height;
                 }
                 continue;

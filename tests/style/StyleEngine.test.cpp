@@ -4,6 +4,7 @@
 
 #include <memory>
 #include <string>
+#include <string_view>
 
 #include "core/ArenaAllocator.h"
 #include "core/dom/DomFactory.h"
@@ -494,6 +495,183 @@ TEST(StyleEngineTest, TheHiddenAttributeHidesUnlessAuthorDisplayOverrides) {
     EXPECT_EQ(display_of("box"), ComputedStyle::Display::None) << "seznam.cz's feed checkbox painted";
     EXPECT_EQ(display_of("flexed"), ComputedStyle::Display::Flex);
     EXPECT_EQ(display_of("shown"), ComputedStyle::Display::Block);
+}
+
+// CSS 2.1 §9.7 (T-STYLE-BLOCKIFY-FLOAT-ABSPOS-1). A float and an absolutely
+// or fixed-positioned box compute `display` to its block-level equivalent, and
+// an absolutely positioned box's `float` computes to `none`. seznam.cz's
+// article thumbnail is a floated `<a>` with a percentage width and a fixed
+// height, and it laid out 0x0 because it stayed an inline box.
+TEST(StyleEngineTest, FloatsAndAbsolutelyPositionedBoxesAreBlockified) {
+    Hummingbird::Core::ArenaAllocator arena(16384);
+    Hummingbird::Html::Parser html_parser(arena,
+                                          "<html><body>"
+                                          "<a id=\"float-inline\" class=\"f\"></a>"
+                                          "<span id=\"float-ib\" class=\"f\" style=\"display:inline-block\"></span>"
+                                          "<span id=\"float-if\" class=\"f\" style=\"display:inline-flex\"></span>"
+                                          "<span id=\"abs-inline\" style=\"position:absolute\"></span>"
+                                          "<span id=\"abs-ib\" style=\"position:absolute;display:inline-block\"></span>"
+                                          "<span id=\"abs-if\" style=\"position:absolute;display:inline-flex\"></span>"
+                                          "<span id=\"fixed-inline\" style=\"position:fixed\"></span>"
+                                          "<span id=\"abs-float\" class=\"f\" style=\"position:absolute\"></span>"
+                                          "<span id=\"float-none\" class=\"f\" style=\"display:none\"></span>"
+                                          "<span id=\"float-li\" class=\"f\" style=\"display:list-item\"></span>"
+                                          "<span id=\"relative\" style=\"position:relative\"></span>"
+                                          "<span id=\"sticky\" style=\"position:sticky\"></span>"
+                                          "<span id=\"plain\"></span>"
+                                          "</body></html>");
+    auto parsed = html_parser.parse();
+    ASSERT_TRUE(parsed.dom);
+    Parser parser(".f { float: left; width: 32.9%; height: 40px; } span { display: inline; }");
+    auto sheet = parser.parse();
+    StyleEngine engine;
+    engine.apply(sheet, parsed.dom.get());
+
+    const auto style_of = [&](std::string_view id) -> std::shared_ptr<const ComputedStyle> {
+        const auto* element = find_element_by_id(parsed.dom.get(), id);
+        EXPECT_NE(element, nullptr) << id;
+        return element ? element->get_computed_style() : nullptr;
+    };
+    const auto display_of = [&](std::string_view id) {
+        const auto style = style_of(id);
+        EXPECT_TRUE(style) << id;
+        return style ? style->display : ComputedStyle::Display::None;
+    };
+    using D = ComputedStyle::Display;
+    EXPECT_EQ(display_of("float-inline"), D::Block) << "seznam.cz's floated thumbnail link";
+    EXPECT_EQ(display_of("float-ib"), D::Block);
+    EXPECT_EQ(display_of("float-if"), D::Flex);
+    EXPECT_EQ(display_of("abs-inline"), D::Block);
+    EXPECT_EQ(display_of("abs-ib"), D::Block);
+    EXPECT_EQ(display_of("abs-if"), D::Flex);
+    EXPECT_EQ(display_of("fixed-inline"), D::Block);
+    EXPECT_EQ(display_of("float-none"), D::None) << "`none` generates no box to blockify";
+    EXPECT_EQ(display_of("float-li"), D::ListItem) << "a block-level display is its own equivalent";
+    EXPECT_EQ(display_of("relative"), D::Inline) << "relative positioning stays in flow";
+    EXPECT_EQ(display_of("sticky"), D::Inline) << "sticky positioning stays in flow";
+    EXPECT_EQ(display_of("plain"), D::Inline);
+
+    const auto abs_float = style_of("abs-float");
+    ASSERT_TRUE(abs_float);
+    EXPECT_EQ(abs_float->display, D::Block);
+    EXPECT_EQ(abs_float->float_type, ComputedStyle::Float::None) << "an absolute box's float computes to none";
+    const auto still_floated = style_of("float-inline");
+    ASSERT_TRUE(still_floated);
+    EXPECT_EQ(still_floated->float_type, ComputedStyle::Float::Left);
+}
+
+// T-STYLE-UA-DISPLAY-DEFAULT-1. `display`'s initial value is `inline`, so an
+// element the UA sheet does not list is inline. This engine defaulted to block
+// outside ten tags, so `<time>`, `<label>`, `<small>`... each broke its line
+// (S012 probe 4, `albers-seznam4.html`, whose tags are the inline rows here).
+TEST(StyleEngineTest, AnElementTheUaSheetDoesNotListIsInline) {
+    struct Case {
+        const char* tag;
+        ComputedStyle::Display expected;
+    };
+    using D = ComputedStyle::Display;
+    const Case cases[] = {
+        // Probe 4, verbatim tag list.
+        {"time", D::Inline},
+        {"small", D::Inline},
+        {"label", D::Inline},
+        {"sup", D::Inline},
+        {"sub", D::Inline},
+        {"abbr", D::Inline},
+        {"cite", D::Inline},
+        {"mark", D::Inline},
+        {"u", D::Inline},
+        {"s", D::Inline},
+        {"q", D::Inline},
+        {"kbd", D::Inline},
+        {"bdi", D::Inline},
+        {"data", D::Inline},
+        {"dfn", D::Inline},
+        {"var", D::Inline},
+        {"samp", D::Inline},
+        {"picture", D::Inline},
+        {"ins", D::Inline},
+        {"del", D::Inline},
+        {"big", D::Inline},
+        {"tt", D::Inline},
+        // A custom element and an element nobody has heard of.
+        {"szn-cwl", D::Inline},
+        {"blink", D::Inline},
+        // Some of the ten that were inline before.
+        {"a", D::Inline},
+        {"span", D::Inline},
+        {"img", D::Inline},
+        // Block elements from the rendering section, old and new to the list.
+        {"div", D::Block},
+        {"p", D::Block},
+        {"section", D::Block},
+        {"figure", D::Block},
+        {"figcaption", D::Block},
+        {"center", D::Block},
+        {"details", D::Block},
+        {"summary", D::Block},
+        {"address", D::Block},
+        {"fieldset", D::Block},
+        {"caption", D::Block},
+        {"li", D::ListItem},
+        // Never rendered.
+        {"source", D::None},
+        {"track", D::None},
+        {"template", D::None},
+        {"datalist", D::None},
+        {"param", D::None},
+        {"area", D::None},
+        {"rp", D::None},
+        {"link", D::None},
+        {"meta", D::None},
+        {"audio", D::None},
+        // Replaced elements this engine does not render: atomic, so an author
+        // size still reserves room.
+        {"iframe", D::InlineBlock},
+        {"video", D::InlineBlock},
+        {"canvas", D::InlineBlock},
+        {"object", D::InlineBlock},
+        // Left block on purpose: its stylesheet link is load-bearing on seznam.cz.
+        {"noscript", D::Block},
+    };
+    for (const auto& c : cases) {
+        Hummingbird::Core::ArenaAllocator arena(4096);
+        auto element = DomFactory::create_element(arena, c.tag);
+        StyleEngine engine;
+        Stylesheet empty_sheet;
+        engine.apply(empty_sheet, element.get());
+        const auto style = element->get_computed_style();
+        ASSERT_TRUE(style) << c.tag;
+        EXPECT_EQ(style->display, c.expected) << "<" << c.tag << ">";
+    }
+}
+
+TEST(StyleEngineTest, AudioWithControlsIsAnAtomicInlineAndAuthorDisplayStillWins) {
+    Hummingbird::Core::ArenaAllocator arena(16384);
+    Hummingbird::Html::Parser html_parser(arena,
+                                          "<html><body>"
+                                          "<audio id=\"audio\" controls></audio>"
+                                          "<label id=\"label\" class=\"b\">x</label>"
+                                          "<section id=\"section\" class=\"i\">y</section>"
+                                          "<source id=\"source\" class=\"b\">"
+                                          "</body></html>");
+    auto parsed = html_parser.parse();
+    ASSERT_TRUE(parsed.dom);
+    Parser parser(".b { display: block; } .i { display: inline; }");
+    auto sheet = parser.parse();
+    StyleEngine engine;
+    engine.apply(sheet, parsed.dom.get());
+    const auto display_of = [&](std::string_view id) {
+        const auto* element = find_element_by_id(parsed.dom.get(), id);
+        EXPECT_NE(element, nullptr) << id;
+        const auto style = element ? element->get_computed_style() : nullptr;
+        EXPECT_TRUE(style) << id;
+        return style ? style->display : ComputedStyle::Display::None;
+    };
+    EXPECT_EQ(display_of("audio"), ComputedStyle::Display::InlineBlock);
+    EXPECT_EQ(display_of("label"), ComputedStyle::Display::Block) << "an author display beats the UA default";
+    EXPECT_EQ(display_of("section"), ComputedStyle::Display::Inline);
+    EXPECT_EQ(display_of("source"), ComputedStyle::Display::Block);
 }
 
 TEST(StyleEngineTest, HiddenUntilFoundIsNotDisplayNone) {
