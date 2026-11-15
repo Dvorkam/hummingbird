@@ -460,6 +460,43 @@ bool establishes_flex_items(const ComputedStyle* style) {
     return style->display == ComputedStyle::Display::Flex || style->display == ComputedStyle::Display::InlineFlex;
 }
 
+// CSS 2.1 §9.7, the relationship between `display`, `position` and `float`,
+// for an element whose `display` is not `none`:
+//
+//   1. `position: absolute` or `fixed`: `float` computes to `none` and
+//      `display` is blockified;
+//   2. otherwise, a float other than `none`: `display` is blockified.
+//
+// Both are COMPUTED-value rules, for the reason the flex-item rule beside them
+// is: the render tree picks a box class from `display`, and an `inline` it is
+// handed builds an `InlineBox`, which has no width and no height to honour. A
+// floated `<a class="thumb">` with `width: 32.9%; height: 40px` therefore
+// painted nothing at all on seznam.cz, and so did every absolutely positioned
+// `<span>` (T-STYLE-BLOCKIFY-FLOAT-ABSPOS-1).
+//
+// Dropping the float of an absolute box is the same rule's other half. Layout
+// already gets that right on its own (`resolve_float_type` is told to ignore an
+// out-of-flow box, and the flows record a static position before they ask), but
+// the computed value is what script reads back, and a consumer that asks
+// `float_type` should not have to remember to ask `position` first.
+//
+// The root element is blockified by the same section and is not handled here:
+// `<html>` already defaults to block and nothing has asked for
+// `html { display: inline }`.
+void apply_display_position_float(ComputedStyle& style) {
+    if (style.display == ComputedStyle::Display::None) {
+        return;
+    }
+    const bool absolutely_positioned =
+        style.position == ComputedStyle::Position::Absolute || style.position == ComputedStyle::Position::Fixed;
+    if (absolutely_positioned) {
+        style.float_type = ComputedStyle::Float::None;
+    }
+    if (absolutely_positioned || style.float_type != ComputedStyle::Float::None) {
+        style.display = blockify(style.display);
+    }
+}
+
 void compute_node(const RuleIndex& index, DOM::Node* node, const ComputedStyle* parent_style,
                   const FontFaceRegistry* fonts, Core::Utils::CompatibilityWarnings* compatibility_warnings,
                   std::optional<float> root_font_size) {
@@ -504,8 +541,15 @@ void compute_node(const RuleIndex& index, DOM::Node* node, const ComputedStyle* 
     // rather than rediscover it. Elements only; a text node generates an inline
     // box by its nature, and the anonymous flex item wrapping it is the render
     // tree's business rather than the cascade's.
-    if (node->is_element() && establishes_flex_items(parent_style)) {
-        style.display = blockify(style.display);
+    if (node->is_element()) {
+        const ComputedStyle::Display cascaded = style.display;
+        apply_display_position_float(style);
+        if (establishes_flex_items(parent_style)) {
+            style.display = blockify(style.display);
+        }
+        if (style.display != cascaded) {
+            style.blockified_from = cascaded;
+        }
     }
 
     node->set_computed_style(std::make_shared<ComputedStyle>(std::move(style)));

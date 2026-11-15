@@ -372,9 +372,17 @@ public:
     // belong here too, the day they exist.
     virtual bool is_inline_level() const {
         const auto* style = get_computed_style();
-        return style && (style->display == Css::ComputedStyle::Display::Inline ||
-                         style->display == Css::ComputedStyle::Display::InlineBlock ||
-                         style->display == Css::ComputedStyle::Display::InlineFlex);
+        return style && Css::ComputedStyle::is_inline_level(style->display);
+    }
+
+    // Whether an OUT-OF-FLOW box's static position sits inside the line it
+    // interrupts (inline-level) or at the start of the next one (block-level),
+    // CSS 2.1 §10.3.7 / §10.6.4. Not `is_inline_level()`: an absolute box is
+    // blockified (§9.7), and its static position is where it would have been
+    // with `position: static`, which is with the display it was given.
+    bool static_position_is_inline() const {
+        const auto* style = get_computed_style();
+        return style ? Css::ComputedStyle::is_inline_level(style->static_position_display()) : is_inline_level();
     }
 
     virtual void paint(IGraphicsContext& context, const Point& offset) const final;

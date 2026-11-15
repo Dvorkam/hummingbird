@@ -2,6 +2,9 @@
 
 #include <gtest/gtest.h>
 
+#include <memory>
+#include <string_view>
+
 #include "core/ArenaAllocator.h"
 #include "core/dom/DomFactory.h"
 #include "core/dom/Element.h"
@@ -491,6 +494,69 @@ TEST(StyleEngineTest, TheHiddenAttributeHidesUnlessAuthorDisplayOverrides) {
     EXPECT_EQ(display_of("box"), ComputedStyle::Display::None) << "seznam.cz's feed checkbox painted";
     EXPECT_EQ(display_of("flexed"), ComputedStyle::Display::Flex);
     EXPECT_EQ(display_of("shown"), ComputedStyle::Display::Block);
+}
+
+// CSS 2.1 §9.7 (T-STYLE-BLOCKIFY-FLOAT-ABSPOS-1). A float and an absolutely
+// or fixed-positioned box compute `display` to its block-level equivalent, and
+// an absolutely positioned box's `float` computes to `none`. seznam.cz's
+// article thumbnail is a floated `<a>` with a percentage width and a fixed
+// height, and it laid out 0x0 because it stayed an inline box.
+TEST(StyleEngineTest, FloatsAndAbsolutelyPositionedBoxesAreBlockified) {
+    Hummingbird::Core::ArenaAllocator arena(16384);
+    Hummingbird::Html::Parser html_parser(arena,
+                                          "<html><body>"
+                                          "<a id=\"float-inline\" class=\"f\"></a>"
+                                          "<span id=\"float-ib\" class=\"f\" style=\"display:inline-block\"></span>"
+                                          "<span id=\"float-if\" class=\"f\" style=\"display:inline-flex\"></span>"
+                                          "<span id=\"abs-inline\" style=\"position:absolute\"></span>"
+                                          "<span id=\"abs-ib\" style=\"position:absolute;display:inline-block\"></span>"
+                                          "<span id=\"abs-if\" style=\"position:absolute;display:inline-flex\"></span>"
+                                          "<span id=\"fixed-inline\" style=\"position:fixed\"></span>"
+                                          "<span id=\"abs-float\" class=\"f\" style=\"position:absolute\"></span>"
+                                          "<span id=\"float-none\" class=\"f\" style=\"display:none\"></span>"
+                                          "<span id=\"float-li\" class=\"f\" style=\"display:list-item\"></span>"
+                                          "<span id=\"relative\" style=\"position:relative\"></span>"
+                                          "<span id=\"sticky\" style=\"position:sticky\"></span>"
+                                          "<span id=\"plain\"></span>"
+                                          "</body></html>");
+    auto parsed = html_parser.parse();
+    ASSERT_TRUE(parsed.dom);
+    Parser parser(".f { float: left; width: 32.9%; height: 40px; } span { display: inline; }");
+    auto sheet = parser.parse();
+    StyleEngine engine;
+    engine.apply(sheet, parsed.dom.get());
+
+    const auto style_of = [&](std::string_view id) -> std::shared_ptr<const ComputedStyle> {
+        const auto* element = find_element_by_id(parsed.dom.get(), id);
+        EXPECT_NE(element, nullptr) << id;
+        return element ? element->get_computed_style() : nullptr;
+    };
+    const auto display_of = [&](std::string_view id) {
+        const auto style = style_of(id);
+        EXPECT_TRUE(style) << id;
+        return style ? style->display : ComputedStyle::Display::None;
+    };
+    using D = ComputedStyle::Display;
+    EXPECT_EQ(display_of("float-inline"), D::Block) << "seznam.cz's floated thumbnail link";
+    EXPECT_EQ(display_of("float-ib"), D::Block);
+    EXPECT_EQ(display_of("float-if"), D::Flex);
+    EXPECT_EQ(display_of("abs-inline"), D::Block);
+    EXPECT_EQ(display_of("abs-ib"), D::Block);
+    EXPECT_EQ(display_of("abs-if"), D::Flex);
+    EXPECT_EQ(display_of("fixed-inline"), D::Block);
+    EXPECT_EQ(display_of("float-none"), D::None) << "`none` generates no box to blockify";
+    EXPECT_EQ(display_of("float-li"), D::ListItem) << "a block-level display is its own equivalent";
+    EXPECT_EQ(display_of("relative"), D::Inline) << "relative positioning stays in flow";
+    EXPECT_EQ(display_of("sticky"), D::Inline) << "sticky positioning stays in flow";
+    EXPECT_EQ(display_of("plain"), D::Inline);
+
+    const auto abs_float = style_of("abs-float");
+    ASSERT_TRUE(abs_float);
+    EXPECT_EQ(abs_float->display, D::Block);
+    EXPECT_EQ(abs_float->float_type, ComputedStyle::Float::None) << "an absolute box's float computes to none";
+    const auto still_floated = style_of("float-inline");
+    ASSERT_TRUE(still_floated);
+    EXPECT_EQ(still_floated->float_type, ComputedStyle::Float::Left);
 }
 
 TEST(StyleEngineTest, HiddenUntilFoundIsNotDisplayNone) {

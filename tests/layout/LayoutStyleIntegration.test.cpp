@@ -1,11 +1,16 @@
 #include <gtest/gtest.h>
 
+#include <memory>
+#include <string_view>
+
 #include "core/ArenaAllocator.h"
 #include "core/dom/DomFactory.h"
 #include "core/dom/Element.h"
 #include "core/dom/Text.h"
+#include "html/HtmlParser.h"
 #include "layout/TreeBuilder.h"
 #include "layout/block/BlockBox.h"
+#include "layout/geometry/PositioningUtils.h"
 #include "style/compute/StyleEngine.h"
 #include "style/parser/CssParser.h"
 #include "test_utils/TestGraphicsContext.h"
@@ -410,4 +415,71 @@ TEST(LayoutStyleIntegrationTest, IgnoresPercentMaxHeightWithoutDefiniteContainin
 
     const auto& parent_rect = render_root->get_children()[0]->get_rect();
     EXPECT_GT(parent_rect.height, 200.0f);
+}
+
+// T-STYLE-BLOCKIFY-FLOAT-ABSPOS-1: Euclid's `euclid-float-inline.html` (S012),
+// cases 1, 2 and 5 verbatim. A floated or absolutely positioned `display:
+// inline` box is blockified (CSS 2.1 §9.7), so it honours its width and
+// height. Before, it stayed an `InlineBox`, which has neither: the floated `<a>`
+// and the absolute `<span>` both laid out with no area and painted nothing,
+// which is how every seznam.cz article thumbnail came out 0x0. Case 2 is the
+// control, the same float declared `display: block`; blockification is the
+// claim that cases 1 and 2 are the same box.
+namespace {
+const RenderObject* find_render_by_id(const RenderObject* node, std::string_view id) {
+    if (!node) return nullptr;
+    if (const auto* element = dynamic_cast<const Element*>(node->get_dom_node())) {
+        if (const auto* attr = element->find_attribute("id"); attr && *attr == id) return node;
+    }
+    for (const auto& child : node->get_children()) {
+        if (const auto* found = find_render_by_id(child.get(), id)) return found;
+    }
+    return nullptr;
+}
+}  // namespace
+
+TEST(LayoutStyleIntegrationTest, AFloatedOrAbsoluteInlineIsBlockifiedAndHonoursItsSize) {
+    Hummingbird::Core::ArenaAllocator arena(1 << 20);
+    Hummingbird::Html::Parser html_parser(
+        arena,
+        "<html><body>"
+        "<div class=\"box\"><a id=\"case1\" class=\"f\"></a>1: float:left on display:inline a</div>"
+        "<div class=\"box\"><a id=\"case2\" class=\"f\" style=\"display:block\"></a>2: same, display:block</div>"
+        "<div class=\"box\" style=\"position:relative;height:30px\">5: <span id=\"case5\" class=\"abs\"></span>"
+        " abspos inline span</div>"
+        "</body></html>");
+    auto parsed = html_parser.parse();
+    ASSERT_TRUE(parsed.dom);
+    Parser parser(
+        "body{margin:10px;font:14px sans-serif}"
+        ".box{width:306px;border:1px solid #888;margin-bottom:10px;overflow:hidden}"
+        ".f{float:left;width:32.9%;height:40px;background:red;margin-right:14px}"
+        ".abs{position:absolute;width:50px;height:20px;background:green}");
+    auto sheet = parser.parse();
+    StyleEngine engine;
+    engine.apply(sheet, parsed.dom.get());
+
+    TreeBuilder builder;
+    auto render_root = builder.build(parsed.dom.get());
+    ASSERT_NE(render_root, nullptr);
+    Hummingbird::Test::TestGraphicsContext context;
+    const Rect viewport{0, 0, 800, 600};
+    render_root->layout(context, {viewport, SizeConstraint::Definite, viewport.width});
+    Positioning::apply_positioning(*render_root, context, viewport);
+
+    const auto* case1 = find_render_by_id(render_root.get(), "case1");
+    const auto* case2 = find_render_by_id(render_root.get(), "case2");
+    const auto* case5 = find_render_by_id(render_root.get(), "case5");
+    ASSERT_NE(case1, nullptr);
+    ASSERT_NE(case2, nullptr);
+    ASSERT_NE(case5, nullptr);
+
+    // 32.9% of the 306px box is 100.674px.
+    EXPECT_NEAR(case1->get_rect().width, 100.674f, 0.01f) << "the floated inline <a> kept an inline box's width";
+    EXPECT_FLOAT_EQ(case1->get_rect().height, 40.0f) << "the floated inline <a> kept an inline box's height";
+    EXPECT_FLOAT_EQ(case1->get_rect().width, case2->get_rect().width);
+    EXPECT_FLOAT_EQ(case1->get_rect().height, case2->get_rect().height);
+
+    EXPECT_FLOAT_EQ(case5->get_rect().width, 50.0f) << "the absolute inline <span> kept an inline box's width";
+    EXPECT_FLOAT_EQ(case5->get_rect().height, 20.0f) << "the absolute inline <span> kept an inline box's height";
 }
