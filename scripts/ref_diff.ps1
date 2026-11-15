@@ -140,6 +140,34 @@ function Invoke-Browser([string]$path, [string[]]$arguments, [string]$stdout, [s
     return $process.ExitCode
 }
 
+# Chrome 157 (seen 2026-11-15) returns from chrome.exe within ~0.1 s and writes
+# the screenshot from a detached browser process a moment later, so "the
+# launcher exited" no longer means "the PNG is written". Wait, within the same
+# time limit, until no process is using this run's throwaway profile any more,
+# then until the PNG exists and its size has stopped changing. Before this, the
+# script reported "wrote no screenshot" while the PNG landed a second later, and
+# deleted the profile under the running browser.
+function Wait-ReferenceBrowser([string]$profileDir, [string]$png, [int]$limitMs) {
+    $deadline = (Get-Date).AddMilliseconds($limitMs)
+    $needle = $profileDir.ToLowerInvariant()
+    while ((Get-Date) -lt $deadline) {
+        $alive = Get-CimInstance Win32_Process -Filter "Name='chrome.exe' or Name='msedge.exe'" -ErrorAction SilentlyContinue |
+            Where-Object { $_.CommandLine -and $_.CommandLine.ToLowerInvariant().Contains($needle) }
+        if (-not $alive) { break }
+        Start-Sleep -Milliseconds 200
+    }
+    $lastSize = -1
+    while ((Get-Date) -lt $deadline) {
+        if (Test-Path $png) {
+            $size = (Get-Item $png).Length
+            if ($size -gt 0 -and $size -eq $lastSize) { return $true }
+            $lastSize = $size
+        }
+        Start-Sleep -Milliseconds 200
+    }
+    return (Test-Path $png)
+}
+
 $server = $null
 $savedLogFile = [Environment]::GetEnvironmentVariable("HB_LOG_FILE")
 try {
@@ -206,6 +234,7 @@ try {
     $refExit = Invoke-Browser $ReferencePath $refArgs (Join-Path $runDir "reference-stdout.txt") `
         (Join-Path $runDir "reference-stderr.txt") $limit
     Write-Host "  exit $refExit"
+    $null = Wait-ReferenceBrowser $profileDir $refPng $limit
     Remove-Item -Recurse -Force $profileDir -ErrorAction SilentlyContinue
     if (-not (Test-Path $refPng)) { throw "The reference browser wrote no screenshot (exit $refExit). See $runDir." }
 } finally {
