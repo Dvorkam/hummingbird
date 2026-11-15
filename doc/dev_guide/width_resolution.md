@@ -21,16 +21,32 @@ Everything below is either that rule, or a documented exception to it.
 ## The shared resolver
 
 `Metrics::compute_box_metrics` (`layout/geometry/metrics/LayoutMetricsUtils.h`)
-is the resolver. It applies `width`, `min-width` and `max-width` against
-`bounds.width`, and it is the only place that knows two rules every caller
-needs:
+is the resolver. It takes the whole `LayoutInput` and keeps two numbers apart
+that were one for most of the engine's life:
+
+* **`bounds.width`** is the SPACE the box is laid out into — what an `auto`
+  width fills. The caller has usually taken something out of it already: the
+  box's own margins, a float band, a flex item's flexed size.
+* **`percent_basis`** is the CONTAINING BLOCK's content width — what `width`,
+  `min-width` and `max-width` percentages (and padding and margin ones) are a
+  percentage OF. The caller states it, because only the caller knows it.
+  `std::nullopt` means indefinite: the percentage does not apply.
+
+Resolving percentages against the first was `T-LAYOUT-PERCENT-WIDTH-BASIS-1`
+(see "The eleventh" below). A caller that has already DECIDED the box's width
+— a flex container laying out an item at its flexed main size — says so with
+`imposed_width`, and the box then resolves none of its own.
+
+It is the only place that knows the rules every caller needs:
 
 * **`BoxWidthPolicy`** — whether this box resolves its own width at all
   (`Ignore` means someone else owns it; see the table case below).
-* **`length_constrains`** — a percentage needs a definite containing block, so
-  during an intrinsic pass it does not constrain and the box falls back to
-  `auto`. Story 10.4.1 established this; skipping it is how a percentage
-  resolves against the ~100000px measurement probe.
+* **`definite_percent_basis`** — a percentage needs a definite containing
+  block, so during an intrinsic pass (or a definite pass whose caller states no
+  basis) it does not constrain and the box falls back to `auto`. Story 10.4.1
+  established this; skipping it is how a percentage resolves against the
+  ~100000px measurement probe. `length_constrains` is the same rule for a
+  parent sizing a child against its own content width.
 * **The §10.3.3 / §10.4 sequence, in order.** An explicit `width` IS the used
   width — it is not capped by the space available, so a wider child overflows.
   Then `max-width` clamps that, and then `min-width` clamps the result. The
@@ -53,12 +69,12 @@ the clamp — a `min-width: 100px` inline-block reading "hi" was 16px wide, and 
 
 | Box | Owner | Basis | Notes |
 |---|---|---|---|
-| Block, inline-block | `compute_box_metrics` via `BlockBox::layout_impl` | `bounds.width` | The default path. |
+| Block, inline-block, float, list item, `<hr>` | `compute_box_metrics` via `BlockBox::layout_impl` (`RenderRule` resolves its own, against the same basis) | `LayoutInput::percent_basis` — the containing block's content width, NOT `bounds.width` | The default path. The caller states the basis: `layout_block_child` and `layout_float_child` pass the content box before margins and float bands come out of it. |
 | Table CELL (`td`/`th`) | the **column algorithm**, not the cell | the table's content width | `RenderTableCell` returns `BoxWidthPolicy::Ignore`, so the cell does not resolve its own `width`. The declaration is read once, by `cell_width_percent_hint` / `cell_width_absolute_hint`, as a **column hint**. |
 | Table itself | `resolve_table_target_width` | the table's containing block | Reads CSS `width` and the legacy `width=` attribute. A percentage is auto during an intrinsic pass, same rule as `length_constrains`. |
 | Out-of-flow (`absolute`/`fixed`) | `PositioningUtils::apply_positioning_recursive` | the containing block's **padding** box (viewport for `fixed`) | Legitimately separate: the basis is not `bounds.width`, and opposing insets can stretch the box. |
 | Replaced (`img`, `video`) | `ReplacedElementUtils` | containing block, plus the intrinsic aspect ratio | Legitimately separate: an intrinsic ratio can supply a width from a height. |
-| Flex item (main axis) | `FlexBox` basis resolution | the flex container's content width | `flex-basis` wins over `width`; see the divergence below. |
+| Flex item (main axis) | `FlexBox` basis resolution | the flex container's content width | `flex-basis` wins over `width`. The item is then laid out with `imposed_width` = its flexed main size and resolves none of its own width: handed the flexed size as SPACE instead, a `width: 50%` item resolved its percentage again against it. |
 | Grid item | `GridBox` | the track | Only reads `width.has_value()` as a flag; the track sizing decides. |
 
 ## Exceptions, and why each is one
@@ -85,17 +101,20 @@ it — the flex percentage guard and the explicit-width clamp — because both w
 found by asking questions the map's own structure poses.
 
 * **`RenderRule` and `RenderSelect` resolve width themselves**, bypassing
-  `compute_box_metrics`. `RenderSelect` additionally adds insets unconditionally,
-  so it ignores `box-sizing: border-box`.
+  `compute_box_metrics`. `RenderRule` uses the right basis; `RenderSelect`
+  still resolves against `bounds.width`, and additionally adds insets
+  unconditionally, so it ignores `box-sizing: border-box`.
   → `T-FORM-SELECT-SIZING-RULES-1`
-* **An atomic inline's percentages resolve against the wrong basis.**
-  `measure_atomic_inline` lays the box out definitely at its own shrunk width,
-  and `compute_box_metrics` resolves against `bounds.width` — so `width: 50%`
-  on an inline-block in a 400px block is 50% of its CONTENT (8px for "hi"),
-  not 200px, and `max-width: 90%` shrinks it below its content. The basis is
-  `percent_basis`, which the measurement already carries. Found by review pass
-  1 (2026-11-08); a design decision because the fix changes the shared
-  measurement path whose cost history is in `T-PERF-LAYOUT-CALL-MULTIPLIER-1`.
+* **An atomic inline's percentage width applies only when a definite pass
+  runs.** `measure_atomic_inline` lays the box out at its shrunk width with the
+  containing block as `percent_basis`, so when that second pass runs (a block
+  child, a percentage padding or height) `width: 50%` is half the block. When
+  it does not — an inline-block holding only text — the box keeps its
+  shrink-to-fit width and the percentage is ignored. Found by review pass 1
+  (2026-11-08) as "resolves against its own content"; the basis half was fixed
+  by `T-LAYOUT-PERCENT-WIDTH-BASIS-1`, and running the pass for a percentage
+  width is `T-LAYOUT-ATOMIC-INLINE-PERCENT-BASIS-1`, a decision because it adds
+  passes to the path whose cost history is in `T-PERF-LAYOUT-CALL-MULTIPLIER-1`.
 * **A `max-width` child's max-content contribution is measured already
   wrapped.** The probe lays the child out AT its max-width, so wrappable text
   reports its wrapped width, not its max-content clamped to the max-width: a
@@ -105,8 +124,9 @@ found by asking questions the map's own structure poses.
 ## Before you add a width read
 
 1. Is the box already covered by the table above? Then call that owner.
-2. Does your basis genuinely differ, or is it just `bounds.width` again? Only
-   the former earns an exception.
+2. Does your basis genuinely differ, or is it just `percent_basis` again? Only
+   the former earns an exception. And `bounds.width` is never a percentage
+   basis: it is the space left, not the containing block.
 3. Are you giving an existing width value a **new role** — a new direction, a
    new pass? Then read every producer first; see the rule in `AGENTS.md`. A
    latent error is invisible while a value is consumed one way.
@@ -178,6 +198,8 @@ The channel is `LayoutInput::imposed_height`, which exists because the width axi
 already had one and the height axis did not: a block fills the width it is
 handed, so "lay this out again at the size I decided" is spelled `bounds.width`,
 while a block's height comes from its content and there was no way to say it.
+(That spelling holds only while the box's own `width` is auto, which is why
+`imposed_width` followed for flex items in `T-LAYOUT-PERCENT-WIDTH-BASIS-1`.)
 An imposed height is definite by construction, so it is also what the box offers
 its own children.
 
@@ -377,3 +399,30 @@ percentage-height children will then resolve against the pre-stretch height.
 Noted in 10.4.2 rather than pre-emptively fixed: re-laying out every cell of
 every table for no observable change is cost without benefit, and the honest
 trigger is a story that has not run yet.
+
+## The eleventh: one number doing two jobs
+
+`T-LAYOUT-PERCENT-WIDTH-BASIS-1` (2026-11-15) was found on seznam.cz, whose
+51.55% left column held 305.6px of text in a 592.8px box. The resolver read
+`bounds.width` for two different questions — how much space an `auto` width
+fills, and what a percentage is a percentage of — and every caller that took
+something out of the space changed the second answer by accident:
+
+* a block or float with `margin-left: 200px; width: 50%` in 1000px: 400, not 500;
+* a block beside a float: a percentage of the float band;
+* a flex item, laid out at its flexed size: its `width: X%` resolved AGAIN
+  against that size, so its content was X% of X% of the row — and with no
+  percentage at all, `width: 300px; flex-grow: 1` laid its content out at 300
+  inside the 1000px item `force_rect_main` then drew;
+* an inline-block's definite pass: a percentage of its own content.
+
+`LayoutInput::percent_basis` had existed for months, with a comment saying it
+was "emphatically NOT bounds.width", and only percentage padding read it. Giving
+it the width role meant auditing every producer first (`AGENTS.md`, "read its
+producers first"). There were 20 in `src/`, not the ~195 the comment claimed (the
+rest are test fixtures); every one already stated the containing block except
+two that could not know one — the probe cache settling a measured box, and an
+atomic inline tidied up inside an ancestor's measurement — and for those the
+basis became an `optional` whose absence means "indefinite", the convention the
+height axis already used. A zero default would have collapsed their
+percentages to nothing; a `bounds.width` default was the bug.

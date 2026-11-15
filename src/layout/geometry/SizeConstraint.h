@@ -52,14 +52,18 @@ constexpr bool is_intrinsic_measurement(SizeConstraint constraint) {
 // as 0.0f, the very sentinel idiom 10.4.1 existed to delete). Each was one field
 // here plus the sites that read it.
 //
-// The converting constructor is IMPLICIT on purpose. Roughly 195 call sites pass
-// a bare Rect and mean "lay this out for real"; they should keep compiling and
-// keep reading naturally.
+// The converting constructor is IMPLICIT on purpose. Some 170 test call sites
+// pass a bare Rect and mean "lay this out for real"; they should keep compiling
+// and keep reading naturally. A bare Rect states NO percentage basis, so a
+// percentage width on the box handed it is indefinite (auto) -- the engine's
+// own producers all state one; audited for T-LAYOUT-PERCENT-WIDTH-BASIS-1,
+// where the only bare-Rect producer left in `src/` was the list marker.
 struct LayoutInput {
     Rect bounds;
     SizeConstraint constraint = SizeConstraint::Definite;
     // What a PERCENTAGE resolves against: the containing block's content width,
-    // which the CALLER has to state because only it knows.
+    // which the CALLER has to state because only it knows. Width, min-width,
+    // max-width, and padding and margins on every side all resolve against it.
     //
     // It is emphatically NOT `bounds.width`. That is the space left for this
     // box, and every interesting caller has already taken something out of it:
@@ -67,10 +71,22 @@ struct LayoutInput {
     // less its margins, an atomic inline's shrink-to-fit result. Defaulting to
     // it looked harmless and silently resolved a 50% padding on a float in a
     // 400px block to 180px instead of 200 -- a wrong answer that reads as a
-    // plausible one, which is the worst kind. Zero is the default instead: an
-    // unstated basis makes a percentage vanish, and a missing padding is
-    // something a fixture and an eye can both catch.
-    float percent_basis = 0.0f;
+    // plausible one, which is the worst kind. Width resolved against it for
+    // longer, and that was worse: a flex item laid out at its flexed size
+    // resolved its own `width: 50%` AGAIN against that size, so its content was
+    // laid out at a quarter of the row (T-LAYOUT-PERCENT-WIDTH-BASIS-1).
+    //
+    // Absent means INDEFINITE, the same convention as `percent_height_basis`:
+    // there is no containing block to be a percentage of, so a percentage
+    // width, min-width or max-width does not apply (the box is `auto`), and a
+    // percentage padding or margin contributes nothing. That is the right
+    // answer for a definite pass that runs inside a measurement -- an atomic
+    // inline tidied up at its measured width -- and it is also what a caller
+    // that forgot to state a basis gets, which is why it is not a number: a
+    // zero here once made every percentage width the caller forgot about
+    // collapse to nothing, and a `bounds.width` default resolved it against
+    // the wrong box.
+    std::optional<float> percent_basis;
     // What a percentage HEIGHT resolves against: the containing block's content
     // height, when there is one. Absent means INDEFINITE, and a percentage of an
     // indefinite height does not resolve at all -- it falls back to `auto`
@@ -107,12 +123,25 @@ struct LayoutInput {
     // An imposed height is definite by construction, so it is also what this
     // box offers its own children as a containing block.
     std::optional<float> imposed_height;
+    // A BORDER-BOX width the caller has already decided for this box: a flex
+    // item's flexed main size. The box lays itself out at exactly this width and
+    // does not resolve its own `width`, `min-width` or `max-width` -- the flex
+    // algorithm already did, against the right basis, and clamped the result.
+    //
+    // `bounds.width` cannot say this. A block FILLS the width it is handed only
+    // while its own `width` is auto; with `width: 300px; flex-grow: 1` it laid
+    // itself out at 300 inside a 1000px item and `force_rect_main` then
+    // stretched the rect around content wrapped for the narrower box, and a
+    // `width: 50%` item resolved its percentage a second time against its own
+    // flexed size. Same shape as `imposed_height`, on the other axis.
+    std::optional<float> imposed_width;
 
     LayoutInput(const Rect& rect) : bounds(rect) {}  // NOLINT(google-explicit-constructor)
     LayoutInput(const Rect& rect, SizeConstraint size_constraint) : bounds(rect), constraint(size_constraint) {}
-    LayoutInput(const Rect& rect, SizeConstraint size_constraint, float basis)
+    LayoutInput(const Rect& rect, SizeConstraint size_constraint, std::optional<float> basis)
         : bounds(rect), constraint(size_constraint), percent_basis(basis) {}
-    LayoutInput(const Rect& rect, SizeConstraint size_constraint, float basis, std::optional<float> height_basis)
+    LayoutInput(const Rect& rect, SizeConstraint size_constraint, std::optional<float> basis,
+                std::optional<float> height_basis)
         : bounds(rect), constraint(size_constraint), percent_basis(basis), percent_height_basis(height_basis) {}
 };
 

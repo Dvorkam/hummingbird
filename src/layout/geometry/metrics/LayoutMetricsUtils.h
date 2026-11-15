@@ -123,8 +123,9 @@ inline float resolve_axis_length(const Css::ComputedStyle::LengthValue& length, 
 // A percentage needs a definite containing block. During an intrinsic pass there
 // isn't one — the "reference" is a measurement probe — so a percentage does not
 // constrain the box and it falls back to auto. This is the same rule the
-// replaced-element path applies by passing no basis at all; block boxes need it
-// stated separately because they resolve against `bounds.width` directly.
+// replaced-element path applies by passing no basis at all. A box resolving its
+// OWN width asks `definite_percent_basis` instead; this is for a parent sizing
+// a child against its own content width (a flex item's basis).
 //
 // Story 10.4.1 missed this, and the gap reached the user as a 22129px-wide <td>
 // on Hacker News: the percentage resolved against the 100000px probe.
@@ -474,9 +475,40 @@ inline float min_content_width(RenderObject& box) {
     return intrinsic_width(box, IntrinsicSize::MinContent);
 }
 
+// The basis a percentage WIDTH (or min-/max-width, padding, margin) of the box
+// being laid out resolves against in this pass, or nothing when it has none.
+//
+// Two ways to have none: an intrinsic measurement, where there is no containing
+// block by definition (story 10.4.1), and a definite pass whose caller could
+// not state one -- an atomic inline tidied up inside an ancestor's measurement.
+// Both mean the same thing to a percentage: it does not apply.
+inline std::optional<float> definite_percent_basis(const LayoutInput& input) {
+    return is_intrinsic_measurement(input.constraint) ? std::nullopt : input.percent_basis;
+}
+
+// A box resolving its own width: CSS 2.1 §10.3.3 and §10.4.
+//
+// `input.bounds.width` is the SPACE this box is laid out into, which is what an
+// auto width fills. `input.percent_basis` is the CONTAINING BLOCK's content
+// width, which is what a percentage is a percentage of. They differ whenever
+// the caller has taken something out of the space -- this box's own margins,
+// a float band, a flex item's flexed size -- and resolving against the first
+// is T-LAYOUT-PERCENT-WIDTH-BASIS-1: `width: 50%; margin-left: 200px` in a
+// 1000px block came out 400 wide, and a `width: 50%` flex item laid its
+// content out at a quarter of the row.
 inline BoxMetrics compute_box_metrics_with_insets(const Css::ComputedStyle* style, const Insets& insets,
-                                                  const Rect& bounds, Rect& rect, BoxWidthPolicy width_policy,
-                                                  float extra_width, SizeConstraint constraint) {
+                                                  const LayoutInput& input, Rect& rect, BoxWidthPolicy width_policy,
+                                                  float extra_width) {
+    const Rect& bounds = input.bounds;
+    rect.x = bounds.x;
+    rect.y = bounds.y;
+
+    // The caller decided this box's width; nothing of the box's own applies.
+    if (input.imposed_width.has_value()) {
+        rect.width = *input.imposed_width;
+        return {insets, content_width(rect.width, insets, extra_width)};
+    }
+
     // `bounds.width` is the available border box. Width constraints apply to
     // the sizing box selected by box-sizing, so normalize the auto tentative
     // width before comparing it with min/max. Otherwise a content-box child
@@ -485,6 +517,7 @@ inline BoxMetrics compute_box_metrics_with_insets(const Css::ComputedStyle* styl
     const bool border_box = style && style->box_sizing == Css::ComputedStyle::BoxSizing::BorderBox;
     float target_width = border_box ? bounds.width : content_width(bounds.width, insets);
     bool constrained = false;
+    const std::optional<float> percent_basis = definite_percent_basis(input);
 
     // CSS 2.1 §10.3.3: an explicit `width` IS the used width. It is NOT capped
     // by the space available — a wider child simply overflows its parent, which
@@ -492,18 +525,19 @@ inline BoxMetrics compute_box_metrics_with_insets(const Css::ComputedStyle* styl
     // used to be `std::min(target_width, resolved)`, which silently overrode the
     // author: a `width: 500px` child of a 100px parent laid out at 100px
     // (T-LAYOUT-EXPLICIT-WIDTH-CLAMP-1).
+    //
+    // A percentage applies only against a definite basis; without one it is
+    // `auto` and the box fills the space, which is how an intrinsic pass avoids
+    // resolving against the ~100000px probe.
     if (style && width_policy != BoxWidthPolicy::Ignore && style->width.has_value() &&
-        length_constrains(*style->width, constraint)) {
-        target_width = resolve_axis_length(*style->width, bounds.width);
+        (!style->width->has_percent || percent_basis.has_value())) {
+        target_width = resolve_axis_length(*style->width, percent_basis.value_or(0.0f));
         constrained = true;
     }
 
-    // §10.4: max-width, then min-width, in that order (see the helper). A
-    // percentage has a basis only outside an intrinsic pass, which is
-    // `length_constrains` stated as an optional.
+    // §10.4: max-width, then min-width, in that order (see the helper), against
+    // the same basis.
     if (width_policy != BoxWidthPolicy::Ignore) {
-        const std::optional<float> percent_basis =
-            is_intrinsic_measurement(constraint) ? std::nullopt : std::optional<float>(bounds.width);
         if (const auto clamped = clamp_to_min_max_width(style, target_width, percent_basis,
                                                         width_policy == BoxWidthPolicy::WidthAndMax)) {
             target_width = *clamped;
@@ -511,33 +545,22 @@ inline BoxMetrics compute_box_metrics_with_insets(const Css::ComputedStyle* styl
         }
     }
 
-    rect.x = bounds.x;
-    rect.y = bounds.y;
     rect.width = constrained ? resolve_border_box_width(style, target_width, insets) : bounds.width;
 
     float width = content_width(rect.width, insets, extra_width);
     return {insets, width};
 }
 
-// A box measuring ITSELF, with its percentage padding already resolved. This is
-// the overload every formatting context should use: a `padding-top: 56.25%`
-// container has no height at all through the style overload, because a style on
-// its own cannot say what the percentage is a percentage OF.
-inline BoxMetrics compute_box_metrics(const RenderObject& box, const Rect& bounds, Rect& rect,
-                                      BoxWidthPolicy width_policy = BoxWidthPolicy::WidthOnly, float extra_width = 0.0f,
-                                      SizeConstraint constraint = SizeConstraint::Definite) {
-    return compute_box_metrics_with_insets(box.get_computed_style(), compute_insets(box), bounds, rect, width_policy,
-                                           extra_width, constraint);
-}
-
-// Measuring some OTHER box from its style alone -- an intrinsic probe sizing a
-// child it has not laid out yet. Percentage padding reads as zero here, which
-// is what an intrinsic pass wants anyway.
-inline BoxMetrics compute_box_metrics(const Css::ComputedStyle* style, const Rect& bounds, Rect& rect,
-                                      BoxWidthPolicy width_policy = BoxWidthPolicy::WidthOnly, float extra_width = 0.0f,
-                                      SizeConstraint constraint = SizeConstraint::Definite) {
-    return compute_box_metrics_with_insets(style, compute_insets(style), bounds, rect, width_policy, extra_width,
-                                           constraint);
+// A box measuring ITSELF, with its percentage padding already resolved: a
+// `padding-top: 56.25%` container has no height at all if measured from its
+// style alone, because a style on its own cannot say what the percentage is a
+// percentage OF. (A style-only overload existed beside this one; it had no
+// callers left and was removed with T-LAYOUT-PERCENT-WIDTH-BASIS-1.)
+inline BoxMetrics compute_box_metrics(const RenderObject& box, const LayoutInput& input, Rect& rect,
+                                      BoxWidthPolicy width_policy = BoxWidthPolicy::WidthOnly,
+                                      float extra_width = 0.0f) {
+    return compute_box_metrics_with_insets(box.get_computed_style(), compute_insets(box), input, rect, width_policy,
+                                           extra_width);
 }
 
 }  // namespace Hummingbird::Layout::Metrics

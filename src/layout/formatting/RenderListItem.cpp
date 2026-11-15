@@ -115,12 +115,11 @@ const Rect& RenderListItem::marker_rect() const {
 
 void RenderListItem::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
     const SizeConstraint constraint = input.constraint;
-    const Rect& bounds = input.bounds;
     const auto* style = get_computed_style();
     MarkerLayout marker = compute_marker_layout(context, get_dom_node(), style);
     float marker_offset = marker.show ? (marker.width + kListMarkerGapPx) : 0.0f;
-    Metrics::BoxMetrics metrics = Metrics::compute_box_metrics(
-        *this, bounds, m_rect, Metrics::BoxWidthPolicy::WidthAndMax, marker_offset, constraint);
+    Metrics::BoxMetrics metrics =
+        Metrics::compute_box_metrics(*this, input, m_rect, Metrics::BoxWidthPolicy::WidthAndMax, marker_offset);
     // Same rule as BlockBox: what this box offers its children as a
     // containing-block height, decided before any of them are laid out.
     const std::optional<float> child_height_basis = Metrics::offered_content_height(*this, input, metrics.insets);
@@ -153,36 +152,8 @@ void RenderListItem::layout_impl(IGraphicsContext& context, const LayoutInput& i
         }
 
         if (!child->Inline()) {
-            float content_left = metrics.insets.left + marker_offset;
-            float content_width = metrics.content_width;
-            if (!floats.empty()) {
-                float line_height_hint = FloatLayout::kFloatLineHeightFallback;
-                if (child_style) {
-                    if (child_style->line_height > 0.0f) {
-                        line_height_hint = child_style->line_height;
-                    } else {
-                        line_height_hint = child_style->font_size;
-                    }
-                }
-                if (line_height_hint <= 0.0f) {
-                    line_height_hint = FloatLayout::kFloatLineHeightFallback;
-                }
-                float margin_top = margins.top > 0.0f ? margins.top : 0.0f;
-                float band_y = cursor.y + margin_top;
-                FloatLayout::FloatBand band = FloatLayout::compute_float_band(
-                    floats, band_y, line_height_hint, metrics.insets.left + marker_offset,
-                    metrics.insets.left + marker_offset + metrics.content_width);
-                if (band.has_overlap && (band.right - band.left) <= 0.0f && band.clear_y > band_y) {
-                    cursor.y = band.clear_y;
-                    band_y = cursor.y + margin_top;
-                    band = FloatLayout::compute_float_band(floats, band_y, line_height_hint,
-                                                           metrics.insets.left + marker_offset,
-                                                           metrics.insets.left + marker_offset + metrics.content_width);
-                }
-                content_left = band.left;
-                content_width = band.right - band.left;
-            }
-            FlowLayout::layout_block_child(context, *child, margins, cursor, content_left, content_width, constraint,
+            FlowLayout::layout_block_child(context, *child, margins, cursor, floats,
+                                           metrics.insets.left + marker_offset, metrics.content_width, constraint,
                                            child_height_basis);
             update_marker_for_block(marker_y_set, marker_y, metrics.insets.top);
             ++i;

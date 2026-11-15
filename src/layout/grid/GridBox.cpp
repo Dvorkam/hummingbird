@@ -57,10 +57,9 @@ float vertical_margins(const GridItem& item) {
 
 void GridBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
     const SizeConstraint constraint = input.constraint;
-    const Rect& bounds = input.bounds;
     const auto* style = get_computed_style();
     Metrics::BoxMetrics metrics =
-        Metrics::compute_box_metrics(*this, bounds, m_rect, Metrics::BoxWidthPolicy::WidthAndMax, 0.0f, constraint);
+        Metrics::compute_box_metrics(*this, input, m_rect, Metrics::BoxWidthPolicy::WidthAndMax);
     const Metrics::Insets insets = metrics.insets;
     const float content_width = metrics.content_width;
     // What this grid offers as a containing-block height: its own content
@@ -384,9 +383,10 @@ void GridBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
             // it this changes nothing; it is a box that did NOT fill the area
             // that this used to pull out to the full track regardless, a
             // `max-width: 100px` item drawn 300px wide around 100px of content.
-            // Same basis the item's own layout resolved its percentages against.
+            // Same basis the item's own layout resolved its percentages
+            // against: the grid AREA, not the area less the item's margins.
             const std::optional<float> percent_basis =
-                is_intrinsic_measurement(constraint) ? std::nullopt : std::optional<float>(inner_w);
+                is_intrinsic_measurement(constraint) ? std::nullopt : std::optional<float>(cell_w);
             rect.width = Metrics::clamp_border_box_width_to_min_max(
                 item.box->get_computed_style(), Metrics::compute_insets(*item.box), inner_w, percent_basis);
         }

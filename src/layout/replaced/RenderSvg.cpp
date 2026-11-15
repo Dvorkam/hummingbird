@@ -57,8 +57,9 @@ void RenderSvg::layout_impl(IGraphicsContext& /*context*/, const LayoutInput& in
     // A collapsed containing block is INDEFINITE for the dimensions -- see
     // `SizeOptions::percent_padding_basis` for why the padding does not agree.
     const std::optional<float> cb_w =
-        definite && input.percent_basis > 0.0f ? std::optional<float>(input.percent_basis) : std::nullopt;
-    const std::optional<float> padding_basis = definite ? std::optional<float>(input.percent_basis) : std::nullopt;
+        definite && input.percent_basis.value_or(0.0f) > 0.0f ? input.percent_basis : std::nullopt;
+    const std::optional<float> padding_basis =
+        definite ? std::optional<float>(input.percent_basis.value_or(0.0f)) : std::nullopt;
     // The containing block's HEIGHT, which only the caller can state: it is not
     // in `bounds`, which carries the space this box was handed rather than the
     // block it sits in (story 10.4.2). Absent means indefinite, and an

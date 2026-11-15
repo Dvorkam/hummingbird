@@ -104,6 +104,19 @@
       .ph-fill { background-color: #1b5fbf; box-sizing: border-box; color: #ffffff; height: 100%;
                  padding: 2px 4px; }
 
+      /* T-LAYOUT-PERCENT-WIDTH-BASIS-1. A percentage width is a fraction of the
+         containing block, not of whatever space is left after margins or a
+         flex algorithm. Each pink box shows through only where its content was
+         laid out narrower than the box itself. */
+      .pw-frame { border: 1px dashed #cfd8ea; padding: 8px; width: 320px; }
+      .pw-bar { background-color: #1b5fbf; color: #ffffff; font-size: 13px; height: 22px; margin: 4px 0;
+                width: 50%; }
+      .pw-shifted { margin-left: 25%; }
+      .pw-row { display: flex; margin: 6px 0; width: 320px; }
+      .pw-item { background-color: #b4315f; width: 50%; }
+      .pw-grown { background-color: #b4315f; flex-grow: 1; width: 100px; }
+      .pw-fill { background-color: #1b5fbf; color: #ffffff; font-size: 13px; padding: 3px 4px; }
+
       /* T-CSS-STRUCTURAL-PSEUDO-1 — every rule in this block is a structural
          pseudo-class, so if they stop matching the whole card goes flat grey
          rather than degrading quietly. */
@@ -458,6 +471,26 @@
           number, and the item is now laid out again knowing it rather than being quietly resized
           around stale contents. Table cells stretched to their row and grid items stretched to their
           track had the same gap, and are fixed the same way.</p>
+      </div>
+
+      <div class="card">
+        <h2>A percentage width is a fraction of the containing block</h2>
+        <p class="card-lead">Not of the space left once the box&rsquo;s own margins came out, and not of
+          the size a flex container already gave it. Each pink box below shows only where its
+          content was laid out narrower than the box itself, so a correct card has no pink in it.</p>
+        <div class="pw-frame">
+          <div class="pw-bar">width: 50%</div>
+          <div class="pw-bar pw-shifted">+ margin-left: 25%</div>
+        </div>
+        <p class="note">Both bars are <strong>160px</strong>: half of the 320px frame. The second one
+          used to be <strong>120px</strong>, half of the 240px its margin left over.</p>
+        <div class="pw-row"><div class="pw-item"><div class="pw-fill">a width: 50% flex item</div></div></div>
+        <div class="pw-row"><div class="pw-grown"><div class="pw-fill">width: 100px; flex-grow: 1</div></div></div>
+        <p class="note">A flex item is laid out at the size the flex algorithm chose. The first item
+          resolved its <code>50%</code> a second time against its own 160px and drew its content
+          <strong>80px</strong> wide, a quarter of the row; the second drew its content at its
+          100px base size inside a box grown to 320. On seznam.cz that put the whole left news
+          column in a strip half its width.</p>
       </div>
 
       <div class="card">

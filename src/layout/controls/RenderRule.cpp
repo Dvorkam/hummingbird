@@ -12,26 +12,29 @@ namespace Hummingbird::Layout {
 
 namespace {
 constexpr float kDefaultRuleHeight = 2.0f;
-
-float resolve_axis(const Css::ComputedStyle::LengthValue& length, float reference) {
-    return length.resolve(reference);
-}
 }  // namespace
 
 void RenderRule::layout_impl(IGraphicsContext& /*context*/, const LayoutInput& input) {
     const Rect& bounds = input.bounds;
     const auto* style = get_computed_style();
+    // Percentages against the containing block, not the space in `bounds`
+    // (T-LAYOUT-PERCENT-WIDTH-BASIS-1); with no definite basis they do not
+    // apply. The rule still sizes itself outside `compute_box_metrics`, which
+    // is T-FORM-SELECT-SIZING-RULES-1.
+    const std::optional<float> width_basis = Metrics::definite_percent_basis(input);
     float width = bounds.width;
     if (style && style->width.has_value()) {
-        width = resolve_axis(*style->width, bounds.width);
+        width = Metrics::resolve_percent_axis(*style->width, width_basis).value_or(width);
     }
     if (style && style->min_width.has_value()) {
-        float min_width = resolve_axis(*style->min_width, bounds.width);
-        width = std::max(width, min_width);
+        if (const auto min_width = Metrics::resolve_percent_axis(*style->min_width, width_basis)) {
+            width = std::max(width, *min_width);
+        }
     }
     if (style && style->max_width.has_value()) {
-        float max_width = resolve_axis(*style->max_width, bounds.width);
-        width = std::min(width, max_width);
+        if (const auto max_width = Metrics::resolve_percent_axis(*style->max_width, width_basis)) {
+            width = std::min(width, *max_width);
+        }
     }
     if (width < 0.0f) {
         width = 0.0f;

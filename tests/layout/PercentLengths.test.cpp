@@ -557,3 +557,206 @@ TEST_F(PercentLengthTest, ASpanningGridItemsAreaIncludesTheGapsItCovers) {
         << "the spanning item is at " << rect("s").x
         << "; 260 is half the container, and 200 is the two tracks without the gap between them";
 }
+
+// --- T-LAYOUT-PERCENT-WIDTH-BASIS-1 -----------------------------------------
+//
+// A percentage WIDTH is a fraction of the containing block. It used to resolve
+// against `bounds.width` -- the space handed to the box, which every
+// interesting caller had already reduced: by the box's own margins, by a float
+// band, or, for a flex item, to the item's FLEXED size, so the item resolved
+// its own `width: X%` a second time and laid its content out at X% of X%.
+// Found on seznam.cz, whose 51.55% left column held 305.6px of content in a
+// 592.8px box (Chrome: about 576). Fixtures are the S012 diagnosis files
+// `euclid-flex-pct-item.html` and `euclid-block-pct-margin.html`, verbatim
+// where it matters.
+
+// Fixture A: a block flex item `width: 50%` in a 1000px row.
+TEST_F(PercentLengthTest, APercentageFlexItemsContentFillsTheItem) {
+    build("<div id='row'><div id='item'><div id='fill'></div></div></div>",
+          "#row { display:flex; flex-wrap:wrap; width:1000px; } #item { width:50%; } #fill { height:30px; }");
+
+    EXPECT_FLOAT_EQ(rect("item").width, 500.0f);
+    EXPECT_FLOAT_EQ(rect("fill").width, 500.0f)
+        << "250 is 50% of 50%: the item resolved its percentage again against its own flexed size";
+}
+
+// Fixture B, the seznam.cz shape with the reported number: a COLUMN flex
+// container that is itself a 51.55% item of a wrapping row.
+TEST_F(PercentLengthTest, TheSeznamColumnShapeLaysItsContentOutAtTheColumnsWidth) {
+    build(
+        "<div id='row'><div id='column'><div id='wrap'><div id='fill'></div></div></div>"
+        "<div id='right'></div></div>",
+        "#row { display:flex; flex-wrap:wrap; width:1000px; }"
+        "#column { width:51.55%; display:flex; flex-direction:column; } #right { width:48.45%; }"
+        "#fill { height:30px; }");
+
+    EXPECT_NEAR(rect("column").width, 515.5f, 0.01f);
+    EXPECT_NEAR(rect("fill").width, 515.5f, 0.01f) << "265.7 is 51.55% of 51.55% of the row";
+    EXPECT_NEAR(rect("right").width, 484.5f, 0.01f);
+}
+
+// Fixture C: `flex-basis` was always right. Kept as the guard that the item's
+// own width is not resolved on top of a basis either.
+TEST_F(PercentLengthTest, APercentageFlexBasisItemsContentFillsTheItem) {
+    build("<div id='row'><div id='item'><div id='fill'></div></div></div>",
+          "#row { display:flex; flex-wrap:wrap; width:1000px; } #item { flex:0 0 50%; } #fill { height:30px; }");
+
+    EXPECT_FLOAT_EQ(rect("item").width, 500.0f);
+    EXPECT_FLOAT_EQ(rect("fill").width, 500.0f);
+}
+
+// Percentages nested through flex levels compound only as the author wrote
+// them: 50% of 50% of 1000 is 250, not 50%^4 of it.
+TEST_F(PercentLengthTest, NestedPercentageFlexItemsCompoundOncePerLevel) {
+    build(
+        "<div id='row'><div id='outer'><div id='inner'><div id='fill'></div></div></div></div>",
+        "#row { display:flex; width:1000px; } #outer { display:flex; width:50%; } #inner { width:50%; }"
+        "#fill { height:10px; }");
+
+    EXPECT_FLOAT_EQ(rect("outer").width, 500.0f);
+    EXPECT_FLOAT_EQ(rect("inner").width, 250.0f);
+    EXPECT_FLOAT_EQ(rect("fill").width, 250.0f) << "62.5 is the old 50%^4";
+}
+
+// The same defect with no percentage in it: a flex item's own `width` is its
+// flex BASE size, and growing it past that left its content laid out at the
+// declared width inside the grown box.
+TEST_F(PercentLengthTest, AGrownFlexItemLaysItsContentOutAtTheGrownWidth) {
+    build("<div id='row'><div id='item'><div id='fill'></div></div></div>",
+          "#row { display:flex; width:1000px; } #item { width:300px; flex-grow:1; } #fill { height:10px; }");
+
+    EXPECT_FLOAT_EQ(rect("item").width, 1000.0f);
+    EXPECT_FLOAT_EQ(rect("fill").width, 1000.0f) << "300 is the item's base size, not its used width";
+}
+
+// `euclid-block-pct-margin.html`: the margin is space the box does not get,
+// not a smaller containing block.
+TEST_F(PercentLengthTest, ABlocksPercentageWidthIgnoresItsOwnMargin) {
+    build("<div id='cb'><div id='a'></div><div id='b'></div></div>",
+          "#cb { width:1000px; } #a { width:50%; margin-left:200px; height:30px; } #b { width:50%; height:30px; }");
+
+    EXPECT_FLOAT_EQ(rect("a").width, 500.0f) << "400 is 50% of the 800px left after the margin";
+    EXPECT_FLOAT_EQ(rect("a").x, 200.0f);
+    EXPECT_FLOAT_EQ(rect("b").width, 500.0f);
+}
+
+TEST_F(PercentLengthTest, AFloatsPercentageWidthIgnoresItsOwnMargin) {
+    build("<div id='cb'><div id='f'></div></div>",
+          "#cb { width:1000px; overflow:hidden; } #f { float:left; width:50%; margin-left:200px; height:30px; }");
+
+    EXPECT_FLOAT_EQ(rect("f").width, 500.0f) << "400 is 50% of the 800px left after the margin";
+}
+
+// A block beside a float is laid out in the band the float leaves, but the band
+// is space, not a containing block: 50% is still half of the block.
+TEST_F(PercentLengthTest, APercentageWidthBesideAFloatResolvesAgainstTheBlock) {
+    build("<div id='cb'><div id='f'></div><div id='beside'></div></div>",
+          "#cb { width:1000px; } #f { float:left; width:200px; height:100px; }"
+          "#beside { width:50%; max-width:60%; height:10px; }");
+
+    EXPECT_FLOAT_EQ(rect("beside").width, 500.0f) << "400 is 50% of the 800px band beside the float";
+}
+
+// Percentage min/max-width share the basis: a 40% minimum of a 1000px block is
+// 400 even when margins leave 600 of space.
+TEST_F(PercentLengthTest, PercentageMinAndMaxWidthResolveAgainstTheContainingBlock) {
+    build("<div id='cb'><div id='min'></div><div id='max'></div></div>",
+          "#cb { width:1000px; } #min { margin-left:400px; min-width:70%; height:10px; }"
+          "#max { margin-left:400px; max-width:50%; height:10px; }");
+
+    EXPECT_FLOAT_EQ(rect("min").width, 700.0f) << "a 70% minimum of the block, overflowing the 600px left";
+    EXPECT_FLOAT_EQ(rect("max").width, 500.0f) << "a 50% maximum of the block; 300 is 50% of the space left";
+}
+
+// An inline-block with a block child is laid out a second time at its chosen
+// width, and that pass now states the containing block: `width: 50%` is half
+// the block it sits in, not half of its own content (part of
+// T-LAYOUT-ATOMIC-INLINE-PERCENT-BASIS-1; an inline-block whose content is
+// text alone still takes no second pass and keeps its content width).
+TEST_F(PercentLengthTest, AnInlineBlockWithABlockChildResolvesItsPercentageAgainstTheBlock) {
+    build("<div id='cb'><span id='ib'><div id='fill'>hi</div></span></div>",
+          "#cb { width:400px; } #ib { display:inline-block; width:50%; }");
+
+    EXPECT_FLOAT_EQ(rect("ib").width, 200.0f) << "a few px is 50% of the inline-block's own content";
+    EXPECT_FLOAT_EQ(rect("fill").width, 200.0f);
+}
+
+// A grid item's containing block is its grid AREA. Its own layout and the
+// `justify-self: stretch` clamp after it must agree on that, or the clamp pulls
+// the item back to a percentage of the area less its margins.
+TEST_F(PercentLengthTest, AGridItemsPercentageMaxWidthResolvesAgainstItsArea) {
+    build("<div id='grid'><div id='item'></div></div>",
+          "#grid { display:grid; grid-template-columns:400px; } #item { margin-left:100px; max-width:50%; "
+          "height:10px; }");
+
+    EXPECT_FLOAT_EQ(rect("item").width, 200.0f) << "150 is 50% of the 300px left after the margin";
+}
+
+// `<hr>` sizes itself outside the shared resolver, and resolved its percentage
+// against the space after its margins the same way.
+TEST_F(PercentLengthTest, ARulesPercentageWidthIgnoresItsOwnMargin) {
+    build("<div id='cb'><hr id='rule'></div>", "#cb { width:1000px; } #rule { width:50%; margin:0 0 0 200px; }");
+
+    EXPECT_FLOAT_EQ(rect("rule").width, 500.0f) << "400 is 50% of the 800px left after the margin";
+}
+
+// --- T-LAYOUT-INPUT-PERCENT-SIZE-1, the half the basis fix closes -----------
+//
+// Gutenberg's `pct.html` (S012), verbatim: a text input in a 600x48 block,
+// `border: 3px solid blue`. seznam.cz's search field is
+// `.search-form__input { width: 100%; height: 100%; padding: 0 1.5rem }` and
+// laid out about 54x6. A percentage HEIGHT arms the input's definite pass,
+// and that pass resolved `width: 100%` against the input's own probe width;
+// with the containing block as the basis it is the block's width. The UA
+// input padding here is 4px 8px (StyleDefaults), so a content-box input is
+// 600 + 16 + 6 wide.
+class PercentSizedInputTest : public PercentLengthTest {
+protected:
+    void build_in_box(const std::string& input_style) {
+        build("<div class='w'><input id='in' style='" + input_style + "'></div>",
+              ".w { width:600px; height:48px; } input { border:3px solid blue; }");
+    }
+};
+
+TEST_F(PercentSizedInputTest, CaseAWidthAndHeight100Percent) {
+    build_in_box("width:100%;height:100%");
+    EXPECT_FLOAT_EQ(rect("in").width, 622.0f) << "600 content + 16 padding + 6 border; ~30 is the probe width";
+    EXPECT_FLOAT_EQ(rect("in").height, 62.0f) << "48 content + 8 padding + 6 border";
+}
+
+TEST_F(PercentSizedInputTest, CaseBWithSidePadding) {
+    build_in_box("width:100%;height:100%;padding:0 24px");
+    EXPECT_FLOAT_EQ(rect("in").width, 654.0f);
+    EXPECT_FLOAT_EQ(rect("in").height, 54.0f);
+}
+
+TEST_F(PercentSizedInputTest, CaseDBorderBoxFillsTheBlockExactly) {
+    build_in_box("box-sizing:border-box;position:relative;left:0;top:0;width:100%;height:100%;padding:0 24px");
+    EXPECT_FLOAT_EQ(rect("in").width, 600.0f);
+    EXPECT_FLOAT_EQ(rect("in").height, 48.0f);
+}
+
+TEST_F(PercentSizedInputTest, CaseFPixelWidthWasAlwaysRight) {
+    build_in_box("width:300px;height:40px");
+    EXPECT_FLOAT_EQ(rect("in").width, 322.0f);
+    EXPECT_FLOAT_EQ(rect("in").height, 54.0f);
+}
+
+// The seznam.cz search form with its stylesheet rules verbatim, and the
+// `<label>` given the `display: inline` every browser's UA sheet gives it.
+// This engine still defaults `<label>` to block (T-STYLE-UA-DISPLAY-DEFAULT-1,
+// Albers); once it does not, this is the live page's shape.
+TEST_F(PercentLengthTest, TheSeznamSearchInputFillsItsFormInsideAnInlineLabel) {
+    build(
+        "<form style='width:600px;height:48px'><div class='search-form__input-wrap'><label style='display:inline'>"
+        "<input id='q' class='search-form__input'></label></div></form>",
+        ".search-form__input-wrap{display:block;position:static;margin:0 6rem 0 0;height:100%}"
+        ".search-form__input{position:relative;left:0;top:0;border-right:none;border-radius:28px 0 0 28px;"
+        "padding:0 1.5rem;width:100%;height:100%;font-size:1.125rem;line-height:1.5rem}");
+
+    // 504 (the wrap) + 48 (padding). Chrome adds the 1px left border; here
+    // `ComputedStyle::border_style` is one field for all four sides, so
+    // `border-right: none` takes the left border with it.
+    EXPECT_FLOAT_EQ(rect("q").width, 552.0f);
+    EXPECT_FLOAT_EQ(rect("q").height, 48.0f) << "the wrap's 100% of the 48px form";
+}
