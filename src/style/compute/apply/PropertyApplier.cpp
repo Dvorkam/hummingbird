@@ -94,7 +94,8 @@ void apply_property(Property property, const Value& value, ComputedStyle& style,
             (void)apply_layout_property(Property::OutlineOffset, value, style, overrides, context);
             return;
         case ApplyHook::apply_border_style:
-            (void)apply_layout_property(Property::BorderStyle, value, style, overrides, context);
+            // property carries the specific side (or the shorthand).
+            (void)apply_layout_property(property, value, style, overrides, context);
             return;
         case ApplyHook::apply_width:
             (void)apply_layout_property(Property::Width, value, style, overrides, context);

@@ -4,6 +4,7 @@
 #include <cstdlib>
 #include <optional>
 #include <ostream>
+#include <span>
 #include <sstream>
 #include <utility>
 
@@ -1276,28 +1277,47 @@ bool expand_padding(Property, std::vector<Value>& values, const ValueSink& out) 
     return true;
 }
 
-// The width longhand a `border` / `border-<side>` declaration sets.
-Property border_width_property_for(Property shorthand) {
+// The longhands a `border` / `border-<side>` declaration sets. A side
+// shorthand sets that side ONLY: `border-right: none` emitted the one
+// `border-style` for all four sides, which took the whole frame off the
+// seznam.cz search field, and `border-top: 1px solid red` turned every side red
+// (T-CSS-BORDER-STYLE-PER-SIDE-1).
+struct BorderLonghands {
+    Property width;
+    std::span<const Property> styles;
+    Property color;
+};
+
+BorderLonghands border_longhands_for(Property shorthand) {
+    static constexpr Property kAllStyles[] = {Property::BorderTopStyle, Property::BorderRightStyle,
+                                              Property::BorderBottomStyle, Property::BorderLeftStyle};
+    static constexpr Property kTop[] = {Property::BorderTopStyle};
+    static constexpr Property kRight[] = {Property::BorderRightStyle};
+    static constexpr Property kBottom[] = {Property::BorderBottomStyle};
+    static constexpr Property kLeft[] = {Property::BorderLeftStyle};
     switch (shorthand) {
         case Property::BorderTop:
-            return Property::BorderTopWidth;
+            return {Property::BorderTopWidth, kTop, Property::BorderTopColor};
         case Property::BorderRight:
-            return Property::BorderRightWidth;
+            return {Property::BorderRightWidth, kRight, Property::BorderRightColor};
         case Property::BorderBottom:
-            return Property::BorderBottomWidth;
+            return {Property::BorderBottomWidth, kBottom, Property::BorderBottomColor};
         case Property::BorderLeft:
-            return Property::BorderLeftWidth;
+            return {Property::BorderLeftWidth, kLeft, Property::BorderLeftColor};
         default:
-            return Property::BorderWidth;
+            return {Property::BorderWidth, kAllStyles, Property::BorderColor};
     }
 }
 
 bool expand_border_shorthand(Property property, std::vector<Value>& values, const ValueSink& out) {
+    const BorderLonghands longhands = border_longhands_for(property);
     // `border: none` (or `0 none`) removes the border entirely.
     for (const auto& value : values) {
         if (value.type == Value::Type::Identifier && value.ident == ValueNames::None) {
-            out.emit(border_width_property_for(property), Value::length_value(0.0f, Unit::Px));
-            out.emit(Property::BorderStyle, Value::identifier(std::string(ValueNames::None)));
+            out.emit(longhands.width, Value::length_value(0.0f, Unit::Px));
+            for (const Property style : longhands.styles) {
+                out.emit(style, Value::identifier(std::string(ValueNames::None)));
+            }
             return true;
         }
     }
@@ -1370,10 +1390,35 @@ bool expand_border_shorthand(Property property, std::vector<Value>& values, cons
         return true;
     }
     if (border_width) {
-        out.emit(border_width_property_for(property), *border_width);
+        out.emit(longhands.width, *border_width);
     }
-    if (border_style) out.emit(Property::BorderStyle, *border_style);
-    if (border_color) out.emit(Property::BorderColor, *border_color);
+    if (border_style) {
+        for (const Property style : longhands.styles) {
+            out.emit(style, *border_style);
+        }
+    }
+    if (border_color) out.emit(longhands.color, *border_color);
+    return true;
+}
+
+// `border-style: <top> [<right> [<bottom> [<left>]]]`, the edge pattern of
+// `margin`. Every value must be a border style, or the declaration is dropped
+// whole; a lone CSS-wide keyword goes to all four sides.
+bool expand_border_style_shorthand(Property, std::vector<Value>& values, const ValueSink& out) {
+    if (values.empty() || values.size() > 4) {
+        return true;
+    }
+    const bool lone_inherit =
+        values.size() == 1 && values[0].type == Value::Type::Identifier && values[0].ident == "inherit";
+    if (!lone_inherit) {
+        for (const auto& value : values) {
+            if (value.type != Value::Type::Identifier || !ValueNames::is_border_style(value.ident)) {
+                return true;
+            }
+        }
+    }
+    out.emit_edges(values, Property::BorderTopStyle, Property::BorderRightStyle, Property::BorderBottomStyle,
+                   Property::BorderLeftStyle);
     return true;
 }
 
@@ -1779,6 +1824,8 @@ ValueExpander expander_for(PropertyRegistry::ParserHook hook) {
             return expand_border_shorthand;
         case PropertyRegistry::ParserHook::parse_flex_flow_shorthand:
             return expand_flex_flow_shorthand;
+        case PropertyRegistry::ParserHook::parse_border_style_shorthand:
+            return expand_border_style_shorthand;
         case PropertyRegistry::ParserHook::parse_border_radius:
             return expand_border_radius;
         case PropertyRegistry::ParserHook::parse_font_shorthand:
@@ -1840,8 +1887,14 @@ std::vector<Property> substitution_targets(Property property) {
             return {P::Top, P::Right, P::Bottom, P::Left};
         case PropertyRegistry::ParserHook::parse_overflow_shorthand:
             return {P::OverflowX, P::OverflowY};
-        case PropertyRegistry::ParserHook::parse_border_shorthand:
-            return {border_width_property_for(property), P::BorderStyle, P::BorderColor};
+        case PropertyRegistry::ParserHook::parse_border_shorthand: {
+            const BorderLonghands longhands = border_longhands_for(property);
+            std::vector<Property> targets{longhands.width, longhands.color};
+            targets.insert(targets.end(), longhands.styles.begin(), longhands.styles.end());
+            return targets;
+        }
+        case PropertyRegistry::ParserHook::parse_border_style_shorthand:
+            return {P::BorderTopStyle, P::BorderRightStyle, P::BorderBottomStyle, P::BorderLeftStyle};
         case PropertyRegistry::ParserHook::parse_flex_flow_shorthand:
             return {P::FlexDirection, P::FlexWrap};
         case PropertyRegistry::ParserHook::parse_border_radius:

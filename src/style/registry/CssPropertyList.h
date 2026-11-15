@@ -50,6 +50,7 @@ enum class ParserHook : std::uint8_t {
     parse_grid_placement,
     parse_gap,
     parse_passthrough,
+    parse_border_style_shorthand,
     Count,  // Sentinel: number of parser hooks. Keep last.
 };
 

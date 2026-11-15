@@ -521,9 +521,11 @@ void compute_node(const RuleIndex& index, DOM::Node* node, const ComputedStyle* 
     // long before anything paints. Doing it at the end of the cascade is what
     // makes it order-independent — `border-width: 2px; border-style: hidden`
     // and the reverse order must agree.
-    if (!ComputedStyle::border_style_paints(style.border_style)) {
-        style.border_width = {};
-    }
+    // Per side: `border-right: none` zeroes the right width only.
+    if (!ComputedStyle::border_style_paints(style.border_style.top)) style.border_width.top = 0.0f;
+    if (!ComputedStyle::border_style_paints(style.border_style.right)) style.border_width.right = 0.0f;
+    if (!ComputedStyle::border_style_paints(style.border_style.bottom)) style.border_width.bottom = 0.0f;
+    if (!ComputedStyle::border_style_paints(style.border_style.left)) style.border_width.left = 0.0f;
 
     // Blockification, for the same reason and in the same place as the rule
     // above: it is a COMPUTED-value rule, so everything downstream — the render

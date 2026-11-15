@@ -94,7 +94,7 @@ TEST(DocumentInputPainterTest, FocusRingFollowsBorderRadius) {
 
     // A bordered, rounded input: the synthetic focus ring should hug the radius.
     auto style = std::make_shared<Css::ComputedStyle>();
-    style->border_style = Css::ComputedStyle::BorderStyle::Solid;
+    style->border_style.set_all(Css::ComputedStyle::BorderStyle::Solid);
     style->border_width = {1.0f, 1.0f, 1.0f, 1.0f};
     style->border_radius.set_all(Css::CornerRadius{8.0f, false});
     input->set_computed_style(style);  // the render object reads style from its DOM node

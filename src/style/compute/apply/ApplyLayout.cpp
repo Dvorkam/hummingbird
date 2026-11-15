@@ -287,10 +287,10 @@ std::optional<ComputedStyle::BorderStyle> border_style_from_ident(std::string_vi
     return std::nullopt;
 }
 
-void apply_border_style(ComputedStyle& style, const Value& value) {
+void apply_border_style(ComputedStyle::BorderStyle& side, const Value& value) {
     if (value.type != Value::Type::Identifier) return;
     if (auto parsed = border_style_from_ident(value.ident)) {
-        style.border_style = *parsed;
+        side = *parsed;
     }
 }
 
@@ -833,7 +833,23 @@ bool apply_layout_property(Property property, const Value& value, ComputedStyle&
             style.outline_offset = StyleValueUtils::value_to_length(value, style.outline_offset, length_context);
             return true;
         case Property::BorderStyle:
-            apply_border_style(style, value);
+            // Shorthand normally expands to the four side longhands in the
+            // parser; handle a direct value defensively as all sides.
+            if (value.type == Value::Type::Identifier) {
+                if (auto parsed = border_style_from_ident(value.ident)) style.border_style.set_all(*parsed);
+            }
+            return true;
+        case Property::BorderTopStyle:
+            apply_border_style(style.border_style.top, value);
+            return true;
+        case Property::BorderRightStyle:
+            apply_border_style(style.border_style.right, value);
+            return true;
+        case Property::BorderBottomStyle:
+            apply_border_style(style.border_style.bottom, value);
+            return true;
+        case Property::BorderLeftStyle:
+            apply_border_style(style.border_style.left, value);
             return true;
         case Property::Width:
             apply_optional_length(style.width, value, length_context);
