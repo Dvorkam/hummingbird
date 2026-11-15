@@ -78,7 +78,14 @@ void DocumentModel::reset() {
     applied_media_ = {};
 }
 
-bool DocumentModel::media_conditions_change(const Css::MediaContext& media) const {
+bool DocumentModel::viewport_change_needs_restyle(const Css::MediaContext& media) const {
+    // vw/vh/vmin/vmax resolve to px in the cascade (T-CSS-VIEWPORT-UNITS-1), so
+    // a page whose last style pass used one is stale at ANY other size, not just
+    // across a breakpoint. A page that used none keeps the cheap relayout path.
+    if (style_engine_.viewport_dependent() && (media.viewport_width != applied_media_.viewport_width ||
+                                               media.viewport_height != applied_media_.viewport_height)) {
+        return true;
+    }
     for (const auto& condition : media_conditions_) {
         if (media_condition_matches(condition, applied_media_) != media_condition_matches(condition, media)) {
             return true;

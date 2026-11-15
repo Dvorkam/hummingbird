@@ -411,7 +411,7 @@ bool DocumentPipeline::replaced_content_resize_pending(IGraphicsContext& graphic
 }
 
 bool DocumentPipeline::needs_restyle_for_viewport(const Layout::Rect& viewport) const {
-    return model_->media_conditions_change({viewport.width, viewport.height});
+    return model_->viewport_change_needs_restyle({viewport.width, viewport.height});
 }
 
 void DocumentPipeline::relayout(IGraphicsContext& graphics, const Layout::Rect& viewport) {

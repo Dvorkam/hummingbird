@@ -50,9 +50,10 @@ public:
     // Set the `:visited` pseudo-state on anchors whose href (resolved against
     // base_url) is in the visited set. Call before apply_styles (T-HIST-1).
     void mark_visited_links(const std::unordered_set<std::string>& visited_urls, std::string_view base_url);
-    // True when any @media rule matches differently under `media` than under
-    // the context styles were last applied with (a breakpoint was crossed).
-    bool media_conditions_change(const Css::MediaContext& media) const;
+    // True when the styles last applied are stale under `media`: an @media
+    // rule matches differently (a breakpoint was crossed), or the last style
+    // pass resolved a viewport unit (vw/vh/vmin/vmax) and the size changed.
+    bool viewport_change_needs_restyle(const Css::MediaContext& media) const;
     bool build_render_tree();
     std::optional<FormSubmission> build_form_submission(const DOM::Element& input, std::string_view base_url) const;
 

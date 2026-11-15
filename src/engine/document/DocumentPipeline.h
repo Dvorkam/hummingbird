@@ -164,7 +164,9 @@ public:
     // (T-HIST-1). The set persists across navigations within the tab.
     void mark_url_visited(std::string_view url);
     // True when the new viewport flips any @media rule vs. the last style
-    // application — the caller must restyle, a plain relayout is not enough.
+    // application, or the last styles used a viewport unit (vw/vh/vmin/vmax)
+    // and the size changed: the caller must restyle, a plain relayout is not
+    // enough.
     bool needs_restyle_for_viewport(const Layout::Rect& viewport) const;
     void relayout(IGraphicsContext& graphics, const Layout::Rect& viewport);
     void paint(IGraphicsContext& graphics, const PaintContext& context);
