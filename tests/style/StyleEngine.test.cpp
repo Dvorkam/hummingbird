@@ -790,6 +790,26 @@ TEST(StyleEngineTest, APseudoElementWithTextOrNoContentGeneratesNoBox) {
     }
 }
 
+TEST(StyleEngineTest, ContentThroughVarGeneratesTheEmptyBoxOrNothingLikeALiteral) {
+    PseudoFixture page(
+        "<html><body><div id=\"host\"><p class=\"empty\" id=\"empty\">x</p><p class=\"text\" id=\"text\">x</p>"
+        "<p class=\"none\" id=\"none\">x</p><p class=\"missing\" id=\"missing\">x</p></div></body></html>",
+        "#host{--e:\"\";--t:\"x\";--n:none}"
+        ".empty:before,.text:before,.none:before,.missing:before{display:block;height:10px}"
+        ".empty:before{content:var(--e)} .text:before{content:var(--t)} .none:before{content:var(--n)}"
+        ".missing:before{content:var(--nope)}");
+    const auto empty = page.style("empty");
+    ASSERT_TRUE(empty);
+    ASSERT_TRUE(empty->before_style) << "content: var(--e) with --e: \"\" is the empty generated box";
+    EXPECT_EQ(empty->before_style->content, ComputedStyle::Content::EmptyString);
+    EXPECT_EQ(empty->before_style->display, ComputedStyle::Display::Block);
+    for (const char* id : {"text", "none", "missing"}) {
+        const auto style = page.style(id);
+        ASSERT_TRUE(style) << id;
+        EXPECT_FALSE(style->before_style) << id << ": text, none and an invalid substitution generate no box";
+    }
+}
+
 TEST(StyleEngineTest, APseudoElementInheritsFromItsElementAndIsBlockifiedLikeAChild) {
     PseudoFixture page(
         "<html><body><div class=\"row\" id=\"row\" style=\"color:#00ff00\">x</div>"
