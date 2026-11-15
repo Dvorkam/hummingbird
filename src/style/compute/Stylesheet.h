@@ -45,6 +45,15 @@ struct Value {
         Shadow,
         Clip,
         Calc,
+        // A value that contains `var()` (css-variables-1 §3, "pending
+        // substitution"). `ident` is the declaration's raw value text and
+        // `substitution_source` the property it was written for: the property
+        // itself, or the SHORTHAND it belongs to when this is one of a
+        // shorthand's longhands. Nothing about it can be validated before the
+        // cascade, so the parser keeps the text and StyleEngine substitutes the
+        // custom properties into it and parses the result as
+        // `<substitution_source>: <text>`, which is what the spec describes.
+        PendingSubstitution,
     };
 
     // A resolved additive calc() expression: an absolute px part plus a
@@ -80,6 +89,7 @@ struct Value {
     Shadow shadow;
     Clip clip;
     Calc calc;
+    Property substitution_source = Property::Unknown;
 
     static Value identifier(std::string text) {
         Value v;
@@ -127,6 +137,14 @@ struct Value {
         Value v;
         v.type = Type::Clip;
         v.clip = clip;
+        return v;
+    }
+
+    static Value pending_substitution(Property source, std::string text) {
+        Value v;
+        v.type = Type::PendingSubstitution;
+        v.ident = std::move(text);
+        v.substitution_source = source;
         return v;
     }
 

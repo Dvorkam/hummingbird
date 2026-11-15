@@ -1212,6 +1212,31 @@
       </div>
 
       <div class="card">
+        <h2>A <code>var()</code> inside a shorthand</h2>
+        <p class="card-lead">A custom property used to work only as a whole value. Written
+          <em>inside</em> a shorthand, as in <code>border: 1px solid var(--line)</code>, the
+          declaration lost every part but the first: seznam.cz has 367 of them, among them its
+          dividers and the frame of its search field. The value is now kept as text and read
+          again once the custom properties are known, the way the specification describes it.</p>
+        <div style="--accent: #0f766e; --gap: 32px; --tint: #fde68a; --size: 20px;">
+          <p style="border: 3px solid var(--accent); padding: 6px;">A teal frame:
+            <code>border: 3px solid var(--accent)</code></p>
+          <p style="border-bottom: 4px solid var(--bordeaux, #990000); padding-bottom: 2px;">A dark red
+            underline, from the fallback: <code>border-bottom: 4px solid var(--bordeaux, #990000)</code></p>
+          <p style="margin: 0 var(--gap); background: var(--tint); padding: 6px;">Indented 32px on both sides,
+            on an amber tint: <code>margin: 0 var(--gap); background: var(--tint)</code></p>
+          <p style="font: bold var(--size)/1.4 sans-serif;">Bold and 20px:
+            <code>font: bold var(--size)/1.4 sans-serif</code></p>
+          <p style="border: 6px dashed #dc2626; border: 3px solid var(--missing); padding: 6px;">No frame at
+            all, although a red dashed one is declared first: <code>var(--missing)</code> has no value and
+            no fallback, so the border is reset rather than left as it was.</p>
+        </div>
+        <p class="note">Added in M10: <code>var()</code> anywhere in a value, including the
+          <code>border</code>, <code>margin</code>, <code>padding</code>, <code>background</code>,
+          <code>font</code> and <code>flex-flow</code> shorthands and inside <code>calc()</code>.</p>
+      </div>
+
+      <div class="card">
         <h2>A disclosure that opens without JavaScript</h2>
         <p class="card-lead">CSS gained a way to ask about an element&rsquo;s <em>contents</em>:
           <code>:has()</code> matches a box by what is inside it. That is what makes a checkbox

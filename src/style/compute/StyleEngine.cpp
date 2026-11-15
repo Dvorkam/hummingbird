@@ -21,7 +21,6 @@
 #include "html/HtmlTagMetadata.h"
 #include "html/HtmlTagNames.h"
 #include "style/compute/StyleDefaults.h"
-#include "style/compute/StyleValueUtils.h"
 #include "style/compute/Stylesheet.h"
 #include "style/compute/apply/ApplyColorUtils.h"
 #include "style/compute/apply/PropertyApplier.h"
@@ -294,11 +293,74 @@ MatchedDeclarations collect_matched_properties(const RuleIndex& index, const DOM
     return matched;
 }
 
+// One declaration's value after `var()` substitution, parsed again as
+// `<property>: <text>`. A shorthand's longhands all carry the same text, so
+// the work is done once per declaration rather than once per longhand.
+struct SubstitutedDeclaration {
+    Property source = Property::Unknown;
+    const std::string* text = nullptr;
+    // Empty when the value is invalid at computed-value time.
+    std::vector<Declaration> expanded;
+};
+
+const std::vector<Declaration>& substituted_declarations(const Value& value,
+                                                         std::vector<SubstitutedDeclaration>& substitutions,
+                                                         const ComputedStyle& style,
+                                                         const ComputedStyle* parent_style) {
+    for (const auto& done : substitutions) {
+        if (done.source == value.substitution_source && *done.text == value.ident) {
+            return done.expanded;
+        }
+    }
+    SubstitutedDeclaration result{value.substitution_source, &value.ident, {}};
+    if (auto text = Apply::substitute_var_references(style, parent_style, value.ident)) {
+        Parser reparse(std::string(PropertyRegistry::canonical_property_name(value.substitution_source)) + ":" + *text);
+        result.expanded = reparse.parse_declaration_block();
+        // The text no longer holds a `var()`, so nothing can come back
+        // pending; dropping it anyway keeps a bug here from recursing.
+        std::erase_if(result.expanded,
+                      [](const Declaration& decl) { return decl.value.type == Value::Type::PendingSubstitution; });
+    }
+    substitutions.push_back(std::move(result));
+    return substitutions.back().expanded;
+}
+
+// Applies a pending-substitution value (a declaration that held `var()`) to
+// one of the properties it was declared for.
+//
+// When substitution fails, or its result does not parse, the declaration is
+// INVALID AT COMPUTED-VALUE TIME (css-variables-1 §3.1): it still won the
+// cascade, so no earlier declaration of the property comes back; the property
+// behaves as `unset`. Doing nothing gives exactly that for an inherited
+// property, whose override flag stays clear so `inherit_from_parent` copies the
+// parent. A non-inherited property keeps the value it had before author
+// declarations, which is its initial value except where `StyleDefaults` gives
+// the element a UA default (the gap `T-CSS-INHERIT-OVER-UA-DEFAULT-1` also
+// meets; this engine has no `initial`/`unset` keywords to apply instead).
+void apply_pending_substitution(Property property, const Value& value,
+                                std::vector<SubstitutedDeclaration>& substitutions, ComputedStyle& style,
+                                StyleDefaults::StyleOverrides& overrides, Apply::Context& context) {
+    const auto& expanded = substituted_declarations(value, substitutions, style, context.parent_style);
+    for (const auto& decl : expanded) {
+        // A shorthand's result may not mention this longhand (`border: 1px
+        // solid` sets no colour); then the longhand is left alone, exactly as
+        // when the same text is written without a `var()`.
+        if (decl.property != property) {
+            continue;
+        }
+        if (decl.value.type == Value::Type::Identifier && decl.value.ident == "inherit") {
+            continue;
+        }
+        Apply::apply_property(property, decl.value, style, overrides, context);
+    }
+}
+
 void apply_properties_to_style(const PropertyMap& properties, ComputedStyle& style,
                                StyleDefaults::StyleOverrides& overrides, bool& display_set, float parent_font_size,
                                float root_font_size, const ComputedStyle* parent_style, const DOM::Element* element) {
     Apply::Context context{parent_font_size, root_font_size, parent_style, &display_set, element};
     display_set = false;
+    std::vector<SubstitutedDeclaration> substitutions;
     for (const auto& entry : PropertyRegistry::entries()) {
         auto it = properties.find(entry.property);
         if (it == properties.end()) {
@@ -313,43 +375,8 @@ void apply_properties_to_style(const PropertyMap& properties, ComputedStyle& sty
         if (value.type == Value::Type::Identifier && value.ident == "inherit") {
             continue;
         }
-        // var() substitution for any property (T-CSS-VAR-3): resolve the
-        // custom property to its raw text and re-type it (length/color/
-        // number) before the apply hook runs. An unresolvable var leaves the
-        // property at its initial/inherited value, per spec.
-        if (value.type == Value::Type::Identifier && value.ident.starts_with("var(")) {
-            auto text = Apply::resolve_var_text(style, parent_style, value.ident);
-            if (!text) {
-                continue;
-            }
-            Value substituted = StyleValueUtils::parse_substituted_value(*text);
-            if (substituted.type == Value::Type::Identifier && substituted.ident == "inherit") {
-                continue;
-            }
-            // A SHORTHAND has to be expanded again. Expansion happens at parse
-            // time, and a var() is not resolved until here — so the substituted
-            // value would otherwise go to the shorthand's own apply hook, which
-            // knows one longhand at most. `flex-flow: var(--flow)` reached
-            // `apply_flex_direction` holding "column wrap" and silently lost the
-            // wrap; `flex-flow: var(--w)` where `--w: wrap` lost everything.
-            //
-            // Re-parsing the substituted TEXT as a declaration is the model the
-            // spec describes (substitute into the token stream, then parse), and
-            // it reuses the one expander rather than growing a second one.
-            //
-            // `font-family` goes the same way for the same reason: its list has
-            // a grammar of its own. A custom property keeps its strings quoted
-            // (`--f: "My Icons", serif`), and only the family-list reader turns
-            // that into the lowercased, unquoted list an @font-face lookup can
-            // match.
-            if (property_expands_to_longhands(entry.property) || entry.property == Property::FontFamily) {
-                Parser reparse(std::string(PropertyRegistry::canonical_property_name(entry.property)) + ":" + *text);
-                for (const auto& expanded : reparse.parse_declaration_block()) {
-                    Apply::apply_property(expanded.property, expanded.value, style, overrides, context);
-                }
-                continue;
-            }
-            Apply::apply_property(entry.property, substituted, style, overrides, context);
+        if (value.type == Value::Type::PendingSubstitution) {
+            apply_pending_substitution(entry.property, value, substitutions, style, overrides, context);
             continue;
         }
         Apply::apply_property(entry.property, value, style, overrides, context);

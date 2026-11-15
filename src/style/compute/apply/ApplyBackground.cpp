@@ -5,14 +5,12 @@
 #include "core/utils/ParseUtils.h"
 #include "core/utils/StringUtils.h"
 #include "style/compute/StyleValueUtils.h"
-#include "style/compute/apply/ApplyColorUtils.h"
 #include "style/registry/CssValueNames.h"
 
 namespace Hummingbird::Css::Apply {
 
 namespace {
-void apply_background_color_value(const Value& value, ComputedStyle& style, StyleDefaults::StyleOverrides& overrides,
-                                  const ComputedStyle* parent_style) {
+void apply_background_color_value(const Value& value, ComputedStyle& style, StyleDefaults::StyleOverrides& overrides) {
     if (value.type == Value::Type::Color) {
         // A fully transparent background IS no background, and the distinction
         // matters beyond painting: `background.has_value()` is what
@@ -31,10 +29,6 @@ void apply_background_color_value(const Value& value, ComputedStyle& style, Styl
             style.background.reset();
             overrides.background = true;
             return;
-        }
-        if (auto resolved = resolve_var_color(style, parent_style, value.ident)) {
-            style.background = *resolved;
-            overrides.background = true;
         }
     }
 }
@@ -259,7 +253,7 @@ bool apply_background_property(Property property, const Value& value, ComputedSt
                                StyleDefaults::StyleOverrides& overrides, Context& context) {
     switch (property) {
         case Property::BackgroundColor:
-            apply_background_color_value(value, style, overrides, context.parent_style);
+            apply_background_color_value(value, style, overrides);
             return true;
         case Property::BackgroundImage:
             apply_background_image_value(value, style);

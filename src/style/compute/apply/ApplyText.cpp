@@ -1,7 +1,6 @@
 #include "style/compute/apply/ApplyText.h"
 
 #include "style/compute/StyleValueUtils.h"
-#include "style/compute/apply/ApplyColorUtils.h"
 #include "style/registry/CssValueNames.h"
 
 namespace Hummingbird::Css::Apply {
@@ -35,16 +34,10 @@ void apply_list_style_token(std::string_view token, ComputedStyle& style, StyleD
     }
 }
 
-void apply_color_value(const Value& value, ComputedStyle& style, StyleDefaults::StyleOverrides& overrides,
-                       const ComputedStyle* parent_style) {
+void apply_color_value(const Value& value, ComputedStyle& style, StyleDefaults::StyleOverrides& overrides) {
     if (value.type == Value::Type::Color) {
         style.color = value.color;
         overrides.color = true;
-    } else if (value.type == Value::Type::Identifier) {
-        if (auto resolved = resolve_var_color(style, parent_style, value.ident)) {
-            style.color = *resolved;
-            overrides.color = true;
-        }
     }
 }
 
@@ -335,7 +328,7 @@ bool apply_text_property(Property property, const Value& value, ComputedStyle& s
             }
             return true;
         case Property::Color:
-            apply_color_value(value, style, overrides, context.parent_style);
+            apply_color_value(value, style, overrides);
             return true;
         default:
             return false;

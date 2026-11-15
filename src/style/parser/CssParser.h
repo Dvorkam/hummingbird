@@ -15,13 +15,12 @@
 
 namespace Hummingbird::Css {
 
-// True when `property` is a shorthand whose declared value is expanded into
-// longhands at parse time. Callers that produce a value AFTER parsing — the
-// var() substitution in StyleEngine is the only one today — must re-expand it,
-// or the shorthand's own apply hook receives the whole value and drops every
-// component but one (`flex-flow: var(--flow)` reached apply_flex_direction with
-// "column wrap" and silently lost the wrap).
-bool property_expands_to_longhands(Property property);
+// The properties a declaration of `property` can set: its longhands for a
+// shorthand this parser expands (`margin` -> the four `margin-*`), the property
+// itself otherwise. A declaration holding `var()` is emitted once per entry, as
+// a pending-substitution value, so that it competes in the cascade under
+// exactly the keys its expansion would have used.
+std::vector<Property> substitution_targets(Property property);
 
 class Parser {
 public:
@@ -55,8 +54,7 @@ private:
     std::vector<Selector> parse_selectors();
     Property parse_property();
     Value parse_value();
-    // `var_groups_whole`: read each `var(...)` as one verbatim component.
-    std::vector<Value> parse_value_list(bool* important = nullptr, bool var_groups_whole = true);
+    std::vector<Value> parse_value_list(bool* important = nullptr);
     bool consume_important_flag();
     std::vector<Declaration> parse_declarations();
     Property parse_property_name(std::string_view name) const;
@@ -85,7 +83,14 @@ private:
     std::string read_one_grid_track();
     // Steps over a balanced (...) group the cursor is sitting on.
     void skip_parenthesized_group();
-    std::string parse_custom_property_value(bool* important = nullptr);
+    // The rest of a declaration's value as source text (to its `;` or `}`),
+    // `!important` removed. Custom properties and pending-substitution values.
+    std::string read_raw_value_text(bool* important = nullptr);
+    // True when the value the cursor is on contains a `var()` before its end.
+    bool value_references_var() const;
+    bool consume_pending_substitution_declaration(Property property, std::string_view property_name,
+                                                  std::vector<Declaration>& decls);
+    void report_unknown_property(std::string_view property_name);
     bool consume_declaration(std::vector<Declaration>& decls);
     void handle_at_rule(Stylesheet& sheet, const std::optional<MediaCondition>& enclosing_media);
     void parse_font_face(Stylesheet& sheet);

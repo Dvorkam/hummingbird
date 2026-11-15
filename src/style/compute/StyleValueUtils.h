@@ -8,10 +8,6 @@
 
 namespace Hummingbird::Css::StyleValueUtils {
 
-// Parses the raw text a var() substitution produced into a typed Value:
-// color, length ("4px", "70%"), bare number, or identifier as the fallback.
-Value parse_substituted_value(std::string_view text);
-
 struct LengthResolutionContext {
     float font_size = 16.0f;
     float root_font_size = 16.0f;
