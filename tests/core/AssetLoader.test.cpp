@@ -2,6 +2,8 @@
 
 #include <gtest/gtest.h>
 
+#include <filesystem>
+#include <fstream>
 #include <string>
 
 namespace {
@@ -39,4 +41,24 @@ TEST(AssetLoaderTest, RejectsNonRelativePaths) {
 
 TEST(AssetLoaderTest, MissingAssetReturnsNullopt) {
     EXPECT_FALSE(load_asset_bytes("assets/does_not_exist.bin", false).has_value());
+}
+
+// T-SEC-LOCAL-ASSET-PROBE-1: a remote page's relative image URL used to be
+// looked up from the working directory and up to six of its parents before the
+// network was tried. With a real file at that path, the loader still refuses.
+TEST(AssetLoaderTest, PageRelativePathsOutsideAssetsAreRefusedEvenWhenTheFileExists) {
+    namespace fs = std::filesystem;
+    const fs::path previous_cwd = fs::current_path();
+    const fs::path root = fs::temp_directory_path() / "hb-assetloader-probe";
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    fs::create_directories(root / "Pictures");
+    std::ofstream(root / "Pictures/x.png") << "local bytes";
+    fs::current_path(root);
+
+    const bool loaded = load_asset_bytes("Pictures/x.png", false).has_value();
+
+    fs::current_path(previous_cwd);
+    fs::remove_all(root, ec);
+    EXPECT_FALSE(loaded);
 }

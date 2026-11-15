@@ -10,8 +10,36 @@
 #include "app/HeadlessOptions.h"
 #include "app/HeadlessScreenshot.h"
 #include "core/platform_api/IWindow.h"
+#include "core/platform_api/ResourceProviderFactory.h"
 #include "core/platform_api/WindowFactory.h"
+#include "core/utils/AssetPath.h"
 #include "core/utils/Log.h"
+
+namespace {
+
+// Bundled assets are found next to the executable, then from the working
+// directory (AssetPath.h). Without `ua.css` and the fonts a page still "loads"
+// and a headless capture used to exit 0 with no text on it, so a missing file
+// stops the process here instead, saying what is missing and where it looked
+// (T-APP-ASSET-ROOT-1). Written to stderr directly: it is the reason the
+// process exits, and must not depend on the compiled-in log level.
+bool bundled_assets_present() {
+    Hummingbird::Core::Utils::set_executable_directory(Hummingbird::executable_directory());
+    const auto missing = Hummingbird::Core::Utils::missing_required_assets();
+    if (missing.empty()) {
+        return true;
+    }
+    std::cerr << "[error] [assets] cannot start: missing bundled file(s):";
+    for (const auto& id : missing) std::cerr << " " << id;
+    std::cerr << "\n[error] [assets] searched, in order:";
+    for (const auto& root : Hummingbird::Core::Utils::asset_search_roots()) std::cerr << " " << root.string() << ";";
+    std::cerr << "\n[error] [assets] keep the assets folder next to the executable, set HB_ASSET_ROOT, or run a "
+                 "development build from the repository root."
+              << std::endl;
+    return false;
+}
+
+}  // namespace
 
 int main(int argc, char* argv[]) {
     // Tee this session's log to a timestamped file before anything else runs.
@@ -32,6 +60,10 @@ int main(int argc, char* argv[]) {
     std::vector<std::string_view> args;
     for (int i = 1; i < argc; ++i) args.emplace_back(argv[i]);
     const auto command_line = Hummingbird::App::parse_headless_command_line(args);
+    if (!bundled_assets_present()) {
+        Hummingbird::Core::Log::stop_file_logging();
+        return static_cast<int>(Hummingbird::App::HeadlessExit::AssetsMissing);
+    }
     if (command_line.headless) {
         int exit_code = static_cast<int>(Hummingbird::App::HeadlessExit::Usage);
         if (command_line.options) {
