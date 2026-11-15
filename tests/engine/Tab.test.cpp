@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <filesystem>
 #include <fstream>
 #include <memory>
 #include <optional>
@@ -11,10 +12,13 @@
 #include <vector>
 
 #include "core/platform_api/IScriptEngine.h"
+#include "core/platform_api/ImageDecoderFactory.h"
 #include "core/platform_api/InputEvent.h"
 #include "core/platform_api/ResourceProviderFactory.h"
 #include "layout/geometry/ScrollContainer.h"
+#include "layout/replaced/RenderSvg.h"
 #include "test_utils/HeadlessTabHarness.h"
+#include "test_utils/SvgLocalFileProbe.h"
 #include "test_utils/TestFakes.h"
 
 namespace {
@@ -2395,4 +2399,89 @@ TEST(EngineTabTest, DocumentCookieCannotOverwriteDeleteOrShadowAnHttpOnlyCookie)
     ASSERT_NE(next, requested.end());
     EXPECT_EQ(routes->sent_headers()[static_cast<size_t>(next - requested.begin())].get("Cookie"),
               "sid=real; theme=dark");
+}
+
+// --- T-SVG-IMAGE-LOCAL-FILE-1, end to end ------------------------------------
+//
+// An http page carries an SVG `<image>` pointing at a file on this machine,
+// once inline and once as an `<img>` SVG, through the real parser, serializer,
+// resource loader and image decoder. The inline markup is the reported fixture
+// (`brunel-seznam.html` svg #2: viewBox only, `xlink:href`, explicit
+// `</image>`), with the probe file's path in place of the icon's.
+namespace {
+struct SvgProbeResult {
+    bool inline_decoded = false;
+    bool inline_painted = false;
+    bool img_decoded = false;
+    bool img_painted = false;
+};
+
+const Hummingbird::Layout::RenderSvg* find_render_svg(const Hummingbird::Layout::RenderObject* node) {
+    if (!node) {
+        return nullptr;
+    }
+    if (const auto* svg = dynamic_cast<const Hummingbird::Layout::RenderSvg*>(node)) {
+        return svg;
+    }
+    for (const auto& child : node->get_children()) {
+        if (const auto* found = find_render_svg(child.get())) {
+            return found;
+        }
+    }
+    return nullptr;
+}
+
+SvgProbeResult load_svg_probe_page(const std::string& href) {
+    const std::string inline_svg =
+        "<svg viewBox=\"0 0 40 40\" xmlns=\"http://www.w3.org/2000/svg\"><image xlink:href=\"" + href +
+        "\" width=\"40\" height=\"40\"></image></svg>";
+    const std::string html = "<!doctype html><html><body>" + inline_svg +
+                             "<img src=\"https://acme.test/probe.svg\" width=\"40\" height=\"40\"></body></html>";
+
+    auto network = std::make_unique<RoutingNetwork>();
+    network->set_response("https://acme.test", html);
+    network->set_response("https://acme.test/probe.svg",
+                          Hummingbird::Test::svg_with_image("xlink:href=\"" + href + "\""));
+    HeadlessTabHarness harness(std::move(network), std::make_unique<RoutingNetwork>(),
+                               Hummingbird::create_resource_provider(), Hummingbird::create_image_decoder());
+    harness.navigate("https://acme.test");
+    for (int i = 0; i < 8 && harness.tick(); ++i) {
+    }
+
+    SvgProbeResult result;
+    if (const auto* svg = find_render_svg(harness.tab().render_root()); svg && svg->image()) {
+        result.inline_decoded = true;
+        result.inline_painted = Hummingbird::Test::has_opaque_pixel(*svg->image());
+    }
+    const auto view = harness.resource_view("https://acme.test/probe.svg", Hummingbird::Engine::ResourceType::Image);
+    if (view && view->image) {
+        result.img_decoded = true;
+        result.img_painted = Hummingbird::Test::has_opaque_pixel(*view->image);
+    }
+    return result;
+}
+}  // namespace
+
+TEST(EngineTabTest, SvgOnAWebPageCannotPaintALocalFile) {
+    const Hummingbird::Test::LocalPngProbe probe(std::filesystem::temp_directory_path() / "hb-svg-tab-probe.png");
+    ASSERT_TRUE(probe.written());
+
+    for (const std::string& href : {probe.path().generic_string(), probe.path().string()}) {
+        SCOPED_TRACE(href);
+        const auto result = load_svg_probe_page(href);
+        ASSERT_TRUE(result.inline_decoded) << "the inline SVG must still be rasterized";
+        EXPECT_FALSE(result.inline_painted) << "inline <svg><image> painted a local file";
+        ASSERT_TRUE(result.img_decoded) << "the <img> SVG must still be decoded";
+        EXPECT_FALSE(result.img_painted) << "<img src=*.svg> with <image> painted a local file";
+    }
+}
+
+// The control that makes the test above mean something: the same page with
+// the same pixel as `data:` paints on both paths.
+TEST(EngineTabTest, SvgOnAWebPageStillPaintsADataImage) {
+    const auto result = load_svg_probe_page(std::string(Hummingbird::Test::kRedPixelPngDataUrl));
+    ASSERT_TRUE(result.inline_decoded);
+    EXPECT_TRUE(result.inline_painted);
+    ASSERT_TRUE(result.img_decoded);
+    EXPECT_TRUE(result.img_painted);
 }
