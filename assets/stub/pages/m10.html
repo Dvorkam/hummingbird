@@ -254,7 +254,7 @@
       .gc-pic { position: absolute; top: 0; left: 0; width: 100%; height: 100%; background: #6366f1; }
       .gc-icon::before { display: inline-block; width: 14px; height: 14px; background: #f59e0b; content: ""; }
       .gc-fix { border: 1px solid #cbd5e1; padding: 8px; margin-top: 8px; background: #f8fafc; }
-      .gc-fix::after { display: block; clear: both; content: ""; }
+      .gc-fix::after { display: block; clear: both; height: 10px; background: #f59e0b; content: ""; }
       .gc-float { float: left; width: 60px; height: 48px; margin-right: 12px; background: #16a34a; }
       .gc-text::before { content: "text"; }
     </style>
@@ -1341,8 +1341,10 @@
           empty <code>::before</code> with <code>padding-top: 56.25%</code>, so it is 16:9.</div>
         <p><span class="gc-icon">This line</span> starts with an amber square: an empty inline-block
           <code>::before</code> on the first words, sitting in the line like an icon.</p>
-        <div class="gc-fix"><div class="gc-float"></div>The grey frame encloses the green float because
-          its <code>::after</code> is an empty block with <code>clear: both</code>.</div>
+        <div class="gc-fix"><div class="gc-float"></div>The amber bar under the green float is the frame's
+          <code>::after</code>: an empty 10px block with <code>clear: both</code>, so it starts below the
+          float instead of beside it. (The frame would enclose the float even without it; this block
+          already grows around floats.)</div>
         <p><span class="gc-text">The word &ldquo;text&rdquo; does not appear before this sentence:</span>
           generated TEXT is not supported yet, and a <code>::before</code> with text makes no box at all
           rather than an empty one that looks handled.</p>
