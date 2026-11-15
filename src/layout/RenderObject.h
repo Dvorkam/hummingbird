@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <utility>
@@ -44,9 +45,41 @@ public:
     Point static_position() const { return m_static_position; }
     void set_static_position(Point position) { m_static_position = position; }
     const Css::ComputedStyle* get_computed_style() const {
+        if (m_generated != GeneratedBox::None) {
+            return generated_style();
+        }
         auto style = m_dom_node ? m_dom_node->get_computed_style() : nullptr;
         return style ? style.get() : nullptr;
     }
+
+    // A `::before` / `::after` box (CSS 2.1 §12.1, T-CSS-GENERATED-CONTENT-1).
+    //
+    // It has NO DOM node: `get_dom_node()` answers null, exactly as for any box
+    // nothing in the document produced, so every consumer that identifies a box
+    // by its element -- tag checks (`<body>`, `<li>`, text controls), the
+    // node-to-box lookups script geometry uses, scroll offsets keyed by node --
+    // leaves it alone instead of mistaking it for its originating element.
+    // `originating_element()` names that element for the consumers that DO
+    // want it: event targeting and the inspector (a click on a generated box
+    // targets its originating element in every browser).
+    //
+    // Its style is read LIVE from the originating element's computed style
+    // (`before_style` / `after_style`), never cached: the render tree holds raw
+    // pointers into the DOM already, and a style re-applied without a rebuild
+    // replaces the element's `ComputedStyle` -- a pointer to the old pseudo
+    // style would dangle, a lookup through the node cannot. If that restyle
+    // removed the pseudo-element, the box reads no style and lays out empty
+    // until the rebuild drops it.
+    enum class GeneratedBox : uint8_t { None, Before, After };
+    // Must run BEFORE the box is appended to a parent: `append_child` reads the
+    // style to propagate the definite-width flag, and a `padding-top: 56.25%`
+    // aspect box is exactly the kind of box that sets it.
+    void make_generated_box(const DOM::Node* originating, GeneratedBox which) {
+        m_originating = originating;
+        m_generated = originating ? which : GeneratedBox::None;
+    }
+    GeneratedBox generated_box() const { return m_generated; }
+    const DOM::Node* originating_element() const { return m_originating; }
 
     void append_child(std::unique_ptr<RenderObject> child) {
         // Set FIRST: `subtree_needs_definite_height` asks a question about the
@@ -407,6 +440,18 @@ protected:
     virtual IInlineParticipant* as_inline_participant() { return nullptr; }
     virtual const IInlineParticipant* as_inline_participant() const { return nullptr; }
     const DOM::Node* m_dom_node;  // Non-owning pointer
+    // Set only on a `::before` / `::after` box; see `make_generated_box`.
+    const DOM::Node* m_originating = nullptr;
+    GeneratedBox m_generated = GeneratedBox::None;
+    const Css::ComputedStyle* generated_style() const {
+        const auto style = m_originating->get_computed_style();
+        if (!style) {
+            return nullptr;
+        }
+        // The pointee is owned by the element's style, which the node keeps
+        // alive; `get_computed_style()` hands out the same kind of pointer.
+        return (m_generated == GeneratedBox::Before ? style->before_style : style->after_style).get();
+    }
     RenderObject* m_parent = nullptr;
     std::vector<std::unique_ptr<RenderObject>> m_children;
     // Resolves this box's percentage padding against the containing block it is

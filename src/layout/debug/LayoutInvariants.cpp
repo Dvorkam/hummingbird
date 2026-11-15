@@ -39,10 +39,25 @@ const char* position_name(const Css::ComputedStyle* style) {
     }
 }
 
+// What to call a box with no element of its own: a generated box names its
+// pseudo-element, so a violation on `.wrap::before` does not read as some
+// anonymous box nobody can find in the markup.
+std::string unnamed_box_label(const RenderObject& box, const char* fallback) {
+    switch (box.generated_box()) {
+        case RenderObject::GeneratedBox::Before:
+            return "::before";
+        case RenderObject::GeneratedBox::After:
+            return "::after";
+        case RenderObject::GeneratedBox::None:
+        default:
+            return fallback;
+    }
+}
+
 std::string describe_box(const RenderObject& box) {
     std::ostringstream out;
     const auto* element = dynamic_cast<const Hummingbird::DOM::Element*>(box.get_dom_node());
-    out << "<" << (element ? std::string(element->get_tag_name()) : std::string("anonymous")) << ">";
+    out << "<" << (element ? std::string(element->get_tag_name()) : unnamed_box_label(box, "anonymous")) << ">";
     if (element) {
         if (const auto* id = element->find_attribute("id")) {
             out << " id='" << *id << "'";
@@ -144,7 +159,7 @@ void capture_subtree(const RenderObject& box, int depth, int max_depth, int& bud
     std::ostringstream line;
     line << "[layout-capture] " << std::string(static_cast<size_t>(depth) * 2, ' ');
     const auto* element = dynamic_cast<const Hummingbird::DOM::Element*>(box.get_dom_node());
-    line << "<" << (element ? std::string(element->get_tag_name()) : std::string("#anon")) << ">";
+    line << "<" << (element ? std::string(element->get_tag_name()) : unnamed_box_label(box, "#anon")) << ">";
     if (element) {
         if (const auto* id = element->find_attribute("id")) line << " id='" << *id << "'";
         if (const auto* classes = element->find_attribute("class")) line << " class='" << *classes << "'";

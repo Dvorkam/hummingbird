@@ -249,6 +249,14 @@
                 margin-top: 8px; background: #f8fafc; }
       .bf-thumb { float: left; width: 30%; height: 48px; margin-right: 12px; background: #6366f1; }
       .bf-pin { position: absolute; right: 8px; top: 8px; width: 60px; height: 20px; background: #16a34a; }
+      .gc-thumb { float: left; position: relative; width: 30%; margin-right: 12px; background: #e2e8f0; }
+      .gc-thumb::before { display: block; padding-top: 56.25%; content: ""; }
+      .gc-pic { position: absolute; top: 0; left: 0; width: 100%; height: 100%; background: #6366f1; }
+      .gc-icon::before { display: inline-block; width: 14px; height: 14px; background: #f59e0b; content: ""; }
+      .gc-fix { border: 1px solid #cbd5e1; padding: 8px; margin-top: 8px; background: #f8fafc; }
+      .gc-fix::after { display: block; clear: both; content: ""; }
+      .gc-float { float: left; width: 60px; height: 48px; margin-right: 12px; background: #16a34a; }
+      .gc-text::before { content: "text"; }
     </style>
   </head>
   <body>
@@ -1319,6 +1327,28 @@
           be one flowing sentence, wrapping only where the card is too narrow. <code>&lt;source&gt;</code>,
           <code>&lt;template&gt;</code> and their kind make no box at all; <code>&lt;noscript&gt;</code>
           is still rendered, on purpose, until scripts can write their own stylesheets in.</p>
+      </div>
+
+      <div class="card">
+        <h2>An empty ::before can hold a box open</h2>
+        <p class="card-lead">A <code>::before</code> or <code>::after</code> with <code>content: ""</code>
+          is a real box with no text in it, and pages use it for geometry: a 16:9 thumbnail frame is
+          an empty <code>::before</code> with <code>padding-top: 56.25%</code>, and the picture inside is
+          stretched over it. Those rules were dropped, so every article thumbnail on seznam.cz had no
+          height and painted nothing.</p>
+        <div class="bf-row"><span class="gc-thumb"><span class="gc-pic"></span></span>The indigo
+          picture on the left is absolutely positioned at 100% of a frame whose only content is an
+          empty <code>::before</code> with <code>padding-top: 56.25%</code>, so it is 16:9.</div>
+        <p><span class="gc-icon">This line</span> starts with an amber square: an empty inline-block
+          <code>::before</code> on the first words, sitting in the line like an icon.</p>
+        <div class="gc-fix"><div class="gc-float"></div>The grey frame encloses the green float because
+          its <code>::after</code> is an empty block with <code>clear: both</code>.</div>
+        <p><span class="gc-text">The word &ldquo;text&rdquo; does not appear before this sentence:</span>
+          generated TEXT is not supported yet, and a <code>::before</code> with text makes no box at all
+          rather than an empty one that looks handled.</p>
+        <p class="note">Added in M10: empty <code>::before</code> / <code>::after</code> boxes. Text,
+          counters and images in <code>content</code> are not rendered, and a <code>display: table</code>
+          clearfix still gets no box (the engine has no <code>display: table</code>).</p>
       </div>
 
       <div class="card">
