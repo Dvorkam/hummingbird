@@ -1172,6 +1172,15 @@
           <div class="feed-body">A feed card, opened by a <code>[type=checkbox]</code> rule.</div></div>
         <p class="note">The framed line above should show its text. An empty frame means the
           opening rule was dropped.</p>
+        <p class="card-lead">The <code>hidden</code> attribute hides an element at user-agent level,
+          so any author <code>display</code> still wins. seznam.cz&rsquo;s feed toggles are
+          <code>&lt;input type=checkbox hidden checked&gt;</code>, and all 55 of them used to paint.</p>
+        <p>[<span hidden>A hidden span: this text must not appear.</span><input type="checkbox" hidden checked>]
+          [<span hidden style="display:inline">A hidden span with an author display: visible.</span>]</p>
+        <p class="note">Added in M10: the first brackets should be empty (no text, no checkbox);
+          the second should hold a sentence, because author CSS overrides the UA rule.
+          <code>hidden="until-found"</code> is not hidden yet: it needs
+          <code>content-visibility</code>.</p>
         <p class="card-lead">Each swatch below is styled by one operator and nothing else, so each
           one looks different from the plain grey one at the start.</p>
         <div class="attr-demo">

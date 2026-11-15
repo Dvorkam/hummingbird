@@ -52,6 +52,16 @@ bool input_type_is_hidden(const DOM::Element& element) {
     const auto* type = element.find_attribute(Hummingbird::Html::AttributeNames::Type);
     return type && Core::Utils::equals_ignore_case(*type, "hidden");
 }
+
+// The HTML rendering section's `[hidden]:not([hidden=until-found i]):not(embed)
+// { display: none }`. `until-found` hides by `content-visibility`, which this
+// engine does not model, and `<embed hidden>` stays inline at zero size; both
+// are left alone rather than given the wrong treatment.
+bool hidden_attribute_hides(const DOM::Element& element) {
+    const auto* hidden = element.find_attribute("hidden");
+    return hidden && !Core::Utils::equals_ignore_case(*hidden, "until-found") &&
+           element.get_tag_name() != Hummingbird::Html::TagNames::Embed;
+}
 }  // namespace
 
 void apply_user_agent_defaults(const DOM::Element& element, ComputedStyle& style, StyleOverrides& overrides,
@@ -65,11 +75,20 @@ void apply_user_agent_defaults(const DOM::Element& element, ComputedStyle& style
     };
 
     if (!display_set) {
-        if (tag == Hummingbird::Html::TagNames::A || tag == Hummingbird::Html::TagNames::Span ||
-            tag == Hummingbird::Html::TagNames::Strong || tag == Hummingbird::Html::TagNames::Em ||
-            tag == Hummingbird::Html::TagNames::B || tag == Hummingbird::Html::TagNames::I ||
-            tag == Hummingbird::Html::TagNames::Code || tag == Hummingbird::Html::TagNames::Img ||
-            tag == Hummingbird::Html::TagNames::Svg || tag == Hummingbird::Html::TagNames::Font) {
+        if (hidden_attribute_hides(element)) {
+            // The `hidden` attribute (T-STYLE-UA-HIDDEN-ATTRIBUTE-1). A UA
+            // rule, so it sits under `!display_set`: any author `display`
+            // wins, exactly as an author-origin declaration beats a UA one
+            // whatever its specificity. That is also why it is not a rule in
+            // `assets/ua.css`: that file is merged INTO the author sheet, where
+            // `[hidden]` would outrank an author's `div { display: block }`.
+            // Ignored, seznam.cz painted 55 hidden checked checkboxes.
+            style.display = ComputedStyle::Display::None;
+        } else if (tag == Hummingbird::Html::TagNames::A || tag == Hummingbird::Html::TagNames::Span ||
+                   tag == Hummingbird::Html::TagNames::Strong || tag == Hummingbird::Html::TagNames::Em ||
+                   tag == Hummingbird::Html::TagNames::B || tag == Hummingbird::Html::TagNames::I ||
+                   tag == Hummingbird::Html::TagNames::Code || tag == Hummingbird::Html::TagNames::Img ||
+                   tag == Hummingbird::Html::TagNames::Svg || tag == Hummingbird::Html::TagNames::Font) {
             style.display = ComputedStyle::Display::Inline;
         } else if (tag == Hummingbird::Html::TagNames::Input && input_type_is_hidden(element)) {
             // `input[type=hidden]` carries form state (parent id, CSRF token, …)
