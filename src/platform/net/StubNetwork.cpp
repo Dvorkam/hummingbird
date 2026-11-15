@@ -128,6 +128,32 @@ std::optional<std::string> try_tracker_resource(const std::string& url) {
     return std::nullopt;
 }
 
+// Every byte of a request that a demo page echoes back goes through this.
+// The demo site is the one origin allowed to read bundled assets
+// (T-SEC-LOCAL-ASSET-PROBE-1), so markup reflected into it from a request any
+// website can make (a link or form to example.dev/search) would run with that
+// privilege. It is the same reason a real site escapes its search page.
+std::string html_escape(std::string_view text) {
+    std::string out;
+    out.reserve(text.size());
+    for (char c : text) {
+        switch (c) {
+            case '&':
+                out += "&amp;";
+                break;
+            case '<':
+                out += "&lt;";
+                break;
+            case '>':
+                out += "&gt;";
+                break;
+            default:
+                out.push_back(c);
+        }
+    }
+    return out;
+}
+
 std::string build_stub_body(const std::string& url, std::string_view post_body = {}) {
     if (url.rfind("http://example.dev/search", 0) == 0 || url.rfind("https://example.dev/search", 0) == 0) {
         std::string query;
@@ -147,7 +173,7 @@ std::string build_stub_body(const std::string& url, std::string_view post_body =
   <body onload="const target = document.getElementById('js-demo'); if (target) { target.textContent = 'Load event fired.'; }">
     <h1>Search Results</h1>
     <p>Submitted query: <code>)HTML" +
-               query + R"HTML(</code></p>
+               html_escape(query) + R"HTML(</code></p>
     <p><a href="https://example.dev">Back to example.dev</a></p>
   </body>
 </html>
@@ -208,7 +234,7 @@ std::string build_stub_body(const std::string& url, std::string_view post_body =
         // HTML would make an unblocked tracker look like it worked.
         return {};
     }
-    return "<html><body><p>Failed to load, try to refresh?: " + url + "</p></body></html>";
+    return "<html><body><p>Failed to load, try to refresh?: " + html_escape(url) + "</p></body></html>";
 }
 
 // The cookie demo (story 8.1.1). Unlike the other stub pages this one has to see
@@ -336,27 +362,6 @@ std::string cookie_value(std::string_view header, std::string_view name) {
         }
     }
     return {};
-}
-
-std::string html_escape(std::string_view text) {
-    std::string out;
-    out.reserve(text.size());
-    for (char c : text) {
-        switch (c) {
-            case '&':
-                out += "&amp;";
-                break;
-            case '<':
-                out += "&lt;";
-                break;
-            case '>':
-                out += "&gt;";
-                break;
-            default:
-                out.push_back(c);
-        }
-    }
-    return out;
 }
 
 // Shared chrome for the generated cookie pages, matching
