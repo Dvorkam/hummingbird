@@ -226,10 +226,9 @@ void FlexBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
     // Read BEFORE any probe below opens a scope of its own, or it would report
     // this container's own scratch work rather than an ancestor's intent.
     const bool items_are_provisional = Metrics::geometry_is_provisional();
-    const Rect& bounds = input.bounds;
     const auto* style = get_computed_style();
     Metrics::BoxMetrics metrics =
-        Metrics::compute_box_metrics(*this, bounds, m_rect, Metrics::BoxWidthPolicy::WidthAndMax, 0.0f, constraint);
+        Metrics::compute_box_metrics(*this, input, m_rect, Metrics::BoxWidthPolicy::WidthAndMax);
     const Metrics::Insets insets = metrics.insets;
 
     const bool row = !style || style->flex_direction == ComputedStyle::FlexDirection::Row ||
@@ -588,11 +587,18 @@ void FlexBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
                     // A flex item's containing block is the flex container's
                     // CONTENT box, so that is the height its percentages resolve
                     // against -- not the item's own flexed main size.
+                    //
+                    // And its WIDTH is the flexed main size, imposed rather than
+                    // handed over as space: as space, a `width: 50%` item
+                    // resolved its percentage again against its own flexed size
+                    // and laid its content out at a quarter of the row, and a
+                    // `width: 300px; flex-grow: 1` item laid its content out at
+                    // 300 inside a wider box (T-LAYOUT-PERCENT-WIDTH-BASIS-1).
                     Metrics::DeferredStretchScope deferred(item.restretch_promised);
-                    item.box->layout(context, {{0.0f, 0.0f, item.target_main, 0.0f},
-                                               constraint,
-                                               metrics.content_width,
-                                               definite_content_height});
+                    LayoutInput final_pass{Rect{0.0f, 0.0f, item.target_main, 0.0f}, constraint, metrics.content_width,
+                                           definite_content_height};
+                    final_pass.imposed_width = item.target_main;
+                    item.box->layout(context, final_pass);
                 } else {
                     item.box->note_skipped_pass(RenderObject::SkippedPass::FlexRowFinal);
                 }
@@ -755,6 +761,7 @@ void FlexBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
                         const float stretched = line.cross - cross_margin_start - cross_margin_end;
                         LayoutInput restretch{Rect{0.0f, 0.0f, item.target_main, 0.0f}, constraint,
                                               metrics.content_width, definite_content_height};
+                        restretch.imposed_width = item.target_main;
                         if (stretched > item.box->get_rect().height) {
                             restretch.imposed_height = stretched;
                         }

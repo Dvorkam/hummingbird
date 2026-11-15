@@ -68,9 +68,51 @@ void flush_line(LineCursor& cursor, float cursor_left) {
     cursor.line_height = 0.0f;
 }
 
+namespace {
+
+// The horizontal band a block child beside earlier floats is laid out in: the
+// containing block's content box less the floats that overlap the child's top
+// line. Drops the cursor below the floats when they leave no room at all.
+struct BlockBand {
+    float left;
+    float width;
+};
+
+BlockBand block_band_beside_floats(const RenderObject& child, const ChildMargins& margins, LineCursor& cursor,
+                                   const std::vector<FloatLayout::FloatBox>& floats, float content_left,
+                                   float content_width) {
+    if (floats.empty()) {
+        return {content_left, content_width};
+    }
+    const auto* child_style = child.get_computed_style();
+    float line_height_hint = FloatLayout::kFloatLineHeightFallback;
+    if (child_style) {
+        line_height_hint = child_style->line_height > 0.0f ? child_style->line_height : child_style->font_size;
+    }
+    if (line_height_hint <= 0.0f) {
+        line_height_hint = FloatLayout::kFloatLineHeightFallback;
+    }
+    const float content_right = content_left + content_width;
+    const float margin_top = margins.top > 0.0f ? margins.top : 0.0f;
+    float band_y = cursor.y + margin_top;
+    FloatLayout::FloatBand band =
+        FloatLayout::compute_float_band(floats, band_y, line_height_hint, content_left, content_right);
+    if (band.has_overlap && (band.right - band.left) <= 0.0f && band.clear_y > band_y) {
+        cursor.y = band.clear_y;
+        band_y = cursor.y + margin_top;
+        band = FloatLayout::compute_float_band(floats, band_y, line_height_hint, content_left, content_right);
+    }
+    return {band.left, band.right - band.left};
+}
+
+}  // namespace
+
 void layout_block_child(IGraphicsContext& context, RenderObject& child, const ChildMargins& margins, LineCursor& cursor,
-                        float content_left, float content_width, SizeConstraint constraint,
-                        std::optional<float> height_basis) {
+                        const std::vector<FloatLayout::FloatBox>& floats, float cb_content_left, float cb_content_width,
+                        SizeConstraint constraint, std::optional<float> height_basis) {
+    const BlockBand band = block_band_beside_floats(child, margins, cursor, floats, cb_content_left, cb_content_width);
+    const float content_left = band.left;
+    const float content_width = band.width;
     if (margins.top > 0.0f) {
         cursor.y += margins.top;
     }
@@ -84,14 +126,15 @@ void layout_block_child(IGraphicsContext& context, RenderObject& child, const Ch
     }
     Rect child_bounds = {child_x, child_y, available_width, 0.0f};
     // The percentage basis is the containing block's content width, BEFORE this
-    // child's margins came out of it -- `available_width` is not that number.
+    // child's margins or any float band came out of it -- neither
+    // `available_width` nor the band is that number.
     //
     // The bounds height stays zero and means nothing: it is the space reserved
     // for the child, which in normal flow is decided by the child. The
     // containing block's height is a separate, usually absent, signal
     // (story 10.4.2) -- conflating the two is what left `bounds.height` reading
     // as "indefinite" at every call site in the engine.
-    child.layout(context, {child_bounds, constraint, content_width, height_basis});
+    child.layout(context, {child_bounds, constraint, cb_content_width, height_basis});
     if (margins.left_auto || margins.right_auto) {
         float remaining = content_width - child.get_rect().width - (margins.left_auto ? 0.0f : margins.left) -
                           (margins.right_auto ? 0.0f : margins.right);

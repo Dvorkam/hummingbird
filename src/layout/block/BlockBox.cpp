@@ -85,11 +85,9 @@ void enforce_min_input_content_box(RenderObject& node, const Metrics::Insets& in
 }
 
 void BlockBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
-    const Rect& bounds = input.bounds;
     const SizeConstraint constraint = input.constraint;
     const auto* style = get_computed_style();
-    Metrics::BoxMetrics metrics =
-        Metrics::compute_box_metrics(*this, bounds, m_rect, box_width_policy(), 0.0f, constraint);
+    Metrics::BoxMetrics metrics = Metrics::compute_box_metrics(*this, input, m_rect, box_width_policy());
     // What this block offers its children as a containing-block height, decided
     // BEFORE they are laid out because that is when they need it. Absent unless
     // this box's own height is definite -- a content height is not a containing
@@ -129,35 +127,8 @@ void BlockBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) 
         }
 
         if (!child->Inline()) {
-            float content_left = metrics.insets.left;
-            float content_width = metrics.content_width;
-            if (!floats.empty()) {
-                float line_height_hint = FloatLayout::kFloatLineHeightFallback;
-                if (child_style) {
-                    if (child_style->line_height > 0.0f) {
-                        line_height_hint = child_style->line_height;
-                    } else {
-                        line_height_hint = child_style->font_size;
-                    }
-                }
-                if (line_height_hint <= 0.0f) {
-                    line_height_hint = FloatLayout::kFloatLineHeightFallback;
-                }
-                float margin_top = margins.top > 0.0f ? margins.top : 0.0f;
-                float band_y = cursor.y + margin_top;
-                FloatLayout::FloatBand band = FloatLayout::compute_float_band(
-                    floats, band_y, line_height_hint, metrics.insets.left, metrics.insets.left + metrics.content_width);
-                if (band.has_overlap && (band.right - band.left) <= 0.0f && band.clear_y > band_y) {
-                    cursor.y = band.clear_y;
-                    band_y = cursor.y + margin_top;
-                    band = FloatLayout::compute_float_band(floats, band_y, line_height_hint, metrics.insets.left,
-                                                           metrics.insets.left + metrics.content_width);
-                }
-                content_left = band.left;
-                content_width = band.right - band.left;
-            }
-            FlowLayout::layout_block_child(context, *child, margins, cursor, content_left, content_width, constraint,
-                                           child_height_basis);
+            FlowLayout::layout_block_child(context, *child, margins, cursor, floats, metrics.insets.left,
+                                           metrics.content_width, constraint, child_height_basis);
             ++i;
             continue;
         }
@@ -235,8 +206,6 @@ void BlockBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) 
 // in this — so this had to exist once rather than be copied into the second one
 // (T-CSS-INLINE-FLEX-1).
 void apply_atomic_inline_sizing(RenderObject& box, const LayoutInput& input) {
-    const Rect& bounds = input.bounds;
-    const SizeConstraint constraint = input.constraint;
     Rect rect = box.get_rect();
     const auto* style = box.get_computed_style();
     // The box has been laid out by the time this runs, so this is its resolved
@@ -281,8 +250,13 @@ void apply_atomic_inline_sizing(RenderObject& box, const LayoutInput& input) {
     //
     // The old check asked whether the STYLE had a width. The question is whether
     // the WIDTH RESOLVED, and until SizeConstraint existed that was unaskable.
+    //
+    // A percentage resolves only against a definite basis, and the definite
+    // pass of `measure_atomic_inline` has one exactly when the containing block
+    // is known -- not when an ancestor is still measuring.
+    const std::optional<float> percent_basis = Metrics::definite_percent_basis(input);
     const bool width_is_definite =
-        style && style->width.has_value() && !(style->width->has_percent && is_intrinsic_measurement(constraint));
+        style && style->width.has_value() && (!style->width->has_percent || percent_basis.has_value());
     if (width_is_definite) {
         box.set_rect(rect);
         enforce_min_input_content_box(box, insets);
@@ -316,13 +290,14 @@ void apply_atomic_inline_sizing(RenderObject& box, const LayoutInput& input) {
     // the layout above applied it -- but shrinking it afterwards could undercut
     // min-width, so a `min-width: 100px` badge reading "hi" came out 16px wide.
     //
-    // No percentage basis: this box's percentages are resolved against the
-    // bounds it was handed, which in the definite pass of
-    // `measure_atomic_inline` is its own shrunk width rather than its
-    // containing block. That is a separate defect, and resolving them here
-    // against the same wrong basis would only repeat it.
+    // Against the containing block, which the definite pass of
+    // `measure_atomic_inline` states; the probe pass states none, so a
+    // percentage min/max does not apply there. This was `std::nullopt` while
+    // the box's own layout resolved its percentages against the shrunk width
+    // it was handed, because repeating that wrong basis here would only have
+    // repeated the defect (T-LAYOUT-PERCENT-WIDTH-BASIS-1 fixed the basis).
     rect.width =
-        Metrics::clamp_border_box_width_to_min_max(style, insets, std::min(rect.width, required_width), std::nullopt);
+        Metrics::clamp_border_box_width_to_min_max(style, insets, std::min(rect.width, required_width), percent_basis);
 
     box.set_rect(rect);
     enforce_min_input_content_box(box, insets);

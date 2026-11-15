@@ -422,7 +422,9 @@ protected:
             m_used_padding = style->padding;
             return;
         }
-        m_used_padding = style->used_padding(input.percent_basis);
+        // An unstated basis is indefinite, and an indefinite percentage
+        // padding contributes nothing -- the same answer as an intrinsic pass.
+        m_used_padding = style->used_padding(input.percent_basis.value_or(0.0f));
     }
 
     void mark_subtree_needs_definite_width() {

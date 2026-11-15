@@ -155,8 +155,13 @@ AtomicInlineSize measure_atomic_inline(IGraphicsContext& context, RenderObject& 
         // `inline-block` with `padding-left: 50%` in a 400px block is 200px of
         // padding plus whatever its content came to.
         const float percent_padding = percent_basis ? Metrics::percent_padding_inline(box_style, *percent_basis) : 0.0f;
+        // The containing block is stated as the basis, NOT the shrunk width in
+        // the bounds: a `width: 50%` inline-block is half of the block it sits
+        // in, and resolving it against its own content gave 8px for "hi"
+        // (T-LAYOUT-PERCENT-WIDTH-BASIS-1). Absent while an ancestor is still
+        // measuring, and then a percentage width does not apply at all.
         box.layout(context, {Rect{0.0f, 0.0f, probe.width + percent_padding, 0.0f}, SizeConstraint::Definite,
-                             percent_basis.value_or(0.0f), percent_height_basis});
+                             percent_basis, percent_height_basis});
         // Read the size AFTER the definite pass, not from the probe. They
         // normally agree - the used width IS the max-content width, so nothing
         // re-wraps - but if they ever disagree the definite pass is the one that

@@ -197,9 +197,8 @@ void InlineBox::finalize_inline_layout() {
 
 void InlineBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
     const SizeConstraint constraint = input.constraint;
-    const Rect& bounds = input.bounds;
     const auto* style = get_computed_style();
-    Metrics::BoxMetrics metrics = Metrics::compute_box_metrics(*this, bounds, m_rect, Metrics::BoxWidthPolicy::Ignore);
+    Metrics::BoxMetrics metrics = Metrics::compute_box_metrics(*this, input, m_rect, Metrics::BoxWidthPolicy::Ignore);
     float cursor_x = metrics.insets.left;
     float cursor_y = metrics.insets.top;
     float line_height = 0.0f;
@@ -210,7 +209,7 @@ void InlineBox::layout_impl(IGraphicsContext& context, const LayoutInput& input)
         }
         const auto* child_style = child->get_computed_style();
         FlowLayout::ChildMargins margins =
-            FlowLayout::compute_child_margins(child_style, false, input.percent_basis, constraint);
+            FlowLayout::compute_child_margins(child_style, false, input.percent_basis.value_or(0.0f), constraint);
 
         float child_x = cursor_x + margins.left;
         float child_y = cursor_y + margins.top;

@@ -153,9 +153,16 @@ void flush_line(LineCursor& cursor, float cursor_left);
 // `height_basis` is the containing block's content HEIGHT, when it has a
 // definite one -- what a percentage height on the child resolves against. Absent
 // is the common case and means indefinite; see LayoutInput::percent_height_basis.
+//
+// `content_left`/`content_width` are the containing block's content box. Beside
+// earlier `floats` the child is laid out in the band they leave free, but its
+// percentages still resolve against the whole content box: the band is the
+// space it gets, not the block it sits in (T-LAYOUT-PERCENT-WIDTH-BASIS-1).
+// This was two copies, in `BlockBox` and `RenderListItem`, each passing the
+// band as the basis.
 void layout_block_child(IGraphicsContext& context, RenderObject& child, const ChildMargins& margins, LineCursor& cursor,
-                        float content_left, float content_width, SizeConstraint constraint,
-                        std::optional<float> height_basis = std::nullopt);
+                        const std::vector<FloatLayout::FloatBox>& floats, float content_left, float content_width,
+                        SizeConstraint constraint, std::optional<float> height_basis = std::nullopt);
 void layout_float_child(IGraphicsContext& context, RenderObject& child, const ChildMargins& margins, LineCursor& cursor,
                         Css::ComputedStyle::Float float_type, std::vector<FloatLayout::FloatBox>& floats,
                         float& max_float_bottom, float content_left, float content_right, SizeConstraint constraint,
