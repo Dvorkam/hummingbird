@@ -36,6 +36,27 @@ void InlineLineBuilder::advance_line(LayoutCursor& cursor) {
     ++cursor.line_index;
 }
 
+// A line that ends at a wrap loses the collapsible spaces at its end (CSS Text
+// 3 §4.1.3): they hang past the edge rather than push the next word down, and
+// they take no room, so `text-align: right` puts the last WORD at the edge
+// rather than a space's width short of it. They keep their fragments, at zero
+// width, so their owners still have a place on the line.
+//
+// Only at a wrap. The last line of a group may be continued by the next group
+// (text after a float), and a space there is between two words.
+void InlineLineBuilder::remove_trailing_collapsible_spaces(InlineLine& line) const {
+    for (auto it = line.fragments.rbegin(); it != line.fragments.rend(); ++it) {
+        const auto& run = m_runs[it->run_index];
+        if (run.static_position) {
+            continue;
+        }
+        if (!run.collapsible_space) {
+            return;
+        }
+        it->rect.width = 0.0f;
+    }
+}
+
 InlineFragment InlineLineBuilder::build_fragment(size_t run_index, const LayoutCursor& cursor,
                                                  const InlineRun& run) const {
     InlineFragment fragment;
@@ -95,18 +116,32 @@ std::vector<InlineLine> InlineLineBuilder::layout(float max_width, float start_x
         cursor.line_height = line.height;
     };
 
+    // Whether the current line holds anything a reader can see yet. The first
+    // line of a group that starts part-way along (`start_x > 0`) continues a
+    // line an earlier group began, so it already has content.
+    bool line_has_content = start_x > 0.0f;
+
     for (size_t i = 0; i < m_runs.size(); ++i) {
         const auto& run = m_runs[i];
         // A run inside a `white-space: nowrap` inline has no wrap opportunity
         // before it, so the line overflows rather than breaking — which is what
         // `nowrap` asks for and the reason a page uses it.
-        if (!run.no_break_before && should_wrap(max_width, cursor, run.width)) {
+        //
+        // A collapsible space never wraps either: the opportunity is AFTER it,
+        // and a space that does not fit hangs at the end of its line (CSS Text
+        // 3 §4.1.3). Wrapping before it carried it to the next line, and every
+        // line whose last word ended within a space's width of the edge then
+        // started with a space -- novinky.cz's " na kritiku", " 19:59"
+        // (T-TEXT-WRAP-LEADING-SPACE-1).
+        if (!run.no_break_before && !run.collapsible_space && should_wrap(max_width, cursor, run.width)) {
             if (has_line) {
+                remove_trailing_collapsible_spaces(current_line);
                 finalize_line(current_line);
                 lines.push_back(std::move(current_line));
                 current_line = InlineLine{};
                 advance_line(cursor);
                 has_line = false;
+                line_has_content = false;
             }
         }
 
@@ -122,6 +157,16 @@ std::vector<InlineLine> InlineLineBuilder::layout(float max_width, float start_x
         if (run.static_position) {
             continue;
         }
+        // A collapsible space at the start of a line is removed (CSS Text 3
+        // §4.1.3): it keeps its fragment, so its owner still has a position on
+        // this line, but takes no room. Its height still counts, as the text
+        // it belongs to would.
+        const bool removed_space = run.collapsible_space && !line_has_content;
+        if (removed_space) {
+            current_line.fragments.back().rect.width = 0.0f;
+        } else {
+            line_has_content = true;
+        }
 
         float run_ascent = resolve_run_ascent(run);
         float run_descent = run.height - run_ascent;
@@ -131,7 +176,9 @@ std::vector<InlineLine> InlineLineBuilder::layout(float max_width, float start_x
         line_ascent = std::max(line_ascent, run_ascent);
         line_descent = std::max(line_descent, run_descent);
         cursor.line_height = std::max(cursor.line_height, line_ascent + line_descent);
-        cursor.x += run.width;
+        if (!removed_space) {
+            cursor.x += run.width;
+        }
     }
 
     if (has_line || !m_runs.empty()) {

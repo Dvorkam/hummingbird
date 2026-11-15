@@ -1402,6 +1402,32 @@
       </div>
 
       <div class="card">
+        <h2>Wrapped lines start at the edge</h2>
+        <p class="card-lead">When a word ended less than a space's width from the edge, the space after
+          it moved to the next line and pushed that line's first word right: novinky.cz showed
+          &ldquo;&nbsp;na kritiku&rdquo; and &ldquo;&nbsp;19:59&rdquo;. Below, the same paragraph in
+          columns of five widths, aligned left and then right. Every line of the left-aligned columns
+          should start at the left border, and every line of the right-aligned ones should end at the
+          right border; before the fix, each wrapped right-aligned line stopped a space short of it.</p>
+        <div style="display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-start">
+          <p style="width: 150px; margin: 0; border-left: 1px solid #c03030">Nedělní demonstrace na podporu veřejnoprávních médií má ohlasy v&nbsp;zahraničí. S&nbsp;odkazem na organizátory píší o&nbsp;statisících účastníků a&nbsp;poukazují na kritiku změny financování.</p>
+          <p style="width: 163px; margin: 0; border-left: 1px solid #c03030">Nedělní demonstrace na podporu veřejnoprávních médií má ohlasy v&nbsp;zahraničí. S&nbsp;odkazem na organizátory píší o&nbsp;statisících účastníků a&nbsp;poukazují na kritiku změny financování.</p>
+          <p style="width: 177px; margin: 0; border-left: 1px solid #c03030">Nedělní demonstrace na podporu veřejnoprávních médií má ohlasy v&nbsp;zahraničí. S&nbsp;odkazem na organizátory píší o&nbsp;statisících účastníků a&nbsp;poukazují na kritiku změny financování.</p>
+          <p style="width: 190px; margin: 0; border-left: 1px solid #c03030">Nedělní demonstrace na podporu veřejnoprávních médií má ohlasy v&nbsp;zahraničí. S&nbsp;odkazem na organizátory píší o&nbsp;statisících účastníků a&nbsp;poukazují na kritiku změny financování.</p>
+          <p style="width: 204px; margin: 0; border-left: 1px solid #c03030">Nedělní demonstrace na podporu veřejnoprávních médií má ohlasy v&nbsp;zahraničí. S&nbsp;odkazem na organizátory píší o&nbsp;statisících účastníků a&nbsp;poukazují na kritiku změny financování.</p>
+        </div>
+        <div style="display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-start; margin-top: 12px">
+          <p style="width: 150px; margin: 0; text-align: right; border-right: 1px solid #c03030">Nedělní demonstrace na podporu veřejnoprávních médií má ohlasy v&nbsp;zahraničí. S&nbsp;odkazem na organizátory píší o&nbsp;statisících účastníků.</p>
+          <p style="width: 163px; margin: 0; text-align: right; border-right: 1px solid #c03030">Nedělní demonstrace na podporu veřejnoprávních médií má ohlasy v&nbsp;zahraničí. S&nbsp;odkazem na organizátory píší o&nbsp;statisících účastníků.</p>
+          <p style="width: 177px; margin: 0; text-align: right; border-right: 1px solid #c03030">Nedělní demonstrace na podporu veřejnoprávních médií má ohlasy v&nbsp;zahraničí. S&nbsp;odkazem na organizátory píší o&nbsp;statisících účastníků.</p>
+          <p style="width: 190px; margin: 0; text-align: right; border-right: 1px solid #c03030">Nedělní demonstrace na podporu veřejnoprávních médií má ohlasy v&nbsp;zahraničí. S&nbsp;odkazem na organizátory píší o&nbsp;statisících účastníků.</p>
+          <p style="width: 204px; margin: 0; text-align: right; border-right: 1px solid #c03030">Nedělní demonstrace na podporu veřejnoprávních médií má ohlasy v&nbsp;zahraničí. S&nbsp;odkazem na organizátory píší o&nbsp;statisících účastníků.</p>
+        </div>
+        <p class="note">Added in M10: a space that does not fit hangs at the end of its line, and the
+          spaces at either end of a wrapped line take no room (CSS Text 3 &sect;4.1.3).</p>
+      </div>
+
+      <div class="card">
         <h2>An empty ::before can hold a box open</h2>
         <p class="card-lead">A <code>::before</code> or <code>::after</code> with <code>content: ""</code>
           is a real box with no text in it, and pages use it for geometry: a 16:9 thumbnail frame is

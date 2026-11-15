@@ -24,6 +24,7 @@ private:
 
     bool should_wrap(float max_width, const LayoutCursor& cursor, float next_width) const;
     void advance_line(LayoutCursor& cursor);
+    void remove_trailing_collapsible_spaces(InlineLine& line) const;
     InlineFragment build_fragment(size_t run_index, const LayoutCursor& cursor, const InlineRun& run) const;
     std::vector<InlineRun> m_runs;
 };
