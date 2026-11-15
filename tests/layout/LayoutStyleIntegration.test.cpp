@@ -838,6 +838,31 @@ TEST_F(DisplayTableTest, AutoMarginsCentreTheShrinkWrappedTable) {
     EXPECT_FLOAT_EQ(box("t")->get_rect().x - box("outer")->get_rect().x, 170.0f) << "(400 - 60) / 2";
 }
 
+// Percentage padding on a shrink-wrapped table. The width probes run through
+// `layout()` with no containing block, so they resolve the percentage to zero
+// and leave that zero on the box; the definite pass has to resolve it again
+// before laying out (`begin_direct_layout_pass`). Without that the box kept
+// its horizontal padding (re-added to the probed width) and silently lost the
+// vertical one, and a percentage padding under a percentage min-width was lost
+// outright. Numbers from Albers's probe in the S031 review: 11 characters are
+// 88px, 5% of the 800px body is 40px, 10% of a 300px parent is 30px.
+TEST_F(DisplayTableTest, PercentagePaddingIsResolvedAgainstTheContainingBlock) {
+    build("<div id=\"all\">hello world</div><p id=\"after\">x</p>"
+          "<div id=\"parent\"><div id=\"min\">x</div></div>",
+          "body,div,p{margin:0;padding:0}"
+          "#all{display:table;padding:5%}"
+          "#parent{width:300px}"
+          "#min{display:table;padding-left:10%;min-width:50%}");
+
+    ASSERT_NE(box("all"), nullptr);
+    ASSERT_NE(box("after"), nullptr);
+    ASSERT_NE(box("min"), nullptr);
+    EXPECT_FLOAT_EQ(box("all")->get_rect().width, 168.0f) << "88 + 2 x 40";
+    EXPECT_FLOAT_EQ(box("all")->get_rect().height, 96.0f) << "16 + 2 x 40: the vertical padding is there too";
+    EXPECT_FLOAT_EQ(box("after")->get_rect().y - box("all")->get_rect().y, 96.0f);
+    EXPECT_FLOAT_EQ(box("min")->get_rect().width, 180.0f) << "min-width 150 + padding-left 30";
+}
+
 // Shrink-to-fit is min(max(min-content, available), max-content) (CSS 2.1
 // §10.3.5). Content wider than the space takes ALL the space and wraps in it;
 // it does not take the width of its widest wrapped line. And an author width
