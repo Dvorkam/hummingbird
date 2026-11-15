@@ -179,7 +179,7 @@ void DocumentModel::mark_visited_links(const std::unordered_set<std::string>& vi
 }
 
 void DocumentModel::apply_styles(const std::string& css, const Css::MediaContext& media,
-                                 const IFontFaceResolver* font_resolver) {
+                                 const IFontFaceResolver* font_resolver, std::string_view document_url) {
     const auto css_parse_start = Core::Clock::now();
     Css::Parser css_parser(css);
     auto stylesheet = css_parser.parse();
@@ -204,7 +204,7 @@ void DocumentModel::apply_styles(const std::string& css, const Css::MediaContext
     Css::FontFaceRegistry font_registry;
     font_requests_.clear();
     if (font_resolver && !stylesheet.font_faces.empty()) {
-        font_registry = font_resolver->resolve_font_faces(stylesheet.font_faces, font_requests_);
+        font_registry = font_resolver->resolve_font_faces(document_url, stylesheet.font_faces, font_requests_);
     }
 
     const auto style_start = Core::Clock::now();

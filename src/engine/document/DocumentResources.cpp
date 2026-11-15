@@ -11,7 +11,10 @@
 #include "core/dom/Text.h"
 #include "core/platform_api/IImageDecoder.h"
 #include "core/platform_api/IResourceProvider.h"
+#include "core/utils/DataUrl.h"
 #include "core/utils/Log.h"
+#include "core/utils/Url.h"
+#include "engine/resources/ResourceRequestPlanner.h"
 #include "engine/resources/ResourceStore.h"
 #include "engine/resources/ResourceUrl.h"
 #include "html/HtmlAttributeNames.h"
@@ -70,16 +73,25 @@ bool is_loadable_font_format(const std::string& format) {
     return format.empty() || format == "truetype" || format == "opentype";
 }
 
-// A remote src that must be fetched over the network (has an explicit scheme).
-// Everything else is treated as a bundled-asset-relative path resolved at paint
-// time; root-relative ("/x") and protocol-relative ("//host/x") document-origin
-// urls are not supported without a document base and are skipped by the caller.
-bool is_remote_font_url(const std::string& url) {
-    return url.find("://") != std::string::npos;
+// A font src that names a bundled file which may be opened from disk at paint
+// time. The same two guards the loader puts in front of every other bundled
+// subresource (T-SEC-LOCAL-ASSET-PROBE-1): the DOCUMENT is a demo-site page,
+// and the REFERENCE (raw text, before anything resolves it) names a public
+// asset. A remote page's `src: url(C:/Windows/Fonts/x.ttf)` or
+// `url(assets/fonts/x.ttf)` used to be opened from the local disk here
+// (T-SEC-FONT-FACE-LOCAL-FILE-1); it is now a subresource of the page like in
+// any other browser.
+bool is_bundled_font_reference(std::string_view document_url, std::string_view src) {
+    return ResourceRequestPlanning::may_read_local_assets(document_url) &&
+           ResourceRequestPlanning::is_public_asset_reference(src);
 }
 
-bool is_asset_relative_font_url(const std::string& url) {
-    return !url.empty() && url.front() != '/' && url.front() != '\\' && url.find("://") == std::string::npos;
+// The only fonts requested from the loader: web URLs and self-contained data
+// URLs. A `file:` (or any other scheme) src would otherwise reach the
+// transport, and the document layer does not get to decide that a local file is
+// a font.
+bool is_requestable_font_url(std::string_view url) {
+    return Core::is_fetchable_web_url(url) || Core::Utils::is_data_url(url);
 }
 
 // Writes fetched font bytes to a stable per-url file under the OS temp dir and
@@ -268,7 +280,8 @@ bool DocumentResources::update_image_resources(Layout::RenderObject* render_tree
     return changed;
 }
 
-Css::FontFaceRegistry DocumentResources::resolve_font_faces(const std::vector<Css::FontFaceRule>& faces,
+Css::FontFaceRegistry DocumentResources::resolve_font_faces(std::string_view document_url,
+                                                            const std::vector<Css::FontFaceRule>& faces,
                                                             std::vector<std::string>& out_pending_remote) const {
     Css::FontFaceRegistry registry;
     for (const auto& face : faces) {
@@ -288,35 +301,45 @@ Css::FontFaceRegistry DocumentResources::resolve_font_faces(const std::vector<Cs
                                                << "T-FONT-WOFF2-1); falling back");
             continue;
         }
-        const std::string& url = chosen->url;
+        const std::string& src = chosen->url;
 
-        if (is_remote_font_url(url)) {
-            if (resource_store_) {
-                auto view = resource_store_->view(url, ResourceType::Font);
-                if (view && view->state == ResourceState::Ready && !view->body.empty()) {
-                    std::string path = write_font_cache_file(url, view->body);
-                    if (!path.empty()) {
-                        registry.register_family(face.family, std::move(path));
-                    }
-                    continue;
-                }
-                // Both are terminal answers, so neither may be re-requested.
-                // Blocked especially: this runs on every style resolve, so
-                // leaving it out would re-request a filtered font continuously
-                // for as long as the page is open.
-                if (view && (view->state == ResourceState::Failed || view->state == ResourceState::Blocked)) {
-                    continue;
-                }
-            }
-            // Not fetched yet: ask the caller to request it, then re-resolve on
-            // the rebuild triggered when the bytes arrive.
-            out_pending_remote.push_back(url);
-        } else if (is_asset_relative_font_url(url)) {
-            // Bundled asset: resolve_asset_path_string finds the file at paint.
-            registry.register_family(face.family, url);
+        if (is_bundled_font_reference(document_url, src)) {
+            // resolve_asset_path_string finds the bundled file at paint.
+            registry.register_family(face.family, src);
+            continue;
         }
-        // else: document-origin (root/protocol-relative) url without a base;
-        // unsupported for now — leave the family unregistered (text falls back).
+
+        // Every other src is a subresource of the document: resolved against it
+        // and keyed exactly as the loader keys it, so the bytes it stores are
+        // the bytes found here. Relative srcs in a linked stylesheet should
+        // resolve against that sheet instead; the merged CSS no longer knows
+        // which sheet a rule came from (S012#5).
+        const std::string key = ResourceRequestPlanning::resolve_request_url(document_url, src).key;
+        if (!is_requestable_font_url(key)) {
+            HB_LOG_DEBUG("[font] @font-face '" << face.family << "' src not fetchable: " << src);
+            continue;
+        }
+        if (resource_store_) {
+            auto view = resource_store_->view(key, ResourceType::Font);
+            if (view && view->state == ResourceState::Ready && !view->body.empty()) {
+                std::string path = write_font_cache_file(key, view->body);
+                if (!path.empty()) {
+                    registry.register_family(face.family, std::move(path));
+                }
+                continue;
+            }
+            // Both are terminal answers, so neither may be re-requested.
+            // Blocked especially: this runs on every style resolve, so leaving
+            // it out would re-request a filtered font continuously for as long
+            // as the page is open.
+            if (view && (view->state == ResourceState::Failed || view->state == ResourceState::Blocked)) {
+                continue;
+            }
+        }
+        // Not fetched yet: ask the caller to request it (by its absolute key,
+        // so the loader never sees a relative font reference), then re-resolve
+        // on the rebuild triggered when the bytes arrive.
+        out_pending_remote.push_back(key);
     }
     return registry;
 }

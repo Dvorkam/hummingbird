@@ -45,8 +45,10 @@ public:
     // `font_resolver`, when non-null, turns parsed @font-face rules into a
     // registry consulted during style compute; remote fonts it could not resolve
     // yet are exposed via font_requests() for the caller to fetch (T-FONT-FACE-1).
+    // |document_url| is the DOCUMENT's url (not a <base href>): font srcs
+    // resolve against it, and it decides whether bundled fonts may be used.
     void apply_styles(const std::string& css, const Css::MediaContext& media = {},
-                      const IFontFaceResolver* font_resolver = nullptr);
+                      const IFontFaceResolver* font_resolver = nullptr, std::string_view document_url = {});
     // Set the `:visited` pseudo-state on anchors whose href (resolved against
     // base_url) is in the visited set. Call before apply_styles (T-HIST-1).
     void mark_visited_links(const std::unordered_set<std::string>& visited_urls, std::string_view base_url);
