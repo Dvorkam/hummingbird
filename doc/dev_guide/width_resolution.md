@@ -56,6 +56,12 @@ It is the only place that knows the rules every caller needs:
 **If you resolve a width without going through it, you are re-implementing both
 of those rules, and history says you will get one of them wrong.**
 
+Converting a declared size to a border box is `Metrics::resolve_border_box_width`
+/ `_height`, and nothing else should do it by hand: under `border-box` the
+content size floors at zero, so the border box is never smaller than padding
+plus border. `height: 0; padding-top: 56.25%` under a universal `border-box`
+is a 16:9 box, not a zero one (the seznam.cz thumbnail frames, 2026-11-15).
+
 The §10.4 step on its own is `Metrics::clamp_to_min_max_width` (and
 `clamp_border_box_width_to_min_max` for a caller holding a border-box width).
 `compute_box_metrics` uses it, and so does every place that decides a width
