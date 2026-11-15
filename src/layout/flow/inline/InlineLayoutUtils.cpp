@@ -1,6 +1,7 @@
 #include "layout/flow/inline/InlineLayoutUtils.h"
 
 #include <algorithm>
+#include <optional>
 #include <string>
 
 #include "layout/RenderObject.h"
@@ -129,9 +130,25 @@ AtomicInlineSize measure_atomic_inline(IGraphicsContext& context, RenderObject& 
     // resolves to nothing unless a definite pass follows (story 10.4.2). Either
     // basis being available is enough to make the pass worth running, because
     // the flag says only that SOMETHING under here needs a real containing block.
+    //
+    // And so does a percentage on the box's OWN width, min-width or max-width.
+    // The probe measures with no containing block, so `width: 100%` falls back
+    // to the content width there -- correctly -- and without a definite pass the
+    // box kept it: a text input or button asked to be `width: 100%` of its block
+    // stayed as wide as its placeholder, and seznam.cz's search field was a
+    // 54px stub (T-LAYOUT-INPUT-PERCENT-SIZE-1, T-LAYOUT-ATOMIC-INLINE-PERCENT-
+    // BASIS-1). Only the box's own declarations, not its subtree's: a
+    // descendant's percentage resolves against THIS box, whose width the
+    // definite pass is what decides.
     const auto* box_style = box.get_computed_style();
-    const bool needs_containing_block = (percent_basis.has_value() && box.subtree_needs_definite_width()) ||
-                                        (percent_height_basis.has_value() && box.subtree_needs_definite_height());
+    const auto is_percent = [](const std::optional<Css::ComputedStyle::LengthValue>& length) {
+        return length.has_value() && length->has_percent;
+    };
+    const bool own_percent_width = box_style && (is_percent(box_style->width) || is_percent(box_style->min_width) ||
+                                                 is_percent(box_style->max_width));
+    const bool needs_containing_block =
+        (percent_basis.has_value() && (own_percent_width || box.subtree_needs_definite_width())) ||
+        (percent_height_basis.has_value() && box.subtree_needs_definite_height());
     const bool definite_pass_follows =
         (has_block_child || needs_containing_block) && !Metrics::geometry_is_provisional();
 

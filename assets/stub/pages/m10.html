@@ -116,6 +116,12 @@
       .pw-item { background-color: #b4315f; width: 50%; }
       .pw-grown { background-color: #b4315f; flex-grow: 1; width: 100px; }
       .pw-fill { background-color: #1b5fbf; color: #ffffff; font-size: 13px; padding: 3px 4px; }
+      /* T-LAYOUT-INPUT-PERCENT-SIZE-1. Form controls sized in percentages of a
+         dashed 320px slot; each must span the slot edge to edge. */
+      .pw-slot { border: 1px dashed #b4315f; margin: 6px 0; width: 320px; }
+      .pw-control { box-sizing: border-box; width: 100%; }
+      .pw-search { background-color: #eef1f8; height: 40px; width: 320px; }
+      .pw-search input { box-sizing: border-box; height: 100%; padding: 0 12px; width: 100%; }
 
       /* T-CSS-STRUCTURAL-PSEUDO-1 — every rule in this block is a structural
          pseudo-class, so if they stop matching the whole card goes flat grey
@@ -471,6 +477,20 @@
           <strong>80px</strong> wide, a quarter of the row; the second drew its content at its
           100px base size inside a box grown to 320. On seznam.cz that put the whole left news
           column in a strip half its width.</p>
+        <div class="pw-slot"><input class="pw-control" placeholder="input, width: 100%"></div>
+        <div class="pw-slot"><button class="pw-control">button, width: 100%</button></div>
+        <div class="pw-slot"><select style="margin-left: 160px; width: 40%"><option>select, 40%</option></select></div>
+        <div class="pw-search"><input placeholder="width: 100%; height: 100% of a 40px bar"></div>
+        <p class="note">Form controls are measured at their content width first and then laid out
+          again for real. A percentage <em>width</em> on its own never asked for that second pass,
+          so the input and the button stayed as wide as their text inside a 320px slot; both now
+          reach its right-hand edge. The select starts halfway along and is <code>40%</code> of
+          the slot, <strong>128px</strong> plus 18px of padding and border, so it stops 14px short
+          of the edge; it used to be 40% of the 160px its margin left over, and stopped near the
+          middle of the remaining half. The last box is seznam.cz&rsquo;s search field, a
+          <code>width: 100%; height: 100%</code> input in a 40px bar, which was a 54&times;6px stub
+          on the live page. There it also sits inside a <code>&lt;label&gt;</code>, which this
+          engine still lays out as a block, so on seznam.cz the height cannot pass through yet.</p>
       </div>
 
       <div class="card">

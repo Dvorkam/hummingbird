@@ -671,8 +671,8 @@ TEST_F(PercentLengthTest, PercentageMinAndMaxWidthResolveAgainstTheContainingBlo
 // An inline-block with a block child is laid out a second time at its chosen
 // width, and that pass now states the containing block: `width: 50%` is half
 // the block it sits in, not half of its own content (part of
-// T-LAYOUT-ATOMIC-INLINE-PERCENT-BASIS-1; an inline-block whose content is
-// text alone still takes no second pass and keeps its content width).
+// T-LAYOUT-ATOMIC-INLINE-PERCENT-BASIS-1; the text-only case is
+// `APercentageMinWidthSizesAnInlineBlockHoldingOnlyText` below).
 TEST_F(PercentLengthTest, AnInlineBlockWithABlockChildResolvesItsPercentageAgainstTheBlock) {
     build("<div id='cb'><span id='ib'><div id='fill'>hi</div></span></div>",
           "#cb { width:400px; } #ib { display:inline-block; width:50%; }");
@@ -759,4 +759,51 @@ TEST_F(PercentLengthTest, TheSeznamSearchInputFillsItsFormInsideAnInlineLabel) {
     // `border-right: none` takes the left border with it.
     EXPECT_FLOAT_EQ(rect("q").width, 552.0f);
     EXPECT_FLOAT_EQ(rect("q").height, 48.0f) << "the wrap's 100% of the 48px form";
+}
+
+// --- T-LAYOUT-INPUT-PERCENT-SIZE-1, the half that needed a pass -------------
+//
+// A percentage on the box's OWN width does not arm the atomic inline's
+// definite pass by itself, so with no percentage height beside it the box
+// kept the width its probe measured: the input's placeholder width, not its
+// block's (T-LAYOUT-ATOMIC-INLINE-PERCENT-BASIS-1).
+TEST_F(PercentSizedInputTest, APercentageWidthAloneSizesTheInput) {
+    build_in_box("width:100%");
+    EXPECT_FLOAT_EQ(rect("in").width, 622.0f) << "~30 is the input's own content width";
+}
+
+TEST_F(PercentLengthTest, APercentageWidthAloneSizesAButton) {
+    build("<div class='w'><button id='b' style='box-sizing:border-box;width:100%'>Go</button></div>",
+          ".w { width:600px; }");
+    EXPECT_FLOAT_EQ(rect("b").width, 600.0f);
+}
+
+TEST_F(PercentLengthTest, APercentageMinWidthSizesAnInlineBlockHoldingOnlyText) {
+    build("<div id='cb'><span id='ib'>hi</span></div>",
+          "#cb { width:400px; } #ib { display:inline-block; min-width:50%; }");
+    EXPECT_FLOAT_EQ(rect("ib").width, 200.0f) << "a few px is the text alone";
+}
+
+// `<select>` sizes itself outside the shared resolver (T-FORM-SELECT-SIZING-
+// RULES-1) and resolved its percentage against the space after its margin.
+// Its UA insets are 8px padding and a 1px border on each side.
+TEST_F(PercentLengthTest, ASelectsPercentageWidthIgnoresItsOwnMargin) {
+    build("<div class='w'><select id='s' style='width:100%;margin-left:100px'><option>x</option></select></div>",
+          ".w { width:600px; }");
+    EXPECT_FLOAT_EQ(rect("s").width, 618.0f) << "518 is 100% of the 500px left after the margin, plus insets";
+}
+
+// The live shape as this engine builds it today: `<label>` is block here
+// (T-STYLE-UA-DISPLAY-DEFAULT-1), so it is the input's containing block and
+// has no definite height. The width now fills the label; the height waits for
+// the label to become inline, which is the test above this section.
+TEST_F(PercentLengthTest, TheSeznamSearchInputFillsABlockLabelsWidth) {
+    build(
+        "<form style='width:600px;height:48px'><div class='search-form__input-wrap'><label>"
+        "<input id='q' class='search-form__input'></label></div></form>",
+        ".search-form__input-wrap{display:block;position:static;margin:0 6rem 0 0;height:100%}"
+        ".search-form__input{position:relative;left:0;top:0;border-right:none;border-radius:28px 0 0 28px;"
+        "padding:0 1.5rem;width:100%;height:100%;font-size:1.125rem;line-height:1.5rem}");
+
+    EXPECT_FLOAT_EQ(rect("q").width, 552.0f) << "about 54 is the input's probe width";
 }

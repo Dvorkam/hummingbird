@@ -1,6 +1,7 @@
 #include "layout/controls/RenderSelect.h"
 
 #include <algorithm>
+#include <optional>
 
 #include "core/dom/Element.h"
 #include "core/dom/Text.h"
@@ -125,14 +126,25 @@ void RenderSelect::layout_impl(IGraphicsContext& context, const LayoutInput& inp
 
     float width = widest > 0.0f ? widest + kArrowGap + kArrowWidth : kDefaultControlWidth;
     width += insets.left + insets.right;
+    // Percentages against the containing block, not the space in `bounds`
+    // (T-LAYOUT-INPUT-PERCENT-SIZE-1); with no definite basis -- an intrinsic
+    // pass, where `bounds` is the 100000px probe -- they do not apply. The
+    // unconditional insets are T-FORM-SELECT-SIZING-RULES-1.
+    const std::optional<float> width_basis = Metrics::definite_percent_basis(input);
     if (style && style->width.has_value()) {
-        width = style->width->resolve(bounds.width) + insets.left + insets.right;
+        if (const auto resolved = Metrics::resolve_percent_axis(*style->width, width_basis)) {
+            width = *resolved + insets.left + insets.right;
+        }
     }
     if (style && style->min_width.has_value()) {
-        width = std::max(width, style->min_width->resolve(bounds.width));
+        if (const auto resolved = Metrics::resolve_percent_axis(*style->min_width, width_basis)) {
+            width = std::max(width, *resolved);
+        }
     }
     if (style && style->max_width.has_value()) {
-        width = std::min(width, style->max_width->resolve(bounds.width));
+        if (const auto resolved = Metrics::resolve_percent_axis(*style->max_width, width_basis)) {
+            width = std::min(width, *resolved);
+        }
     }
 
     float height = insets.top + insets.bottom;
