@@ -2,6 +2,9 @@
 
 #include <gtest/gtest.h>
 
+#include <memory>
+#include <string>
+
 #include "core/ArenaAllocator.h"
 #include "core/dom/DomFactory.h"
 #include "core/dom/Element.h"
@@ -3741,4 +3744,198 @@ TEST(StyleEngineTest, PreAndLogicalTextAlignValuesAreApplied) {
     Hummingbird::Core::ArenaAllocator arena2(8192);
     auto body2 = style_one_div(arena2, "#subject { text-align: end; }");
     EXPECT_EQ(body2->get_children()[0]->get_computed_style()->text_align, ComputedStyle::TextAlign::Right);
+}
+
+// ---------------------------------------------------------------------------
+// var() anywhere in a value (T-CSS-VAR-TEXT-SUBSTITUTION-1).
+//
+// A declaration holding a `var()` is kept as text and parsed again after the
+// custom properties are substituted into it, as css-variables-1 describes. It
+// used to be a value list in which each `var(...)` was one opaque component,
+// which only worked where an expander knew to pass that component through:
+// `border: 1px solid var(--c)` emitted its first value and nothing else, and
+// seznam.cz has 367 such shorthands, its search field's frame among them.
+// ---------------------------------------------------------------------------
+
+namespace {
+using Hummingbird::Color;
+
+std::shared_ptr<const ComputedStyle> subject_style(const Hummingbird::Core::ArenaPtr<Element>& body) {
+    return body->get_children()[0]->get_computed_style();
+}
+
+bool same_color(Color a, Color b) {
+    return a.r == b.r && a.g == b.g && a.b == b.b && a.a == b.a;
+}
+}  // namespace
+
+// The reported declarations, verbatim: seznam.cz's search input
+// (`--neutral-5: #cccccc` from the page's inline `:root`) and probe 2 row P.
+TEST(StyleEngineTest, AVarInsideABorderShorthandKeepsEveryComponent) {
+    {
+        Hummingbird::Core::ArenaAllocator arena(8192);
+        auto body = style_one_div(arena,
+                                  "body { --neutral-5: #cccccc; }"
+                                  "#subject { border:.0625rem solid var(--neutral-5);border-radius:4px;padding:.5rem; }");
+        const auto style = subject_style(body);
+        EXPECT_EQ(style->border_style, ComputedStyle::BorderStyle::Solid) << "the shorthand was dropped";
+        EXPECT_FLOAT_EQ(style->border_width.top, 1.0f);
+        EXPECT_FLOAT_EQ(style->border_width.left, 1.0f);
+        EXPECT_TRUE(same_color(style->border_edge_color.top, Color{0xcc, 0xcc, 0xcc, 255}));
+    }
+    {
+        Hummingbird::Core::ArenaAllocator arena(8192);
+        auto body = style_one_div(arena,
+                                  "body { --bordeaux:#900; }"
+                                  "#subject { border-bottom:4px solid var(--bordeaux);padding-bottom:2px }");
+        const auto style = subject_style(body);
+        EXPECT_FLOAT_EQ(style->border_width.bottom, 4.0f);
+        EXPECT_EQ(style->border_style, ComputedStyle::BorderStyle::Solid);
+        EXPECT_TRUE(same_color(style->border_edge_color.bottom, Color{0x99, 0, 0, 255}));
+        EXPECT_FLOAT_EQ(style->padding.bottom, 2.0f) << "the declaration after it was lost too";
+    }
+}
+
+// Each shorthand the story names, with the var() in the middle of the value.
+TEST(StyleEngineTest, AVarInsideEachShorthandIsSubstitutedIntoItsText) {
+    {
+        Hummingbird::Core::ArenaAllocator arena(8192);
+        auto body = style_one_div(arena, "#subject { --gap: 6px; margin: 0 var(--gap); padding: var(--gap) 2px 3px; }");
+        const auto style = subject_style(body);
+        EXPECT_FLOAT_EQ(style->margin.top, 0.0f);
+        EXPECT_FLOAT_EQ(style->margin.right, 6.0f);
+        EXPECT_FLOAT_EQ(style->margin.left, 6.0f);
+        EXPECT_FLOAT_EQ(style->padding.top, 6.0f);
+        EXPECT_FLOAT_EQ(style->padding.right, 2.0f);
+        EXPECT_FLOAT_EQ(style->padding.bottom, 3.0f);
+    }
+    {
+        Hummingbird::Core::ArenaAllocator arena(8192);
+        auto body =
+            style_one_div(arena, "#subject { --size: 20px; font: italic bold var(--size)/30px Georgia, serif; }");
+        const auto style = subject_style(body);
+        EXPECT_FLOAT_EQ(style->font_size, 20.0f);
+        EXPECT_EQ(style->weight, ComputedStyle::FontWeight::Bold);
+        EXPECT_EQ(style->style, ComputedStyle::FontStyle::Italic);
+        EXPECT_FLOAT_EQ(style->line_height, 30.0f);
+    }
+    {
+        Hummingbird::Core::ArenaAllocator arena(8192);
+        auto body = style_one_div(arena, "#subject { --dir: column; flex-flow: var(--dir) wrap; }");
+        const auto style = subject_style(body);
+        EXPECT_EQ(style->flex_direction, ComputedStyle::FlexDirection::Column);
+        EXPECT_EQ(style->flex_wrap, ComputedStyle::FlexWrap::Wrap);
+    }
+    {
+        // A url in a custom property used to be stored without its `url()`
+        // (T-CSS-VAR-URL-1), so the image arrived as a bare word.
+        Hummingbird::Core::ArenaAllocator arena(8192);
+        auto body = style_one_div(
+            arena, "#subject { --img: url(a.png); --bg: #00ff00; background: var(--bg) var(--img) no-repeat; }");
+        const auto style = subject_style(body);
+        ASSERT_TRUE(style->background_image.has_value()) << "the url did not survive the custom property";
+        EXPECT_EQ(*style->background_image, "a.png");
+        ASSERT_TRUE(style->background.has_value());
+        EXPECT_TRUE(same_color(*style->background, Color{0, 0xff, 0, 255}));
+    }
+    {
+        Hummingbird::Core::ArenaAllocator arena(8192);
+        auto body = style_one_div(arena, "#subject { --shadow: rgba(0,0,0,.5); box-shadow: 0 1px 2px var(--shadow); }");
+        const auto style = subject_style(body);
+        ASSERT_TRUE(style->box_shadow.has_value());
+        EXPECT_FLOAT_EQ(style->box_shadow->offset_y, 1.0f);
+        EXPECT_NEAR(style->box_shadow->color.a, 128, 1);
+    }
+    {
+        // Inside a function, not just between components.
+        Hummingbird::Core::ArenaAllocator arena(8192);
+        auto body = style_one_div(arena, "#subject { --gutter: 20px; width: calc(100% - var(--gutter)); }");
+        const auto style = subject_style(body);
+        ASSERT_TRUE(style->width.has_value());
+        EXPECT_FLOAT_EQ(style->width->resolve(200.0f), 180.0f);
+    }
+}
+
+// A custom property's own value may hold var(), and a fallback may be empty.
+TEST(StyleEngineTest, VarSubstitutionFollowsCustomPropertiesThatHoldVar) {
+    {
+        Hummingbird::Core::ArenaAllocator arena(8192);
+        auto body =
+            style_one_div(arena, "#subject { --line: red; --frame: 3px solid var(--line); border: var(--frame); }");
+        const auto style = subject_style(body);
+        EXPECT_FLOAT_EQ(style->border_width.top, 3.0f);
+        EXPECT_TRUE(same_color(style->border_edge_color.left, Color{255, 0, 0, 255}));
+    }
+    {
+        // `--x` is invalid (it names a missing property and has no fallback),
+        // so the reference to it takes ITS fallback.
+        Hummingbird::Core::ArenaAllocator arena(8192);
+        auto body = style_one_div(arena, "#subject { --x: var(--missing); margin: var(--x, 7px); }");
+        EXPECT_FLOAT_EQ(subject_style(body)->margin.top, 7.0f);
+    }
+    {
+        // `var(--missing,)` is valid and substitutes nothing.
+        Hummingbird::Core::ArenaAllocator arena(8192);
+        auto body = style_one_div(arena, "#subject { margin: 4px var(--missing,); }");
+        EXPECT_FLOAT_EQ(subject_style(body)->margin.left, 4.0f);
+    }
+}
+
+// Invalid at computed-value time means the declaration still WON the cascade:
+// the property behaves as `unset`, and no earlier declaration comes back.
+TEST(StyleEngineTest, AnInvalidVarMakesThePropertyUnsetRatherThanKeepingAnEarlierValue) {
+    {
+        // Inherited property: `unset` is `inherit`.
+        Hummingbird::Core::ArenaAllocator arena(8192);
+        auto body = style_one_div(arena, "body { color: #ff0000; } #subject { color: #0000ff; color: var(--missing); }");
+        EXPECT_TRUE(same_color(subject_style(body)->color, Color{255, 0, 0, 255}))
+            << "the earlier `color: #0000ff` came back";
+    }
+    {
+        // Non-inherited longhands of a shorthand: every one is reset, including
+        // one an earlier longhand declaration had set.
+        Hummingbird::Core::ArenaAllocator arena(8192);
+        auto body = style_one_div(
+            arena, "#subject { border-width: 7px; border-style: dashed; border: 1px solid var(--missing); }");
+        const auto style = subject_style(body);
+        EXPECT_FLOAT_EQ(style->border_width.top, 0.0f) << "the earlier border-width came back";
+        EXPECT_EQ(style->border_style, ComputedStyle::BorderStyle::None) << "the earlier border-style came back";
+    }
+    {
+        // Substitution worked but the RESULT is not a valid border.
+        Hummingbird::Core::ArenaAllocator arena(8192);
+        auto body =
+            style_one_div(arena, "#subject { --c: potato potato; border-style: dashed; border: 1px solid var(--c); }");
+        EXPECT_EQ(subject_style(body)->border_style, ComputedStyle::BorderStyle::None);
+    }
+}
+
+// The longhands of a shorthand that holds var() compete in the cascade one by
+// one, exactly as the same shorthand written without var() does. While the
+// shorthand was kept under its own key, a weaker `border-color` was applied
+// after it (the registry lists longhands later) and won.
+TEST(StyleEngineTest, AVarShorthandsLonghandsCompeteInTheCascadeOneByOne) {
+    Hummingbird::Core::ArenaAllocator arena(8192);
+    auto body = style_one_div(arena,
+                              "div { border-color: #0000ff; }"
+                              "#subject { --c: #ff0000; border: 2px solid var(--c); }"
+                              "div { border-width: 5px; }");
+    const auto style = subject_style(body);
+    EXPECT_TRUE(same_color(style->border_edge_color.top, Color{255, 0, 0, 255}))
+        << "a less specific border-color beat the var() shorthand";
+    EXPECT_FLOAT_EQ(style->border_width.top, 2.0f) << "a less specific border-width beat the var() shorthand";
+}
+
+// A short sheet can describe an exponentially long value. It must be refused
+// (the property is unset), not built.
+TEST(StyleEngineTest, AnExponentiallyLongSubstitutionIsRefused) {
+    std::string css = "#subject { --v0: 1px 1px 1px 1px 1px 1px 1px 1px;";
+    for (int i = 1; i <= 30; ++i) {
+        css += " --v" + std::to_string(i) + ": var(--v" + std::to_string(i - 1) + ") var(--v" +
+               std::to_string(i - 1) + ");";
+    }
+    css += " margin: 3px; margin: var(--v30); }";
+    Hummingbird::Core::ArenaAllocator arena(8192);
+    auto body = style_one_div(arena, css);
+    EXPECT_FLOAT_EQ(subject_style(body)->margin.top, 0.0f);
 }

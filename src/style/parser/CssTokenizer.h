@@ -65,14 +65,15 @@ struct Token {
     // Normally the token's source text. The exceptions: a `String` carries its
     // decoded contents, a `Url` the text between its parens or quotes, and an
     // escaped identifier its decoded name. Rebuild source text with
-    // `append_source_text`, which re-quotes a `String` (it does not rebuild the
-    // `url()` around a `Url`).
+    // `append_source_text`, which re-quotes a `String` and rebuilds the
+    // `url("...")` around a `Url`.
     std::string_view lexeme;
 };
 
 // Appends `token` as CSS source text: a `String` is re-quoted and re-escaped
 // (CSSOM's "serialize a string"), so its contents can never be read back as
-// anything but a string. Everything else contributes its lexeme.
+// anything but a string; a `Url` is written as `url("...")` the same way.
+// Everything else contributes its lexeme.
 void append_source_text(std::string& out, const Token& token);
 
 // Tokens plus the storage some of their lexemes point into.

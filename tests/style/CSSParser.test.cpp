@@ -2,7 +2,11 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
+#include <string>
+
 #include "html/HtmlTagNames.h"
+#include "style/registry/CssPropertyRegistry.h"
 
 using namespace Hummingbird::Css;
 
@@ -235,7 +239,8 @@ TEST(CSSParserTest, FontFamilyPreservesWholeValueVarExpression) {
     ASSERT_EQ(sheet.rules[0].declarations.size(), 1u);
     const auto& decl = sheet.rules[0].declarations[0];
     EXPECT_EQ(decl.property, Property::FontFamily);
-    EXPECT_EQ(decl.value.type, Value::Type::Identifier);
+    EXPECT_EQ(decl.value.type, Value::Type::PendingSubstitution);
+    EXPECT_EQ(decl.value.substitution_source, Property::FontFamily);
     EXPECT_EQ(decl.value.ident, "var(--font-family-montserrat)");
 }
 
@@ -246,7 +251,7 @@ TEST(CSSParserTest, FontFamilyPreservesNestedVarFallback) {
     ASSERT_EQ(sheet.rules[0].declarations.size(), 1u);
     const auto& decl = sheet.rules[0].declarations[0];
     EXPECT_EQ(decl.property, Property::FontFamily);
-    EXPECT_EQ(decl.value.type, Value::Type::Identifier);
+    EXPECT_EQ(decl.value.type, Value::Type::PendingSubstitution);
     EXPECT_EQ(decl.value.ident, "var(--headline-font-family, var(--font-family-georgia))");
 }
 
@@ -1544,4 +1549,57 @@ TEST(CSSParserTest, ACustomPropertyKeepsItsStringQuoted) {
     EXPECT_EQ(decls[0].custom_property, "--x");
     EXPECT_EQ(decls[0].value.ident, "\"a;b{\"");
     EXPECT_EQ(decls[1].property, Property::Color);
+}
+
+// A declaration holding var() is emitted under `substitution_targets`, so that
+// list has to name every property the expander could set from the same text;
+// one it missed would never receive the substituted value. Run every
+// registered property through values covering each expander's grammar.
+TEST(CSSParserTest, EveryExpansionLandsOnASubstitutionTarget) {
+    const char* samples[] = {"1px",
+                             "0",
+                             "auto",
+                             "none",
+                             "inherit",
+                             "red",
+                             "0 auto",
+                             "1px 2px 3px 4px",
+                             "2px dashed",
+                             "1px solid red",
+                             "thin solid",
+                             "hidden auto",
+                             "column wrap",
+                             "1 1 0%",
+                             "italic bold 12px/1.5 Georgia, serif",
+                             "url(x.png) no-repeat red",
+                             "#fff url(x.png) center / cover",
+                             "0 1px 2px rgba(0,0,0,.5)",
+                             "rect(1px, 2px, 3px, 4px)"};
+    for (const auto& entry : PropertyRegistry::entries()) {
+        const auto targets = substitution_targets(entry.property);
+        for (const char* sample : samples) {
+            Parser parser(std::string("div { ") + std::string(entry.name) + ": " + sample + "; }");
+            const auto sheet = parser.parse();
+            if (sheet.rules.empty()) continue;
+            for (const auto& decl : sheet.rules[0].declarations) {
+                EXPECT_NE(std::find(targets.begin(), targets.end(), decl.property), targets.end())
+                    << entry.name << ": " << sample << " sets a property substitution_targets() does not list";
+            }
+        }
+    }
+}
+
+// The whole value text is kept, under each longhand, for StyleEngine.
+TEST(CSSParserTest, AVarAnywhereInAShorthandKeepsTheTextUnderEachLonghand) {
+    Parser parser("div { border-bottom: 4px solid var(--bordeaux) !important; }");
+    const auto sheet = parser.parse();
+    ASSERT_EQ(sheet.rules.size(), 1u);
+    const auto& decls = sheet.rules[0].declarations;
+    ASSERT_EQ(decls.size(), substitution_targets(Property::BorderBottom).size());
+    for (const auto& decl : decls) {
+        EXPECT_EQ(decl.value.type, Value::Type::PendingSubstitution);
+        EXPECT_EQ(decl.value.substitution_source, Property::BorderBottom);
+        EXPECT_EQ(decl.value.ident, "4px solid var(--bordeaux)");
+        EXPECT_TRUE(decl.important);
+    }
 }

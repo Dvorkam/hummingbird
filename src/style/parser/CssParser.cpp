@@ -592,7 +592,7 @@ bool Parser::consume_important_flag() {
     return false;
 }
 
-std::vector<Value> Parser::parse_value_list(bool* important, bool var_groups_whole) {
+std::vector<Value> Parser::parse_value_list(bool* important) {
     std::vector<Value> values;
     // A `{` ends the list too: no ordinary property value contains a block, so
     // one here means the "declaration" was really a nested rule.
@@ -615,20 +615,6 @@ std::vector<Value> Parser::parse_value_list(bool* important, bool var_groups_who
             if (lookahead < m_stream.tokens.size() && m_stream.tokens[lookahead].type == TokenType::Colon) {
                 break;
             }
-        }
-        // A `var(...)` is ONE component, kept verbatim — parens, commas and
-        // fallback included — for StyleEngine to substitute. The value list
-        // has no parens, so reading it as loose tokens lost the group's end:
-        // `margin: var(--gap) auto` and `margin: var(--gap, auto)` produced
-        // the same list, and the first was read as the second, so the box got
-        // --gap on all four sides and lost its centring.
-        if (var_groups_whole && peek().type == TokenType::Identifier && peek().lexeme == "var" &&
-            m_stream.tokens[m_pos + 1].type == TokenType::LParen) {
-            const size_t start = m_pos;
-            advance();  // "var"
-            skip_parenthesized_group();
-            values.push_back(Value::identifier(source_between(start, m_pos)));
-            continue;
         }
         // Preserve `/` as a marker so shorthands can split on it (the
         // `background` position/size and `font` size/line-height separator).
@@ -1189,7 +1175,7 @@ std::string Parser::parse_gap_text(bool* important) {
     return parts[0] + " " + parts[1];
 }
 
-std::string Parser::parse_custom_property_value(bool* important) {
+std::string Parser::read_raw_value_text(bool* important) {
     std::string raw;
     while (!eof() && peek().type != TokenType::Semicolon && peek().type != TokenType::RBrace) {
         if (peek().type == TokenType::Bang) {
@@ -1290,21 +1276,23 @@ bool expand_padding(Property, std::vector<Value>& values, const ValueSink& out) 
     return true;
 }
 
+// The width longhand a `border` / `border-<side>` declaration sets.
+Property border_width_property_for(Property shorthand) {
+    switch (shorthand) {
+        case Property::BorderTop:
+            return Property::BorderTopWidth;
+        case Property::BorderRight:
+            return Property::BorderRightWidth;
+        case Property::BorderBottom:
+            return Property::BorderBottomWidth;
+        case Property::BorderLeft:
+            return Property::BorderLeftWidth;
+        default:
+            return Property::BorderWidth;
+    }
+}
+
 bool expand_border_shorthand(Property property, std::vector<Value>& values, const ValueSink& out) {
-    auto border_width_property_for = [&](Property target) {
-        switch (target) {
-            case Property::BorderTop:
-                return Property::BorderTopWidth;
-            case Property::BorderRight:
-                return Property::BorderRightWidth;
-            case Property::BorderBottom:
-                return Property::BorderBottomWidth;
-            case Property::BorderLeft:
-                return Property::BorderLeftWidth;
-            default:
-                return Property::BorderWidth;
-        }
-    };
     // `border: none` (or `0 none`) removes the border entirely.
     for (const auto& value : values) {
         if (value.type == Value::Type::Identifier && value.ident == ValueNames::None) {
@@ -1313,18 +1301,9 @@ bool expand_border_shorthand(Property property, std::vector<Value>& values, cons
             return true;
         }
     }
-    // A `var()` cannot be validated here: its value does not exist until the
-    // cascade runs. Hand the declaration back unexpanded so it survives as the
-    // shorthand, and StyleEngine re-expands it after substitution
-    // (`property_expands_to_longhands`). Without this the strict validation
-    // below would treat `var(--x)` as an unrecognised component and drop the
-    // declaration — the invalid-input rule eating the one input it must not
-    // judge.
-    for (const auto& value : values) {
-        if (value.type == Value::Type::Identifier && value.ident.starts_with("var(")) {
-            return false;
-        }
-    }
+    // No `var()` reaches an expander: a declaration holding one is kept as
+    // text until StyleEngine has substituted it, then parsed through here
+    // (`consume_pending_substitution_declaration`).
 
     std::optional<Value> border_width;
     std::optional<Value> border_style;
@@ -1406,10 +1385,6 @@ bool expand_border_radius(Property, std::vector<Value>& values, const ValueSink&
     std::vector<Value> radii;
     for (const auto& value : values) {
         if (value.type == Value::Type::Length || value.type == Value::Type::Number) {
-            radii.push_back(value);
-        } else if (value.type == Value::Type::Identifier && value.ident.starts_with("var(")) {
-            // Resolved per-corner at apply time (DDG: `border-radius:
-            // 0 var(--default-border-radius) var(--default-border-radius) 0`).
             radii.push_back(value);
         }
         if (radii.size() == 4) {
@@ -1620,13 +1595,6 @@ bool expand_box_shadow(Property property, std::vector<Value>& values, const Valu
 }
 
 bool expand_background_shorthand(Property, std::vector<Value>& values, const ValueSink& out) {
-    // A whole-value var() was already packaged into a single
-    // identifier above; treat it as the color layer (legacy behavior).
-    if (values.size() == 1 && values[0].type == Value::Type::Identifier && values[0].ident.starts_with("var(")) {
-        out.emit(Property::BackgroundColor, values[0]);
-        return true;
-    }
-
     std::vector<Value> position_values;
     std::vector<Value> size_values;
     // In `<position> / <size>`, everything after the slash is the size.
@@ -1708,18 +1676,9 @@ bool expand_flex_flow_shorthand(Property, std::vector<Value>& values, const Valu
         return ident == ValueNames::NoWrap || ident == ValueNames::Wrap || ident == ValueNames::WrapReverse;
     };
 
-    // A `var()` cannot be validated here: its value does not exist until the
-    // cascade runs. Hand the declaration back unexpanded so it survives as the
-    // shorthand, and StyleEngine re-expands it after substitution
-    // (`property_expands_to_longhands`). Without this the strict validation
-    // below would treat `var(--x)` as an unrecognised component and drop the
-    // declaration — the invalid-input rule eating the one input it must not
-    // judge.
-    for (const auto& value : values) {
-        if (value.type == Value::Type::Identifier && value.ident.starts_with("var(")) {
-            return false;
-        }
-    }
+    // No `var()` reaches an expander: a declaration holding one is kept as
+    // text until StyleEngine has substituted it, then parsed through here
+    // (`consume_pending_substitution_declaration`).
 
     std::optional<Value> direction;
     std::optional<Value> wrap;
@@ -1870,8 +1829,38 @@ ValueExpander expander_for(PropertyRegistry::ParserHook hook) {
 
 }  // namespace
 
-bool property_expands_to_longhands(Property property) {
-    return expander_for(PropertyRegistry::parser_hook(property)) != nullptr;
+std::vector<Property> substitution_targets(Property property) {
+    using P = Property;
+    switch (PropertyRegistry::parser_hook(property)) {
+        case PropertyRegistry::ParserHook::parse_margin_shorthand:
+            return {P::MarginTop, P::MarginRight, P::MarginBottom, P::MarginLeft};
+        case PropertyRegistry::ParserHook::parse_padding_shorthand:
+            return {P::PaddingTop, P::PaddingRight, P::PaddingBottom, P::PaddingLeft};
+        case PropertyRegistry::ParserHook::parse_inset_shorthand:
+            return {P::Top, P::Right, P::Bottom, P::Left};
+        case PropertyRegistry::ParserHook::parse_overflow_shorthand:
+            return {P::OverflowX, P::OverflowY};
+        case PropertyRegistry::ParserHook::parse_border_shorthand:
+            return {border_width_property_for(property), P::BorderStyle, P::BorderColor};
+        case PropertyRegistry::ParserHook::parse_flex_flow_shorthand:
+            return {P::FlexDirection, P::FlexWrap};
+        case PropertyRegistry::ParserHook::parse_border_radius:
+            return {P::BorderTopLeftRadius, P::BorderTopRightRadius, P::BorderBottomRightRadius,
+                    P::BorderBottomLeftRadius};
+        case PropertyRegistry::ParserHook::parse_font_shorthand:
+            return {P::FontStyle, P::FontWeight, P::FontSize, P::LineHeight, P::FontFamily};
+        case PropertyRegistry::ParserHook::parse_outline_shorthand:
+            return {P::OutlineWidth, P::OutlineColor, P::Outline};
+        case PropertyRegistry::ParserHook::parse_background_shorthand:
+            return {P::BackgroundColor, P::BackgroundImage, P::BackgroundRepeat, P::BackgroundSize,
+                    P::BackgroundPosition};
+        case PropertyRegistry::ParserHook::parse_flex_shorthand:
+            return {P::FlexGrow, P::FlexShrink, P::FlexBasis};
+        default:
+            // Every other expander emits the property itself
+            // (`CSSParserTest.EveryExpansionLandsOnASubstitutionTarget`).
+            return {property};
+    }
 }
 
 // Reads the value of a property whose grammar needs the RAW TOKEN STREAM rather
@@ -1882,22 +1871,10 @@ bool Parser::consume_raw_value_declaration(PropertyRegistry::ParserHook hook, Pr
                                            std::vector<Declaration>& decls) {
     bool important = false;
     if (hook == PropertyRegistry::ParserHook::parse_font_family) {
-        // font-family has a dedicated list parser, but a whole-value var()
-        // expression must stay packaged so StyleEngine can substitute the custom
-        // property after cascade/inheritance. Without this branch,
-        // `var(--font-family)` was flattened into the literal family name
-        // "var --font-family" and warned on every text measurement.
-        skip_whitespace_tokens();
-        std::string text;
-        if (peek().type == TokenType::Identifier && peek().lexeme == "var") {
-            // Loose tokens on purpose: `var(--x), georgia` is approximated as
-            // `var(--x, georgia)`, since a family LIST cannot be substituted
-            // into until var() substitution works on whole value text.
-            std::vector<Value> values = parse_value_list(&important, /*var_groups_whole=*/false);
-            text = build_var_expression(values);
-        } else {
-            text = parse_font_family_list(&important);
-        }
+        // A family list holding a `var()` never gets here: it is kept as text
+        // and read by this same list parser after substitution
+        // (`consume_pending_substitution_declaration`).
+        std::string text = parse_font_family_list(&important);
         match(TokenType::Semicolon);  // consume if present
         if (!text.empty()) {
             ValueSink{decls, important}.emit(property, Value::identifier(std::move(text)));
@@ -1928,7 +1905,7 @@ bool Parser::consume_raw_value_declaration(PropertyRegistry::ParserHook hook, Pr
 // substituted at apply time, so nothing here may interpret it.
 bool Parser::consume_custom_property_declaration(std::string_view property_name, std::vector<Declaration>& decls) {
     bool important = false;
-    std::string raw_value = parse_custom_property_value(&important);
+    std::string raw_value = read_raw_value_text(&important);
     match(TokenType::Semicolon);  // consume if present
     if (raw_value.empty()) {
         return true;
@@ -1940,6 +1917,71 @@ bool Parser::consume_custom_property_declaration(std::string_view property_name,
     decl.important = important;
     decls.push_back(std::move(decl));
     return true;
+}
+
+bool Parser::value_references_var() const {
+    for (size_t i = m_pos; i < m_stream.tokens.size(); ++i) {
+        const Token& token = m_stream.tokens[i];
+        if (token.type == TokenType::Semicolon || token.type == TokenType::RBrace || token.type == TokenType::End) {
+            return false;
+        }
+        // A `{` first means this is a nested rule read as a declaration
+        // (`a:hover { ... }`), which `consume_declaration` steps over.
+        if (token.type == TokenType::LBrace) {
+            return false;
+        }
+        if (token.type == TokenType::Identifier && Core::Utils::equals_ignore_case(token.lexeme, "var") &&
+            i + 1 < m_stream.tokens.size() && m_stream.tokens[i + 1].type == TokenType::LParen) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// A declaration whose value holds `var()` anywhere: `border: 1px solid
+// var(--c)`, `margin: 0 var(--gap)`, `width: calc(var(--w) - 2px)`.
+//
+// Its value does not exist until the cascade has chosen the custom properties,
+// so nothing about it can be checked here (css-variables-1 §3). It is kept as
+// TEXT, under every property the declaration would set, and StyleEngine
+// substitutes the custom properties into the text and parses
+// `<property>: <result>` through this same parser.
+//
+// This replaced a value-list model in which each `var(...)` was one opaque
+// component. That worked only where an expander knew to pass the component
+// through; everywhere else the declaration was lost. A `border` shorthand
+// with a `var()` in it emitted its first value and nothing else, which on
+// seznam.cz alone was 367 declarations: dividers, pill borders, the search
+// field's frame.
+bool Parser::consume_pending_substitution_declaration(Property property, std::string_view property_name,
+                                                      std::vector<Declaration>& decls) {
+    bool important = false;
+    std::string text = read_raw_value_text(&important);
+    match(TokenType::Semicolon);  // consume if present
+    if (property == Property::Unknown) {
+        report_unknown_property(property_name);
+        return true;
+    }
+    if (text.empty()) {
+        return false;
+    }
+    const ValueSink out{decls, important};
+    for (const Property target : substitution_targets(property)) {
+        out.emit(target, Value::pending_substitution(property, text));
+    }
+    return true;
+}
+
+// Unrecognized vendor-prefixed properties are non-standard; drop them silently
+// (T-CSS-COMPAT-ALIAS-1) so legacy CSS does not flood the log. Unknown standard
+// properties still warn, keeping real gaps visible.
+void Parser::report_unknown_property(std::string_view property_name) {
+    if (property_name.empty()) {
+        return;
+    }
+    if (!PropertyRegistry::is_vendor_prefixed_name(property_name) && m_unknown_properties.should_log(property_name)) {
+        HB_LOG_WARN("[parser] Unsupported CSS property encountered: " << property_name);
+    }
 }
 
 // Reads one `property: value` pair and appends the declarations it expands to.
@@ -1977,6 +2019,9 @@ bool Parser::consume_declaration(std::vector<Declaration>& decls) {
     if (property == Property::Custom) {
         return consume_custom_property_declaration(property_name, decls);
     }
+    if (value_references_var()) {
+        return consume_pending_substitution_declaration(property, property_name, decls);
+    }
 
     const PropertyRegistry::ParserHook parser_hook = PropertyRegistry::parser_hook(property);
     if (consume_raw_value_declaration(parser_hook, property, decls)) {
@@ -1998,19 +2043,8 @@ bool Parser::consume_declaration(std::vector<Declaration>& decls) {
         return false;
     }
 
-    // Each var() already arrived as one `var(...)` component (T-CSS-VAR-3), so
-    // a whole-value var is simply a one-element list, and a var inside a
-    // longer one (border-radius corners, margin sides) carries its own
-    // fallback. StyleEngine substitutes the custom property at apply time.
-
     if (property == Property::Unknown && !property_name.empty()) {
-        // Unrecognized vendor-prefixed properties are non-standard; drop them
-        // silently (T-CSS-COMPAT-ALIAS-1) so legacy CSS does not flood the log.
-        // Unknown standard properties still warn, keeping real gaps visible.
-        if (!PropertyRegistry::is_vendor_prefixed_name(property_name) &&
-            m_unknown_properties.should_log(property_name)) {
-            HB_LOG_WARN("[parser] Unsupported CSS property encountered: " << property_name);
-        }
+        report_unknown_property(property_name);
         return true;
     }
 

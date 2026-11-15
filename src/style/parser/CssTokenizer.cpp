@@ -41,16 +41,14 @@ bool is_newline(char c) {
 
 }  // namespace
 
+namespace {
+
 // CSSOM "serialize a string": the quote and the backslash are escaped, and so
 // is every control character, as a hex escape followed by a space.
-void append_source_text(std::string& out, const Token& token) {
-    if (token.type != TokenType::String) {
-        out.append(token.lexeme);
-        return;
-    }
+void append_quoted(std::string& out, std::string_view contents) {
     static constexpr char kHex[] = "0123456789abcdef";
     out.push_back('"');
-    for (const char c : token.lexeme) {
+    for (const char c : contents) {
         const unsigned char byte = static_cast<unsigned char>(c);
         if (c == '"' || c == '\\') {
             out.push_back('\\');
@@ -65,6 +63,26 @@ void append_source_text(std::string& out, const Token& token) {
         }
     }
     out.push_back('"');
+}
+
+}  // namespace
+
+void append_source_text(std::string& out, const Token& token) {
+    if (token.type == TokenType::String) {
+        append_quoted(out, token.lexeme);
+        return;
+    }
+    // A `Url` lexeme is only what was between the parens. Written back bare,
+    // `--bg: url(a.png)` stored `a.png`, and `background: var(--bg)` received
+    // a word instead of an image (T-CSS-VAR-URL-1). Quoted, it reads back as
+    // the same url whatever characters it holds.
+    if (token.type == TokenType::Url) {
+        out.append("url(");
+        append_quoted(out, token.lexeme);
+        out.push_back(')');
+        return;
+    }
+    out.append(token.lexeme);
 }
 
 Tokenizer::Tokenizer(std::string_view input) : m_input(input) {}
