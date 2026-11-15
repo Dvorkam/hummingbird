@@ -25,11 +25,14 @@ namespace {
 // the stub network. Routing them straight there keeps startup deterministic
 // and avoids a doomed DNS lookup (and its scary warning) per demo navigation.
 bool is_builtin_demo_url(std::string_view url) {
+    // The demo site itself is one shared predicate, because it also decides
+    // which documents may read bundled assets (T-SEC-LOCAL-ASSET-PROBE-1):
+    // "internal" and "served by the stub" must never disagree.
+    if (ResourceRequestPlanning::is_builtin_demo_site_url(url)) return true;
     // `ads.example.net` is the demo site's THIRD-PARTY origin (story 9.4.2). It
     // has to be routed here too, or the ad-block demo's tracker requests leave
     // for real DNS and fail — which would look like blocking and prove nothing.
-    for (std::string_view prefix :
-         {"http://example.dev", "https://example.dev", "http://ads.example.net", "https://ads.example.net"}) {
+    for (std::string_view prefix : {"http://ads.example.net", "https://ads.example.net"}) {
         if (url.rfind(prefix, 0) != 0) continue;
         if (url.size() == prefix.size()) return true;
         const char next = url[prefix.size()];
@@ -1112,48 +1115,35 @@ void ResourceLoader::request_resources(const std::vector<std::string>& links, st
                                       << " base=" << base_url);
         }
 
-        if (resource_provider_) {
-            // Only probe the local asset provider with paths that can plausibly be
-            // asset-relative; root-relative ("/x"), protocol-relative ("//host/x"),
-            // UNC ("\\host\x"), and absolute-URL links belong to the document's
-            // origin, not our bundled assets, and must never reach the filesystem
-            // (T-SEC-URL-1). The same guard applies to the resolved URL, since a
-            // protocol-relative link survives resolution unchanged when the base
-            // does not parse as absolute.
-            auto is_asset_candidate = [](std::string_view candidate) {
-                return !candidate.empty() && candidate.front() != '/' && candidate.front() != '\\' &&
-                       candidate.find("://") == std::string_view::npos;
-            };
-            const bool raw_is_asset_candidate = is_asset_candidate(raw_url);
-            const bool resolved_is_asset_candidate =
-                is_asset_candidate(resolved.resolved) && resolved.resolved != raw_url;
-            std::optional<std::string> data;
-            if (options.use_binary) {
-                if (raw_is_asset_candidate) {
-                    data = resource_provider_->load_bytes(raw_url);
+        // Bundled assets answer a subresource only for the demo site's own
+        // pages, and only for a reference into a public asset subtree
+        // (T-SEC-LOCAL-ASSET-PROBE-1). Everything else, including every
+        // relative path on a remote page, goes to the document's origin like
+        // in any other browser. The RAW reference is what is checked and what
+        // is looked up: the resolved URL of a demo page is always absolute, so
+        // it never names a local file.
+        if (resource_provider_ && ResourceRequestPlanning::may_read_local_assets(base_url)) {
+            if (ResourceRequestPlanning::is_public_asset_reference(raw_url)) {
+                std::optional<std::string> data = options.use_binary ? resource_provider_->load_bytes(raw_url)
+                                                                     : resource_provider_->load_text(raw_url);
+                if (data) {
+                    if (options.log_asset_load) {
+                        HB_LOG_DEBUG("[resource] " << options.type_label << " loaded from assets: " << url
+                                                   << " bytes=" << data->size());
+                    }
+                    if (options.mark_ready_on_asset) {
+                        resource_store_.mark_ready(url, options.type, std::move(*data));
+                    } else {
+                        enqueue_resource_update(options.type, url, std::move(*data), true);
+                    }
+                    continue;
                 }
-                if (!data && resolved_is_asset_candidate) {
-                    data = resource_provider_->load_bytes(resolved.resolved);
-                }
-            } else {
-                if (raw_is_asset_candidate) {
-                    data = resource_provider_->load_text(raw_url);
-                }
-                if (!data && resolved_is_asset_candidate) {
-                    data = resource_provider_->load_text(resolved.resolved);
-                }
-            }
-            if (data) {
-                if (options.log_asset_load) {
-                    HB_LOG_DEBUG("[resource] " << options.type_label << " loaded from assets: " << url
-                                               << " bytes=" << data->size());
-                }
-                if (options.mark_ready_on_asset) {
-                    resource_store_.mark_ready(url, options.type, std::move(*data));
-                } else {
-                    enqueue_resource_update(options.type, url, std::move(*data), true);
-                }
-                continue;
+            } else if (raw_url.rfind("assets", 0) == 0) {
+                // One of our own pages naming a bundled file the grammar
+                // refuses: either a demo page bug or injected markup. Either
+                // way it is not served locally, and it should be visible.
+                HB_LOG_WARN("[resource] demo page " << options.type_label
+                                                    << " reference refused as a local asset: " << raw_url);
             }
         }
 

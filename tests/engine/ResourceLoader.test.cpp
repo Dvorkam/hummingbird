@@ -3,12 +3,15 @@
 #include <gtest/gtest.h>
 
 #include <chrono>
+#include <filesystem>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <thread>
 #include <unordered_map>
+#include <vector>
 
+#include "core/platform_api/ResourceProviderFactory.h"
 #include "engine/resources/NetworkErrorPage.h"
 #include "engine/resources/ResourceRequestPlanner.h"
 #include "engine/resources/ResourceSecurityPolicy.h"
@@ -132,7 +135,9 @@ TEST(ResourceTypeTableTest, EveryTypeHasAConsistentDescriptor) {
 
 TEST(ResourceLoaderTest, StylesheetAssetsMarkReadyWithoutNetwork) {
     auto provider = std::make_unique<FakeResourceProvider>();
-    provider->text_["styles/site.css"] = "body { color: #111; }";
+    // A demo-site page naming a public bundled file: the one case the local
+    // asset lookup still serves (T-SEC-LOCAL-ASSET-PROBE-1).
+    provider->text_["assets/stub.css"] = "body { color: #111; }";
 
     auto network = std::make_unique<CapturingNetwork>();
     auto* network_ptr = network.get();
@@ -140,9 +145,9 @@ TEST(ResourceLoaderTest, StylesheetAssetsMarkReadyWithoutNetwork) {
     ResourceLoader loader(std::move(network), std::make_unique<CapturingNetwork>(), std::move(provider), nullptr);
 
     const std::string base_url = "https://example.dev/page.html";
-    loader.request_stylesheets({"styles/site.css"}, base_url);
+    loader.request_stylesheets({"assets/stub.css"}, base_url);
 
-    auto resolved = resolve_resource_url(base_url, "styles/site.css");
+    auto resolved = resolve_resource_url(base_url, "assets/stub.css");
     auto view = loader.view(resolved.key, ResourceType::Stylesheet);
     ASSERT_TRUE(view.has_value());
     EXPECT_EQ(view->state, Hummingbird::Engine::ResourceState::Ready);
@@ -301,7 +306,7 @@ TEST(ResourceLoaderTest, ScriptFetchMarksBatchScriptReady) {
 
 TEST(ResourceLoaderTest, ScriptAssetsMarkReadyWithoutNetwork) {
     auto provider = std::make_unique<FakeResourceProvider>();
-    provider->text_["js/app.js"] = "var fromAsset = true;";
+    provider->text_["assets/stub/pages/app.js"] = "var fromAsset = true;";
 
     auto network = std::make_unique<CapturingNetwork>();
     auto* network_ptr = network.get();
@@ -309,9 +314,9 @@ TEST(ResourceLoaderTest, ScriptAssetsMarkReadyWithoutNetwork) {
     ResourceLoader loader(std::move(network), std::make_unique<CapturingNetwork>(), std::move(provider), nullptr);
 
     const std::string base_url = "https://example.dev/page.html";
-    loader.request_scripts({"js/app.js"}, base_url);
+    loader.request_scripts({"assets/stub/pages/app.js"}, base_url);
 
-    auto resolved = resolve_resource_url(base_url, "js/app.js");
+    auto resolved = resolve_resource_url(base_url, "assets/stub/pages/app.js");
     auto view = loader.view(resolved.key, ResourceType::Script);
     ASSERT_TRUE(view.has_value());
     EXPECT_EQ(view->state, Hummingbird::Engine::ResourceState::Ready);
@@ -963,4 +968,241 @@ TEST(ResourceLoaderTest, MalformedDataUrlFailsLocallyRatherThanOnTheNetwork) {
     auto view = loader.view(broken, ResourceType::Image);
     ASSERT_TRUE(view.has_value());
     EXPECT_EQ(view->state, Hummingbird::Engine::ResourceState::Failed);
+}
+
+// --- T-SEC-LOCAL-ASSET-PROBE-1 ----------------------------------------------
+//
+// Every relative subresource of every page used to be looked up in the local
+// asset tree first, and the asset path resolver walks up from the working
+// directory and accepts absolute paths. So a remote page's
+// `<img src="assets/config/cookies.tsv">`, `<img src="Pictures/x.png">` or
+// `<img src="C:/Users/me/x.png">` read the user's disk, and onload/onerror told
+// the page whether the file existed. Two guards now stand in front of the
+// lookup (ResourceRequestPlanner.h): the DOCUMENT must be a demo-site page, and
+// the REFERENCE must name a public bundled file. Each test below fails with
+// one of the two removed.
+
+namespace {
+
+using Hummingbird::Engine::ResourceState;
+namespace Planning = Hummingbird::Engine::ResourceRequestPlanning;
+
+// Answers EVERY id with bytes, the way a disk that holds the file would. A
+// provider that only knew the expected names would hide a probe of an
+// unexpected one, which is exactly the probe these tests are about.
+class LocalDiskSpy final : public Hummingbird::IResourceProvider {
+public:
+    std::optional<std::string> load_text(std::string_view resource_id) override {
+        queried.emplace_back(resource_id);
+        return "LOCAL:" + std::string(resource_id);
+    }
+    std::optional<std::string> load_bytes(std::string_view resource_id) override {
+        queried.emplace_back(resource_id);
+        return "LOCAL:" + std::string(resource_id);
+    }
+    std::vector<std::string> queried;
+};
+
+// The attacker shapes: the two from the story, a public bundled file (which a
+// remote page must not get either), traversal, absolute Windows paths in both
+// separators, file: URLs, UNC, percent-encoded separators and dots, and mixed
+// separators.
+const std::vector<std::string>& attacker_references() {
+    static const std::vector<std::string> refs = {
+        "assets/config/cookies.tsv",
+        "Pictures/x.png",
+        "assets/icons/hummingbird-256.png",
+        "../../.ssh/id_rsa",
+        "..\\..\\.ssh\\id_rsa",
+        "assets/icons/../config/cookies.tsv",
+        "assets/icons/../../../Pictures/x.png",
+        "assets/icons/./../config/cookies.tsv",
+        "C:/Users/me/Pictures/x.png",
+        "C:\\Users\\me\\Pictures\\x.png",
+        "c:assets/icons/hummingbird-256.png",
+        "file:///C:/Users/me/Pictures/x.png",
+        "file://localhost/C:/Windows/win.ini",
+        "file:assets/config/cookies.tsv",
+        "\\\\attacker.test\\share\\x.png",
+        "assets\\config\\cookies.tsv",
+        "assets/icons\\..\\config\\cookies.tsv",
+        "assets%2Fconfig%2Fcookies.tsv",
+        "assets/icons/%2e%2e/config/cookies.tsv",
+        "assets/icons/..%2Fconfig%2Fcookies.tsv",
+        "assets/icons/%2E%2E%5Cconfig%5Ccookies.tsv",
+        "assets/icons//hummingbird-256.png",
+        "assets/icons/.hidden",
+        "assets/icons/hummingbird-256.png?x=1",
+        "assets/icons/hummingbird-256.png#frag",
+        "assets/icons/hummingbird 256.png",
+        "assets/extensions/demo/manifest.json",
+        "assets/ua.css",
+        "assets/icons/",
+    };
+    return refs;
+}
+
+// Requests |refs| as every subresource type the loader serves, so both the
+// text and the binary lookup are covered.
+void request_as_every_type(ResourceLoader& loader, const std::vector<std::string>& refs, const std::string& base) {
+    loader.request_stylesheets(refs, base);
+    loader.request_images(refs, base);
+    loader.request_scripts(refs, base);
+    loader.request_fonts(refs, base);
+}
+
+std::string joined(const std::vector<std::string>& ids) {
+    std::string out;
+    for (const auto& id : ids) out += "\n  " + id;
+    return out;
+}
+
+}  // namespace
+
+TEST(LocalAssetProbeTest, ARemotePageNeverReadsLocalFilesWhateverTheReferenceLooksLike) {
+    auto disk = std::make_unique<LocalDiskSpy>();
+    auto* disk_ptr = disk.get();
+    auto network = std::make_unique<CapturingNetwork>();
+    auto* network_ptr = network.get();
+    ResourceLoader loader(std::move(network), std::make_unique<CapturingNetwork>(), std::move(disk),
+                          std::make_unique<Hummingbird::Test::InlineImageDecoder>());
+
+    const std::string page = "https://attacker.test/blog/post.html";
+    request_as_every_type(loader, attacker_references(), page);
+    (void)loader.consume_pending_updates();
+
+    EXPECT_TRUE(disk_ptr->queried.empty()) << "a remote page read local files:" << joined(disk_ptr->queried);
+
+    // The story's two references go where any browser sends them: to the page's
+    // own origin.
+    bool asked_origin_for_cookies = false;
+    bool asked_origin_for_pictures = false;
+    for (const auto& request : network_ptr->requests) {
+        asked_origin_for_cookies |= request.url == "https://attacker.test/blog/assets/config/cookies.tsv";
+        asked_origin_for_pictures |= request.url == "https://attacker.test/blog/Pictures/x.png";
+    }
+    EXPECT_TRUE(asked_origin_for_cookies);
+    EXPECT_TRUE(asked_origin_for_pictures);
+
+    for (const auto& ref : attacker_references()) {
+        const auto key = resolve_resource_url(page, ref).key;
+        for (auto type : {ResourceType::Stylesheet, ResourceType::Image, ResourceType::Script, ResourceType::Font}) {
+            auto view = loader.view(key, type);
+            if (!view) continue;
+            EXPECT_EQ(std::string(view->body).rfind("LOCAL:", 0), std::string::npos)
+                << ref << " was answered with local bytes";
+        }
+    }
+}
+
+TEST(LocalAssetProbeTest, ADemoPageReadsOnlyPublicBundledFiles) {
+    auto disk = std::make_unique<LocalDiskSpy>();
+    auto* disk_ptr = disk.get();
+    ResourceLoader loader(std::make_unique<CapturingNetwork>(), std::make_unique<CapturingNetwork>(), std::move(disk),
+                          std::make_unique<Hummingbird::Test::InlineImageDecoder>());
+
+    // Every attacker shape except the one legitimate public file, which the
+    // second half checks is still served.
+    std::vector<std::string> refused;
+    for (const auto& ref : attacker_references()) {
+        if (ref != "assets/icons/hummingbird-256.png") refused.push_back(ref);
+    }
+    refused.push_back("/assets/icons/hummingbird-256.png");  // origin-relative: the stub's, not the disk's
+    request_as_every_type(loader, refused, "https://example.dev/m10");
+    EXPECT_TRUE(disk_ptr->queried.empty()) << "a demo page read a non-public path:" << joined(disk_ptr->queried);
+
+    // What the demo pages really reference (assets/stub/pages/*.html) still
+    // loads from the bundle, without a network round trip. A fresh loader:
+    // "/assets/icons/..." above resolved to the same key and is already failed.
+    const std::vector<std::string> served = {"assets/icons/hummingbird-256.png",
+                                             "assets/logos/hummingbird.svg",
+                                             "assets/icons/page_security/secure.png",
+                                             "assets/stub/pages/m7.js",
+                                             "assets/stub.css",
+                                             "assets/fonts/RobotoMono-Regular.ttf"};
+    auto served_network = std::make_unique<CapturingNetwork>();
+    auto* served_network_ptr = served_network.get();
+    ResourceLoader served_loader(std::make_unique<CapturingNetwork>(), std::move(served_network),
+                                 std::make_unique<LocalDiskSpy>(),
+                                 std::make_unique<Hummingbird::Test::InlineImageDecoder>());
+    served_loader.request_images(served, "https://example.dev/m10");
+    (void)served_loader.consume_pending_updates();
+    EXPECT_TRUE(served_network_ptr->requests.empty()) << "a bundled file went to the stub network";
+    for (const auto& ref : served) {
+        auto view = served_loader.view(resolve_resource_url("https://example.dev/m10", ref).key, ResourceType::Image);
+        ASSERT_TRUE(view.has_value()) << ref;
+        EXPECT_EQ(view->state, ResourceState::Ready) << ref;
+        EXPECT_EQ(view->body, "LOCAL:" + ref);
+    }
+}
+
+TEST(LocalAssetProbeTest, PagesThatOnlyLookInternalAreNotInternal) {
+    const std::vector<std::string> lookalikes = {
+        "https://example.dev.evil.test/page.html",
+        "https://example.devil.test/page.html",
+        "https://example.dev@evil.test/page.html",
+        "https://example.dev:secret@evil.test/page.html",
+        "https://evil.test/example.dev/page.html",
+        "https://evil.test/?next=https://example.dev/",
+        "https://evil.test#https://example.dev/",
+        "https://EXAMPLE.DEV/page.html",  // routed to the real network, so not ours
+        "https://example.dev:8443/page.html",
+        "https://example.dev#frag",
+        "https://ads.example.net/index.html",  // the demo's THIRD-PARTY origin
+        "ftp://example.dev/page.html",
+        "example.dev/page.html",
+        "//example.dev/page.html",
+        "about:bookmarks",
+        "about:blank",
+        "file:///C:/Users/me/page.html",
+        "",
+    };
+    for (const auto& page : lookalikes) {
+        auto disk = std::make_unique<LocalDiskSpy>();
+        auto* disk_ptr = disk.get();
+        ResourceLoader loader(std::make_unique<CapturingNetwork>(), std::make_unique<CapturingNetwork>(),
+                              std::move(disk), std::make_unique<Hummingbird::Test::InlineImageDecoder>());
+        request_as_every_type(loader, {"assets/icons/hummingbird-256.png", "assets/stub.css"}, page);
+        EXPECT_TRUE(disk_ptr->queried.empty()) << "'" << page << "' was treated as internal";
+        EXPECT_FALSE(Planning::may_read_local_assets(page)) << page;
+    }
+
+    for (std::string_view page :
+         {"https://example.dev", "http://example.dev", "https://example.dev/", "https://example.dev/m10",
+          "https://example.dev/m9/detail/42?x=1", "https://example.dev?q=1"}) {
+        EXPECT_TRUE(Planning::may_read_local_assets(page)) << page;
+    }
+}
+
+// The same ids through the REAL provider and the real files under assets/,
+// so "nothing was read" is about the disk and not about a fake: the remote
+// page gets nothing, and the demo page (the positive control that proves this
+// test can see a read at all) gets the PNG.
+TEST(LocalAssetProbeTest, TheRealProviderGivesARemotePageNothing) {
+    const std::filesystem::path icon = std::filesystem::absolute("assets/icons/hummingbird-256.png");
+    ASSERT_TRUE(std::filesystem::exists(icon)) << "run the suite from the repo root";
+    const std::string absolute = icon.generic_string();
+    const std::string native = icon.string();
+
+    ResourceLoader loader(std::make_unique<CapturingNetwork>(), std::make_unique<CapturingNetwork>(),
+                          Hummingbird::create_resource_provider(),
+                          std::make_unique<Hummingbird::Test::InlineImageDecoder>());
+
+    const std::string remote = "https://attacker.test/page.html";
+    const std::vector<std::string> refs = {"assets/icons/hummingbird-256.png", absolute, native, "file:///" + absolute};
+    loader.request_images(refs, remote);
+    loader.request_images({"assets/icons/hummingbird-256.png"}, "https://example.dev/m10");
+    (void)loader.consume_pending_updates();
+
+    for (const auto& ref : refs) {
+        auto view = loader.view(resolve_resource_url(remote, ref).key, ResourceType::Image);
+        if (!view) continue;
+        EXPECT_NE(view->state, ResourceState::Ready) << ref << " loaded on a remote page";
+        EXPECT_TRUE(view->body.empty()) << ref << " delivered " << view->body.size() << " bytes";
+    }
+
+    auto demo = loader.view("https://example.dev/assets/icons/hummingbird-256.png", ResourceType::Image);
+    ASSERT_TRUE(demo.has_value());
+    EXPECT_EQ(demo->state, ResourceState::Ready) << "the demo site lost its bundled icon";
+    EXPECT_GT(demo->body.size(), 1000u);
 }
