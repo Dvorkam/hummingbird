@@ -1,7 +1,7 @@
 #include "style/parser/CssValueUtils.h"
 
 #include "core/utils/ColorUtils.h"
-#include "style/registry/CssValueNames.h"
+#include "style/compute/StyleValueUtils.h"
 
 namespace Hummingbird::Css {
 
@@ -13,16 +13,11 @@ std::string value_to_text(const Value& value) {
         return Core::Utils::color_to_hex(value.color);
     }
     if (value.type == Value::Type::Length) {
+        // The unit's name from the one unit table: a unit missing here used
+        // to serialise as a bare number, which a text-keeping grammar then
+        // read back as px (`1vw` became `1`).
         std::string out = std::to_string(value.length.value);
-        if (value.length.unit == Unit::Px) {
-            out += ValueNames::Px;
-        } else if (value.length.unit == Unit::Em) {
-            out += ValueNames::Em;
-        } else if (value.length.unit == Unit::Rem) {
-            out += ValueNames::Rem;
-        } else if (value.length.unit == Unit::Percent) {
-            out += "%";
-        }
+        out += StyleValueUtils::unit_name(value.length.unit);
         return out;
     }
     if (value.type == Value::Type::Number) {

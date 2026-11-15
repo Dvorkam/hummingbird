@@ -1,5 +1,6 @@
 #include "style/parser/CssParser.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdlib>
 #include <optional>
@@ -7,6 +8,7 @@
 #include <span>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <utility>
 
 #include "core/GraphicsTypes.h"
@@ -21,6 +23,12 @@
 #include "style/types/ComputedStyle.h"
 
 namespace Hummingbird::Css {
+
+namespace {
+// What `parse_identifier_value` returns for a calc() it cannot evaluate; the
+// declaration carrying it is dropped (`Parser::drops_unusable_value`).
+constexpr std::string_view kUnsupportedCalc = "calc";
+}  // namespace
 
 Parser::Parser(std::string_view input) : m_buffer(input) {
     Tokenizer tokenizer(m_buffer);
@@ -738,9 +746,10 @@ Value Parser::parse_identifier_value() {
         if (auto calc = parse_calc()) {
             return Value::calc_value(*calc);
         }
-        // Unsupported calc() form: emit a placeholder that no applier accepts, so
-        // the declaration is dropped rather than misapplied.
-        return Value::identifier("calc");
+        // Unsupported calc() form (`*`, `/`, nested groups, an unknown unit):
+        // `consume_declaration` drops the whole declaration on this marker, so
+        // an earlier valid value of the property still applies.
+        return Value::identifier(std::string(kUnsupportedCalc));
     }
     // The shared table (`Core::Utils`), not a private copy. The copy that used
     // to live here knew four names and disagreed with it about `green`
@@ -877,12 +886,15 @@ std::optional<Value::Calc> Parser::parse_calc() {
                 sum.has_percent = true;
             } else if (peek().type == TokenType::Identifier) {
                 auto unit = StyleValueUtils::parse_unit_token(peek().lexeme);
+                advance();
                 if (unit == Unit::Px) {
-                    advance();
                     sum.px += sign * number;
+                } else if (unit && StyleValueUtils::is_resolvable_length_unit(*unit)) {
+                    // em, rem and the viewport units: only the cascade knows
+                    // their px value, so the term is kept per unit for it.
+                    sum.relative[static_cast<std::size_t>(*unit)] += sign * number;
                 } else {
-                    ok = false;  // em/other units unsupported in calc for now
-                    advance();
+                    ok = false;  // an unknown unit
                 }
             } else {
                 ok = false;  // a bare number is only valid as a multiplier
@@ -2088,6 +2100,33 @@ void Parser::report_unknown_property(std::string_view property_name) {
 // two grammars that need the raw token stream are the helpers just above. What
 // is left here is the shape shared by all of them - name, colon, value, var()
 // packaging - and the dispatch.
+// A declaration whose value holds a length in a unit this engine does not
+// know (`10qq`, `1dvh`), or a calc() it cannot evaluate, is INVALID and is
+// dropped here, at parse time, as css-syntax requires. Kept, it won the cascade
+// over the earlier valid declaration it was written to follow and then set
+// nothing: `.ribbon{width:100%;width:100vw}` left the fixed header with no
+// width at all, so it shrank to its content on novinky.cz and
+// seznamzpravy.cz (T-CSS-VIEWPORT-UNITS-1). Writing a fallback before a
+// newer value is exactly what such stylesheets do on purpose.
+//
+// Says so once per value text, for the reason AGENTS.md gives: an unsupported
+// VALUE looks handled unless something says otherwise.
+bool Parser::drops_unusable_value(std::string_view property_name, const std::vector<Value>& values, size_t value_start,
+                                  size_t value_end) {
+    const bool unusable = std::any_of(values.begin(), values.end(), [](const Value& value) {
+        return (value.type == Value::Type::Length && value.length.unit == Unit::Unknown) ||
+               (value.type == Value::Type::Identifier && value.ident == kUnsupportedCalc);
+    });
+    if (!unusable) {
+        return false;
+    }
+    const std::string text = std::string(property_name) + ": " + source_between(value_start, value_end);
+    if (m_unsupported_values.should_log(text)) {
+        HB_LOG_WARN("[parser] Unsupported CSS value, declaration dropped: " << text);
+    }
+    return true;
+}
+
 bool Parser::consume_declaration(std::vector<Declaration>& decls) {
     std::string_view property_name;
     if (peek().type == TokenType::Identifier) {
@@ -2125,7 +2164,9 @@ bool Parser::consume_declaration(std::vector<Declaration>& decls) {
     }
 
     bool important = false;
+    const size_t value_start = m_pos;
     std::vector<Value> values = parse_value_list(&important);
+    const size_t value_end = m_pos;
     if (peek().type == TokenType::LBrace) {
         // A nested rule whose selector reads like a declaration
         // (`div:first-child { margin: 0 }`). Its block is skipped whole and
@@ -2141,6 +2182,9 @@ bool Parser::consume_declaration(std::vector<Declaration>& decls) {
 
     if (property == Property::Unknown && !property_name.empty()) {
         report_unknown_property(property_name);
+        return true;
+    }
+    if (drops_unusable_value(property_name, values, value_start, value_end)) {
         return true;
     }
 

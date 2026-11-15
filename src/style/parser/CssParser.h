@@ -92,6 +92,8 @@ private:
                                                   std::vector<Declaration>& decls);
     void report_unknown_property(std::string_view property_name);
     bool consume_declaration(std::vector<Declaration>& decls);
+    bool drops_unusable_value(std::string_view property_name, const std::vector<Value>& values, size_t value_start,
+                              size_t value_end);
     void handle_at_rule(Stylesheet& sheet, const std::optional<MediaCondition>& enclosing_media);
     void parse_font_face(Stylesheet& sheet);
     // Drops the rest of the current rule: prelude, then its block or `;`.

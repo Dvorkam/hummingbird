@@ -115,6 +115,10 @@ static constexpr std::string_view ScaleDown = "scale-down";
 static constexpr std::string_view Px = "px";
 static constexpr std::string_view Em = "em";
 static constexpr std::string_view Rem = "rem";
+static constexpr std::string_view Vw = "vw";
+static constexpr std::string_view Vh = "vh";
+static constexpr std::string_view Vmin = "vmin";
+static constexpr std::string_view Vmax = "vmax";
 
 }  // namespace Hummingbird::Css::ValueNames
 

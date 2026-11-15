@@ -21,6 +21,7 @@
 #include "html/HtmlTagMetadata.h"
 #include "html/HtmlTagNames.h"
 #include "style/compute/StyleDefaults.h"
+#include "style/compute/StyleValueUtils.h"
 #include "style/compute/Stylesheet.h"
 #include "style/compute/apply/ApplyColorUtils.h"
 #include "style/compute/apply/PropertyApplier.h"
@@ -357,8 +358,9 @@ void apply_pending_substitution(Property property, const Value& value,
 
 void apply_properties_to_style(const PropertyMap& properties, ComputedStyle& style,
                                StyleDefaults::StyleOverrides& overrides, bool& display_set, float parent_font_size,
-                               float root_font_size, const ComputedStyle* parent_style, const DOM::Element* element) {
-    Apply::Context context{parent_font_size, root_font_size, parent_style, &display_set, element};
+                               const StyleValueUtils::LengthBasis& basis, const ComputedStyle* parent_style,
+                               const DOM::Element* element) {
+    Apply::Context context{parent_font_size, basis, parent_style, &display_set, element};
     display_set = false;
     std::vector<SubstitutedDeclaration> substitutions;
     for (const auto& entry : PropertyRegistry::entries()) {
@@ -438,7 +440,8 @@ void inherit_from_parent(ComputedStyle& style, const ComputedStyle& parent,
 // pseudo-element case has to know whether anything matched at all before it
 // is worth building a style.
 StyleResult build_style_from(const MatchedDeclarations& matched, const DOM::Node* node,
-                             const ComputedStyle* parent_style, float root_font_size, PseudoElement pseudo) {
+                             const ComputedStyle* parent_style, const StyleValueUtils::LengthBasis& basis,
+                             PseudoElement pseudo) {
     StyleResult result{default_computed_style(), {}};
     ComputedStyle& style = result.style;
     bool display_set = matched.properties.find(Property::Display) != matched.properties.end();
@@ -462,8 +465,8 @@ StyleResult build_style_from(const MatchedDeclarations& matched, const DOM::Node
     apply_custom_properties(matched.custom_properties, style);
 
     float parent_font_size = parent_style ? parent_style->font_size : style.font_size;
-    apply_properties_to_style(matched.properties, style, result.overrides, display_set, parent_font_size,
-                              root_font_size, parent_style, element);
+    apply_properties_to_style(matched.properties, style, result.overrides, display_set, parent_font_size, basis,
+                              parent_style, element);
 
     // `visible` cannot sit opposite a non-visible value: it computes to `auto`
     // (css-overflow-3 §3). A box cannot let content spill on one axis while
@@ -485,9 +488,8 @@ StyleResult build_style_from(const MatchedDeclarations& matched, const DOM::Node
 }
 
 StyleResult build_style_for(const RuleIndex& index, const DOM::Node* node, const ComputedStyle* parent_style,
-                            float root_font_size) {
-    return build_style_from(collect_matched_properties(index, node), node, parent_style, root_font_size,
-                            PseudoElement::None);
+                            const StyleValueUtils::LengthBasis& basis) {
+    return build_style_from(collect_matched_properties(index, node), node, parent_style, basis, PseudoElement::None);
 }
 
 // The document's root element establishes the `rem` reference. The tree handed to
@@ -687,7 +689,7 @@ std::shared_ptr<const ComputedStyle> compute_pseudo_element(const RuleIndex& ind
                                                             const ComputedStyle& element_style, PseudoElement pseudo,
                                                             const FontFaceRegistry* fonts,
                                                             Core::Utils::CompatibilityWarnings* compatibility_warnings,
-                                                            float root_font_size) {
+                                                            const StyleValueUtils::LengthBasis& basis) {
     // `content` defaults to `normal`, which generates nothing here, so a
     // pseudo-element no rule gave a `content` cannot have a box: ask the small
     // content-only index first (see `build_rule_index`).
@@ -696,9 +698,8 @@ std::shared_ptr<const ComputedStyle> compute_pseudo_element(const RuleIndex& ind
         return nullptr;
     }
     MatchedDeclarations matched = collect_matched_properties(index, &element, pseudo);
-    ComputedStyle style =
-        finish_computed_style(build_style_from(matched, &element, &element_style, root_font_size, pseudo),
-                              /*is_element=*/true, &element_style, fonts, compatibility_warnings);
+    ComputedStyle style = finish_computed_style(build_style_from(matched, &element, &element_style, basis, pseudo),
+                                                /*is_element=*/true, &element_style, fonts, compatibility_warnings);
     // `content: " "` in a block-level box: its line holds nothing but
     // collapsible white space, which CSS 2.1 §16.6.1 removes, so the box is as
     // empty as `content: ""`. In an inline box the space would show; that is
@@ -714,25 +715,35 @@ std::shared_ptr<const ComputedStyle> compute_pseudo_element(const RuleIndex& ind
     return std::make_shared<const ComputedStyle>(std::move(style));
 }
 
-void compute_node(const RuleIndexes& indexes, DOM::Node* node, const ComputedStyle* parent_style,
-                  const FontFaceRegistry* fonts, Core::Utils::CompatibilityWarnings* compatibility_warnings,
+// What every node of one `apply` shares: the rule indexes, the fonts, and the
+// viewport the viewport units resolve against, with the flag that records
+// whether any of them did.
+struct ComputeEnvironment {
+    const RuleIndexes& indexes;
+    const FontFaceRegistry* fonts = nullptr;
+    Core::Utils::CompatibilityWarnings* compatibility_warnings = nullptr;
+    MediaContext viewport;
+    bool* viewport_used = nullptr;
+};
+
+void compute_node(const ComputeEnvironment& env, DOM::Node* node, const ComputedStyle* parent_style,
                   std::optional<float> root_font_size) {
     ++stats().nodes;
-    const float effective_root_font_size = root_font_size.value_or(default_computed_style().font_size);
+    const StyleValueUtils::LengthBasis basis{root_font_size.value_or(default_computed_style().font_size), env.viewport,
+                                             env.viewport_used};
     ComputedStyle style =
-        finish_computed_style(build_style_for(indexes.element, node, parent_style, effective_root_font_size),
-                              node->is_element(), parent_style, fonts, compatibility_warnings);
+        finish_computed_style(build_style_for(env.indexes.element, node, parent_style, basis), node->is_element(),
+                              parent_style, env.fonts, env.compatibility_warnings);
 
     // Generated content, from the element's FINAL style: a pseudo-element
     // inherits from it, and is a flex item if the element is a flex container.
     const auto* element = dynamic_cast<const DOM::Element*>(node);
     if (element && style.display != ComputedStyle::Display::None && generates_pseudo_element_boxes(*element)) {
         style.before_style =
-            compute_pseudo_element(indexes.before, indexes.before_content, *element, style, PseudoElement::Before,
-                                   fonts, compatibility_warnings, effective_root_font_size);
-        style.after_style =
-            compute_pseudo_element(indexes.after, indexes.after_content, *element, style, PseudoElement::After, fonts,
-                                   compatibility_warnings, effective_root_font_size);
+            compute_pseudo_element(env.indexes.before, env.indexes.before_content, *element, style,
+                                   PseudoElement::Before, env.fonts, env.compatibility_warnings, basis);
+        style.after_style = compute_pseudo_element(env.indexes.after, env.indexes.after_content, *element, style,
+                                                   PseudoElement::After, env.fonts, env.compatibility_warnings, basis);
     }
 
     node->set_computed_style(std::make_shared<ComputedStyle>(std::move(style)));
@@ -742,8 +753,7 @@ void compute_node(const RuleIndexes& indexes, DOM::Node* node, const ComputedSty
         descendant_root_font_size = node->get_computed_style()->font_size;
     }
     for (const auto& child : node->get_children()) {
-        compute_node(indexes, child.get(), node->get_computed_style().get(), fonts, compatibility_warnings,
-                     descendant_root_font_size);
+        compute_node(env, child.get(), node->get_computed_style().get(), descendant_root_font_size);
     }
 }
 
@@ -760,7 +770,12 @@ void StyleEngine::apply(const Stylesheet& sheet, DOM::Node* root, const MediaCon
                               build_rule_index(sheet, media, PseudoElement::After),
                               build_rule_index(sheet, media, PseudoElement::Before, /*content_only=*/true),
                               build_rule_index(sheet, media, PseudoElement::After, /*content_only=*/true)};
-    compute_node(indexes, root, nullptr, fonts, compatibility_warnings_, std::nullopt);
+    // Whether any length on the page was written in a viewport unit: then the
+    // computed styles depend on the viewport's SIZE, and a resize has to
+    // restyle, not just relayout (T-CSS-VIEWPORT-UNITS-1).
+    viewport_dependent_ = false;
+    const ComputeEnvironment env{indexes, fonts, compatibility_warnings_, media, &viewport_dependent_};
+    compute_node(env, root, nullptr, std::nullopt);
 }
 
 const StyleEngine::Stats& StyleEngine::last_apply_stats() {

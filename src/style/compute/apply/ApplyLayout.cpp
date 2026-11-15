@@ -44,13 +44,9 @@ std::optional<std::pair<float, float>> parse_transform_translate(
         float out = *number;
         ++index;
         if (index < tokens.size()) {
-            if (tokens[index] == ValueNames::Px) {
-                ++index;
-            } else if (tokens[index] == ValueNames::Em) {
-                out *= length_context.font_size;
-                ++index;
-            } else if (tokens[index] == ValueNames::Rem) {
-                out *= length_context.root_font_size;
+            if (const auto unit = StyleValueUtils::parse_unit_token(tokens[index]);
+                unit && StyleValueUtils::is_resolvable_length_unit(*unit)) {
+                out = StyleValueUtils::length_to_px(out, *unit, length_context).value_or(out);
                 ++index;
             }
         }
@@ -168,7 +164,7 @@ void apply_padding_side(float& px, float& percent, bool& any_percent, const Valu
         return;
     }
     if (value.type == Value::Type::Calc) {
-        px = value.calc.px;
+        px = StyleValueUtils::calc_px(value.calc, length_context);
         percent = value.calc.percent;
         any_percent = any_percent || percent != 0.0f;
         return;
@@ -201,10 +197,7 @@ CornerRadius value_to_corner_radius(const Value& value,
 ComputedStyle::BoxShadow resolve_shadow(const Value::Shadow& shadow,
                                         const StyleValueUtils::LengthResolutionContext& length_context) {
     auto to_px = [&](const Length& length) {
-        if (length.unit == Unit::Px) return length.value;
-        if (length.unit == Unit::Em) return length.value * length_context.font_size;
-        if (length.unit == Unit::Rem) return length.value * length_context.root_font_size;
-        return 0.0f;
+        return StyleValueUtils::length_to_px(length, length_context).value_or(0.0f);
     };
     ComputedStyle::BoxShadow resolved;
     resolved.offset_x = to_px(shadow.offset_x);
@@ -224,20 +217,16 @@ void apply_optional_length(std::optional<ComputedStyle::LengthValue>& target, co
         return;
     }
     if (value.type == Value::Type::Length) {
-        if (value.length.unit == Unit::Px) {
-            target = ComputedStyle::LengthValue::from_px(value.length.value);
-        } else if (value.length.unit == Unit::Em) {
-            target = ComputedStyle::LengthValue::from_px(value.length.value * length_context.font_size);
-        } else if (value.length.unit == Unit::Rem) {
-            target = ComputedStyle::LengthValue::from_px(value.length.value * length_context.root_font_size);
-        } else if (value.length.unit == Unit::Percent) {
+        if (value.length.unit == Unit::Percent) {
             target = ComputedStyle::LengthValue::from_percent(value.length.value);
+        } else if (const auto px = StyleValueUtils::length_to_px(value.length, length_context)) {
+            target = ComputedStyle::LengthValue::from_px(*px);
         }
     } else if (value.type == Value::Type::Number) {
         target = ComputedStyle::LengthValue::from_px(value.number);
     } else if (value.type == Value::Type::Calc) {
         ComputedStyle::LengthValue length;
-        length.px = value.calc.px;
+        length.px = StyleValueUtils::calc_px(value.calc, length_context);
         length.percent = value.calc.percent;
         length.has_percent = value.calc.has_percent;
         target = length;
@@ -264,7 +253,7 @@ void apply_margin_value(float& target, float& percent, bool& any_percent, bool& 
         return;
     }
     if (value.type == Value::Type::Calc) {
-        target = value.calc.px;
+        target = StyleValueUtils::calc_px(value.calc, length_context);
         percent = value.calc.percent;
         any_percent = any_percent || percent != 0.0f;
         return;
@@ -533,8 +522,6 @@ void apply_align_items_value(ComputedStyle& style, const Value& value) {
 void apply_flex_factor_value(float& target, const Value& value, float fallback) {
     if (value.type == Value::Type::Number) {
         target = std::max(0.0f, value.number);
-    } else if (value.type == Value::Type::Length && value.length.unit == Unit::Unknown) {
-        target = std::max(0.0f, value.length.value);
     } else {
         target = fallback;
     }
@@ -560,19 +547,11 @@ ComputedStyle::GridTrack parse_grid_track_token(std::string_view text,
     if (ends_with("fr")) {
         return GridTrack::fr(Core::Utils::parse_float(text.substr(0, text.size() - 2)).value_or(0.0f));
     }
-    if (ends_with("px")) {
-        return GridTrack::fixed(Core::Utils::parse_float(text.substr(0, text.size() - 2)).value_or(0.0f));
-    }
-    if (ends_with("rem")) {
-        return GridTrack::fixed(Core::Utils::parse_float(text.substr(0, text.size() - 3)).value_or(0.0f) *
-                                length_context.root_font_size);
-    }
-    if (ends_with("em")) {
-        return GridTrack::fixed(Core::Utils::parse_float(text.substr(0, text.size() - 2)).value_or(0.0f) *
-                                length_context.font_size);
-    }
     if (text.back() == '%') {
         return GridTrack::percent(Core::Utils::parse_float(text.substr(0, text.size() - 1)).value_or(0.0f));
+    }
+    if (const auto px = StyleValueUtils::parse_length_token(text, length_context)) {
+        return GridTrack::fixed(*px);
     }
     return GridTrack::automatic();
 }
@@ -648,7 +627,7 @@ void apply_grid_property(Property property, ComputedStyle& style, const Value& v
 
 bool apply_layout_property(Property property, const Value& value, ComputedStyle& style,
                            StyleDefaults::StyleOverrides& overrides, Context& context) {
-    const StyleValueUtils::LengthResolutionContext length_context{style.font_size, context.root_font_size};
+    const StyleValueUtils::LengthResolutionContext length_context = Apply::length_context(style, context);
     switch (property) {
         case Property::Display:
             if (apply_display_value(style, value, context.element) && context.display_set) {
@@ -959,9 +938,8 @@ bool apply_layout_property(Property property, const Value& value, ComputedStyle&
             }
             auto to_px = [&](const std::optional<Length>& edge) -> std::optional<float> {
                 if (!edge) return std::nullopt;
-                if (edge->unit == Unit::Em) return edge->value * style.font_size;
-                if (edge->unit == Unit::Rem) return edge->value * context.root_font_size;
-                return edge->value;  // px (and unitless treated as px at parse)
+                // px (and unitless, made px at parse), em, rem, viewport units.
+                return StyleValueUtils::length_to_px(*edge, length_context).value_or(edge->value);
             };
             ComputedStyle::ClipRect rect;
             rect.top = to_px(value.clip.top);

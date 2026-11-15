@@ -1,6 +1,7 @@
 #pragma once
 
 #include "style/compute/StyleDefaults.h"
+#include "style/compute/StyleValueUtils.h"
 #include "style/compute/Stylesheet.h"
 #include "style/types/ComputedStyle.h"
 
@@ -14,7 +15,8 @@ namespace Hummingbird::Css::Apply {
 
 struct Context {
     float parent_font_size = 0.0f;
-    float root_font_size = 16.0f;
+    // `rem` and the viewport units resolve against this (see `LengthBasis`).
+    StyleValueUtils::LengthBasis basis;
     const ComputedStyle* parent_style = nullptr;
     bool* display_set = nullptr;
     // DIAGNOSTICS ONLY — never read to decide a computed value. A declaration's
@@ -28,6 +30,12 @@ struct Context {
     // cost another browsing round on the seznam.cz investigation.
     const DOM::Element* element = nullptr;
 };
+
+// The resolution context for a length on `style`: its own font size for `em`,
+// the context's basis for the rest. One spelling for every applier.
+inline StyleValueUtils::LengthResolutionContext length_context(const ComputedStyle& style, const Context& context) {
+    return {style.font_size, context.basis};
+}
 
 void apply_property(Property property, const Value& value, ComputedStyle& style,
                     StyleDefaults::StyleOverrides& overrides, Context& context);

@@ -83,7 +83,7 @@ void apply_background_repeat_value(const Value& value, ComputedStyle& style) {
     }
 }
 
-void apply_background_position_value(const Value& value, ComputedStyle& style, float root_font_size) {
+void apply_background_position_value(const Value& value, ComputedStyle& style, const Context& context) {
     if (value.type != Value::Type::Identifier) {
         return;
     }
@@ -131,7 +131,7 @@ void apply_background_position_value(const Value& value, ComputedStyle& style, f
         return false;
     };
 
-    const StyleValueUtils::LengthResolutionContext length_context{style.font_size, root_font_size};
+    const StyleValueUtils::LengthResolutionContext length_context = Apply::length_context(style, context);
     // Try to parse one axis token as a percentage or a length; keyword otherwise.
     auto apply_axis = [&](std::string_view token, std::optional<float>& offset, bool& is_percent, bool& axis_set) {
         token = Core::Utils::trim_ascii_whitespace(token);
@@ -170,7 +170,7 @@ void apply_background_position_value(const Value& value, ComputedStyle& style, f
     }
 }
 
-void apply_background_size_value(const Value& value, ComputedStyle& style, float root_font_size) {
+void apply_background_size_value(const Value& value, ComputedStyle& style, const Context& context) {
     if (value.type != Value::Type::Identifier) {
         return;
     }
@@ -202,7 +202,7 @@ void apply_background_size_value(const Value& value, ComputedStyle& style, float
         return;
     }
 
-    const StyleValueUtils::LengthResolutionContext length_context{style.font_size, root_font_size};
+    const StyleValueUtils::LengthResolutionContext length_context = Apply::length_context(style, context);
 
     // One axis of `background-size`: `auto`, a percentage (kept unresolved,
     // resolved against the box at paint time), or a length.
@@ -262,10 +262,10 @@ bool apply_background_property(Property property, const Value& value, ComputedSt
             apply_background_repeat_value(value, style);
             return true;
         case Property::BackgroundPosition:
-            apply_background_position_value(value, style, context.root_font_size);
+            apply_background_position_value(value, style, context);
             return true;
         case Property::BackgroundSize:
-            apply_background_size_value(value, style, context.root_font_size);
+            apply_background_size_value(value, style, context);
             return true;
         case Property::Background:
             return true;
