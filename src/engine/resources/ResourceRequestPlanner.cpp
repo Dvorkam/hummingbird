@@ -44,6 +44,7 @@ constexpr ResourceRequestOptions kResourceTypeTable[] = {
         .log_asset_load = false,
         .mark_ready_on_asset = false,
         .use_binary = true,
+        .accepts_error_status = true,
         .decode = ResourceDecode::Image,
     },
     {
@@ -89,6 +90,16 @@ const ResourceRequestOptions& request_options_for(ResourceType type) {
 ResolvedRequestUrl resolve_request_url(std::string_view base_url, std::string_view raw_url) {
     auto resolved = resolve_resource_url(base_url, raw_url);
     return {resolved.key, resolved.resolved};
+}
+
+bool is_ok_status(long status) {
+    return status >= 200 && status <= 299;
+}
+
+bool is_successful_response(const ResourceRequestOptions& options, long status, NetworkError error, bool body_empty) {
+    if (error != NetworkError::None || body_empty) return false;
+    if (options.accepts_error_status) return status >= 100 && status <= 599;
+    return is_ok_status(status);
 }
 
 bool may_read_local_assets(std::string_view document_url) {
