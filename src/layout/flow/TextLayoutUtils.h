@@ -56,13 +56,13 @@ inline std::vector<std::string> tokenize_text(std::string_view text) {
 
 // Does `cp` belong INSIDE a word, for `text-transform: capitalize`?
 //
-// CSS Text 3 §2.1 leaves the word boundary to the UA and points at UAX #29;
-// Chrome takes ICU's word segments and titlecases the first code point of
-// each. This engine has no Unicode property table beyond case mapping, so the
-// approximation is built from what it does have:
-//   * a code point with a case mapping is a cased LETTER (the table knows);
-//   * ASCII digits are word characters (UAX #29: "3d" is one word, so its `d`
-//     stays lowercase);
+// CSS Text 3 §2.1 leaves the word boundary to the UA. The target is what
+// Chrome does NOW (checked against Chrome 157 in the S035 review), which is
+// close to UAX #29 but not the same: it ends a word at `.` and `:` ("E.G.",
+// "Hello.World", "X:Y") and keeps `_` inside one ("Foo_bar"). This engine has
+// no Unicode property table, so the rule is block-based:
+//   * ASCII letters, ASCII digits and `_` are word characters (digits: "3d"
+//     is one word, so its `d` stays lowercase);
 //   * every other non-ASCII code point is a word character EXCEPT the blocks
 //     that are punctuation, symbols or spaces (Latin-1 punctuation, General
 //     Punctuation, Supplemental Punctuation, CJK symbols), so uncased letters
@@ -72,7 +72,7 @@ inline std::vector<std::string> tokenize_text(std::string_view text) {
 // separator, so "neděle" came out "NeděLe".
 inline bool is_word_character(char32_t cp) {
     if (cp < 0x80) {
-        return (cp >= '0' && cp <= '9') || (cp >= 'a' && cp <= 'z') || (cp >= 'A' && cp <= 'Z');
+        return (cp >= '0' && cp <= '9') || (cp >= 'a' && cp <= 'z') || (cp >= 'A' && cp <= 'Z') || cp == '_';
     }
     if (cp <= 0xBF) {
         // Latin-1 punctuation and symbols, NBSP included; ª µ º are letters.
@@ -87,16 +87,19 @@ inline bool is_word_character(char32_t cp) {
     return true;
 }
 
-// UAX #29 MidLetter / MidNumLet: an apostrophe or a full stop BETWEEN two word
-// characters does not end the word ("don't" is one word, so it is not
-// "Don'T"). Before a non-word character, or at a word's start, it separates.
+// An apostrophe (straight or U+2019) or a middle dot BETWEEN two word
+// characters does not end the word: "don't" is one word, so it is not "Don'T",
+// and "a·b" stays "A·b", as in Chrome. Before a non-word character, or at a
+// word's start, it separates. `.` and `:` are deliberately NOT here: UAX #29
+// would join them, Chrome does not.
 inline bool joins_word_characters(char32_t cp) {
-    return cp == '\'' || cp == '.' || cp == ':' || cp == 0x2019 || cp == 0x00B7;
+    return cp == '\'' || cp == 0x2019 || cp == 0x00B7;
 }
 
 // `text-transform: capitalize`: the first code point of each word is mapped to
 // TITLECASE and every other character is left exactly as it was. Never
-// lowercases: "iPhone" stays "iPhone" (CSS Text 3 §2.1, "other characters are
+// lowercases: "iPhone" becomes "IPhone", not "Iphone" (CSS Text 3 §2.1: the
+// first letter goes to titlecase "if lowercase", "other characters are
 // unaffected").
 //
 // The word state starts fresh for every call, so a word split across two text

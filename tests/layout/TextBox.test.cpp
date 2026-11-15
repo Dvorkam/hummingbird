@@ -268,15 +268,20 @@ TEST(TextTransformTest, CapitalizeFindsWordStartsByCodePointNotByByte) {
 TEST(TextTransformTest, CapitalizeNeverTouchesTheRestOfTheWord) {
     EXPECT_EQ(transformed("iPhone", Transform::Capitalize), "IPhone");
     EXPECT_EQ(transformed("hELLO wORLD", Transform::Capitalize), "HELLO WORLD");
-    // Titlecase, not uppercase, and full: a word-initial ß is "Ss".
+    // Titlecase, not uppercase, and full: a word-initial ß is "Ss". This
+    // DIFFERS FROM CHROME on purpose (Chrome 157 leaves "ße"): §2.1 asks for the
+    // Unicode titlecase mapping, and SpecialCasing's titlecase of ß is "Ss".
     EXPECT_EQ(transformed("\xC3\x9F" "e", Transform::Capitalize), "Sse");
 }
 
-// UAX #29 keeps an apostrophe or full stop BETWEEN letters inside the word, and
-// a hyphen, bracket or other punctuation ends it.
+// Word boundaries as Chrome draws them (Chrome 157, S035 review): an
+// apostrophe or middle dot BETWEEN letters stays inside the word, `_` is part
+// of a word, and a hyphen, bracket, `.` or `:` ends one.
 TEST(TextTransformTest, CapitalizeKeepsAnApostropheInsideTheWord) {
-    EXPECT_EQ(transformed("don't stop-me (now) e.g.", Transform::Capitalize), "Don't Stop-Me (Now) E.g.");
+    EXPECT_EQ(transformed("don't stop-me (now) e.g.", Transform::Capitalize), "Don't Stop-Me (Now) E.G.");
     EXPECT_EQ(transformed("'quoted'", Transform::Capitalize), "'Quoted'");
+    EXPECT_EQ(transformed("hello.world foo_bar a\xC2\xB7" "b x:y", Transform::Capitalize),
+              "Hello.World Foo_bar A\xC2\xB7" "b X:Y");
 }
 
 // Digits are word characters, so a word that starts with one has no letter to
