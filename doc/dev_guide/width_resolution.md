@@ -101,20 +101,19 @@ it — the flex percentage guard and the explicit-width clamp — because both w
 found by asking questions the map's own structure poses.
 
 * **`RenderRule` and `RenderSelect` resolve width themselves**, bypassing
-  `compute_box_metrics`. `RenderRule` uses the right basis; `RenderSelect`
-  still resolves against `bounds.width`, and additionally adds insets
-  unconditionally, so it ignores `box-sizing: border-box`.
+  `compute_box_metrics`, though both against `definite_percent_basis` now.
+  `RenderSelect` additionally adds insets unconditionally, so it ignores
+  `box-sizing: border-box`.
   → `T-FORM-SELECT-SIZING-RULES-1`
-* **An atomic inline's percentage width applies only when a definite pass
-  runs.** `measure_atomic_inline` lays the box out at its shrunk width with the
-  containing block as `percent_basis`, so when that second pass runs (a block
-  child, a percentage padding or height) `width: 50%` is half the block. When
-  it does not — an inline-block holding only text — the box keeps its
-  shrink-to-fit width and the percentage is ignored. Found by review pass 1
-  (2026-11-08) as "resolves against its own content"; the basis half was fixed
-  by `T-LAYOUT-PERCENT-WIDTH-BASIS-1`, and running the pass for a percentage
-  width is `T-LAYOUT-ATOMIC-INLINE-PERCENT-BASIS-1`, a decision because it adds
-  passes to the path whose cost history is in `T-PERF-LAYOUT-CALL-MULTIPLIER-1`.
+* **A percentage inside a shrink-to-fit atomic inline that is not the box's
+  own.** `measure_atomic_inline` runs its definite pass, with the containing
+  block as `percent_basis`, when the box has a block child, a percentage
+  padding or height under it, or a percentage `width`/`min-width`/`max-width`
+  of its OWN (`T-LAYOUT-INPUT-PERCENT-SIZE-1`; before that a `width: 100%`
+  text input kept its placeholder width). An inline-block holding only an
+  inline-level descendant with a percentage width still takes no definite
+  pass, so that descendant's percentage stays unresolved. That case is cyclic
+  in CSS anyway (the percentage is of a width the content decides).
 * **A `max-width` child's max-content contribution is measured already
   wrapped.** The probe lays the child out AT its max-width, so wrappable text
   reports its wrapped width, not its max-content clamped to the max-width: a
