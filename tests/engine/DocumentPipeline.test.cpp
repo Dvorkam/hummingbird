@@ -860,6 +860,120 @@ TEST(DocumentPipelineTest, GetSubmissionReplacesTheActionQueryAndKeepsTheFragmen
     EXPECT_EQ(submit("nameless"), "https://example.dev/empty?");
 }
 
+// seznam.cz's search, as Hummingbird receives it (fetched 2026-11-15). Both
+// forms are verbatim from https://www.seznam.cz/, in page order: the sticky
+// header's form first (inside its wrappers, the outer one `display:none`
+// inline, as served), then the main one; each has a `q` field, three hidden
+// inputs and a nameless `<button type="submit">` wrapping an SVG. The CSS is the
+// page's own rules for the main form (static-variable-default-skin.min.css),
+// verbatim except that the colour-only rules are left out. The placeholder's
+// "á" is spelled as bytes (`\xC3\xA1`) so the literal is UTF-8 on every
+// compiler. T-SEZNAM-SEARCH-E2E-1.
+const std::string& seznam_search_page() {
+    static const std::string html =
+        R"HTML(<!DOCTYPE html>
+<html lang="cs"><head><meta charSet="utf-8"/><style>
+.blind{position:absolute;left:-312.5rem;top:auto;width:.0625rem;height:.0625rem;overflow:hidden}
+.szn-input-with-suggest-list__suggest-list-container{position:absolute;bottom:-.25rem;z-index:200;width:calc(100% - 6rem);height:0;text-align:left}
+.sticky-header-search__form .szn-input-with-suggest-list__suggest-list-container{width:calc(100% - 4rem)}
+.ogm-search{width:100%;max-width:41.125rem}
+.ogm-search .ogm-search__wrapper{margin-bottom:1.5rem}
+.ogm-search .ogm-search__wrapper form{position:relative;height:3.25rem}
+.ogm-search .ogm-search-form__button{position:absolute;left:auto;right:0;top:0;border-radius:0 28px 28px 0;width:6rem;height:3.25rem;font-size:1rem;line-height:1.25rem}
+.ogm-search .search-form__input{position:relative;left:0;top:0;border-right:none;border-radius:28px 0 0 28px;padding:0 1.5rem;width:100%;height:100%;font-size:1.125rem;line-height:1.5rem;outline:none;caret-color:var(--primary-1-2)}
+.ogm-search .search-form__input-wrap{display:block;position:static;margin:0 6rem 0 0;height:100%}
+.d-flex{display:-ms-flexbox;display:flex}
+.justify-content-center{-ms-flex-pack:center;justify-content:center}
+.align-items-center{-ms-flex-align:center;align-items:center}
+.w-6{width:1.5rem}
+.h-6{height:1.5rem}
+</style></head><body><div class="position-absolute ogm-sticky-header__search-wrapper" style="display:none"><div class="sticky-header-search ogm-sticky-header__search">)HTML"
+        R"HTML(<form class="sticky-header-search__form" action="https://search.seznam.cz/" data-dot="search-form-ribbon"><label><span class="blind">Hledej v internetu:</span><input class="szn-input-with-suggest-list sticky-header-search__input input" enterKeyHint="search" name="q" value="" placeholder="Najdu tam, co nezn)HTML"
+        "\xC3\xA1"
+        R"HTML(m" autoComplete="off" aria-label="Vyhledat"/></label><input type="hidden" name="oq" value=""/><input type="hidden" name="aq" value="-1"/><input type="hidden" name="sourceid" value="szn-HP"/><div class="szn-input-with-suggest-list__suggest-list-container ph-no-capture"></div><button type="submit" data-dot="search-button-ribbon" class="sticky-header-search__button button button--submit button--with-input" title="Vyhledat" ga-action="search" ga-input-type="sticky"><svg class="w-6 h-6 color-neutral-6-2" viewBox="0 0 24 24"><path d="M9.387 16.325c-1.901 0-3.514-.662-4.838-1.987-1.324-1.324-1.987-2.937-1.987-4.838 0-1.902.663-3.515 1.987-4.839 1.324-1.324 2.937-1.986 4.838-1.986 1.902 0 3.515.662 4.839 1.986 1.324 1.324 1.986 2.937 1.986 4.839 0 .752-.107 1.446-.321 2.082a5.894 5.894 0 0 1-.866 1.675l5.487 5.502c.25.258.375.57.375.933 0 .363-.13.67-.389.919-.249.249-.558.374-.926.374s-.677-.125-.926-.374l-5.473-5.473c-.49.362-1.058.65-1.704.865a6.56 6.56 0 0 1-2.082.322Zm0-2.65c1.166 0 2.153-.405 2.962-1.214.809-.809 1.213-1.796 1.213-2.961 0-1.165-.404-2.153-1.213-2.962-.81-.809-1.796-1.213-2.962-1.213-1.165 0-2.152.404-2.961 1.213-.809.81-1.213 1.797-1.213 2.962 0 1.165.404 2.152 1.213 2.961.81.81 1.796 1.214 2.961 1.214Z" fill="currentColor"></path></svg></button></form></div></div>)HTML"
+        R"HTML(<div class="ogm-search"><div class="ogm-search__wrapper"><form action="https://search.seznam.cz/" data-dot="search-form" class="ogm-search__form"><div class="search-form__input-wrap"><label><span class="blind">Hledej v internetu:</span><input class="szn-input-with-suggest-list search-form__input input" enterKeyHint="search" name="q" value="" placeholder="Najdu tam, co nezn)HTML"
+        "\xC3\xA1"
+        R"HTML(m" autoComplete="off" aria-label="Vyhledat"/></label><input type="hidden" name="oq" value=""/><input type="hidden" name="aq" value="-1"/><input type="hidden" name="sourceid" value="szn-HP"/><div class="szn-input-with-suggest-list__suggest-list-container ph-no-capture"></div></div><button class="ogm-search-form__button button button--submit button--with-input d-flex align-items-center justify-content-center" type="submit" ga-action="search" ga-input-type="header" data-dot="search-button"><svg class="w-6 h-6 color-neutral-6-2" viewBox="0 0 24 24"><path d="M9.387 16.325c-1.901 0-3.514-.662-4.838-1.987-1.324-1.324-1.987-2.937-1.987-4.838 0-1.902.663-3.515 1.987-4.839 1.324-1.324 2.937-1.986 4.838-1.986 1.902 0 3.515.662 4.839 1.986 1.324 1.324 1.986 2.937 1.986 4.839 0 .752-.107 1.446-.321 2.082a5.894 5.894 0 0 1-.866 1.675l5.487 5.502c.25.258.375.57.375.933 0 .363-.13.67-.389.919-.249.249-.558.374-.926.374s-.677-.125-.926-.374l-5.473-5.473c-.49.362-1.058.65-1.704.865a6.56 6.56 0 0 1-2.082.322Zm0-2.65c1.166 0 2.153-.405 2.962-1.214.809-.809 1.213-1.796 1.213-2.961 0-1.165-.404-2.153-1.213-2.962-.81-.809-1.796-1.213-2.962-1.213-1.165 0-2.152.404-2.961 1.213-.809.81-1.213 1.797-1.213 2.962 0 1.165.404 2.152 1.213 2.961.81.81 1.796 1.214 2.961 1.214Z" fill="currentColor"></path></svg></button></form></div></div></body></html>)HTML";
+    return html;
+}
+
+// "počasí praha", as the UTF-8 bytes a keyboard's text event delivers. Split
+// after each escape: `\x8Das` would otherwise read as one hex escape.
+constexpr const char* kSeznamQuery = "po\xC4\x8D"
+                                     "as\xC3\xAD praha";
+
+// What Chrome requests for that form (derived from HTML's form submission
+// algorithm, not captured from Chrome): GET (no `method`), the action's URL
+// with its query replaced by the form data set in tree order: q, then the three
+// hidden inputs; the nameless button contributes nothing. The document is UTF-8,
+// so the query is UTF-8 percent-encoded with `+` for the space.
+constexpr const char* kSeznamResultsUrl =
+    "https://search.seznam.cz/?q=po%C4%8Das%C3%AD+praha&oq=&aq=-1&sourceid=szn-HP";
+
+TEST(DocumentPipelineTest, SeznamSearchSubmitsTheTypedCzechQueryOnEnter) {
+    ResourceStore store;
+    auto provider = Hummingbird::create_resource_provider();
+    ASSERT_NE(provider, nullptr);
+    DocumentPipeline pipeline(&store, provider.get(), nullptr, Hummingbird::create_script_engine());
+    RecordingGraphicsContext graphics;
+    const Rect viewport{0, 0, 1280, 800};
+    const std::string base = "https://www.seznam.cz/";
+
+    ASSERT_TRUE(pipeline.parse_html(seznam_search_page()));
+    pipeline.apply_styles_and_layout(graphics, viewport, base);
+    pipeline.run_scripts();
+
+    // Click the main field where it is laid out, then type.
+    const auto field = center_by_class(pipeline.render_root(), "search-form__input");
+    ASSERT_TRUE(field.has_value());
+    ASSERT_TRUE(pipeline.focus_input_at({*field, viewport, base, 0.0f, 1}));
+    pipeline.handle_text_input(kSeznamQuery);
+    ASSERT_EQ(pipeline.focused_input_value().value_or("<none>"), kSeznamQuery);
+
+    // Enter in a single-line field submits its form (implicit submission).
+    Hummingbird::InputEvent enter{};
+    enter.type = Hummingbird::EventType::KeyDown;
+    enter.key.key = Hummingbird::Key::Enter;
+    auto result = pipeline.handle_key_down(enter, base);
+    ASSERT_TRUE(result.submitted_form.has_value());
+    EXPECT_EQ(result.submitted_form->method, Hummingbird::Engine::FormSubmitMethod::Get);
+    EXPECT_EQ(result.submitted_form->url, kSeznamResultsUrl);
+    // The main form, not the sticky header's twin that comes first in the page.
+    ASSERT_NE(result.submitted_form->form_element, nullptr);
+    EXPECT_EQ(*result.submitted_form->form_element->find_attribute("data-dot"), "search-form");
+}
+
+TEST(DocumentPipelineTest, SeznamSearchButtonSubmitsTheTypedCzechQuery) {
+    ResourceStore store;
+    auto provider = Hummingbird::create_resource_provider();
+    ASSERT_NE(provider, nullptr);
+    DocumentPipeline pipeline(&store, provider.get(), nullptr, Hummingbird::create_script_engine());
+    RecordingGraphicsContext graphics;
+    const Rect viewport{0, 0, 1280, 800};
+    const std::string base = "https://www.seznam.cz/";
+
+    ASSERT_TRUE(pipeline.parse_html(seznam_search_page()));
+    pipeline.apply_styles_and_layout(graphics, viewport, base);
+    pipeline.run_scripts();
+
+    const auto field = center_by_class(pipeline.render_root(), "search-form__input");
+    ASSERT_TRUE(field.has_value());
+    ASSERT_TRUE(pipeline.focus_input_at({*field, viewport, base, 0.0f, 1}));
+    pipeline.handle_text_input(kSeznamQuery);
+
+    // A click at the button's centre, where the magnifier SVG sits (the hit
+    // test resolves the button whichever of the two it reaches first). The app
+    // clears focus before it looks for a submit control, so do the same: the
+    // commit must not lose the typed value.
+    const auto button = center_by_class(pipeline.render_root(), "ogm-search-form__button");
+    ASSERT_TRUE(button.has_value());
+    ASSERT_TRUE(pipeline.clear_input_focus());
+    auto submission = pipeline.submit_form_at({*button, viewport, base, 0.0f, 1});
+    ASSERT_TRUE(submission.has_value());
+    EXPECT_EQ(submission->method, Hummingbird::Engine::FormSubmitMethod::Get);
+    EXPECT_EQ(submission->url, kSeznamResultsUrl);
+}
+
 TEST(DocumentPipelineTest, TodoDemoAssetsDriveTheFullFlow) {
     // End-to-end check of the shipped interactive demo (assets/stub/pages/todo.*):
     // the external script builds the seeded list, and Enter adds a new todo.
