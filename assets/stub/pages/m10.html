@@ -1237,6 +1237,24 @@
       </div>
 
       <div class="card">
+        <h2>Each side of a border has its own style</h2>
+        <p class="card-lead">The engine kept one border style for all four sides, so
+          <code>border-right: none</code> took the <em>whole</em> border away, and
+          <code>border-top: 4px solid red</code> turned every side red. The seznam.cz search
+          field is drawn exactly that way, and lost its frame.</p>
+        <p style="border: 3px solid #0f766e; border-right: none; padding: 6px;">Teal on three sides,
+          open on the right: <code>border: 3px solid; border-right: none</code></p>
+        <p style="border-width: 4px; border-color: #7c3aed; border-style: solid none; padding: 6px;">Purple
+          above and below only: <code>border-style: solid none</code> (one value per side, like
+          <code>margin</code>)</p>
+        <p style="border: 2px solid #2563eb; border-top: 6px solid #dc2626; padding: 6px;">A thick red top
+          on an otherwise blue frame: <code>border-top</code> sets the top side only</p>
+        <p class="note">Added in M10: per-side border styles, the <code>border-*-style</code>
+          longhands, and a 1 to 4 value <code>border-style</code>. <code>dashed</code>,
+          <code>dotted</code> and <code>double</code> still paint solid.</p>
+      </div>
+
+      <div class="card">
         <h2>A disclosure that opens without JavaScript</h2>
         <p class="card-lead">CSS gained a way to ask about an element&rsquo;s <em>contents</em>:
           <code>:has()</code> matches a box by what is inside it. That is what makes a checkbox

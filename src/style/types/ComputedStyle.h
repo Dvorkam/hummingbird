@@ -202,7 +202,27 @@ struct ComputedStyle {
     static constexpr bool border_style_paints(BorderStyle style) {
         return style != BorderStyle::None && style != BorderStyle::Hidden;
     }
-    BorderStyle border_style = BorderStyle::None;
+    // One style per side (T-CSS-BORDER-STYLE-PER-SIDE-1). This was a single
+    // field for all four, so the seznam.cz search field's `border-right: none`
+    // removed its whole frame. A side whose style does not paint computes its
+    // width to zero (`StyleEngine::compute_node`), so a painter that draws
+    // each side by its width needs nothing more than `any_paints()`.
+    struct BorderStyles {
+        BorderStyle top = BorderStyle::None;
+        BorderStyle right = BorderStyle::None;
+        BorderStyle bottom = BorderStyle::None;
+        BorderStyle left = BorderStyle::None;
+
+        void set_all(BorderStyle style) { top = right = bottom = left = style; }
+        bool any_paints() const {
+            return border_style_paints(top) || border_style_paints(right) || border_style_paints(bottom) ||
+                   border_style_paints(left);
+        }
+        bool any_is(BorderStyle style) const {
+            return top == style || right == style || bottom == style || left == style;
+        }
+    };
+    BorderStyles border_style;
     EdgeSizes border_width;
     CornerRadii border_radius;
     Color border_color{0, 0, 0, 255};

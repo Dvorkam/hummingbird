@@ -159,7 +159,7 @@ void log_table_grid_decision(const RenderTableCell& cell, const Css::ComputedSty
     float bw_right = style ? style->border_width.right : 0.0f;
     float bw_bottom = style ? style->border_width.bottom : 0.0f;
     float bw_left = style ? style->border_width.left : 0.0f;
-    auto border_style = style ? static_cast<int>(style->border_style) : -1;
+    auto border_style = style ? static_cast<int>(style->border_style.top) : -1;
 
     static Core::Utils::WarnOnce warn_once;
     std::string key = std::string(decision) + "|" + table_class + "|" + cell_class + "|" + legacy.raw + "|" +

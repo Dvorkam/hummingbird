@@ -595,7 +595,7 @@ TEST(PositioningLayoutTest, ShippedDemoBorderSwatchesPaintExceptNoneAndHidden) {
         ASSERT_NE(box, nullptr) << swatch.cls << " is gone from the demo page";
         const auto* style = box->get_computed_style();
         ASSERT_NE(style, nullptr) << swatch.cls;
-        EXPECT_EQ(Hummingbird::Css::ComputedStyle::border_style_paints(style->border_style), swatch.paints)
+        EXPECT_EQ(style->border_style.any_paints(), swatch.paints)
             << swatch.cls << " paints the wrong way";
         // A painting style keeps its declared width, or the swatch shifts by
         // 3px on every edge and still draws nothing — the original bug. `none`

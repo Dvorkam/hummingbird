@@ -42,7 +42,7 @@ TEST(RenderRuleLayoutTest, HonorsWidthAndBorderWhenNoHeight) {
     auto hr = DomFactory::create_element(arena, "hr");
     auto style = std::make_shared<Hummingbird::Css::ComputedStyle>(Hummingbird::Css::default_computed_style());
     style->width = Hummingbird::Css::ComputedStyle::LengthValue::from_px(50.0f);
-    style->border_style = Hummingbird::Css::ComputedStyle::BorderStyle::Solid;
+    style->border_style.set_all(Hummingbird::Css::ComputedStyle::BorderStyle::Solid);
     style->border_width = {1.0f, 0.0f, 3.0f, 0.0f};
     hr->set_computed_style(style);
 
@@ -73,7 +73,7 @@ std::shared_ptr<Hummingbird::Css::ComputedStyle> rule_style_with(
     Hummingbird::Css::ComputedStyle::BorderStyle border_style) {
     auto style = std::make_shared<Hummingbird::Css::ComputedStyle>(Hummingbird::Css::default_computed_style());
     style->width = Hummingbird::Css::ComputedStyle::LengthValue::from_px(50.0f);
-    style->border_style = border_style;
+    style->border_style.set_all(border_style);
     style->border_width = {1.0f, 0.0f, 3.0f, 0.0f};
     return style;
 }

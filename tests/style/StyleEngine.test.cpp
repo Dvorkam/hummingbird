@@ -6,19 +6,23 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "core/ArenaAllocator.h"
 #include "core/dom/DomFactory.h"
 #include "core/dom/Element.h"
 #include "core/dom/ElementUtils.h"
+#include "core/ResourceRef.h"
 #include "core/dom/Text.h"
 #include "html/HtmlAttributeNames.h"
 #include "html/HtmlParser.h"
 #include "html/HtmlTagNames.h"
+#include "layout/paint/PaintUtils.h"
 #include "style/compute/FontFaceRegistry.h"
 #include "style/compute/StylesheetSource.h"
 #include "style/parser/CssParser.h"
 #include "style/selector/SelectorMatcher.h"
+#include "test_utils/TestGraphicsContext.h"
 
 using namespace Hummingbird::Css;
 using namespace Hummingbird::DOM;
@@ -786,6 +790,26 @@ TEST(StyleEngineTest, APseudoElementWithTextOrNoContentGeneratesNoBox) {
     }
 }
 
+TEST(StyleEngineTest, ContentThroughVarGeneratesTheEmptyBoxOrNothingLikeALiteral) {
+    PseudoFixture page(
+        "<html><body><div id=\"host\"><p class=\"empty\" id=\"empty\">x</p><p class=\"text\" id=\"text\">x</p>"
+        "<p class=\"none\" id=\"none\">x</p><p class=\"missing\" id=\"missing\">x</p></div></body></html>",
+        "#host{--e:\"\";--t:\"x\";--n:none}"
+        ".empty:before,.text:before,.none:before,.missing:before{display:block;height:10px}"
+        ".empty:before{content:var(--e)} .text:before{content:var(--t)} .none:before{content:var(--n)}"
+        ".missing:before{content:var(--nope)}");
+    const auto empty = page.style("empty");
+    ASSERT_TRUE(empty);
+    ASSERT_TRUE(empty->before_style) << "content: var(--e) with --e: \"\" is the empty generated box";
+    EXPECT_EQ(empty->before_style->content, ComputedStyle::Content::EmptyString);
+    EXPECT_EQ(empty->before_style->display, ComputedStyle::Display::Block);
+    for (const char* id : {"text", "none", "missing"}) {
+        const auto style = page.style(id);
+        ASSERT_TRUE(style) << id;
+        EXPECT_FALSE(style->before_style) << id << ": text, none and an invalid substitution generate no box";
+    }
+}
+
 TEST(StyleEngineTest, APseudoElementInheritsFromItsElementAndIsBlockifiedLikeAChild) {
     PseudoFixture page(
         "<html><body><div class=\"row\" id=\"row\" style=\"color:#00ff00\">x</div>"
@@ -1450,7 +1474,7 @@ TEST(StyleEngineTest, ExpandsBackgroundAndBorderShorthand) {
     EXPECT_EQ(style->background->g, 0);
     EXPECT_EQ(style->background->b, 0);
 
-    EXPECT_EQ(style->border_style, ComputedStyle::BorderStyle::Solid);
+    EXPECT_EQ(style->border_style.top, ComputedStyle::BorderStyle::Solid);
     EXPECT_FLOAT_EQ(style->border_width.top, 2.0f);
     EXPECT_FLOAT_EQ(style->border_width.right, 2.0f);
     EXPECT_FLOAT_EQ(style->border_width.bottom, 2.0f);
@@ -1805,7 +1829,7 @@ TEST(StyleEngineTest, AppliesBorderProperties) {
 
     auto style = root->get_computed_style();
     ASSERT_TRUE(style);
-    EXPECT_EQ(style->border_style, ComputedStyle::BorderStyle::Solid);
+    EXPECT_EQ(style->border_style.top, ComputedStyle::BorderStyle::Solid);
     EXPECT_FLOAT_EQ(style->border_width.top, 2.0f);
     EXPECT_EQ(style->border_color.r, 0xcc);
     EXPECT_EQ(style->border_color.g, 0x00);
@@ -1832,13 +1856,18 @@ TEST(StyleEngineTest, AppliesBorderSideShorthandsToIndividualWidths) {
     auto style = root->get_computed_style();
     ASSERT_TRUE(style);
     EXPECT_FLOAT_EQ(style->border_width.top, 5.0f);
-    EXPECT_FLOAT_EQ(style->border_width.right, 3.0f);
+    // No style was ever given to the right side, so its width computes to 0
+    // whatever `border-right-width` says. This expected 3 while one style
+    // field served all four sides and `border-bottom: ... inset` lent the
+    // right side a style it was never given (T-CSS-BORDER-STYLE-PER-SIDE-1).
+    EXPECT_FLOAT_EQ(style->border_width.right, 0.0f);
     EXPECT_FLOAT_EQ(style->border_width.bottom, 2.0f);
     EXPECT_FLOAT_EQ(style->border_width.left, 0.0f);
-    EXPECT_EQ(style->border_style, ComputedStyle::BorderStyle::Inset);
-    EXPECT_EQ(style->border_color.r, 0x22);
-    EXPECT_EQ(style->border_color.g, 0x44);
-    EXPECT_EQ(style->border_color.b, 0x88);
+    EXPECT_EQ(style->border_style.top, ComputedStyle::BorderStyle::Solid);
+    EXPECT_EQ(style->border_style.bottom, ComputedStyle::BorderStyle::Inset);
+    EXPECT_EQ(style->border_edge_color.top.r, 0x22);
+    EXPECT_EQ(style->border_edge_color.top.g, 0x44);
+    EXPECT_EQ(style->border_edge_color.bottom.b, 0x88);
 }
 
 TEST(StyleEngineTest, AppliesBorderRadiusProperty) {
@@ -2168,7 +2197,7 @@ TEST(StyleEngineTest, DoesNotInheritBoxPropertiesFromParent) {
     EXPECT_FALSE(child->width.has_value());
     EXPECT_FLOAT_EQ(child->margin.top, 0.0f);
     EXPECT_FLOAT_EQ(child->padding.top, 0.0f);
-    EXPECT_EQ(child->border_style, ComputedStyle::BorderStyle::None);
+    EXPECT_EQ(child->border_style.top, ComputedStyle::BorderStyle::None);
     EXPECT_FLOAT_EQ(child->border_radius.top_left.value, 0.0f);
     EXPECT_EQ(child->float_type, ComputedStyle::Float::None);
     EXPECT_EQ(child->clear, ComputedStyle::Clear::None);
@@ -3429,8 +3458,8 @@ TEST(StyleEngineTest, EveryBorderStyleKeywordSurvivesTheShorthand) {
         auto body = style_one_div(arena, std::string("#subject { border: 2px ") + test.keyword + " #6366f1; }");
         const auto style = body->get_children()[0]->get_computed_style();
         ASSERT_NE(style, nullptr) << test.keyword;
-        EXPECT_EQ(style->border_style, test.expected) << "border: 2px " << test.keyword << " was not understood";
-        EXPECT_EQ(ComputedStyle::border_style_paints(style->border_style), test.paints)
+        EXPECT_EQ(style->border_style.top, test.expected) << "border: 2px " << test.keyword << " was not understood";
+        EXPECT_EQ(ComputedStyle::border_style_paints(style->border_style.top), test.paints)
             << "border: 2px " << test.keyword << " paints the wrong way";
         // CSS 2.1 border-width: the computed value is 0 when the style is
         // `none` OR `hidden`. Every other keyword keeps its width, or the
@@ -3457,9 +3486,9 @@ TEST(StyleEngineTest, BorderHiddenIsNotTheSameValueAsBorderNone) {
     auto body = style_one_div(arena, "#subject { border: 2px hidden red; }");
     const auto style = body->get_children()[0]->get_computed_style();
     ASSERT_NE(style, nullptr);
-    EXPECT_EQ(style->border_style, ComputedStyle::BorderStyle::Hidden);
-    EXPECT_NE(style->border_style, ComputedStyle::BorderStyle::None);
-    EXPECT_FALSE(ComputedStyle::border_style_paints(style->border_style));
+    EXPECT_EQ(style->border_style.top, ComputedStyle::BorderStyle::Hidden);
+    EXPECT_NE(style->border_style.top, ComputedStyle::BorderStyle::None);
+    EXPECT_FALSE(ComputedStyle::border_style_paints(style->border_style.top));
     // It computes to zero width like `none` does, so it takes no layout space.
     EXPECT_FLOAT_EQ(style->border_width.top, 0.0f);
 }
@@ -3531,7 +3560,7 @@ TEST(StyleEngineTest, AShorthandBehindAVarIsStillExpanded) {
         Hummingbird::Core::ArenaAllocator arena(8192);
         auto body = style_one_div(arena, "#subject { --b: 4px dashed red; border: var(--b); }");
         const auto style = body->get_children()[0]->get_computed_style();
-        EXPECT_EQ(style->border_style, ComputedStyle::BorderStyle::Dashed);
+        EXPECT_EQ(style->border_style.top, ComputedStyle::BorderStyle::Dashed);
         EXPECT_FLOAT_EQ(style->border_width.top, 4.0f);
     }
 }
@@ -3629,7 +3658,7 @@ TEST(StyleEngineTest, RealWorldBorderShorthandsAllSurvive) {
         auto body = style_one_div(arena, std::string("#subject { ") + test.css + "; }");
         const auto style = body->get_children()[0]->get_computed_style();
         ASSERT_NE(style, nullptr) << test.css;
-        EXPECT_EQ(style->border_style, test.style) << test.css << " lost its style";
+        EXPECT_EQ(style->border_style.top, test.style) << test.css << " lost its style";
         EXPECT_FLOAT_EQ(style->border_width.top, test.width) << test.css << " lost its width";
     }
 }
@@ -3670,7 +3699,7 @@ TEST(StyleEngineTest, TransparentBorderColourIsInvisibleThroughTheShorthand) {
     EXPECT_EQ(style->border_edge_color.left.a, 0);
     // The whole point of the idiom: invisible, but it still occupies its width,
     // so showing the border on hover does not shift the layout.
-    EXPECT_EQ(style->border_style, ComputedStyle::BorderStyle::Solid);
+    EXPECT_EQ(style->border_style.top, ComputedStyle::BorderStyle::Solid);
     EXPECT_FLOAT_EQ(style->border_width.top, 1.0f);
 }
 
@@ -4096,7 +4125,7 @@ TEST(StyleEngineTest, AVarInsideABorderShorthandKeepsEveryComponent) {
                                   "body { --neutral-5: #cccccc; }"
                                   "#subject { border:.0625rem solid var(--neutral-5);border-radius:4px;padding:.5rem; }");
         const auto style = subject_style(body);
-        EXPECT_EQ(style->border_style, ComputedStyle::BorderStyle::Solid) << "the shorthand was dropped";
+        EXPECT_EQ(style->border_style.top, ComputedStyle::BorderStyle::Solid) << "the shorthand was dropped";
         EXPECT_FLOAT_EQ(style->border_width.top, 1.0f);
         EXPECT_FLOAT_EQ(style->border_width.left, 1.0f);
         EXPECT_TRUE(same_color(style->border_edge_color.top, Color{0xcc, 0xcc, 0xcc, 255}));
@@ -4108,7 +4137,7 @@ TEST(StyleEngineTest, AVarInsideABorderShorthandKeepsEveryComponent) {
                                   "#subject { border-bottom:4px solid var(--bordeaux);padding-bottom:2px }");
         const auto style = subject_style(body);
         EXPECT_FLOAT_EQ(style->border_width.bottom, 4.0f);
-        EXPECT_EQ(style->border_style, ComputedStyle::BorderStyle::Solid);
+        EXPECT_EQ(style->border_style.bottom, ComputedStyle::BorderStyle::Solid);
         EXPECT_TRUE(same_color(style->border_edge_color.bottom, Color{0x99, 0, 0, 255}));
         EXPECT_FLOAT_EQ(style->padding.bottom, 2.0f) << "the declaration after it was lost too";
     }
@@ -4217,14 +4246,14 @@ TEST(StyleEngineTest, AnInvalidVarMakesThePropertyUnsetRatherThanKeepingAnEarlie
             arena, "#subject { border-width: 7px; border-style: dashed; border: 1px solid var(--missing); }");
         const auto style = subject_style(body);
         EXPECT_FLOAT_EQ(style->border_width.top, 0.0f) << "the earlier border-width came back";
-        EXPECT_EQ(style->border_style, ComputedStyle::BorderStyle::None) << "the earlier border-style came back";
+        EXPECT_EQ(style->border_style.top, ComputedStyle::BorderStyle::None) << "the earlier border-style came back";
     }
     {
         // Substitution worked but the RESULT is not a valid border.
         Hummingbird::Core::ArenaAllocator arena(8192);
         auto body =
             style_one_div(arena, "#subject { --c: potato potato; border-style: dashed; border: 1px solid var(--c); }");
-        EXPECT_EQ(subject_style(body)->border_style, ComputedStyle::BorderStyle::None);
+        EXPECT_EQ(subject_style(body)->border_style.top, ComputedStyle::BorderStyle::None);
     }
 }
 
@@ -4256,6 +4285,145 @@ TEST(StyleEngineTest, AnExponentiallyLongSubstitutionIsRefused) {
     Hummingbird::Core::ArenaAllocator arena(8192);
     auto body = style_one_div(arena, css);
     EXPECT_FLOAT_EQ(subject_style(body)->margin.top, 0.0f);
+}
+
+// ---------------------------------------------------------------------------
+// One border style per side (T-CSS-BORDER-STYLE-PER-SIDE-1).
+//
+// `border_style` was one field for four sides, and a side shorthand wrote it:
+// `border-right: none` removed the WHOLE border. That is how the seznam.cz
+// search field lost its frame: `.input` draws a 1px #ccc border on every side
+// and `.ogm-search .search-form__input` then says `border-right: none`, so the
+// field had no frame at all and, being white on white, no visible edge.
+// ---------------------------------------------------------------------------
+
+namespace {
+// body > div.ogm-search > input.input.search-form__input, styled by `css`.
+std::shared_ptr<const ComputedStyle> style_seznam_input(Hummingbird::Core::ArenaAllocator& arena,
+                                                        const std::string& css) {
+    auto body = DomFactory::create_element(arena, "body");
+    auto wrapper = DomFactory::create_element(arena, "div");
+    wrapper->set_attribute("class", "ogm-search");
+    auto input = DomFactory::create_element(arena, "input");
+    input->set_attribute("class", "input search-form__input");
+    Element* input_ptr = input.get();
+    wrapper->append_child(std::move(input));
+    body->append_child(std::move(wrapper));
+    Parser parser(css);
+    auto sheet = parser.parse();
+    StyleEngine engine;
+    engine.apply(sheet, body.get());
+    return input_ptr->get_computed_style();
+}
+
+// Records the fills a painter makes, so a test can see which border edges
+// were drawn.
+class FillRecorder : public Hummingbird::Test::TestGraphicsContext {
+public:
+    void fill_rect(const Hummingbird::Layout::Rect& rect, const Color& color) override {
+        fills.push_back({rect, color});
+    }
+    struct Fill {
+        Hummingbird::Layout::Rect rect;
+        Color color;
+    };
+    std::vector<Fill> fills;
+};
+
+// The seznam.cz rules that decide the search field's frame, verbatim
+// (`--neutral-5: #cccccc` is from the page's inline `:root`).
+constexpr const char* kSeznamSearchCss =
+    "body { --neutral-5: #cccccc; --background-1-3: #ffffff; --neutral-1-2: #111111; }"
+    ".input{border:.0625rem solid "
+    "var(--neutral-5);border-radius:4px;padding:.5rem;color:var(--neutral-1-2);background-color:var(--background-1-"
+    "3);vertical-align:middle}"
+    ".input{border-radius:24px;padding:.625rem 1rem .625rem 1.5rem;height:3rem}"
+    ".ogm-search .search-form__input{position:relative;left:0;top:0;border-right:none;border-radius:28px 0 0 "
+    "28px;padding:0 1.5rem;width:100%;height:100%;font-size:1.125rem;line-height:1.5rem;outline:none}";
+}  // namespace
+
+TEST(StyleEngineTest, ASideShorthandSetsThatSideOnly) {
+    Hummingbird::Core::ArenaAllocator arena(16384);
+    const auto style = style_seznam_input(arena, kSeznamSearchCss);
+    ASSERT_NE(style, nullptr);
+    EXPECT_EQ(style->border_style.right, ComputedStyle::BorderStyle::None);
+    EXPECT_FLOAT_EQ(style->border_width.right, 0.0f);
+    EXPECT_EQ(style->border_style.top, ComputedStyle::BorderStyle::Solid) << "border-right: none removed the top";
+    EXPECT_EQ(style->border_style.bottom, ComputedStyle::BorderStyle::Solid);
+    EXPECT_EQ(style->border_style.left, ComputedStyle::BorderStyle::Solid);
+    EXPECT_FLOAT_EQ(style->border_width.top, 1.0f);
+    EXPECT_FLOAT_EQ(style->border_width.bottom, 1.0f);
+    EXPECT_FLOAT_EQ(style->border_width.left, 1.0f);
+    EXPECT_TRUE(same_color(style->border_edge_color.left, Color{0xcc, 0xcc, 0xcc, 255}));
+}
+
+// Across the layer: the painter draws the three remaining edges in #ccc. It
+// draws each side by its width, and a side whose style does not paint has
+// computed its width to zero, so this is the whole contract it relies on.
+TEST(StyleEngineTest, TheSeznamSearchFieldPaintsThreeEdges) {
+    Hummingbird::Core::ArenaAllocator arena(16384);
+    const auto style = style_seznam_input(arena, kSeznamSearchCss);
+    ASSERT_NE(style, nullptr);
+    FillRecorder recorder;
+    Hummingbird::Layout::PaintUtils::draw_box_decoration(recorder, Hummingbird::Layout::Rect{0, 0, 553, 48},
+                                                         style.get(), Hummingbird::ResourceRef{});
+    int edges = 0;
+    for (const auto& fill : recorder.fills) {
+        if (!same_color(fill.color, Color{0xcc, 0xcc, 0xcc, 255})) continue;
+        ++edges;
+        EXPECT_LT(fill.rect.x, 552.0f) << "an edge was drawn on the right, where border-right: none removed it";
+    }
+    EXPECT_EQ(edges, 3) << "top, bottom and left should paint";
+}
+
+TEST(StyleEngineTest, BorderStyleTakesOneToFourValues) {
+    {
+        Hummingbird::Core::ArenaAllocator arena(8192);
+        auto body = style_one_div(arena, "#subject { border-width: 2px; border-style: solid none dashed dotted; }");
+        const auto style = subject_style(body);
+        EXPECT_EQ(style->border_style.top, ComputedStyle::BorderStyle::Solid);
+        EXPECT_EQ(style->border_style.right, ComputedStyle::BorderStyle::None);
+        EXPECT_EQ(style->border_style.bottom, ComputedStyle::BorderStyle::Dashed);
+        EXPECT_EQ(style->border_style.left, ComputedStyle::BorderStyle::Dotted);
+        EXPECT_FLOAT_EQ(style->border_width.right, 0.0f) << "only the `none` side computes to zero width";
+        EXPECT_FLOAT_EQ(style->border_width.left, 2.0f);
+    }
+    {
+        Hummingbird::Core::ArenaAllocator arena(8192);
+        auto body = style_one_div(arena, "#subject { border-style: solid double; }");
+        const auto style = subject_style(body);
+        EXPECT_EQ(style->border_style.bottom, ComputedStyle::BorderStyle::Solid);
+        EXPECT_EQ(style->border_style.left, ComputedStyle::BorderStyle::Double);
+    }
+    {
+        // A value that is not a border style drops the declaration whole.
+        Hummingbird::Core::ArenaAllocator arena(8192);
+        auto body = style_one_div(arena, "#subject { border-style: dashed; border-style: solid potato; }");
+        EXPECT_EQ(subject_style(body)->border_style.left, ComputedStyle::BorderStyle::Dashed);
+    }
+}
+
+TEST(StyleEngineTest, ABorderSideLonghandOverridesTheShorthandForThatSide) {
+    {
+        Hummingbird::Core::ArenaAllocator arena(8192);
+        auto body = style_one_div(arena, "#subject { border: 3px solid #0000ff; border-left-style: none; }");
+        const auto style = subject_style(body);
+        EXPECT_FLOAT_EQ(style->border_width.left, 0.0f);
+        EXPECT_FLOAT_EQ(style->border_width.top, 3.0f);
+        EXPECT_EQ(style->border_style.top, ComputedStyle::BorderStyle::Solid);
+    }
+    {
+        // A side shorthand's colour is that side's colour, not all four.
+        Hummingbird::Core::ArenaAllocator arena(8192);
+        auto body = style_one_div(arena, "#subject { border: 1px solid #0000ff; border-top: 2px dashed #ff0000; }");
+        const auto style = subject_style(body);
+        EXPECT_TRUE(same_color(style->border_edge_color.top, Color{255, 0, 0, 255}));
+        EXPECT_TRUE(same_color(style->border_edge_color.left, Color{0, 0, 255, 255}))
+            << "border-top recoloured the left side";
+        EXPECT_EQ(style->border_style.top, ComputedStyle::BorderStyle::Dashed);
+        EXPECT_EQ(style->border_style.left, ComputedStyle::BorderStyle::Solid) << "border-top restyled the left side";
+        EXPECT_FLOAT_EQ(style->border_width.left, 1.0f);
+    }
 }
 
 // The same shape with a fallback at every level. A level that grows past the

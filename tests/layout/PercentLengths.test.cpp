@@ -753,11 +753,13 @@ TEST_F(PercentLengthTest, TheSeznamSearchInputFillsItsFormInsideAnInlineLabel) {
         ".search-form__input{position:relative;left:0;top:0;border-right:none;border-radius:28px 0 0 28px;"
         "padding:0 1.5rem;width:100%;height:100%;font-size:1.125rem;line-height:1.5rem}");
 
-    // 504 (the wrap) + 48 (padding). Chrome adds the 1px left border; here
-    // `ComputedStyle::border_style` is one field for all four sides, so
-    // `border-right: none` takes the left border with it.
-    EXPECT_FLOAT_EQ(rect("q").width, 552.0f);
-    EXPECT_FLOAT_EQ(rect("q").height, 48.0f) << "the wrap's 100% of the 48px form";
+    // 504 (the wrap) + 48 (padding) + the UA's 1px left border, as in Chrome:
+    // `border-right: none` removes the right border only (it took all four
+    // while one border-style served every side, T-CSS-BORDER-STYLE-PER-SIDE-1).
+    // The height is the wrap's 100% of the 48px form plus the 1px top and
+    // bottom borders (content-box).
+    EXPECT_FLOAT_EQ(rect("q").width, 553.0f);
+    EXPECT_FLOAT_EQ(rect("q").height, 50.0f) << "the wrap's 100% of the 48px form, plus two 1px borders";
 }
 
 // --- T-LAYOUT-INPUT-PERCENT-SIZE-1, the half that needed a pass -------------
@@ -806,8 +808,12 @@ TEST_F(PercentLengthTest, TheSeznamSearchInputFillsItsFormInsideADefaultLabel) {
         ".search-form__input{position:relative;left:0;top:0;border-right:none;border-radius:28px 0 0 28px;"
         "padding:0 1.5rem;width:100%;height:100%;font-size:1.125rem;line-height:1.5rem}");
 
-    EXPECT_FLOAT_EQ(rect("q").width, 552.0f) << "about 54 is the input's probe width";
-    EXPECT_FLOAT_EQ(rect("q").height, 48.0f) << "the wrap's 100% of the 48px form; a block label has no height";
+    // 504 + 48 padding + the 1px left border `border-right: none` leaves, and
+    // 48 + the 1px top and bottom borders, as in Chrome (it took all four
+    // sides while one border-style served every side,
+    // T-CSS-BORDER-STYLE-PER-SIDE-1).
+    EXPECT_FLOAT_EQ(rect("q").width, 553.0f) << "about 54 is the input's probe width";
+    EXPECT_FLOAT_EQ(rect("q").height, 50.0f) << "the wrap's 100% of the 48px form, plus two 1px borders";
 }
 
 // `box-sizing: border-box` with a declared size SMALLER than the padding: the

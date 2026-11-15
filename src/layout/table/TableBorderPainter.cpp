@@ -46,11 +46,11 @@ void paint_table_cell_fallback_border(const RenderTableCell& cell, IGraphicsCont
     // `hidden` also computes its widths to zero, so a width-based test sees
     // "no border declared" and helpfully draws one — which is the opposite of
     // what the author asked for.
-    if (style && style->border_style == Css::ComputedStyle::BorderStyle::Hidden) {
+    if (style && style->border_style.any_is(Css::ComputedStyle::BorderStyle::Hidden)) {
         log_table_grid_decision(cell, style, legacy, "skip_border_hidden");
         return;
     }
-    if (style && Css::ComputedStyle::border_style_paints(style->border_style)) {
+    if (style && style->border_style.any_paints()) {
         const auto& bw = style->border_width;
         if (bw.top > 0.0f || bw.right > 0.0f || bw.bottom > 0.0f || bw.left > 0.0f) {
             log_table_grid_decision(cell, style, legacy, "skip_css_border");

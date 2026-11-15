@@ -138,8 +138,20 @@ HB_CSS_PROPERTY(OutlineColor, OutlineColor, "outline-color", "outline-color", Pa
                 ApplyHook::apply_outline_color, PropertyFlags::LayoutAffecting)
 HB_CSS_PROPERTY(OutlineOffset, OutlineOffset, "outline-offset", "outline-offset", ParserHook::parse_length,
                 ApplyHook::apply_outline_offset, PropertyFlags::LayoutAffecting)
-HB_CSS_PROPERTY(BorderStyle, BorderStyle, "border-style", "border-style", ParserHook::parse_identifier,
+// `border-style` takes one to four values, one per side, and expands to the four
+// longhands below. It was a single value for all four sides, so
+// `border-right: none` took the border off every side
+// (T-CSS-BORDER-STYLE-PER-SIDE-1).
+HB_CSS_PROPERTY(BorderStyle, BorderStyle, "border-style", "border-style", ParserHook::parse_border_style_shorthand,
                 ApplyHook::apply_border_style, PropertyFlags::LayoutAffecting)
+HB_CSS_PROPERTY(BorderTopStyle, BorderTopStyle, "border-top-style", "border-top-style", ParserHook::parse_identifier,
+                ApplyHook::apply_border_style, PropertyFlags::LayoutAffecting)
+HB_CSS_PROPERTY(BorderRightStyle, BorderRightStyle, "border-right-style", "border-right-style",
+                ParserHook::parse_identifier, ApplyHook::apply_border_style, PropertyFlags::LayoutAffecting)
+HB_CSS_PROPERTY(BorderBottomStyle, BorderBottomStyle, "border-bottom-style", "border-bottom-style",
+                ParserHook::parse_identifier, ApplyHook::apply_border_style, PropertyFlags::LayoutAffecting)
+HB_CSS_PROPERTY(BorderLeftStyle, BorderLeftStyle, "border-left-style", "border-left-style",
+                ParserHook::parse_identifier, ApplyHook::apply_border_style, PropertyFlags::LayoutAffecting)
 HB_CSS_PROPERTY(Width, Width, "width", "width", ParserHook::parse_length_auto, ApplyHook::apply_width,
                 PropertyFlags::LayoutAffecting)
 HB_CSS_PROPERTY(Height, Height, "height", "height", ParserHook::parse_length_auto, ApplyHook::apply_height,

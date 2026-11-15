@@ -606,12 +606,17 @@ TEST(CSSParserTest, ParsesBorderSideShorthandIntoSideWidthDeclaration) {
         if (decl.property == Property::BorderWidth) {
             saw_global_border_width = true;
         }
-        if (decl.property == Property::BorderStyle) {
+        // Each side shorthand sets ITS side's style and colour, never all four
+        // (T-CSS-BORDER-STYLE-PER-SIDE-1).
+        if (decl.property == Property::BorderLeftStyle) {
+            EXPECT_EQ(decl.value.ident, "ridge");
             saw_style = true;
         }
-        if (decl.property == Property::BorderColor) {
+        if (decl.property == Property::BorderLeftColor) {
             saw_color = true;
         }
+        EXPECT_NE(decl.property, Property::BorderStyle) << "a side shorthand set the style of all four sides";
+        EXPECT_NE(decl.property, Property::BorderColor) << "a side shorthand set the colour of all four sides";
     }
 
     EXPECT_TRUE(saw_top_width);
@@ -1051,12 +1056,16 @@ TEST(CSSParserTest, BorderNoneRemovesBorder) {
     auto sheet = parser.parse();
     ASSERT_EQ(sheet.rules.size(), 1u);
     const auto& decls = sheet.rules[0].declarations;
-    ASSERT_EQ(decls.size(), 2u);
+    ASSERT_EQ(decls.size(), 5u);
     EXPECT_EQ(decls[0].property, Property::BorderWidth);
     EXPECT_EQ(decls[0].value.type, Value::Type::Length);
     EXPECT_FLOAT_EQ(decls[0].value.length.value, 0.0f);
-    EXPECT_EQ(decls[1].property, Property::BorderStyle);
-    EXPECT_EQ(decls[1].value.ident, "none");
+    const Property sides[] = {Property::BorderTopStyle, Property::BorderRightStyle, Property::BorderBottomStyle,
+                              Property::BorderLeftStyle};
+    for (size_t i = 0; i < 4; ++i) {
+        EXPECT_EQ(decls[i + 1].property, sides[i]);
+        EXPECT_EQ(decls[i + 1].value.ident, "none");
+    }
 }
 
 TEST(CSSParserTest, BackgroundNoneClearsColorAndImage) {

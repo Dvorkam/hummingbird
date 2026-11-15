@@ -204,12 +204,12 @@ void apply_user_agent_defaults(const DOM::Element& element, ComputedStyle& style
         // keeps flex/inline sizing from inflating it to a text-input rectangle.
         style.width = ComputedStyle::LengthValue::from_px(16.0f);
         style.height = ComputedStyle::LengthValue::from_px(16.0f);
-        style.border_style = ComputedStyle::BorderStyle::None;
+        style.border_style.set_all(ComputedStyle::BorderStyle::None);
         style.border_width = {0.0f, 0.0f, 0.0f, 0.0f};
         style.margin.left = style.margin.right = 3.0f;
         style.margin.top = style.margin.bottom = 3.0f;
     } else if (tag == Hummingbird::Html::TagNames::Input) {
-        style.border_style = ComputedStyle::BorderStyle::Solid;
+        style.border_style.set_all(ComputedStyle::BorderStyle::Solid);
         style.border_width = {1.0f, 1.0f, 1.0f, 1.0f};
         style.border_color = {125, 125, 125, 255};
         style.border_edge_color = {style.border_color, style.border_color, style.border_color, style.border_color};
@@ -221,19 +221,19 @@ void apply_user_agent_defaults(const DOM::Element& element, ComputedStyle& style
         if (input_type_is_text_like(element)) {
             style.width = ComputedStyle::LengthValue::from_px(180.0f);
             style.height = ComputedStyle::LengthValue::from_px(24.0f);
-            style.border_style = ComputedStyle::BorderStyle::Inset;
+            style.border_style.set_all(ComputedStyle::BorderStyle::Inset);
             style.background = Color{255, 255, 255, 255};
         } else {
             style.width = ComputedStyle::LengthValue::from_px(80.0f);
             style.height = ComputedStyle::LengthValue::from_px(24.0f);
-            style.border_style = ComputedStyle::BorderStyle::Outset;
+            style.border_style.set_all(ComputedStyle::BorderStyle::Outset);
             style.background = Color{236, 236, 236, 255};
         }
     } else if (tag == Hummingbird::Html::TagNames::Select) {
         // Shaped like a text input, minus the width: `RenderSelect` sizes itself
         // to its widest option, which is what makes an untouched drop-down look
         // right without the author saying anything.
-        style.border_style = ComputedStyle::BorderStyle::Inset;
+        style.border_style.set_all(ComputedStyle::BorderStyle::Inset);
         style.border_width = {1.0f, 1.0f, 1.0f, 1.0f};
         style.border_color = {125, 125, 125, 255};
         style.border_edge_color = {style.border_color, style.border_color, style.border_color, style.border_color};
@@ -244,7 +244,7 @@ void apply_user_agent_defaults(const DOM::Element& element, ComputedStyle& style
         style.padding.bottom = 4.0f;
         style.background = Color{255, 255, 255, 255};
     } else if (tag == Hummingbird::Html::TagNames::Textarea) {
-        style.border_style = ComputedStyle::BorderStyle::Inset;
+        style.border_style.set_all(ComputedStyle::BorderStyle::Inset);
         style.border_width = {1.0f, 1.0f, 1.0f, 1.0f};
         style.border_color = {125, 125, 125, 255};
         style.border_edge_color = {style.border_color, style.border_color, style.border_color, style.border_color};
@@ -270,7 +270,7 @@ void apply_user_agent_defaults(const DOM::Element& element, ComputedStyle& style
         style.height = ComputedStyle::LengthValue::from_px(
             static_cast<float>(textarea_rows(element)) * style.line_height + 2.0f * kTextareaDefaultVerticalPadding);
     } else if (tag == Hummingbird::Html::TagNames::Button) {
-        style.border_style = ComputedStyle::BorderStyle::Outset;
+        style.border_style.set_all(ComputedStyle::BorderStyle::Outset);
         style.border_width = {1.0f, 1.0f, 1.0f, 1.0f};
         style.border_color = {80, 80, 80, 255};
         style.border_edge_color = {style.border_color, style.border_color, style.border_color, style.border_color};

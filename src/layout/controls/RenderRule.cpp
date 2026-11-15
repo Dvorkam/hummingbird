@@ -56,7 +56,7 @@ void RenderRule::layout_impl(IGraphicsContext& /*context*/, const LayoutInput& i
         // entirely (T-CSS-BORDER-STYLE-VALUES-1's consumer sweep missed this
         // file, because the grep that found the other three sites looked for
         // comparisons against `None`).
-    } else if (style && Css::ComputedStyle::border_style_paints(style->border_style)) {
+    } else if (style && style->border_style.any_paints()) {
         const auto& bw = style->border_width;
         float border_height = bw.top + bw.bottom;
         if (border_height > 0.0f) {
@@ -86,7 +86,7 @@ void RenderRule::paint_self(IGraphicsContext& context, const Point& offset) cons
     const auto* style = get_computed_style();
     bool has_background = style && style->background.has_value();
     bool has_border = false;
-    if (style && Css::ComputedStyle::border_style_paints(style->border_style)) {
+    if (style && style->border_style.any_paints()) {
         const auto& bw = style->border_width;
         has_border = bw.top > 0.0f || bw.right > 0.0f || bw.bottom > 0.0f || bw.left > 0.0f;
     }
