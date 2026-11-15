@@ -458,6 +458,13 @@ ChainMatch match_chain(const DOM::Node* node, const Selector& selector, size_t i
 }  // namespace
 
 bool matches_selector(const DOM::Node* node, const Selector& selector) {
+    if (selector.pseudo_element != PseudoElement::None) {
+        return false;
+    }
+    return matches_originating_element(node, selector);
+}
+
+bool matches_originating_element(const DOM::Node* node, const Selector& selector) {
     if (selector.parts.empty()) {
         return false;
     }

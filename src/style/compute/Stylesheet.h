@@ -144,6 +144,11 @@ struct Value {
 // the same) because `:has()` needs it too: its argument is a RELATIVE selector,
 // and `:has(> .x)` differs from `:has(.x)` by exactly this. One enum rather than
 // a second copy inside `SelectorPart`.
+// The pseudo-elements a selector can end in that this engine generates boxes
+// for (T-CSS-GENERATED-CONTENT-1, geometry slice). Every other pseudo-element
+// still makes its selector invalid, so its rule is dropped and logged.
+enum class PseudoElement { None, Before, After };
+
 enum class SelectorCombinator {
     Descendant,
     Child,
@@ -303,11 +308,21 @@ struct Selector {
     // part was silently discarded and the rest of the compound kept, so the rule
     // matched MORE than the author wrote — `div:first-child` styled every div.
     bool valid = true;
+    // `::before` / `::after` (or the legacy `:before` / `:after`) ending the
+    // selector. Such a selector never matches an ELEMENT (`matches_selector`
+    // says no, so `querySelector("p::before")` finds nothing); the cascade asks
+    // `matches_originating_element` instead, and the declarations style the
+    // pseudo-element generated inside the element the parts matched.
+    PseudoElement pseudo_element = PseudoElement::None;
 
     int specificity() const {
         int spec = 0;
         for (const auto& part : parts) {
             spec += part.specificity();
+        }
+        // A pseudo-element weighs as a type selector (Selectors 4 §17).
+        if (pseudo_element != PseudoElement::None) {
+            spec += 1;
         }
         return spec;
     }

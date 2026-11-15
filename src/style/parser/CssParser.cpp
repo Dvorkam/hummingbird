@@ -5,6 +5,7 @@
 #include <optional>
 #include <ostream>
 #include <sstream>
+#include <string>
 #include <utility>
 
 #include "core/GraphicsTypes.h"
@@ -16,6 +17,7 @@
 #include "style/parser/CssValueUtils.h"
 #include "style/registry/CssPropertyRegistry.h"
 #include "style/registry/CssValueNames.h"
+#include "style/types/ComputedStyle.h"
 
 namespace Hummingbird::Css {
 
@@ -69,12 +71,23 @@ static bool is_selector_start(TokenType type) {
 
 Selector Parser::parse_selector() {
     Selector selector;
+    m_pseudo_element = PseudoElement::None;
     skip_whitespace_tokens();
     if (!is_selector_start(peek().type)) {
         return selector;
     }
 
-    selector.parts.push_back(parse_simple_selector(selector.valid));
+    // A pseudo-element ends its selector: `.a::before .b` is invalid, not a
+    // descendant of a generated box.
+    const auto parse_compound = [&] {
+        if (m_pseudo_element != PseudoElement::None) {
+            note_unsupported_selector("a compound selector after ::before/::after");
+            selector.valid = false;
+        }
+        selector.parts.push_back(parse_simple_selector(selector.valid));
+    };
+
+    parse_compound();
     while (true) {
         bool saw_whitespace = false;
         while (peek().type == TokenType::Whitespace) {
@@ -98,7 +111,7 @@ Selector Parser::parse_selector() {
                 break;
             }
             selector.combinators.push_back(*explicit_combinator);
-            selector.parts.push_back(parse_simple_selector(selector.valid));
+            parse_compound();
             continue;
         }
 
@@ -106,8 +119,10 @@ Selector Parser::parse_selector() {
             break;
         }
         selector.combinators.push_back(Selector::Combinator::Descendant);
-        selector.parts.push_back(parse_simple_selector(selector.valid));
+        parse_compound();
     }
+    selector.pseudo_element = m_pseudo_element;
+    m_pseudo_element = PseudoElement::None;
     return selector;
 }
 
@@ -391,7 +406,16 @@ SelectorPart Parser::parse_simple_selector(bool& valid, int depth) {
         // nothing at all.
         selector.tag = Core::Utils::to_lower(std::string(advance().lexeme));
     }
+    bool pseudo_element_here = false;
     while (true) {
+        if (pseudo_element_here && (peek().type == TokenType::Dot || peek().type == TokenType::Hash ||
+                                    peek().type == TokenType::Colon || peek().type == TokenType::LBracket)) {
+            // `::before:hover` is valid CSS (a user-action pseudo-class may
+            // follow a pseudo-element) but is not modelled: dropped, and said.
+            note_unsupported_selector(describe_selector_context(selector, "::before/::after followed by more"));
+            valid = false;
+            pseudo_element_here = false;
+        }
         if (match(TokenType::Dot)) {
             if (peek().type == TokenType::Identifier) {
                 selector.classes.emplace_back(advance().lexeme);
@@ -421,9 +445,23 @@ SelectorPart Parser::parse_simple_selector(bool& valid, int depth) {
             // so the rule's `{` is still found and the block is consumed as a
             // unit; only the RULE is dropped, never the parse.
             const bool functional = peek().type == TokenType::LParen;
-            if (pseudo_element) {
-                // None are implemented, and degrading `p::before` to `p` put
-                // declarations meant for a generated box onto the real element.
+            const PseudoElement generated = !functional && pseudo == "before"  ? PseudoElement::Before
+                                            : !functional && pseudo == "after" ? PseudoElement::After
+                                                                               : PseudoElement::None;
+            // `:before` and `:after` with ONE colon are the CSS 2 spelling of
+            // the same pseudo-elements, and still the commoner one in older
+            // stylesheets: seznam.cz's thumbnail is `.article__img-wrap:before`.
+            if (pseudo_element || generated != PseudoElement::None) {
+                // Only `::before` and `::after` generate boxes, and only at the
+                // end of the top-level selector: not inside `:not()`/`:has()`,
+                // and not twice. Anything else is dropped rather than degraded,
+                // because degrading `p::selection` to `p` puts declarations
+                // meant for a pseudo-element onto the real element.
+                if (generated != PseudoElement::None && depth == 0 && m_pseudo_element == PseudoElement::None) {
+                    m_pseudo_element = generated;
+                    pseudo_element_here = true;
+                    continue;
+                }
                 if (functional) {
                     skip_parenthesized_group();
                 }
@@ -1862,6 +1900,7 @@ ValueExpander expander_for(PropertyRegistry::ParserHook hook) {
         case PropertyRegistry::ParserHook::parse_grid_track_list:
         case PropertyRegistry::ParserHook::parse_grid_placement:
         case PropertyRegistry::ParserHook::parse_gap:
+        case PropertyRegistry::ParserHook::parse_content:
         case PropertyRegistry::ParserHook::Count:
             return nullptr;
     }
@@ -1903,6 +1942,10 @@ bool Parser::consume_raw_value_declaration(PropertyRegistry::ParserHook hook, Pr
             ValueSink{decls, important}.emit(property, Value::identifier(std::move(text)));
         }
         return true;
+    }
+
+    if (hook == PropertyRegistry::ParserHook::parse_content) {
+        return consume_content_declaration(property, decls);
     }
 
     // Grid values read raw tokens and canonicalize to a string the apply hook
@@ -2019,6 +2062,53 @@ bool Parser::consume_declaration(std::vector<Declaration>& decls) {
         return true;
     }
     out.emit(property, values.empty() ? Value::identifier("") : values.front());
+    return true;
+}
+
+// `content` keeps its value as SOURCE TEXT, strings re-quoted, because `Value`
+// carries a string as a bare identifier and `content: ""` must not read as
+// `content: none` or as an identifier nobody wrote. The apply hook classifies
+// the text; this only decides what to warn about. Everything but `""`,
+// `none`, `normal` and a `var()` is generated TEXT, counters or images, none of
+// which this engine renders yet, so it says so once per value: the declaration
+// is kept (it must still win the cascade over an earlier `content: ""`), but
+// the pseudo-element it styles generates no box.
+bool Parser::consume_content_declaration(Property property, std::vector<Declaration>& decls) {
+    bool important = false;
+    skip_whitespace_tokens();
+    const size_t start = m_pos;
+    size_t end = m_pos;
+    while (!eof() && peek().type != TokenType::Semicolon && peek().type != TokenType::RBrace &&
+           peek().type != TokenType::LBrace) {
+        if (peek().type == TokenType::Bang) {
+            important |= consume_important_flag();
+            continue;
+        }
+        if (peek().type == TokenType::LParen) {
+            skip_parenthesized_group();
+            end = m_pos;
+            continue;
+        }
+        const bool whitespace = peek().type == TokenType::Whitespace;
+        advance();
+        if (!whitespace) {
+            end = m_pos;
+        }
+    }
+    if (peek().type == TokenType::LBrace) {
+        skip_braced_block();
+        return false;
+    }
+    match(TokenType::Semicolon);
+    std::string text = source_between(start, end);
+    if (text.empty()) {
+        return true;
+    }
+    if (ComputedStyle::content_from_text(text) == ComputedStyle::Content::Unsupported && !text.starts_with("var(") &&
+        m_unsupported_values.should_log(text)) {
+        HB_LOG_WARN("[parser] Unsupported CSS value, its ::before/::after generates no box: content: " << text);
+    }
+    ValueSink{decls, important}.emit(property, Value::identifier(std::move(text)));
     return true;
 }
 
