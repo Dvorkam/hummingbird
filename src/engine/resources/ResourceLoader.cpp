@@ -28,7 +28,7 @@ bool is_builtin_demo_url(std::string_view url) {
     // The demo site itself is one shared predicate, because it also decides
     // which documents may read bundled assets (T-SEC-LOCAL-ASSET-PROBE-1):
     // "internal" and "served by the stub" must never disagree.
-    if (ResourceRequestPlanning::is_builtin_demo_site_url(url)) return true;
+    if (Core::is_builtin_demo_site_url(url)) return true;
     // `ads.example.net` is the demo site's THIRD-PARTY origin (story 9.4.2). It
     // has to be routed here too, or the ad-block demo's tracker requests leave
     // for real DNS and fail — which would look like blocking and prove nothing.
@@ -1123,7 +1123,7 @@ void ResourceLoader::request_resources(const std::vector<std::string>& links, st
         // is looked up: the resolved URL of a demo page is always absolute, so
         // it never names a local file.
         if (resource_provider_ && ResourceRequestPlanning::may_read_local_assets(base_url)) {
-            if (ResourceRequestPlanning::is_public_asset_reference(raw_url)) {
+            if (Core::is_public_asset_reference(raw_url)) {
                 std::optional<std::string> data = options.use_binary ? resource_provider_->load_bytes(raw_url)
                                                                      : resource_provider_->load_text(raw_url);
                 if (data) {
