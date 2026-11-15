@@ -4,6 +4,8 @@
 
 #include <future>
 #include <string>
+#include <string_view>
+#include <vector>
 
 using Hummingbird::NetworkResponse;
 
@@ -222,4 +224,97 @@ TEST(StubNetworkTest, EchoedRequestBytesNeverBecomeMarkup) {
     auto missing = fetch_body("https://example.dev/no-such-page/" + payload);
     EXPECT_EQ(missing.find("<img"), std::string::npos) << missing;
     EXPECT_NE(missing.find("Failed to load"), std::string::npos) << missing;
+}
+
+// --- T-SEC-STUB-SERVES-CONFIG-1 ---------------------------------------------
+//
+// The stub answers https://example.dev/assets/... from the user's install, and
+// any website can request that URL: an <img>, a fetch, or a <script src>, which
+// is how Brunel ran a fake cookie jar as JavaScript inside a remote page. It
+// now serves exactly the public subtrees (Core::is_public_asset_reference, the
+// same rule the loader uses), and every other path gets a bodiless 404.
+
+namespace {
+
+NetworkResponse fetch_response(const std::string& url) {
+    Hummingbird::Platform::StubNetwork net;
+    std::promise<NetworkResponse> p;
+    auto fut = p.get_future();
+    net.get(url, [&](NetworkResponse response) { p.set_value(std::move(response)); });
+    return fut.get();
+}
+
+}  // namespace
+
+TEST(StubNetworkTest, ServesNoPrivateOrTraversingAssetPath) {
+    // Each one names a file that EXISTS in the repo (browser.ini, ua.css and the
+    // extension manifests are tracked), so a stub that read it would answer 200
+    // with its bytes; cookies.tsv is the reported case but may not exist here.
+    const std::vector<std::string> paths = {
+        "assets/config/cookies.tsv",
+        "assets/config/browser.ini",
+        "assets/config/identity.tsv",
+        "assets/config/storage/https_example.com_443.tsv",
+        "assets/config/browser.ini?x=1",
+        "assets/ua.css",
+        "assets/extensions/ad-block-lite/manifest.json",
+        "assets/extensions/ad-block-lite/background.js",
+        "assets//config/browser.ini",
+        "assets/./config/browser.ini",
+        "assets/icons/../config/browser.ini",
+        "assets/stub/../config/browser.ini",
+        "assets/stub/../../assets/config/browser.ini",
+        "assets/icons/%2e%2e/config/browser.ini",
+        "assets/icons/%2E%2E%2Fconfig%2Fbrowser.ini",
+        "assets/icons/..%2Fconfig%2Fbrowser.ini",
+        "assets/icons/..%5Cconfig%5Cbrowser.ini",
+        "assets/icons\\..\\config\\browser.ini",
+        "assets\\config\\browser.ini",
+        "assets/stub.css/../config/browser.ini",
+        "assets/stub/pages/m7.js::$DATA",
+        "assets/icons/hummingbird-256.png:Zone.Identifier",
+        "assets/icons/C:/Windows/win.ini",
+        "assets/icons/.gitkeep",
+        "assets/icons/",
+    };
+    for (const auto& path : paths) {
+        for (std::string_view origin : {"https://example.dev/", "http://example.dev/"}) {
+            const std::string url = std::string(origin) + path;
+            NetworkResponse response = fetch_response(url);
+            // Not a file's bytes, whatever the shape: either the bodiless 404
+            // of a refused asset path or, for a path that does not even start
+            // with `assets/` (the backslash form), the demo's failure page.
+            const bool refused = response.status == 404 && response.body.empty();
+            const bool failure_page = response.body.find("Failed to load") != std::string::npos;
+            EXPECT_TRUE(refused || failure_page) << url << " served " << response.body.size() << " bytes";
+            EXPECT_EQ(response.body.find("Hummingbird runtime settings"), std::string::npos) << url;
+            EXPECT_EQ(response.body.find("\"name\""), std::string::npos) << url << " served a manifest";
+            if (path.rfind("assets/", 0) == 0) {
+                EXPECT_EQ(response.status, 404) << url;
+            }
+        }
+    }
+}
+
+TEST(StubNetworkTest, PageNamesFromTheUrlCannotReachOtherFiles) {
+    // The page route turns the first path segment into
+    // assets/stub/pages/<segment>.html. A segment with a stream colon, an
+    // escape or a backslash must not reach the filesystem as a path.
+    for (std::string_view url : {"https://example.dev/m10:hidden", "https://example.dev/%2e%2e%5Cconfig",
+                                 "https://example.dev/x\\y", "https://example.dev/.m10"}) {
+        const std::string body = fetch_body(std::string(url));
+        EXPECT_NE(body.find("Failed to load"), std::string::npos) << url;
+    }
+}
+
+TEST(StubNetworkTest, DemoPagesStillGetTheirBundledAssets) {
+    // The positive control: what assets/stub/pages/*.html really references.
+    for (std::string_view path : {"assets/icons/hummingbird-256.png", "assets/logos/hummingbird.svg",
+                                  "assets/icons/page_security/secure.png", "assets/stub/pages/m7.js",
+                                  "assets/stub.css", "assets/fonts/RobotoMono-Regular.ttf"}) {
+        NetworkResponse response = fetch_response("https://example.dev/" + std::string(path));
+        EXPECT_EQ(response.status, 200) << path;
+        EXPECT_GT(response.body.size(), 10u) << path;
+    }
+    EXPECT_NE(fetch_body("https://example.dev/m10").find("<html"), std::string::npos);
 }

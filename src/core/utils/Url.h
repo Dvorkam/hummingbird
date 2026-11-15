@@ -62,4 +62,30 @@ bool is_ip_literal_host(std::string_view host);
 // file: for exactly this reason.
 bool is_fetchable_web_url(std::string_view url);
 
+// --- Hummingbird's own origin and files (T-SEC-LOCAL-ASSET-PROBE-1) --------
+
+// True when |url| is a document of the built-in demo site, i.e. exactly the
+// URLs the loader routes to the stub network rather than to the internet:
+// `http(s)://example.dev` followed by the end, `/` or `?`. Deliberately the
+// routing test and not a parsed-host comparison, so "internal" can never
+// disagree with "served by the stub": `https://EXAMPLE.dev/` and
+// `https://example.dev:8443/` go to the real network, so they are not
+// internal either. The demo's third-party tracker origin (`ads.example.net`)
+// is routed to the stub too but is NOT a demo-site document.
+bool is_builtin_demo_site_url(std::string_view url);
+
+// True when |reference| names a file in a PUBLIC bundled-asset subtree:
+// `assets/{icons,logos,fonts,stub}/...` or `assets/stub.css`. Strict grammar,
+// checked on the raw text before anything decodes it: only `[A-Za-z0-9._-]`
+// segments separated by single `/`, no segment starting with `.` (so no `.` /
+// `..` traversal), and therefore no drive letters, `:` schemes or NTFS
+// streams, backslashes, `%` escapes, queries or fragments. `assets/config/`
+// (cookie jar, storage, identity) is never public.
+//
+// The ONE list of what Hummingbird lets web content read from its install:
+// the loader applies it to a demo page's relative references, and the stub
+// network to every `https://example.dev/assets/...` path it serves
+// (T-SEC-STUB-SERVES-CONFIG-1). Do not add a second list.
+bool is_public_asset_reference(std::string_view reference);
+
 }  // namespace Hummingbird::Core
