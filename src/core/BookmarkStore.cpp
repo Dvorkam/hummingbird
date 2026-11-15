@@ -1,12 +1,11 @@
 #include "core/BookmarkStore.h"
 
-#include <cstdlib>
 #include <fstream>
 #include <sstream>
 #include <utility>
 
-#include "core/utils/AssetPath.h"
 #include "core/utils/Log.h"
+#include "core/utils/ProfilePath.h"
 
 namespace Hummingbird::Core {
 
@@ -47,10 +46,7 @@ void append_html_escaped(std::string& out, std::string_view text, bool in_attrib
 }  // namespace
 
 std::filesystem::path BookmarkStore::default_path() {
-    if (const char* configured = std::getenv("HB_BOOKMARKS_FILE"); configured && configured[0]) {
-        return std::filesystem::path(configured);
-    }
-    return Utils::resolve_asset_path("assets/config/bookmarks.tsv");
+    return Utils::profile_path("bookmarks.tsv", "HB_BOOKMARKS_FILE");
 }
 
 BookmarkStore::BookmarkStore(std::filesystem::path path) : path_(std::move(path)) {

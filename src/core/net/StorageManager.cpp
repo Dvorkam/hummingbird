@@ -1,11 +1,10 @@
 #include "core/net/StorageManager.h"
 
-#include <cstdlib>
 #include <fstream>
 #include <string>
 
-#include "core/utils/AssetPath.h"
 #include "core/utils/Log.h"
+#include "core/utils/ProfilePath.h"
 
 namespace Hummingbird::Core {
 
@@ -75,10 +74,7 @@ bool unescape(std::string_view field, std::string& out) {
 }  // namespace
 
 std::filesystem::path StorageManager::default_dir() {
-    if (const char* configured = std::getenv("HB_STORAGE_DIR"); configured && configured[0]) {
-        return std::filesystem::path(configured);
-    }
-    return Utils::resolve_asset_path("assets/config/storage");
+    return Utils::profile_path("storage", "HB_STORAGE_DIR");
 }
 
 std::filesystem::path StorageManager::path_for(const Origin& origin) const {
@@ -96,6 +92,9 @@ StorageArea& StorageManager::area_for(const Origin& origin) {
 }
 
 void StorageManager::load_origin(const Origin& origin, StorageArea& area) const {
+    if (dir_.empty()) {
+        return;  // No profile: in-memory only (see default_dir).
+    }
     std::ifstream file(path_for(origin), std::ios::binary);
     if (!file) {
         return;  // No file yet: an origin with no stored data.
@@ -161,7 +160,7 @@ bool write_area_file(const std::filesystem::path& path, const StorageArea& area)
 
 void StorageManager::save_origin(const Origin& origin) const {
     auto it = areas_.find(origin.key());
-    if (it == areas_.end()) {
+    if (it == areas_.end() || dir_.empty()) {
         return;
     }
     std::error_code ec;
@@ -170,6 +169,9 @@ void StorageManager::save_origin(const Origin& origin) const {
 }
 
 size_t StorageManager::save_all() const {
+    if (dir_.empty()) {
+        return 0;
+    }
     std::error_code ec;
     std::filesystem::create_directories(dir_, ec);
     size_t written = 0;

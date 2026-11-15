@@ -73,7 +73,8 @@ public:
     // Session cookies are never written: "dies with the process" is their whole
     // definition, so persisting them would silently upgrade them.
 
-    // HB_COOKIES_FILE if set, else a file under the per-profile config dir.
+    // HB_COOKIES_FILE if set, else cookies.tsv in the per-user profile folder
+    // (core/utils/ProfilePath.h); empty when there is no profile.
     static std::filesystem::path default_path();
 
     // Writes every non-session cookie that has not already expired, replacing
