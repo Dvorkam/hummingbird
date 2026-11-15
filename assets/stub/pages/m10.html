@@ -245,6 +245,10 @@
       @media (min-width: 48.0625rem) { .mq-row .mq-wide { display: inline-block; } }
       @media (max-width: 48rem) { .mq-row .mq-narrow { display: inline-block; } }
       @media (min-width: 30em) and (max-width: 1200px) { .mq-row .mq-mid { display: inline-block; } }
+      .bf-row { position: relative; overflow: hidden; border: 1px solid #cbd5e1; padding: 8px;
+                margin-top: 8px; background: #f8fafc; }
+      .bf-thumb { float: left; width: 30%; height: 48px; margin-right: 12px; background: #6366f1; }
+      .bf-pin { position: absolute; right: 8px; top: 8px; width: 60px; height: 20px; background: #16a34a; }
     </style>
   </head>
   <body>
@@ -1278,6 +1282,25 @@
           attributes HTML matches case-insensitively without a flag (<code>type</code> and friends)
           are not special-cased yet. A namespace prefix (<code>[xlink|href]</code>) still drops its
           rule.</p>
+      </div>
+
+      <div class="card">
+        <h2>A floated link keeps its size</h2>
+        <p class="card-lead">A float, and an absolutely positioned box, is always block-level: CSS
+          turns its <code>display</code> into the block equivalent (CSS 2.1 &sect;9.7), so a floated
+          <code>&lt;a&gt;</code> takes the width and height it is given. The engine only did this
+          for flex items, so a floated link stayed an inline box, which has no width or height at
+          all, and painted nothing. Every article thumbnail on seznam.cz is a floated link sized
+          this way.</p>
+        <div class="bf-row"><a class="bf-thumb"></a>The indigo box on the left is an empty
+          <code>&lt;a&gt;</code> with <code>float: left; width: 30%; height: 48px</code>, and this
+          text wraps beside it.</div>
+        <div class="bf-row" style="height: 36px">The green box at the top right is an empty
+          <code>&lt;span&gt;</code> with <code>position: absolute; width: 60px; height: 20px</code>.<span
+            class="bf-pin"></span></div>
+        <p class="note">Added in M10: floats and absolutely positioned boxes are blockified. Both
+          boxes should show; before, neither did. The seznam.cz thumbnails also need a
+          <code>::before</code> box for their height, which is a separate change.</p>
       </div>
 
       <div class="card">
