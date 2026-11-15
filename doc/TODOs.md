@@ -615,7 +615,7 @@ Style and layout:
 - [ ] **[M11 P3] T-REFACTOR-ELEMENT-DESCRIPTION-1** (refactor): five near-copies of the element log label (`UnsupportedDisplay.h`, `LayoutInvariants.cpp` x2, `RenderTable.cpp`, `DocumentInteraction.cpp`); one helper in `core/dom/ElementUtils.h` once the format is agreed; Owners: Gutenberg, Euclid, Albers.
 
 HTML:
-- [ ] **[M10 P1, in review S040] T-HTML-IMPLIED-BODY-1: A Page Without html/head/body Tags Renders Blank**; Owner: Gutenberg; `<p>` after `<meta>` stayed in `<head>` (tested); fix on `phase/gutenberg-implied-body` `5d96eb3`, reviewer Hermes; also moves `<script>`/`<style>` before body content into the head, as the spec says.
+- [x] **[M10 P1, DONE 2026-11-15, merged `cbee4d2`, reviewed by Hermes S040#2: DOM matches Chrome] T-HTML-IMPLIED-BODY-1: A Page Without html/head/body Tags Renders Blank**; Owner: Gutenberg; `<p>` after `<meta>` stayed in `<head>` (tested); fix on `phase/gutenberg-implied-body` `5d96eb3`, reviewer Hermes; also moves `<script>`/`<style>` before body content into the head, as the spec says.
 - [ ] **[M11 P3] T-HTML-IN-HEAD-TAG-SET-1**: the rest of the spec's in-head tag set and the "after head" rule; Owner: Gutenberg.
 - [ ] **[M11 P3] T-HTML-STYLE-TEXT-IN-DOM-1**: a `<style>`'s text is not in the DOM, so `textContent` reads empty; Owner: Gutenberg.
 
