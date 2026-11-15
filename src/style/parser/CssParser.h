@@ -74,6 +74,7 @@ private:
     std::string parse_gap_text(bool* important = nullptr);
     // Grammars that need the raw token stream rather than a parsed value list
     // (font-family's comma list, the grid trio). Returns true when consumed.
+    bool consume_content_declaration(Property property, std::vector<Declaration>& decls);
     bool consume_raw_value_declaration(PropertyRegistry::ParserHook hook, Property property,
                                        std::vector<Declaration>& decls);
     bool consume_custom_property_declaration(std::string_view property_name, std::vector<Declaration>& decls);
@@ -104,8 +105,13 @@ private:
     // (Selectors 4 §4.5), at any depth of the argument — `:has(:not(:has()))`
     // is as invalid as `:has(:has())` — and the whole selector is dropped.
     bool m_inside_has = false;
+    // The `::before` / `::after` of the selector being parsed, recorded by
+    // `parse_simple_selector` and moved onto the `Selector` by `parse_selector`,
+    // which is also where "a pseudo-element must come last" is enforced.
+    PseudoElement m_pseudo_element = PseudoElement::None;
     Core::Utils::WarnOnce m_unknown_properties;
     Core::Utils::WarnOnce m_unsupported_selectors;
+    Core::Utils::WarnOnce m_unsupported_values;
 };
 
 }  // namespace Hummingbird::Css

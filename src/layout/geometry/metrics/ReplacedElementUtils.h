@@ -217,11 +217,11 @@ inline LayoutSize compute_layout_size(const DOM::Element& element, const Css::Co
 
     if (style && style->box_sizing == Css::ComputedStyle::BoxSizing::BorderBox) {
         if (style->width.has_value()) {
-            total_width = std::max(0.0f, resolve_length(*style->width, w_basis));
+            total_width = Metrics::resolve_border_box_width(style, resolve_length(*style->width, w_basis), insets);
             content_width = Metrics::content_width(total_width, insets);
         }
         if (style->height.has_value() && !height_percentage_is_auto) {
-            total_height = std::max(0.0f, resolve_length(*style->height, h_basis));
+            total_height = Metrics::resolve_border_box_height(style, resolve_length(*style->height, h_basis), insets);
             content_height = std::max(0.0f, total_height - insets.top - insets.bottom);
         }
     }

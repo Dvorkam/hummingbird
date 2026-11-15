@@ -809,3 +809,20 @@ TEST_F(PercentLengthTest, TheSeznamSearchInputFillsItsFormInsideADefaultLabel) {
     EXPECT_FLOAT_EQ(rect("q").width, 552.0f) << "about 54 is the input's probe width";
     EXPECT_FLOAT_EQ(rect("q").height, 48.0f) << "the wrap's 100% of the 48px form; a block label has no height";
 }
+
+// `box-sizing: border-box` with a declared size SMALLER than the padding: the
+// content size floors at zero, so the box is its padding (CSS Box Sizing 3
+// §3.1). seznam.cz's thumbnail frame is exactly `height: 0; padding-top:
+// 56.25%` under a universal `border-box`, and it laid out zero tall because the
+// declared 0 was taken as the border box. Both axes, block and replaced.
+TEST_F(PercentLengthTest, ABorderBoxDeclaredSmallerThanItsPaddingIsItsPadding) {
+    build("<div style='width:200px'><div id='frame'></div><div id='wide'></div><img id='img'></div>",
+          "#frame { box-sizing:border-box; height:0; padding-top:50%; }"
+          "#wide { box-sizing:border-box; width:0; height:5px; padding:0 10px; }"
+          "#img { display:block; box-sizing:border-box; width:0; height:0; padding:4px 6px; }");
+
+    EXPECT_FLOAT_EQ(rect("frame").height, 100.0f) << "50% of the 200px containing block";
+    EXPECT_FLOAT_EQ(rect("wide").width, 20.0f);
+    EXPECT_FLOAT_EQ(rect("img").width, 12.0f);
+    EXPECT_FLOAT_EQ(rect("img").height, 8.0f);
+}

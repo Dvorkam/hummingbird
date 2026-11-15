@@ -178,6 +178,12 @@ HB_CSS_PROPERTY(Cursor, Cursor, "cursor", "cursor", ParserHook::parse_identifier
                 PropertyFlags::Inherited)
 HB_CSS_PROPERTY(Visibility, Visibility, "visibility", "visibility", ParserHook::parse_identifier,
                 ApplyHook::apply_visibility, PropertyFlags::Inherited)
+// `content`, for the geometry slice of generated content: `""`, `none` and
+// `normal`. Any other value is kept verbatim and computes to "unsupported",
+// which generates NO box, so a rule written for an icon glyph never produces an
+// empty box in its place (T-CSS-GENERATED-CONTENT-1).
+HB_CSS_PROPERTY(Content, Content, "content", "content", ParserHook::parse_content, ApplyHook::apply_content,
+                PropertyFlags::LayoutAffecting)
 HB_CSS_PROPERTY(PointerEvents, PointerEvents, "pointer-events", "pointer-events", ParserHook::parse_identifier,
                 ApplyHook::apply_pointer_events, PropertyFlags::Inherited)
 HB_CSS_PROPERTY(VerticalAlign, VerticalAlign, "vertical-align", "vertical-align", ParserHook::parse_identifier,
