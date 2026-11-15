@@ -20,6 +20,10 @@ std::unique_ptr<RenderObject> RenderFactory::create_block_box(const DOM::Node* d
     return BlockBox::create(dom_node);
 }
 
+std::unique_ptr<RenderObject> RenderFactory::create_shrink_to_fit_block_box(const DOM::Node* dom_node) {
+    return ShrinkToFitBlockBox::create(dom_node);
+}
+
 std::unique_ptr<RenderObject> RenderFactory::create_flex_box(const DOM::Node* dom_node) {
     return FlexBox::create(dom_node);
 }

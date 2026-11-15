@@ -401,8 +401,9 @@ public:
     // asked whether the box would end up any different. This is that question.
     virtual bool intrinsic_size_changed(IGraphicsContext& /*context*/) const { return false; }
 
-    // seznam.cz headline (T-CSS-INLINE-FLEX-1). `inline-grid` and `inline-table`
-    // belong here too, the day they exist.
+    // seznam.cz headline (T-CSS-INLINE-FLEX-1). Read from the computed display;
+    // a box built from its TAG rather than its display (`RenderTable`) overrides
+    // this with what it actually is.
     virtual bool is_inline_level() const {
         const auto* style = get_computed_style();
         return style && Css::ComputedStyle::is_inline_level(style->display);

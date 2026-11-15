@@ -22,6 +22,7 @@
 #include "style/compute/StylesheetSource.h"
 #include "style/parser/CssParser.h"
 #include "style/selector/SelectorMatcher.h"
+#include "style/types/ComputedStyleNames.h"
 #include "test_utils/TestGraphicsContext.h"
 
 using namespace Hummingbird::Css;
@@ -680,6 +681,156 @@ TEST(StyleEngineTest, AudioWithControlsIsAnAtomicInlineAndAuthorDisplayStillWins
     EXPECT_EQ(display_of("source"), ComputedStyle::Display::Block);
 }
 
+// --- The table display family (T-CSS-DISPLAY-TABLE-VALUE-1) ----------------
+//
+// Every value of the family parses into a `Display` of its own. Before, each
+// was an unsupported value and the element computed `block`, which is how
+// seznam.cz's `.article:after{display:table;clear:both}` clearfix lost its box:
+// the cascade had already answered "block" (or, for a pseudo-element, "inline")
+// before layout could ask what a table is. The box each value gets is layout's
+// decision; these tests pin the computed value it decides from.
+TEST(StyleEngineTest, EveryTableDisplayValueComputesToItsOwnValue) {
+    struct Case {
+        const char* keyword;
+        ComputedStyle::Display expected;
+    };
+    using D = ComputedStyle::Display;
+    const Case cases[] = {
+        {"table", D::Table},
+        {"inline-table", D::InlineTable},
+        {"table-row-group", D::TableRowGroup},
+        {"table-header-group", D::TableHeaderGroup},
+        {"table-footer-group", D::TableFooterGroup},
+        {"table-row", D::TableRow},
+        {"table-cell", D::TableCell},
+        {"table-column-group", D::TableColumnGroup},
+        {"table-column", D::TableColumn},
+        {"table-caption", D::TableCaption},
+    };
+    for (const auto& c : cases) {
+        // On a block element and on an inline one: the value, not the tag's
+        // default, is what computes.
+        for (const char* tag : {"div", "span"}) {
+            Hummingbird::Core::ArenaAllocator arena(16384);
+            const std::string html = std::string("<html><body><") + tag + " id=\"subject\" style=\"display:" +
+                                     c.keyword + "\">x</" + tag + "></body></html>";
+            Hummingbird::Html::Parser html_parser(arena, html);
+            auto parsed = html_parser.parse();
+            ASSERT_TRUE(parsed.dom);
+            Stylesheet empty_sheet;
+            StyleEngine engine;
+            engine.apply(empty_sheet, parsed.dom.get());
+            const auto* element = find_element_by_id(parsed.dom.get(), "subject");
+            ASSERT_NE(element, nullptr) << c.keyword;
+            const auto style = element->get_computed_style();
+            ASSERT_TRUE(style) << c.keyword;
+            EXPECT_EQ(style->display, c.expected) << "<" << tag << " style=\"display:" << c.keyword << "\">";
+            EXPECT_FALSE(style->blockified_from) << c.keyword << " on <" << tag << ">: nothing blockified it";
+            // The name is what the inspector and the layout-invariant capture
+            // print; it must say the keyword back, not "?".
+            EXPECT_EQ(std::string_view(Names::display(style->display)), std::string_view(c.keyword));
+        }
+    }
+}
+
+// CSS 2.1 §9.7's table, the rows this family adds: `inline-table` becomes
+// `table`, and every table-internal value (and `table-caption`) becomes
+// `block`. A float, an absolutely positioned box and a flex item all take the
+// same route through `blockify`.
+TEST(StyleEngineTest, TableDisplaysAreBlockifiedByCss21Section97) {
+    Hummingbird::Core::ArenaAllocator arena(1 << 16);
+    Hummingbird::Html::Parser html_parser(
+        arena,
+        "<html><body>"
+        "<span id=\"float-it\" class=\"f\" style=\"display:inline-table\"></span>"
+        "<span id=\"float-t\" class=\"f\" style=\"display:table\"></span>"
+        "<span id=\"abs-it\" style=\"position:absolute;display:inline-table\"></span>"
+        "<span id=\"float-cell\" class=\"f\" style=\"display:table-cell\"></span>"
+        "<span id=\"float-row\" class=\"f\" style=\"display:table-row\"></span>"
+        "<span id=\"float-rg\" class=\"f\" style=\"display:table-row-group\"></span>"
+        "<span id=\"float-hg\" class=\"f\" style=\"display:table-header-group\"></span>"
+        "<span id=\"float-fg\" class=\"f\" style=\"display:table-footer-group\"></span>"
+        "<span id=\"float-col\" class=\"f\" style=\"display:table-column\"></span>"
+        "<span id=\"float-cg\" class=\"f\" style=\"display:table-column-group\"></span>"
+        "<span id=\"abs-caption\" style=\"position:fixed;display:table-caption\"></span>"
+        "<span id=\"static-it\" style=\"display:inline-table\"></span>"
+        "<div style=\"display:flex\">"
+        "<span id=\"item-it\" style=\"display:inline-table\"></span>"
+        "<span id=\"item-cell\" style=\"display:table-cell\"></span>"
+        "</div>"
+        "</body></html>");
+    auto parsed = html_parser.parse();
+    ASSERT_TRUE(parsed.dom);
+    Parser parser(".f { float: left; }");
+    auto sheet = parser.parse();
+    StyleEngine engine;
+    engine.apply(sheet, parsed.dom.get());
+
+    using D = ComputedStyle::Display;
+    const auto expect = [&](std::string_view id, D display, D cascaded) {
+        const auto* element = find_element_by_id(parsed.dom.get(), id);
+        ASSERT_NE(element, nullptr) << id;
+        const auto style = element->get_computed_style();
+        ASSERT_TRUE(style) << id;
+        EXPECT_EQ(style->display, display) << id;
+        EXPECT_EQ(style->static_position_display(), cascaded) << id << ": the cascaded value is kept beside it";
+    };
+    expect("float-it", D::Table, D::InlineTable);
+    expect("float-t", D::Table, D::Table);
+    expect("abs-it", D::Table, D::InlineTable);
+    expect("float-cell", D::Block, D::TableCell);
+    expect("float-row", D::Block, D::TableRow);
+    expect("float-rg", D::Block, D::TableRowGroup);
+    expect("float-hg", D::Block, D::TableHeaderGroup);
+    expect("float-fg", D::Block, D::TableFooterGroup);
+    expect("float-col", D::Block, D::TableColumn);
+    expect("float-cg", D::Block, D::TableColumnGroup);
+    expect("abs-caption", D::Block, D::TableCaption);
+    expect("static-it", D::InlineTable, D::InlineTable);
+    expect("item-it", D::Table, D::InlineTable);
+    expect("item-cell", D::Block, D::TableCell);
+}
+
+// The HTML table tags still compute `block` from the UA defaults, exactly as
+// before: they get their table boxes from the TAG (`TagRenderMap`), and moving
+// them onto the display values is T-LAYOUT-DISPLAY-TABLE-FAMILY-1, which has to
+// move the box choice in the same change. An author `display` on one of them
+// is an author value like any other and computes as written.
+TEST(StyleEngineTest, HtmlTableTagsStillComputeBlockFromTheUaDefaults) {
+    for (const char* tag : {"table", "caption", "colgroup", "col", "thead", "tbody", "tfoot", "tr", "td", "th"}) {
+        Hummingbird::Core::ArenaAllocator arena(4096);
+        auto element = DomFactory::create_element(arena, tag);
+        StyleEngine engine;
+        Stylesheet empty_sheet;
+        engine.apply(empty_sheet, element.get());
+        const auto style = element->get_computed_style();
+        ASSERT_TRUE(style) << tag;
+        EXPECT_EQ(style->display, ComputedStyle::Display::Block) << "<" << tag << ">";
+    }
+
+    Hummingbird::Core::ArenaAllocator arena(1 << 16);
+    Hummingbird::Html::Parser html_parser(arena,
+                                          "<html><body><table id=\"t\" class=\"it\"><tbody id=\"tb\"><tr id=\"tr\">"
+                                          "<td id=\"td\">x</td></tr></tbody></table></body></html>");
+    auto parsed = html_parser.parse();
+    ASSERT_TRUE(parsed.dom);
+    Parser parser(".it { display: inline-table; } td { display: table-cell; }");
+    auto sheet = parser.parse();
+    StyleEngine engine;
+    engine.apply(sheet, parsed.dom.get());
+    const auto display_of = [&](std::string_view id) {
+        const auto* element = find_element_by_id(parsed.dom.get(), id);
+        EXPECT_NE(element, nullptr) << id;
+        const auto style = element ? element->get_computed_style() : nullptr;
+        EXPECT_TRUE(style) << id;
+        return style ? style->display : ComputedStyle::Display::None;
+    };
+    EXPECT_EQ(display_of("t"), ComputedStyle::Display::InlineTable);
+    EXPECT_EQ(display_of("td"), ComputedStyle::Display::TableCell);
+    EXPECT_EQ(display_of("tb"), ComputedStyle::Display::Block) << "no author display: the UA default, as before";
+    EXPECT_EQ(display_of("tr"), ComputedStyle::Display::Block) << "no author display: the UA default, as before";
+}
+
 // --- ::before / ::after (T-CSS-GENERATED-CONTENT-1, geometry slice) --------
 //
 // seznam.cz's feed thumbnails and clearfix, verbatim where the rule is
@@ -743,13 +894,14 @@ TEST(StyleEngineTest, AClearfixAfterKeepsClearAndAnEmptyBox) {
     PseudoFixture page(
         "<html><body><div class=\"cf\" id=\"block\">x</div><div class=\"sp\" id=\"space\">x</div>"
         "<span class=\"sp-inline\" id=\"inline-space\">x</span><div class=\"article\" id=\"table\">x</div>"
-        "</body></html>",
+        "<div class=\"content-underlay--main\" id=\"underlay\">x</div></body></html>",
         ".cf:after{content:\"\";display:block;clear:both}"
         ".sp:after{content:\" \";display:block;clear:both}"
         ".sp-inline:after{content:\" \"}"
-        // seznam.cz's own clearfix, verbatim. `display: table` is not a value
-        // this engine has, so the box stays inline and its space is text.
-        ".article:after{display:table;clear:both;content:\" \"}");
+        // seznam.cz's own clearfix, verbatim (38 articles on the homepage).
+        ".article:after{display:table;clear:both;content:\" \"}"
+        // ... and its margin-collapse guard, verbatim from the same sheet.
+        ".content-underlay--main:after,.content-underlay--main:before{display:table;height:0;content:\"\"}");
 
     const auto block = page.style("block");
     ASSERT_TRUE(block && block->after_style);
@@ -764,9 +916,20 @@ TEST(StyleEngineTest, AClearfixAfterKeepsClearAndAnEmptyBox) {
     const auto inline_space = page.style("inline-space");
     ASSERT_TRUE(inline_space);
     EXPECT_FALSE(inline_space->after_style) << "an inline space is text, which this slice does not generate";
+    // T-CSS-DISPLAY-TABLE-VALUE-1. A table is not an inline box, so the lone
+    // space sits in a line of its own and collapses away: an empty box, with
+    // its `display: table` intact for layout to give a box.
     const auto table = page.style("table");
     ASSERT_TRUE(table);
-    EXPECT_FALSE(table->after_style) << "display: table is unsupported, so this is an inline space too";
+    ASSERT_TRUE(table->after_style) << "seznam.cz's .article clearfix generates a box";
+    EXPECT_EQ(table->after_style->display, ComputedStyle::Display::Table);
+    EXPECT_EQ(table->after_style->clear, ComputedStyle::Clear::Both);
+    EXPECT_EQ(table->after_style->content, ComputedStyle::Content::EmptyString);
+
+    const auto underlay = page.style("underlay");
+    ASSERT_TRUE(underlay && underlay->before_style && underlay->after_style);
+    EXPECT_EQ(underlay->before_style->display, ComputedStyle::Display::Table);
+    EXPECT_EQ(underlay->after_style->display, ComputedStyle::Display::Table);
 }
 
 TEST(StyleEngineTest, APseudoElementWithTextOrNoContentGeneratesNoBox) {

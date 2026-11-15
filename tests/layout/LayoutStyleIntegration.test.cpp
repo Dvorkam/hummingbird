@@ -718,10 +718,9 @@ TEST_F(GeneratedBoxTest, ABlockBeforeInsideAnInlineSplitsIt) {
     EXPECT_GE(box("a")->get_rect().y - d->get_rect().y, 12.0f) << "the link's text is below the block";
 }
 
-// The clearfix shape with a display the engine has: a `display: block;
-// clear: both` `::after` is placed below the float, so the container encloses
-// it. (seznam.cz's own clearfix is `display: table`, an unsupported value:
-// T-CSS-DISPLAY-TABLE-VALUE-1.)
+// The clearfix shape with `display: block`: a `clear: both` `::after` is
+// placed below the float, so the container encloses it. (seznam.cz's own
+// clearfix is `display: table`; see `DisplayTableTest` below.)
 //
 // The guard is the generated box's POSITION, not the container's height: this
 // engine already makes a plain block grow around a float it does not own
@@ -770,4 +769,152 @@ TEST_F(GeneratedBoxTest, ARestyleWithoutARebuildDoesNotLeaveTheBoxReadingAFreedS
     EXPECT_EQ(before.get_computed_style(), nullptr) << "the element no longer has a ::before style";
     lay_out();
     EXPECT_FLOAT_EQ(box("d")->get_rect().height, 0.0f);
+}
+
+// --- The CSS table display values: which box each one gets -----------------
+//
+// T-CSS-DISPLAY-TABLE-VALUE-1, layout half. `display: table` on an element that
+// is not an HTML table tag (and on a generated box) is a BLOCK-LEVEL box that
+// establishes its own block formatting context and takes a SHRINK-TO-FIT width:
+// what CSS 2.1 §17.2.1's anonymous table wrapper gives a table whose only
+// content is one anonymous cell. `inline-table` is the same box inline-level.
+// Real table layout for these values is T-LAYOUT-DISPLAY-TABLE-FAMILY-1.
+namespace {
+class DisplayTableTest : public GeneratedBoxTest {};
+}  // namespace
+
+// The reported case, verbatim from seznam.cz's stylesheet:
+// `.article:after{content:" ";display:table;clear:both}`. The `::after` gets a
+// box, is placed below the float (it clears), and — a table with nothing in
+// it — is no wider than its content, which is nothing. A block box in its
+// place would also clear, but would fill the article's width; the width is
+// what tells the table box from the stand-in it replaced.
+TEST_F(DisplayTableTest, TheSeznamClearfixAfterGetsAnEmptyTableBoxThatClears) {
+    build("<div id=\"a\" class=\"article\"><div style=\"float:left;width:50px;height:40px\"></div>x</div>",
+          "body,div{margin:0;padding:0}"
+          ".article{width:300px}"
+          ".article:after{content:\" \";display:table;clear:both}");
+
+    ASSERT_NE(box("a"), nullptr);
+    const auto generated = generated_children(box("a"));
+    ASSERT_EQ(generated.size(), 1u) << "display: table generates a box";
+    EXPECT_EQ(generated[0]->generated_box(), RenderObject::GeneratedBox::After);
+    EXPECT_FLOAT_EQ(generated[0]->get_rect().y - box("a")->get_rect().y, 40.0f) << "cleared below the float";
+    EXPECT_FLOAT_EQ(generated[0]->get_rect().width, 0.0f) << "an empty table shrink-wraps to nothing";
+    EXPECT_FALSE(generated[0]->is_inline_level());
+    EXPECT_FLOAT_EQ(box("a")->get_rect().height, 40.0f);
+    EXPECT_LAYOUT_INVARIANTS(*root, viewport);
+}
+
+// `display: table` on a `<div>`: as wide as its content (a 60px float and the
+// 40px word beside it), not as wide as its 400px container, and tall enough to
+// hold the float, so the paragraph after it starts below the float.
+TEST_F(DisplayTableTest, ADivWithDisplayTableShrinkWrapsAndContainsItsFloat) {
+    build("<div id=\"outer\"><div id=\"t\"><div style=\"float:left;width:60px;height:50px\"></div>hello</div>"
+          "<p id=\"after\">x</p></div>",
+          "body,div,p{margin:0;padding:0}"
+          "#outer{width:400px}"
+          "#t{display:table}");
+
+    ASSERT_NE(box("t"), nullptr);
+    ASSERT_NE(box("after"), nullptr);
+    EXPECT_FLOAT_EQ(box("t")->get_rect().width, 100.0f) << "60px float + 'hello' (5 x 8px)";
+    EXPECT_FLOAT_EQ(box("t")->get_rect().height, 50.0f) << "contains its float";
+    EXPECT_FLOAT_EQ(box("after")->get_rect().y - box("t")->get_rect().y, 50.0f);
+    EXPECT_FALSE(box("t")->is_inline_level());
+    EXPECT_LAYOUT_INVARIANTS(*root, viewport);
+}
+
+// The way pages centre a box of unknown width: `display: table; margin: 0
+// auto`. Only a shrink-wrapped box has anything left over to centre.
+TEST_F(DisplayTableTest, AutoMarginsCentreTheShrinkWrappedTable) {
+    build("<div id=\"outer\"><div id=\"t\">hello</div></div>",
+          "body,div{margin:0;padding:0}"
+          "#outer{width:400px}"
+          "#t{display:table;margin:0 auto;padding:0 10px}");
+
+    ASSERT_NE(box("t"), nullptr);
+    EXPECT_FLOAT_EQ(box("t")->get_rect().width, 60.0f) << "'hello' plus 10px padding each side";
+    EXPECT_FLOAT_EQ(box("t")->get_rect().x - box("outer")->get_rect().x, 170.0f) << "(400 - 60) / 2";
+}
+
+// Shrink-to-fit is min(max(min-content, available), max-content) (CSS 2.1
+// §10.3.5). Content wider than the space takes ALL the space and wraps in it;
+// it does not take the width of its widest wrapped line. And an author width
+// is the width, percentage included.
+TEST_F(DisplayTableTest, WiderContentTakesTheAvailableWidthAndAnAuthorWidthWins) {
+    build("<div id=\"outer\"><div id=\"wide\">aaaa bbbb cccc</div><div id=\"full\">x</div></div>",
+          "body,div{margin:0;padding:0}"
+          "#outer{width:100px}"
+          "#wide{display:table}"
+          "#full{display:table;width:100%}");
+
+    ASSERT_NE(box("wide"), nullptr);
+    ASSERT_NE(box("full"), nullptr);
+    EXPECT_FLOAT_EQ(box("wide")->get_rect().width, 100.0f) << "max-content 112 > 100 available";
+    EXPECT_FLOAT_EQ(box("wide")->get_rect().height, 32.0f) << "wrapped onto two lines";
+    EXPECT_FLOAT_EQ(box("full")->get_rect().width, 100.0f);
+}
+
+// `inline-table` is inline-level: it sits on the line between the text around
+// it, as an atomic inline that shrink-wraps.
+TEST_F(DisplayTableTest, InlineTableSitsOnTheLine) {
+    build("<div id=\"line\">ab<div id=\"it\">cd</div><span id=\"next\">ef</span></div>",
+          "body,div{margin:0;padding:0}"
+          "#it{display:inline-table}");
+
+    ASSERT_NE(box("line"), nullptr);
+    ASSERT_NE(box("it"), nullptr);
+    ASSERT_NE(box("next"), nullptr);
+    EXPECT_TRUE(box("it")->is_inline_level());
+    EXPECT_FLOAT_EQ(box("it")->get_rect().x - box("line")->get_rect().x, 16.0f) << "after 'ab'";
+    EXPECT_FLOAT_EQ(box("it")->get_rect().width, 16.0f) << "shrink-wrapped to 'cd'";
+    EXPECT_FLOAT_EQ(box("it")->get_rect().y, box("line")->get_rect().y) << "on the first line";
+    EXPECT_FLOAT_EQ(box("next")->get_rect().x - box("line")->get_rect().x, 32.0f);
+    EXPECT_FLOAT_EQ(box("line")->get_rect().height, 16.0f) << "one line";
+}
+
+// A REAL `<table>` keeps its tag-built `RenderTable` whatever `display` it
+// computes — reset stylesheets write `table{display:table}`, and
+// `display:inline-table` on a `<table>` is laid out block-level until
+// T-LAYOUT-DISPLAY-TABLE-FAMILY-1. Such a table must not claim to be
+// inline-level, or an inline around it would keep it as a child it never lays
+// out instead of splitting around it.
+TEST_F(DisplayTableTest, ARealTableIsLaidOutTheSameWhateverTableDisplayItComputes) {
+    const auto table_rect = [&](const std::string& css) {
+        build("<div><span id=\"s\">a<table id=\"t\"><tr><td>xyz</td></tr></table>b</span></div>",
+              "body,div,table,td{margin:0;padding:0}" + css);
+        const RenderObject* t = box("t");
+        EXPECT_NE(t, nullptr);
+        if (!t) return Rect{};
+        EXPECT_FALSE(t->is_inline_level()) << css;
+        return t->get_rect();
+    };
+    const Rect plain = table_rect("");
+    EXPECT_GT(plain.width, 0.0f);
+    EXPECT_GT(plain.height, 0.0f);
+    for (const std::string css : {"table{display:table}", "table{display:inline-table}"}) {
+        const Rect rect = table_rect(css);
+        EXPECT_FLOAT_EQ(rect.x, plain.x) << css;
+        EXPECT_FLOAT_EQ(rect.y, plain.y) << css;
+        EXPECT_FLOAT_EQ(rect.width, plain.width) << css;
+        EXPECT_FLOAT_EQ(rect.height, plain.height) << css;
+    }
+}
+
+// The table-INTERNAL values keep the block box they had (and warn, which a
+// test cannot see): a `display: table-cell` `<div>` fills its container rather
+// than shrink-wrapping like a cell would.
+TEST_F(DisplayTableTest, TableInternalValuesKeepABlockBoxUntilTheTableLayoutServesThem) {
+    build("<div id=\"outer\"><div id=\"c\">x</div><span id=\"r\">y</span></div>",
+          "body,div{margin:0;padding:0}"
+          "#outer{width:300px}"
+          "#c{display:table-cell}"
+          "#r{display:table-row}");
+
+    ASSERT_NE(box("c"), nullptr);
+    ASSERT_NE(box("r"), nullptr);
+    EXPECT_FLOAT_EQ(box("c")->get_rect().width, 300.0f);
+    EXPECT_FLOAT_EQ(box("r")->get_rect().width, 300.0f) << "a span too: the value decides the box, not the tag";
+    EXPECT_FALSE(box("r")->is_inline_level());
 }
