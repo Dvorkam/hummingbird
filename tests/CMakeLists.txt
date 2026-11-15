@@ -52,6 +52,7 @@ add_executable(HummingbirdTests
     core/AssetPath.test.cpp
     core/AssetLoader.test.cpp
     core/TextEditBuffer.test.cpp
+    core/UnicodeCase.test.cpp
     core/Url.test.cpp
     core/UrlEncoding.test.cpp
     core/Timing.test.cpp
