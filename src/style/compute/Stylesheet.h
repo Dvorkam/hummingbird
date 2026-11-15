@@ -320,8 +320,9 @@ struct Declaration {
     bool important = false;
 };
 
-// Width/height constraints from a parsed @media prelude (px only). Absent
-// fields are unconstrained. Rules without a condition always apply.
+// Width/height constraints from a parsed @media prelude, in px (em and rem are
+// converted at parse time). Absent fields are unconstrained. Rules without a
+// condition always apply.
 struct MediaCondition {
     std::optional<float> min_width;
     std::optional<float> max_width;

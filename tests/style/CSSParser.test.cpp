@@ -902,13 +902,53 @@ TEST(CSSParserTest, SkipsUnevaluableMediaBlocks) {
     Parser parser(R"(
         @media print { .print-only { color: red; } }
         @media (prefers-color-scheme: dark) { .dark-only { color: red; } }
-        @media screen and (max-width: 40em) { .em-based { color: red; } }
+        @media screen and (max-width: 50vw) { .vw-based { color: red; } }
         @media screen, (min-width: 100px) { .comma-list { color: red; } }
+        @media (max-width: 30em), print { .em-comma-list { color: red; } }
         .keep { color: green; }
     )");
     auto sheet = parser.parse();
     ASSERT_EQ(sheet.rules.size(), 1u);
     EXPECT_EQ(sheet.rules[0].selectors[0].parts[0].classes.at(0), "keep");
+}
+
+// T-CSS-MEDIA-REM-1. In a media query `em` and `rem` are the INITIAL font size,
+// 16px, whatever the page sets on `html`. They used to skip the whole block,
+// and seznam.cz writes all 648 of its `@media` blocks in rem.
+TEST(CSSParserTest, EmAndRemMediaLengthsAreSixteenPixels) {
+    Parser parser(R"(
+        html { font-size: 10px; }
+        @media (min-width:48.0625rem) { .rem { color: red; } }
+        @media screen and (max-width: 40em) { .em { color: red; } }
+        @media (min-width: 30em) and (max-width: 1000px) { .mixed { color: red; } }
+        @media (min-height: 2REM) and (max-height: 50Em) { .upper { color: red; } }
+    )");
+    auto sheet = parser.parse();
+    ASSERT_EQ(sheet.rules.size(), 5u);
+
+    const auto& rem = sheet.rules[1].media;
+    ASSERT_TRUE(rem.has_value());
+    ASSERT_TRUE(rem->min_width.has_value());
+    EXPECT_FLOAT_EQ(*rem->min_width, 769.0f) << "48.0625rem is seznam.cz's desktop breakpoint";
+
+    const auto& em = sheet.rules[2].media;
+    ASSERT_TRUE(em.has_value());
+    ASSERT_TRUE(em->max_width.has_value());
+    EXPECT_FLOAT_EQ(*em->max_width, 640.0f);
+
+    const auto& mixed = sheet.rules[3].media;
+    ASSERT_TRUE(mixed.has_value());
+    ASSERT_TRUE(mixed->min_width.has_value());
+    ASSERT_TRUE(mixed->max_width.has_value());
+    EXPECT_FLOAT_EQ(*mixed->min_width, 480.0f);
+    EXPECT_FLOAT_EQ(*mixed->max_width, 1000.0f);
+
+    const auto& upper = sheet.rules[4].media;
+    ASSERT_TRUE(upper.has_value()) << "units are ASCII case-insensitive";
+    ASSERT_TRUE(upper->min_height.has_value());
+    ASSERT_TRUE(upper->max_height.has_value());
+    EXPECT_FLOAT_EQ(*upper->min_height, 32.0f);
+    EXPECT_FLOAT_EQ(*upper->max_height, 800.0f);
 }
 
 TEST(CSSParserTest, NestedMediaBlocksIntersectConditions) {

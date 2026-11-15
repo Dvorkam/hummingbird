@@ -220,6 +220,13 @@
       .img-clamp { min-width: 200px; max-width: 100px; height: 40px; }
       .img-ruler { width: 200px; height: 6px; background: #94a3b8; }
 </style>
+    <style>
+      .mq-row span { display: none; border: 1px solid #6366f1; background: #e0e7ff;
+                     padding: 2px 6px; margin-right: 6px; }
+      @media (min-width: 48.0625rem) { .mq-row .mq-wide { display: inline-block; } }
+      @media (max-width: 48rem) { .mq-row .mq-narrow { display: inline-block; } }
+      @media (min-width: 30em) and (max-width: 1200px) { .mq-row .mq-mid { display: inline-block; } }
+    </style>
   </head>
   <body>
     <div class="page">
@@ -1122,6 +1129,21 @@
           <code>gap: 16px</code> and should show <strong>two even gutters</strong> &mdash; between
           the first and second box, and between the second and third &mdash; with none before
           &ldquo;one&rdquo; or after &ldquo;three&rdquo;.</p>
+      </div>
+
+      <div class="card">
+        <h2>Breakpoints written in rem</h2>
+        <p class="card-lead">A media query in <code>em</code> or <code>rem</code> was skipped
+          whole, so every rule inside it was lost. seznam.cz writes all 648 of its
+          <code>@media</code> blocks that way, so its desktop layout never applied. In a media
+          query both units are the <em>initial</em> font size, 16px, whatever the page sets.</p>
+        <p class="mq-row"><span class="mq-wide">wide: min-width 48.0625rem (769px)</span><span
+            class="mq-narrow">narrow: max-width 48rem (768px)</span><span
+            class="mq-mid">mid: 30em to 1200px</span></p>
+        <p class="note">Added in M10: em and rem in <code>@media</code>. In a window wider than
+          768px the &ldquo;wide&rdquo; badge shows and &ldquo;narrow&rdquo; does not; make the
+          window narrower and they swap. &ldquo;mid&rdquo; shows between 480px and 1200px.
+          A comma list (<code>@media a, b</code>) is still skipped whole.</p>
       </div>
 
       <div class="card">

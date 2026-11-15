@@ -2022,9 +2022,15 @@ bool Parser::consume_declaration(std::vector<Declaration>& decls) {
     return true;
 }
 
-// Parses a @media prelude (tokens up to '{') into a width/height condition.
-// Returns nullopt for anything we cannot evaluate (print, not, comma lists,
-// non-px units, unknown features) so the caller skips the block conservatively.
+// The font size `em` and `rem` resolve against inside a media query: the
+// initial value of `font-size` (`medium`), which is 16px here as in every
+// browser's default settings.
+constexpr float kMediaQueryInitialFontSizePx = 16.0f;
+
+// Parses a @media prelude (tokens up to '{') into a width/height condition, in
+// px. Returns nullopt for anything we cannot evaluate (print, not, comma lists,
+// units other than px/em/rem, unknown features) so the caller skips the block
+// conservatively.
 std::optional<MediaCondition> Parser::parse_media_prelude() {
     MediaCondition condition;
     while (!eof() && peek().type != TokenType::LBrace && peek().type != TokenType::Semicolon) {
@@ -2069,8 +2075,17 @@ std::optional<MediaCondition> Parser::parse_media_prelude() {
                     value = std::strtof(number_text.c_str(), nullptr);
                 }
                 if (peek().type == TokenType::Identifier) {
-                    if (peek().lexeme != ValueNames::Px) {
-                        return std::nullopt;  // em/rem media lengths unsupported.
+                    // In a media query `em` and `rem` are the INITIAL font size
+                    // (Media Queries 4, on relative units), never the
+                    // page's: the query is evaluated before any element exists
+                    // to have one, and an `html { font-size }` rule must not
+                    // move a breakpoint. Skipping them lost every responsive
+                    // rule on seznam.cz, whose 648 `@media` blocks are all rem.
+                    const std::string unit = Core::Utils::to_lower(std::string(peek().lexeme));
+                    if (unit == ValueNames::Em || unit == ValueNames::Rem) {
+                        value *= kMediaQueryInitialFontSizePx;
+                    } else if (unit != ValueNames::Px) {
+                        return std::nullopt;  // vw, ch, ex, ... are not evaluated.
                     }
                     advance();
                 }
