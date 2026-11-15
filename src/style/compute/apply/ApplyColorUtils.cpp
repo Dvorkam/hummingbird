@@ -5,6 +5,8 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "core/utils/StringUtils.h"
@@ -153,16 +155,12 @@ private:
         if (std::find(m_chain.begin(), m_chain.end(), name) != m_chain.end()) {
             return Outcome::Cycle;
         }
-        if (const std::string* value = lookup(name)) {
-            m_chain.push_back(name);
-            std::string resolved;
-            const Outcome outcome = run(*value, resolved);
-            m_chain.pop_back();
-            if (outcome == Outcome::Ok) {
-                out += resolved;
+        if (const Resolved* resolved = resolve_property(name)) {
+            if (resolved->outcome == Outcome::Ok) {
+                out += resolved->text;
                 return out.size() > kMaxSubstitutedLength ? Outcome::Invalid : Outcome::Ok;
             }
-            if (outcome == Outcome::Cycle) {
+            if (resolved->outcome == Outcome::Cycle) {
                 return Outcome::Cycle;
             }
             // Otherwise the custom property is itself invalid at computed-value
@@ -173,6 +171,42 @@ private:
         }
         // `var(--x,)` is valid and substitutes nothing.
         return run(Core::Utils::trim_ascii_whitespace(inner.substr(comma + 1)), out);
+    }
+
+    struct Resolved {
+        Outcome outcome = Outcome::Invalid;
+        std::string text;
+    };
+
+    // A custom property's substituted value, computed once per Substituter.
+    //
+    // Without this every reference recomputed it, and a fallback at each level
+    // makes that exponential in TIME even though the length cap holds:
+    // `--vN: var(--vN-1, 2px) var(--vN-1, 2px)` alternates between an
+    // over-long (invalid) level and a short one built from fallbacks, while the
+    // work doubles per level. Thirty levels took about ten minutes per element
+    // (Euclid, S022#2).
+    //
+    // A name's outcome does not depend on the chain it was reached from: a
+    // `Cycle` result means the name reaches a name on the chain, which reaches
+    // it back, so the name is on a cycle and resolves to `Cycle` from anywhere.
+    // nullptr when the property does not exist.
+    const Resolved* resolve_property(std::string_view name) {
+        if (const auto it = m_resolved.find(name); it != m_resolved.end()) {
+            return &it->second;
+        }
+        const std::string* value = lookup(name);
+        if (!value) {
+            return nullptr;
+        }
+        m_chain.push_back(name);
+        Resolved resolved;
+        resolved.outcome = run(*value, resolved.text);
+        m_chain.pop_back();
+        if (resolved.outcome != Outcome::Ok) {
+            resolved.text.clear();
+        }
+        return &m_resolved.insert_or_assign(name, std::move(resolved)).first->second;
     }
 
     // No `std::string` built to look a name up: the table hashes
@@ -187,6 +221,9 @@ private:
     const ComputedStyle& m_style;
     const ComputedStyle* m_parent_style;
     std::vector<std::string_view> m_chain;
+    // Keys view the names in the declaration text or the custom property
+    // tables, both alive for the Substituter's lifetime.
+    std::unordered_map<std::string_view, Resolved> m_resolved;
 };
 
 }  // namespace
