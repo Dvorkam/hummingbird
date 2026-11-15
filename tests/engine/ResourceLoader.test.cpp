@@ -1093,27 +1093,42 @@ TEST(LocalAssetProbeTest, ARemotePageNeverReadsLocalFilesWhateverTheReferenceLoo
                 << ref << " was answered with local bytes";
         }
     }
+
+    // And each shape on its own, since the shared loader above dedupes the
+    // shapes that resolve to the same URL before the guard sees them.
+    for (const auto& ref : attacker_references()) {
+        auto own_disk = std::make_unique<LocalDiskSpy>();
+        auto* own_disk_ptr = own_disk.get();
+        ResourceLoader own(std::make_unique<CapturingNetwork>(), std::make_unique<CapturingNetwork>(),
+                           std::move(own_disk), std::make_unique<Hummingbird::Test::InlineImageDecoder>());
+        request_as_every_type(own, {ref}, page);
+        EXPECT_TRUE(own_disk_ptr->queried.empty()) << "a remote page read " << ref;
+    }
 }
 
 TEST(LocalAssetProbeTest, ADemoPageReadsOnlyPublicBundledFiles) {
-    auto disk = std::make_unique<LocalDiskSpy>();
-    auto* disk_ptr = disk.get();
-    ResourceLoader loader(std::make_unique<CapturingNetwork>(), std::make_unique<CapturingNetwork>(), std::move(disk),
-                          std::make_unique<Hummingbird::Test::InlineImageDecoder>());
-
     // Every attacker shape except the one legitimate public file, which the
-    // second half checks is still served.
+    // second half checks is still served. One loader per reference: several
+    // shapes resolve to the same URL (`assets/icons/../config/x` and
+    // `assets/config/x`), and a shared loader would dedupe them before the
+    // guard ever saw the second one.
     std::vector<std::string> refused;
     for (const auto& ref : attacker_references()) {
         if (ref != "assets/icons/hummingbird-256.png") refused.push_back(ref);
     }
     refused.push_back("/assets/icons/hummingbird-256.png");  // origin-relative: the stub's, not the disk's
-    request_as_every_type(loader, refused, "https://example.dev/m10");
-    EXPECT_TRUE(disk_ptr->queried.empty()) << "a demo page read a non-public path:" << joined(disk_ptr->queried);
+    for (const auto& ref : refused) {
+        auto disk = std::make_unique<LocalDiskSpy>();
+        auto* disk_ptr = disk.get();
+        ResourceLoader loader(std::make_unique<CapturingNetwork>(), std::make_unique<CapturingNetwork>(),
+                              std::move(disk), std::make_unique<Hummingbird::Test::InlineImageDecoder>());
+        request_as_every_type(loader, {ref}, "https://example.dev/m10");
+        EXPECT_TRUE(disk_ptr->queried.empty()) << "a demo page read the non-public path " << ref;
+        EXPECT_FALSE(Planning::is_public_asset_reference(ref)) << ref;
+    }
 
     // What the demo pages really reference (assets/stub/pages/*.html) still
-    // loads from the bundle, without a network round trip. A fresh loader:
-    // "/assets/icons/..." above resolved to the same key and is already failed.
+    // loads from the bundle, without a network round trip.
     const std::vector<std::string> served = {"assets/icons/hummingbird-256.png",
                                              "assets/logos/hummingbird.svg",
                                              "assets/icons/page_security/secure.png",
