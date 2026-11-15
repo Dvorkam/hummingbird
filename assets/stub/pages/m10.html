@@ -1380,6 +1380,28 @@
       </div>
 
       <div class="card">
+        <h2><code>text-transform</code> in Czech and German</h2>
+        <p class="card-lead">Case changes used to work one byte at a time, so only plain ASCII letters
+          changed: seznam.cz showed &ldquo;SVěT&rdquo;, &ldquo;MAGAZíN&rdquo; and &ldquo;NeděLe&rdquo;.
+          Each line below states its source text and transform, and shows the result.</p>
+        <p><code>uppercase</code> of &ldquo;svět, magazín, šťastný&rdquo;:
+          <strong style="text-transform: uppercase">svět, magazín, šťastný</strong></p>
+        <p><code>uppercase</code> of &ldquo;Straße&rdquo; (ß becomes two letters):
+          <strong style="text-transform: uppercase">Straße</strong></p>
+        <p><code>lowercase</code> of &ldquo;ČTVRTEK ΑΒΓ&rdquo;:
+          <strong style="text-transform: lowercase">ČTVRTEK ΑΒΓ</strong></p>
+        <p><code>capitalize</code> of &ldquo;neděle, šťastný čtvrtek&rdquo;:
+          <strong style="text-transform: capitalize">neděle, šťastný čtvrtek</strong></p>
+        <p><code>capitalize</code> of &ldquo;iPhone, don&rsquo;t, 3d tisk&rdquo; (only the first letter
+          of a word changes, nothing is lowercased):
+          <strong style="text-transform: capitalize">iPhone, don't, 3d tisk</strong></p>
+        <p class="note">Added in M10: full Unicode case mapping for <code>text-transform</code>.
+          Not yet: the word-final Greek sigma (&Sigma; always lowercases to &sigma;), Turkish and
+          Lithuanian rules, and a word split across two elements (<code>&lt;b&gt;wor&lt;/b&gt;ld</code>
+          capitalizes both halves).</p>
+      </div>
+
+      <div class="card">
         <h2>An empty ::before can hold a box open</h2>
         <p class="card-lead">A <code>::before</code> or <code>::after</code> with <code>content: ""</code>
           is a real box with no text in it, and pages use it for geometry: a 16:9 thumbnail frame is

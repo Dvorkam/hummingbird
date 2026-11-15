@@ -2,12 +2,15 @@
 
 #include <gtest/gtest.h>
 
+#include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "core/ArenaAllocator.h"
 #include "core/dom/DomFactory.h"
 #include "core/dom/Text.h"
+#include "layout/flow/TextLayoutUtils.h"
 #include "style/types/ComputedStyle.h"
 #include "test_utils/TestGraphicsContext.h"
 
@@ -209,6 +212,98 @@ TEST(TextBoxLayoutTest, AppliesTextTransformDuringLayout) {
     text_box->layout(context, bounds);
 
     EXPECT_EQ(text_box->rendered_text(), "MIXED CASE");
+}
+
+// --- text-transform over Unicode (T-TEXT-TRANSFORM-UNICODE-1) ---------------
+//
+// UTF-8 is spelled as byte escapes on purpose (the narrow-literal gotcha: two
+// equally mangled literals compare equal), split ("\xC4\x9B" "t") so a
+// following hex letter is not read into the escape. The strings are the ones
+// seznam.cz rendered wrong: "SVěT", "MAGAZíN", "NeděLe".
+namespace {
+std::string transformed(std::string_view text, Hummingbird::Css::ComputedStyle::TextTransform transform) {
+    auto style = Hummingbird::Css::default_computed_style();
+    style.text_transform = transform;
+    return Hummingbird::Layout::TextLayoutUtils::build_rendered_text(text, &style);
+}
+using Transform = Hummingbird::Css::ComputedStyle::TextTransform;
+}  // namespace
+
+// ě -> Ě and í -> Í: every byte of a two-byte letter used to go through
+// `std::toupper` on its own, which leaves it alone.
+TEST(TextTransformTest, UppercaseMapsCzechLetters) {
+    EXPECT_EQ(transformed("sv\xC4\x9B" "t", Transform::Uppercase), "SV\xC4\x9A" "T");
+    EXPECT_EQ(transformed("MAGAZ\xC3\xAD" "N", Transform::Uppercase), "MAGAZ\xC3\x8D" "N");
+    EXPECT_EQ(transformed("\xC5\xA1\xC5\xA5" "astn\xC3\xBD", Transform::Uppercase), "\xC5\xA0\xC5\xA4" "ASTN\xC3\x9D");
+}
+
+// FULL mapping, so the output can be longer than the input: ß -> SS.
+TEST(TextTransformTest, UppercaseUsesTheFullMappingSoTheTextCanGrow) {
+    EXPECT_EQ(transformed("stra\xC3\x9F" "e", Transform::Uppercase), "STRASSE");
+}
+
+TEST(TextTransformTest, GreekBothWays) {
+    EXPECT_EQ(transformed("\xCE\xB1\xCE\xB2\xCE\xB3 abc", Transform::Uppercase), "\xCE\x91\xCE\x92\xCE\x93 ABC");
+    EXPECT_EQ(transformed("\xCE\x91\xCE\x92\xCE\x93 ABC", Transform::Lowercase), "\xCE\xB1\xCE\xB2\xCE\xB3 abc");
+}
+
+TEST(TextTransformTest, LowercaseMapsCzechLetters) {
+    EXPECT_EQ(transformed("SV\xC4\x9A" "T", Transform::Lowercase), "sv\xC4\x9B" "t");
+}
+
+// A word is a run of CODE POINTS: the bytes of "ě" are not word breaks, so the
+// "l" after it is not a word start. And a word may START with a two-byte letter.
+TEST(TextTransformTest, CapitalizeFindsWordStartsByCodePointNotByByte) {
+    EXPECT_EQ(transformed("ned\xC4\x9B" "le", Transform::Capitalize), "Ned\xC4\x9B" "le");
+    EXPECT_EQ(transformed("\xC5\xA1\xC5\xA5" "astn\xC3\xBD \xC4\x8D" "tvrtek", Transform::Capitalize),
+              "\xC5\xA0\xC5\xA5" "astn\xC3\xBD \xC4\x8C" "tvrtek");
+    EXPECT_EQ(transformed("dobr\xC3\xBD den, sv\xC4\x9B" "te", Transform::Capitalize),
+              "Dobr\xC3\xBD Den, Sv\xC4\x9B" "te");
+    // A no-break space separates words as a space does.
+    EXPECT_EQ(transformed("a\xC2\xA0" "b", Transform::Capitalize), "A\xC2\xA0" "B");
+}
+
+// CSS Text 3 §2.1: the first letter is titlecased and "other characters are
+// unaffected". The byte version lowercased the rest of every word.
+TEST(TextTransformTest, CapitalizeNeverTouchesTheRestOfTheWord) {
+    EXPECT_EQ(transformed("iPhone", Transform::Capitalize), "IPhone");
+    EXPECT_EQ(transformed("hELLO wORLD", Transform::Capitalize), "HELLO WORLD");
+    // Titlecase, not uppercase, and full: a word-initial ß is "Ss". This
+    // DIFFERS FROM CHROME on purpose (Chrome 157 leaves "ße"): §2.1 asks for the
+    // Unicode titlecase mapping, and SpecialCasing's titlecase of ß is "Ss".
+    EXPECT_EQ(transformed("\xC3\x9F" "e", Transform::Capitalize), "Sse");
+}
+
+// Word boundaries as Chrome draws them (Chrome 157, S035 review): an
+// apostrophe or middle dot BETWEEN letters stays inside the word, `_` is part
+// of a word, and a hyphen, bracket, `.` or `:` ends one.
+TEST(TextTransformTest, CapitalizeKeepsAnApostropheInsideTheWord) {
+    EXPECT_EQ(transformed("don't stop-me (now) e.g.", Transform::Capitalize), "Don't Stop-Me (Now) E.G.");
+    EXPECT_EQ(transformed("'quoted'", Transform::Capitalize), "'Quoted'");
+    EXPECT_EQ(transformed("hello.world foo_bar a\xC2\xB7" "b x:y", Transform::Capitalize),
+              "Hello.World Foo_bar A\xC2\xB7" "b X:Y");
+}
+
+// Digits are word characters, so a word that starts with one has no letter to
+// capitalize after it (UAX #29: "3d" is one word).
+TEST(TextTransformTest, CapitalizeTreatsDigitsAsPartOfTheWord) {
+    EXPECT_EQ(transformed("3d tisk", Transform::Capitalize), "3d Tisk");
+}
+
+// Through the real box, where the length change has to survive line building:
+// "ß" -> "SS" makes the drawn text one byte longer than the DOM text.
+TEST(TextTransformTest, ATextBoxDrawsTheMappedText) {
+    Hummingbird::Core::ArenaAllocator arena(1024);
+    auto dom_text = Hummingbird::DOM::DomFactory::create_text(arena, "stra\xC3\x9F" "e sv\xC4\x9B" "t");
+    auto style = Hummingbird::Css::default_computed_style();
+    style.text_transform = Transform::Uppercase;
+    dom_text->set_computed_style(std::make_shared<Hummingbird::Css::ComputedStyle>(style));
+
+    auto text_box = Hummingbird::Layout::TextBox::create(dom_text.get());
+    Hummingbird::Test::TestGraphicsContext context;
+    text_box->layout(context, Hummingbird::Layout::Rect{0, 0, 800, 600});
+
+    EXPECT_EQ(text_box->rendered_text(), "STRASSE SV\xC4\x9A" "T");
 }
 
 TEST(TextBoxLayoutTest, UsesTextOverflowEllipsisForNoWrap) {
