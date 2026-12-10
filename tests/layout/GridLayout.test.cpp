@@ -663,51 +663,66 @@ TEST(GridCostTest, ASearchForARowPassesATakenRowOnce) {
 }
 
 // Rows made by placement count against `GridBox::kMaxRows` (CSS Grid 1 5.4:
-// an area outside the limited grid "must be clamped to within" it). Twelve
-// items a thousand rows high in one column ask for twelve thousand rows; the
-// tenth ends on the last row there is and the two after it are put where it
-// is. Ten thousand such items, a 250 KB page, asked for ten million rows.
-// With a 1px row gap an item's row is its y.
+// an area outside the limited grid "must be clamped to within" it). Items a
+// thousand rows high in one column, two more than the limit has room for: the
+// last one that fits ends on the last row there is, and the two after it are
+// put where it is. Ten thousand such items, a 250 KB page, asked for ten
+// million rows. With a 1px row gap an item's row is its y. The expectations
+// follow the constant; tall items keep the page small whatever it is.
 TEST(GridTrackLimitTest, RowsMadeByPlacementStopAtTheRowLimit) {
-    ASSERT_EQ(GridBox::kMaxRows, 10000) << "the numbers below are written for this limit";
+    const int span = GridBox::kMaxTracks;
+    const int fitting = GridBox::kMaxRows / span;
+    ASSERT_GE(fitting, 2);
+    ASSERT_EQ(GridBox::kMaxRows % span, 0) << "the expectations assume whole items fill the limit";
+    const float last_start = static_cast<float>(GridBox::kMaxRows - span);
     std::string html = "<div class=g id=g>";
-    for (int i = 0; i < 12; ++i) {
+    for (int i = 0; i < fitting + 2; ++i) {
         html += "<div id=i" + std::to_string(i) + ">x</div>";
     }
-    CountedGridPage page(html + "</div>", ".g{display:grid;row-gap:1px}.g>div{grid-column:1;grid-row:span 1000}");
+    CountedGridPage page(html + "</div>", ".g{display:grid;row-gap:1px}.g>div{grid-column:1;grid-row:span " +
+                                              std::to_string(span) + "}");
     ASSERT_NE(page.root, nullptr);
-    EXPECT_FLOAT_EQ(page.rect("i1").y, 1000.0f);
-    EXPECT_FLOAT_EQ(page.rect("i9").y, 9000.0f);
-    EXPECT_FLOAT_EQ(page.rect("i10").y, 9000.0f) << "no room below: clamped to the last thousand rows";
-    EXPECT_FLOAT_EQ(page.rect("i11").y, 9000.0f);
-    EXPECT_FLOAT_EQ(page.rect("g").height, 9999.0f) << "ten thousand rows, 9999 gaps";
-    EXPECT_LE(page.steps, 40u * 1000u) << page.steps << " track steps for twelve items";
+    const auto y_of = [&](int index) { return page.rect("i" + std::to_string(index)).y; };
+    EXPECT_FLOAT_EQ(y_of(1), static_cast<float>(span));
+    EXPECT_FLOAT_EQ(y_of(fitting - 1), last_start);
+    EXPECT_FLOAT_EQ(y_of(fitting), last_start) << "no room below: clamped to the last rows";
+    EXPECT_FLOAT_EQ(y_of(fitting + 1), last_start);
+    EXPECT_FLOAT_EQ(page.rect("g").height, static_cast<float>(GridBox::kMaxRows - 1)) << "one gap fewer than rows";
+    // Each item's rows are looked at once, marked once, and passed once by
+    // the walk to the first open row.
+    EXPECT_LE(page.steps, 4 * static_cast<uint64_t>(fitting + 2) * kLimit)
+        << page.steps << " track steps for " << (fitting + 2) << " items";
 }
 
 // The same limit where both the row and the column are auto: the placement
 // cursor stops at the last area inside the limit. Two columns of items a
-// thousand rows high are full after twenty; the rest go to column one of the
-// last band, and an ordinary item after them to the last row.
+// thousand rows high fill it; the three after them go to column one of the
+// last band, and an ordinary item after those to the last row.
 TEST(GridTrackLimitTest, AutoPlacedItemsPastTheRowLimitGoToTheLastRows) {
-    ASSERT_EQ(GridBox::kMaxRows, 10000) << "the numbers below are written for this limit";
+    const int span = GridBox::kMaxTracks;
+    const int fitting = 2 * (GridBox::kMaxRows / span);
+    ASSERT_GE(fitting, 2);
+    ASSERT_EQ(GridBox::kMaxRows % span, 0) << "the expectations assume whole items fill the limit";
+    const float last_start = static_cast<float>(GridBox::kMaxRows - span);
     std::string html = "<div class=g id=g>";
-    for (int i = 0; i < 23; ++i) {
+    for (int i = 0; i < fitting + 3; ++i) {
         html += "<div class=tall id=i" + std::to_string(i) + ">x</div>";
     }
     CountedGridPage page(html + "<div id=after>y</div></div>",
                          ".g{display:grid;width:200px;grid-template-columns:100px 100px;row-gap:1px}"
-                         ".tall{grid-row:span 1000}");
+                         ".tall{grid-row:span " + std::to_string(span) + "}");
     ASSERT_NE(page.root, nullptr);
-    EXPECT_FLOAT_EQ(page.rect("i19").x, 100.0f);
-    EXPECT_FLOAT_EQ(page.rect("i19").y, 9000.0f);
-    for (const char* id : {"i20", "i21", "i22"}) {
-        EXPECT_FLOAT_EQ(page.rect(id).x, 0.0f) << id;
-        EXPECT_FLOAT_EQ(page.rect(id).y, 9000.0f) << id;
+    const auto rect_of = [&](int index) { return page.rect("i" + std::to_string(index)); };
+    EXPECT_FLOAT_EQ(rect_of(fitting - 1).x, 100.0f);
+    EXPECT_FLOAT_EQ(rect_of(fitting - 1).y, last_start);
+    for (int index = fitting; index < fitting + 3; ++index) {
+        EXPECT_FLOAT_EQ(rect_of(index).x, 0.0f) << index;
+        EXPECT_FLOAT_EQ(rect_of(index).y, last_start) << index;
     }
     EXPECT_FLOAT_EQ(page.rect("after").x, 0.0f);
-    EXPECT_FLOAT_EQ(page.rect("after").y, 9999.0f);
+    EXPECT_FLOAT_EQ(page.rect("after").y, static_cast<float>(GridBox::kMaxRows - 1));
     // The cursor passes a row once, and from each one looks at the thousand
     // rows the item would cover: bounded by the limit, not by the items.
     EXPECT_LE(page.steps, static_cast<uint64_t>(GridBox::kMaxRows) * kLimit)
-        << page.steps << " track steps for twenty-four items";
+        << page.steps << " track steps for " << (fitting + 4) << " items";
 }
