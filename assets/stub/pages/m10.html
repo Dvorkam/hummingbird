@@ -1428,6 +1428,31 @@
       </div>
 
       <div class="card">
+        <h2>The space between two elements is a space</h2>
+        <p class="card-lead">Whitespace between two inline elements used to vanish, because a text node
+          holding nothing but whitespace made no box at all: search.seznam.cz printed its result titles
+          as &ldquo;Předpověď počasíPraha po minutě&rdquo;. Such a node is one word space when both of
+          its neighbours sit on a line, and still nothing between blocks or between flex items.</p>
+        <p style="margin: 0 0 6px 0">1. <span>Předpověď <b class=sec>počasí</b> <b class=sec>Praha</b> po minutě</span> &mdash; two bold words, one space between them.</p>
+        <p style="margin: 0 0 6px 0">2. A: <span>One <b class=sec>two</b> <b class=sec>three</b> four</span> &mdash; reads &ldquo;A: One two three four&rdquo;.</p>
+        <p style="margin: 0 0 6px 0">3. <b>one </b> <i> two</i> <!-- a comment --> <u>three</u> &mdash; several spaces in the source, one on the page each time.</p>
+        <p style="margin: 0 0 6px 0">4. <span style="display: inline-block; background: #e6eefc; padding: 2px 8px">apart</span> <span style="display: inline-block; background: #e6eefc; padding: 2px 8px">apart</span> &mdash; inline-blocks with whitespace between them: a gap.</p>
+        <p style="margin: 0 0 6px 0">5. <span style="display: inline-block; background: #e6eefc; padding: 2px 8px">tight</span><span style="display: inline-block; background: #e6eefc; padding: 2px 8px">tight</span> &mdash; the same without whitespace: no gap.</p>
+        <div style="display: flex; margin: 0 0 6px 0">
+          <span style="display: inline-block; background: #e6eefc; padding: 2px 8px">flex</span>
+          <span style="display: inline-block; background: #e6eefc; padding: 2px 8px">items</span>
+          <span style="padding: 2px 8px">&mdash; 6. whitespace between flex items is not rendered: no gap between the two chips.</span>
+        </div>
+        <p style="margin: 0">7. <a href="#">still</a><span> <b>joined</b></span> &mdash; not fixed yet: a
+          whitespace node at the <em>edge</em> of an inline element is still dropped, so this reads
+          &ldquo;stilljoined&rdquo; where Chrome has &ldquo;still joined&rdquo;.</p>
+        <p class="note">Added in M10: whitespace-only text between inline-level siblings collapses to one
+          space (CSS Text 3 &sect;4.1.1), also across a float, an absolutely positioned box or a comment.
+          Lines 1 to 5 each look different from their neighbours; line 7 shows the part that has not
+          landed.</p>
+      </div>
+
+      <div class="card">
         <h2>An empty ::before can hold a box open</h2>
         <p class="card-lead">A <code>::before</code> or <code>::after</code> with <code>content: ""</code>
           is a real box with no text in it, and pages use it for geometry: a 16:9 thumbnail frame is
