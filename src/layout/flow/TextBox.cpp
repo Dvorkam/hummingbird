@@ -365,6 +365,9 @@ void TextBox::measure_inline(IGraphicsContext& context, const InlineMeasureConte
         run.owner = this;
         run.local_index = local_index++;
         run.text = token;
+        // Preserved text returned above as one run, so every ` ` token here
+        // came out of `collapse_whitespace` and is collapsible.
+        run.collapsible_space = token == " ";
         run.width = measurer.measure(token);
         run.height = line_height;
         run.ascent = compute_text_ascent(metrics, line_height);
