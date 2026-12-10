@@ -228,6 +228,14 @@ bool has_probe_geometry(const RenderObject& box) {
     return entries.find(&box) != entries.end();
 }
 
+std::optional<float> recorded_max_content_width(const RenderObject& box) {
+    const auto& entries = cache().entries;
+    if (const auto found = entries.find(&box); found != entries.end()) {
+        return found->second.size.max_content_width;
+    }
+    return std::nullopt;
+}
+
 ProbeResult probe_max_content(IGraphicsContext& context, RenderObject& box) {
     ProbePassScope pass;
     const bool provisional = geometry_is_provisional();
@@ -255,7 +263,10 @@ ProbeResult probe_max_content(IGraphicsContext& context, RenderObject& box) {
     }
     box.layout(context, {Rect{0.0f, 0.0f, kIntrinsicProbeWidth, 0.0f}, SizeConstraint::MaxContent});
     // Likewise looked up only after the recursion has finished.
-    const Entry entry{{box.get_rect().width, box.get_rect().height}, provisional};
+    // The contribution is taken NOW, while the rects under the box are this
+    // probe's. It is a walk of rects the layout above just wrote, so it costs
+    // less than that layout did and is paid once per box per pass.
+    const Entry entry{{box.get_rect().width, box.get_rect().height, max_content_width(box)}, provisional};
     cache().entries.emplace(&box, entry);
     return entry.size;
 }

@@ -943,3 +943,243 @@ TEST_F(DisplayTableTest, TableInternalValuesKeepABlockBoxUntilTheTableLayoutServ
     EXPECT_FLOAT_EQ(box("r")->get_rect().width, 300.0f) << "a span too: the value decides the box, not the tag";
     EXPECT_FALSE(box("r")->is_inline_level());
 }
+
+namespace {
+class FlexItemBaseSizeTest : public GeneratedBoxTest {
+protected:
+    // The first box whose element carries `name` as one of its classes. The
+    // live markup these fixtures are copied from has classes and no ids.
+    static const RenderObject* find_by_class(const RenderObject* node, std::string_view name) {
+        if (!node) return nullptr;
+        if (const auto* element = dynamic_cast<const Element*>(node->get_dom_node())) {
+            if (const auto* attr = element->find_attribute("class")) {
+                const std::string padded = " " + *attr + " ";
+                if (padded.find(" " + std::string(name) + " ") != std::string::npos) return node;
+            }
+        }
+        for (const auto& child : node->get_children()) {
+            if (const auto* found = find_by_class(child.get(), name)) return found;
+        }
+        return nullptr;
+    }
+
+    const RenderObject* by_class(std::string_view name) {
+        const auto* found = find_by_class(root.get(), name);
+        EXPECT_NE(found, nullptr) << name;
+        return found;
+    }
+};
+}  // namespace
+
+// The reported case (T-LAYOUT-FLEX-ITEM-NARROW-TEXT-1): the weather card on
+// search.seznam.cz/?q=po%C4%8Das%C3%AD+praha, markup verbatim from the served page (the
+// `<picture>`'s two `<source>`s left out: they make no box). Rules verbatim as
+// reported: `.def944`, `.def944:after`, `.c8168c`, `.c8168c>span`, html at
+// 10px. The rest is the computed style `HB_DEBUG_LAYOUT_DUMP=def944` printed
+// on the live page: the card column 670 wide with padding (12,16,12,12), the
+// icon box `display:flex; position:relative; overflow:hidden; width:168px;
+// min-width:128px` around a 128x128 image, the temperature column
+// `display:flex; flex-direction:column; min-width:100px; max-width:100px;
+// margin:0 24px`.
+//
+// What `HB_DEBUG_FLEX=c8168c` printed there, definite pass, 642px row:
+//   <div> class='c8168c' ... main_available=365
+//     <span> basis_from=max-content-probe base=12.2773 ... final=12.2773
+// with base=941.869 for the same span one pass earlier. The row is over-full,
+// so `.def944` measures each item's automatic minimum, which lays `.c8168c`'s
+// subtree out at 1px; `.c8168c` then asked the max-content probe for its
+// span's base size, the probe was a cache hit, and the width was read off the
+// 1px layout. The sentence came out one character per line, 12px wide and
+// 2060px tall. Chrome: the span takes the 365px and wraps to three lines.
+TEST_F(FlexItemBaseSizeTest, TheSeznamWeatherSentenceTakesTheWidthItsFlexContainerHas) {
+    viewport = {0, 0, 1280, 800};
+    build(
+        "<div id=\"col\"><div class=\"fd9c6d e8b593\"><div class=\"def944\"><div class=\"c430f6 c78a8b\">"
+        "<picture><img alt=\"Zata\xC5\xBE" "eno, d\xC3\xA9\xC5\xA1\xC5\xA5\" loading=\"lazy\" src=\"//d55"
+        "-a.sdn.cz/d_55/c_data_gT_V/TmeH.png\"/></picture><span class=\"feff7f\"></span></div><div class="
+        "\"d81a2c\"><span class=\"fbc892\">Aktu\xC3\xA1ln\xC3\xAD teplota</span><span class=\"f24082\">4\xC2\xB0<"
+        "/span></div><div class=\"c8168c\"><span>Skoro zata\xC5\xBE" "eno, <b class=sec>siln\xC3\xBD d\xC3\xA9\xC5\xA1\xC5\xA5<"
+        "/b>, denn\xC3\xAD teploty v rozmez\xC3\xAD <b class=sec>4 a\xC5\xBE 5 \xC2\xB0" "C</b>. Od jihoz\xC3\xA1p"
+        "adu bude foukat <b class=sec>dosti \xC4\x8D" "erstv\xC3\xBD v\xC3\xADtr</b>. Bio p\xC5\x99" "edp"
+        "ov\xC4\x9B\xC4\x8F hl\xC3\xA1s\xC3\xAD <b class=sec>stupe\xC5\x88 1</b> - m\xC3\xADrnou z\xC3\xA1t\xC4\x9B\xC5\xBE."
+        "</span></div></div></div></div>",
+        "html{font-size:10px}body{margin:0}"
+        "#col{width:670px}"
+        ".fd9c6d{padding:12px 16px 12px 12px}"
+        ".def944{align-items:center;display:flex;min-height:14.4rem}"
+        ".def944:after{content:\"\";min-height:inherit}"
+        ".c430f6{display:flex;position:relative;overflow:hidden;width:168px;min-width:128px;"
+        "justify-content:center;align-items:center}"
+        ".c430f6 img{width:128px;height:128px}"
+        ".feff7f{display:block;position:absolute;width:100%;height:100%}"
+        ".d81a2c{display:flex;flex-direction:column;min-width:100px;max-width:100px;margin:0 24px}"
+        ".fbc892{margin-bottom:8px}"
+        ".c8168c{display:flex}"
+        ".c8168c>span{word-wrap:break-word;font-size:1.4rem;line-height:2rem;white-space:normal}");
+
+    const RenderObject* row = by_class("def944");
+    const RenderObject* text_column = by_class("c8168c");
+    ASSERT_NE(row, nullptr);
+    ASSERT_NE(text_column, nullptr);
+    ASSERT_EQ(text_column->get_children().size(), 1u);
+    const RenderObject* sentence = text_column->get_children().front().get();
+
+    EXPECT_FLOAT_EQ(row->get_rect().width, 642.0f);
+    // 642 - the icon at its 128px floor - the 100px column and its 48px of
+    // margin = 366. One pixel of slack for the empty `::after` item.
+    EXPECT_NEAR(text_column->get_rect().width, 366.0f, 1.5f);
+    EXPECT_FLOAT_EQ(sentence->get_rect().width, text_column->get_rect().width)
+        << "the sentence is the only item of its flex container: its max-content width does not fit, so it "
+           "shrinks to the container, not to its own narrowest";
+    EXPECT_LE(sentence->get_rect().height, 100.0f) << "a few 20px lines, not one per character";
+    EXPECT_FLOAT_EQ(row->get_rect().height, 144.0f) << "the row is as tall as its `min-height: 14.4rem`";
+    EXPECT_LAYOUT_INVARIANTS(*root, viewport);
+}
+
+// T-LAYOUT-SEZNAM-PODCAST-LIST-NARROW-1, the same defect one level up: the
+// podcast list ("Poslechnete si") on seznam.cz. Markup of the column chain and of
+// the second list item verbatim from the served page (wrappers that carry no
+// declaration left out). Computed styles as `HB_DEBUG_FLEX` and
+// `HB_DEBUG_LAYOUT_DUMP` printed them on the live page: `.ogm-columns` a
+// wrapping flex row 1118 wide; its columns sized by an authored width, 576.329
+// and 482.641; the column a column flex container; `<li>` a flex row with
+// `box-sizing: border-box` and a 5px bottom margin; `__content` a column flex
+// container.
+//
+// Nothing in this row shrinks. The column has an AUTHORED width, so its
+// automatic minimum is measured when its base size is resolved, and that is
+// what leaves the whole column laid out at 1px. Printed before the fix:
+//   <li> class='mol-gadget-podcast-tab-item' row ... main_available=482.641
+//     <div> class='..__content' basis_from=max-content-probe base=81.5117
+// and after: base=563.221 floor=81.5117 final=482.641.
+TEST_F(FlexItemBaseSizeTest, TheSeznamPodcastTitleTakesItsColumnWidth) {
+    viewport = {0, 0, 1280, 800};
+    build(
+        "<div class=\"d-flex flex-wrap ogm-columns\"><div class=\"ogm-columns__column--1 ogm-columns__col"
+        "umn\"></div><div class=\"draggable-content d-flex flex-column position-relative ogm-columns__col"
+        "umn--2 ogm-columns__column ogm-columns__column--last\"><div class=\"gadget__content\"><ul class="
+        "\"ogm-gadget-podcast-tab\"><li class=\"mol-gadget-podcast-tab-item\"><div class=\"mol-gadget-pod"
+        "cast-tab-item__content\"><h3><a href=\"#\" title=\"Z\xC3\xA1kulis\xC3\xAD n\xC3\xA1rodn\xC3\xADh"
+        "o t\xC3\xBDmu\" target=\"_blank\" class=\"atm-link mol-gadget-podcast-tab-item__title\" rel=\"no"
+        "opener\">Z\xC3\xA1kulis\xC3\xAD n\xC3\xA1rodn\xC3\xADho t\xC3\xBDmu a jak\xC3\xBD odkaz zanechal"
+        "i nov\xC3\xAD \xC4\x8Dlenov\xC3\xA9 S\xC3\xADn\xC4\x9B sl\xC3\xA1vy? | Hokej bez \xC4\x8D" "erve"
+        "n\xC3\xA9</a>  <a href=\"#\" title=\"Fokus podcast \xC4\x8CT sport\" target=\"_blank\" class=\"a"
+        "tm-link mol-gadget-podcast-tab-item__source\" rel=\"noopener\">Fokus podcast \xC4\x8CT sport</a>"
+        "</h3></div></li></ul></div></div></div>",
+        "body{margin:0}ul{margin:0;padding:0;list-style:none}h3{margin:0;font-size:16px}"
+        ".d-flex{display:flex}.flex-wrap{flex-wrap:wrap}.flex-column{flex-direction:column}"
+        ".position-relative{position:relative}"
+        ".ogm-columns{width:1118px}"
+        ".ogm-columns__column--1{width:576.329px}"
+        ".ogm-columns__column--last{width:482.641px}"
+        ".ogm-gadget-podcast-tab{position:relative;margin-top:12px}"
+        ".mol-gadget-podcast-tab-item{display:flex;box-sizing:border-box;margin-bottom:5px}"
+        ".mol-gadget-podcast-tab-item__content{display:flex;flex-direction:column;box-sizing:border-box}");
+
+    const RenderObject* item = by_class("mol-gadget-podcast-tab-item");
+    const RenderObject* content = by_class("mol-gadget-podcast-tab-item__content");
+    ASSERT_NE(item, nullptr);
+    ASSERT_NE(content, nullptr);
+    ASSERT_EQ(content->get_children().size(), 1u);
+    const RenderObject* heading = content->get_children().front().get();
+
+    EXPECT_NEAR(item->get_rect().width, 482.641f, 0.01f);
+    EXPECT_NEAR(content->get_rect().width, 482.641f, 0.01f)
+        << "the title is wider than the column, so its box shrinks to the column and wraps there";
+    EXPECT_NEAR(heading->get_rect().width, 482.641f, 0.01f);
+    EXPECT_LAYOUT_INVARIANTS(*root, viewport);
+}
+
+// The mechanism on its own, in both directions that asked the probe and then
+// read the tree. `#col` has an authored width, so the row measures its
+// automatic minimum and leaves `#col`'s subtree laid out at 1px. `#col` is
+// then laid out for real and needs its item's max-content width: as the flex
+// base size in a row, and as the shrink-to-fit cross size in a column that
+// does not stretch. Twelve 4-letter words at 8px a letter are 472px, the
+// longest word 32px, the container 200px.
+TEST_F(FlexItemBaseSizeTest, AnItemMeasuredAfterAnAncestorMeasuredItsMinimumStillGetsItsMaxContentSize) {
+    const std::string words = "aaaa bbbb cccc dddd eeee ffff gggg hhhh iiii jjjj kkkk llll";
+    for (const std::string direction : {"row", "column"}) {
+        build("<div id=\"row\"><div id=\"col\"><div id=\"item\">" + words + "</div></div></div>",
+              "body{margin:0;font-size:16px}"
+              "#row{display:flex;width:400px}"
+              "#col{display:flex;width:50%;align-items:flex-start;flex-direction:" +
+                  direction + "}");
+        ASSERT_NE(box("item"), nullptr);
+        EXPECT_FLOAT_EQ(box("col")->get_rect().width, 200.0f) << direction;
+        EXPECT_FLOAT_EQ(box("item")->get_rect().width, 200.0f)
+            << direction << ": 472px of text in a 200px container takes the 200px, not its longest word";
+        EXPECT_LAYOUT_INVARIANTS(*root, viewport);
+    }
+}
+
+// The second reader of the same stale rects, one level up, and the
+// novinky.cz half of T-LAYOUT-SEZNAM-PODCAST-LIST-NARROW-1: the article
+// byline. Markup verbatim from the served article (the `<svg>` contents left
+// out), computed styles as `HB_DEBUG_LAYOUT_DUMP=f_g8` / `=g_ds` printed them
+// on the live page: `.f_g5` a column flex container 664 wide, `.f_g8` a column
+// with `align-items: flex-start`, `.f_hc` a row, `.g_gi` a block, `.g_ds` a row
+// of the avatars (`.g_dv`: 48px high, 12px right padding, two 36px
+// inline-blocks holding 48px icons) and `.g_dt`, a column holding the names
+// and the "vybrat autory" button. The 664px article column is stood in for by
+// a flex item with that width, which is what makes a row measure its minimum.
+//
+// `.f_g8` does not stretch its item, so it asks for `.f_hc`'s max-content
+// width, and that is derived by walking down through `.g_gi` and `.g_ds` to
+// the two items. Both had been probed, so the pass measuring `.f_hc` skipped
+// laying them out again, and their rects were still the 1px layout an
+// ancestor's minimum had left. Printed by `HB_DEBUG_FLEX` on the live page:
+//   <div> class='f_hc' row constraint=definite main_available=138.087
+//     <div> class='g_gi' basis_from=max-content-probe base=266.746 ...
+// 138.087 is 84 + 0.5 + 53.587, the avatars and the longest NAME. The names
+// then overlapped the second avatar. Chrome: one line, "Jaroslav Soukup, Jan
+// Sponar", beside both avatars.
+TEST_F(FlexItemBaseSizeTest, TheNovinkyBylineIsMeasuredFromItsItemsProbesNotTheirCurrentRects) {
+    viewport = {0, 0, 1280, 800};
+    build(
+        "<div id=\"page\"><div id=\"article\"><div class=\"f_g5 ogm-article-author-header--with-tts f_g6"
+        "\" data-dot=\"ogm-article-author-header\"><div class=\"f_g8 f_g9 f_hb\"><div class=\"f_hc\"><div"
+        " class=\"g_gi\" data-dot=\"mol-author\"><div class=\"g_ds g_hm\" data-dot=\"mol-author_content\""
+        "><div class=\"g_dv\" data-dot=\"mol-author_photos\"><div class=\"c_G g_dw\"><svg class=\"c_hA c_"
+        "E atm-avatar__icon--placeholder\"></svg></div><div class=\"c_G g_dw\"><svg class=\"c_hA c_E\"></"
+        "svg></div></div><div class=\"g_dt\"><div class=\"mol-author_names\" data-dot=\"mol-author_names"
+        "\"><span class=\"g_gh\"><a data-dot=\"atm-link\" href=\"#\" class=\"c_N\">Jaroslav Soukup</a><sp"
+        "an>, </span></span><span class=\"g_gh\"><a data-dot=\"atm-link\" href=\"#\" class=\"c_N\">Jan \xC5\xA0p"
+        "onar</a></span></div><div class=\"g_dx\" data-dot=\"mol-author_subscribe-btn-modal\"><button ari"
+        "a-controls=\"subscribe-modal-2\" aria-expanded=\"false\" class=\"g_dy\" id=\"subscribe-modal-tog"
+        "gle-2\" type=\"button\">vybrat autory ke sledov\xC3\xA1n\xC3\xAD<svg aria-label=\"rozbalit\" cla"
+        "ss=\"c_L atm-icon__atoms-expand g_dz\" viewBox=\"0 0 16 16\"></svg></button></div></div></div></"
+        "div></div></div></div></div></div>",
+        "body{margin:0;font-size:14px}button{border:0;padding:0;margin:0;font-size:12px}"
+        "#page{display:flex}#article{width:664px}"
+        ".f_g5{display:flex;flex-direction:column;justify-content:space-between;gap:0.5px;margin-bottom:16px}"
+        ".f_g8{display:flex;flex-direction:column;justify-content:center;align-items:flex-start;gap:1px}"
+        ".f_hc{display:flex;align-items:center;gap:1px}"
+        ".g_ds{display:flex;gap:0.5px}"
+        ".g_dv{height:48px;padding-right:12px}"
+        ".g_dw{display:inline-block;position:relative;width:36px}"
+        ".c_hA{width:48px;height:48px}"
+        ".g_dt{display:flex;flex-direction:column;justify-content:center}"
+        ".g_dx{position:relative;margin-top:4px}"
+        ".g_dy{display:flex;align-items:center}"
+        ".g_dz{width:16px;height:16px}");
+
+    const RenderObject* line = by_class("f_hc");
+    const RenderObject* avatars = by_class("g_dv");
+    const RenderObject* text = by_class("g_dt");
+    const RenderObject* names = by_class("mol-author_names");
+    ASSERT_NE(line, nullptr);
+    ASSERT_NE(avatars, nullptr);
+    ASSERT_NE(text, nullptr);
+    ASSERT_NE(names, nullptr);
+
+    // "Jaroslav Soukup" + ", " + "Jan Sponar" (the S with caron is two bytes
+    // to the test font): 28 units of 7px.
+    const float names_width = 28.0f * 7.0f;
+    EXPECT_FLOAT_EQ(avatars->get_rect().width, 84.0f) << "both avatars: 36 + 36 + 12 of padding";
+    EXPECT_FLOAT_EQ(text->get_rect().width, names_width) << "as wide as the names on one line";
+    EXPECT_FLOAT_EQ(text->get_rect().x, 84.5f) << "beside the avatars, not over the second one";
+    EXPECT_FLOAT_EQ(line->get_rect().width, 84.0f + 0.5f + names_width);
+    EXPECT_LE(names->get_rect().height, 20.0f) << "one line";
+    EXPECT_LAYOUT_INVARIANTS(*root, viewport);
+}

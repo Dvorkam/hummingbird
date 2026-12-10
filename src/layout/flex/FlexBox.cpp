@@ -410,8 +410,11 @@ void FlexBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
                     // (T-PERF-LAYOUT-CALL-MULTIPLIER-1). The item IS laid out
                     // again below, so everything measured under it is scratch.
                     Metrics::ProvisionalGeometryScope provisional(true);
-                    Metrics::probe_max_content(context, *item.box);
-                    basis = Metrics::max_content_width(*item.box) +
+                    //
+                    // The width comes from the PROBE, never from the item's
+                    // rects: on a cache hit the probe lays nothing out, and the
+                    // rects are then whatever pass touched the item last.
+                    basis = Metrics::probe_max_content(context, *item.box).max_content_width +
                             Metrics::percent_padding_inline(child_style, metrics.content_width);
                     item.basis_source = "max-content-probe";
                 }
@@ -686,9 +689,9 @@ void FlexBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
                     !participates_in_inline_layout(*item.box)) {
                     {
                         Metrics::ProvisionalGeometryScope provisional(true);
-                        Metrics::probe_max_content(context, *item.box);
+                        layout_width =
+                            std::min(cross_avail, Metrics::probe_max_content(context, *item.box).max_content_width);
                     }
-                    layout_width = std::min(cross_avail, Metrics::max_content_width(*item.box));
                     // The probe just laid this item out at ~100000px, so
                     // whatever the basis pass measured it at no longer
                     // describes it. Forgetting that is what left a seznam.cz

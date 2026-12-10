@@ -1362,6 +1362,84 @@
       </div>
 
       <div class="card">
+        <h2>Text in a flex box inside a flex box keeps its width</h2>
+        <p class="card-lead">A flex container nested in a flex item gave its own items their
+          <em>narrowest</em> possible width whenever the outer row had measured how far that item
+          could shrink: the weather sentence on search.seznam.cz was one character wide and 2060px
+          tall, the podcast titles on seznam.cz and the &ldquo;Chcete-li článek poslouchat&rdquo; box
+          on novinky.cz were one word wide. Each blue box below is a flex container inside a flex
+          item, and its text should fill it.</p>
+        <p style="margin: 0 0 4px 0">1. A row that is too full (icon, label, sentence): the sentence takes
+          what is left and wraps to three or four lines.</p>
+        <div style="display: flex; align-items: center; width: 520px; border: 1px solid #b8c4d8; margin: 0 0 10px 0">
+          <div style="display: flex; width: 120px; min-width: 80px; height: 60px; background: #f0d9a8"></div>
+          <div style="display: flex; flex-direction: column; min-width: 80px; max-width: 80px; margin: 0 12px">
+            <span>Aktuální teplota</span>
+          </div>
+          <div style="display: flex; background: #e6eefc">
+            <span>Skoro zataženo, silný déšť, denní teploty v rozmezí 4 až 5 °C. Od jihozápadu bude foukat dosti čerstvý vítr. Bio předpověď hlásí stupeň 1 - mírnou zátěž.</span>
+          </div>
+        </div>
+        <p style="margin: 0 0 4px 0">2. A column with a width of its own (half of the row) holding a list
+          whose items are flex rows: each title is as wide as the column and wraps inside it.</p>
+        <div style="display: flex; width: 520px; border: 1px solid #b8c4d8; margin: 0 0 10px 0">
+          <div style="display: flex; flex-direction: column; width: 50%">
+            <div style="display: flex; margin: 0 0 4px 0">
+              <div style="display: flex; flex-direction: column; background: #e6eefc">
+                <div>Zákulisí národního týmu a jaký odkaz zanechali noví členové Síně slávy?</div>
+              </div>
+            </div>
+            <div style="display: flex">
+              <div style="display: flex; flex-direction: column; background: #e6eefc">
+                <div>Robert Schuster: V Německu mají prvního premiéra v dějinách</div>
+              </div>
+            </div>
+          </div>
+          <div style="width: 50%; background: #f4f4f4">the other half</div>
+        </div>
+        <p style="margin: 0 0 4px 0">3. The same column, its items not stretched
+          (<code>align-items: flex-start</code>): the short title is as wide as its text, and the long
+          one's background reaches &ldquo;the other half&rdquo; (it stopped a few pixels short, at the
+          end of its longest wrapped line).</p>
+        <div style="display: flex; width: 520px; border: 1px solid #b8c4d8; margin: 0 0 10px 0">
+          <div style="display: flex; flex-direction: column; align-items: flex-start; width: 50%">
+            <div style="background: #e6eefc; margin: 0 0 4px 0">Krátký titulek</div>
+            <div style="background: #e6eefc">Jana Ferenc Perníčková: Myslím, že táta by byl pyšný, jak všechno zvládáme</div>
+          </div>
+          <div style="width: 50%; background: #f4f4f4">the other half</div>
+        </div>
+        <p style="margin: 0 0 4px 0">4. A byline three flex boxes deep, in a column that does not stretch
+          it: both squares, then the two names on one line beside them. Before the fix the squares
+          were stacked and the names stood one word per line (on novinky.cz, on top of the second
+          avatar).</p>
+        <div style="display: flex; width: 520px; border: 1px solid #b8c4d8; margin: 0 0 10px 0">
+          <div style="width: 100%">
+            <div style="display: flex; flex-direction: column; align-items: flex-start">
+              <div style="display: flex; align-items: center">
+                <div>
+                  <div style="display: flex; gap: 4px">
+                    <div style="height: 32px; padding-right: 8px"><span style="display: inline-block; width: 32px; height: 32px; background: #f0d9a8"></span><span style="display: inline-block; width: 32px; height: 32px; background: #d9c0f0"></span></div>
+                    <div style="display: flex; flex-direction: column; justify-content: center; background: #e6eefc">
+                      <div><span><a href="#">Jaroslav Soukup</a><span>, </span></span><span><a href="#">Jan Šponar</a></span></div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <p style="margin: 0 0 4px 0">5. Not fixed yet: with <code>word-wrap: break-word</code> a line still
+          ends in the middle of a word (&ldquo;předp / ověď&rdquo;) where Chrome moves the whole word
+          down; the property should only split a word that is longer than a whole line.</p>
+        <div style="display: flex; width: 300px; border: 1px solid #b8c4d8">
+          <span style="word-wrap: break-word; background: #fce6e6">Skoro zataženo, silný déšť, denní teploty v rozmezí 4 až 5 °C. Bio předpověď hlásí stupeň 1.</span>
+        </div>
+        <p class="note">Added in M10: a flex item's base size is its max-content width as measured, not
+          as read back from whatever layout last touched the item. Rows 1 to 4 landed; row 5 shows a
+          separate defect in <code>word-wrap: break-word</code> that has not.</p>
+      </div>
+
+      <div class="card">
         <h2>Elements the browser does not list are inline</h2>
         <p class="card-lead">CSS gives <code>display</code> the initial value <code>inline</code>, so
           an element the browser&rsquo;s own stylesheet does not mention flows inside its line. The
