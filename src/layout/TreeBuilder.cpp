@@ -134,15 +134,15 @@ bool takes_no_place_on_the_line(const RenderObject& box) {
 // box depends on its NEIGHBOURS, which only `build_children` sees; see
 // `drop_unrendered_whitespace`.
 bool is_collapsible_whitespace(const RenderObject& box) {
+    // `source_text()`, not the DOM node: the text of a `::before` / `::after`
+    // box has no node. (That text is the one child of its generated box and is
+    // never a sibling in the list this is asked about, so the answer for it
+    // decides nothing today; it is asked the same way so the two cannot drift.)
     const auto* text_box = dynamic_cast<const TextBox*>(&box);
-    if (!text_box) {
+    if (!text_box || !is_whitespace_only(text_box->source_text())) {
         return false;
     }
-    const auto* text_node = text_box->get_dom_node();
-    if (!text_node || !is_whitespace_only(text_node->get_text())) {
-        return false;
-    }
-    const auto style = text_node->get_computed_style();
+    const auto* style = text_box->get_computed_style();
     return !style || style->whitespace != Css::ComputedStyle::WhiteSpace::Preserve;
 }
 }  // namespace

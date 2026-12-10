@@ -969,6 +969,28 @@ TEST_F(GeneratedTextTest, AnInlineSpaceSeparatesTwoWords) {
     EXPECT_NEAR(box("b")->get_rect().x - box("a")->get_rect().x, 15.0f, 0.01f) << "one 5px space between them";
 }
 
+// With the space between two inline elements (T-TEXT-MISSING-SPACES-1 cause
+// (a)): a generated box is a box on the line like any other, so the white
+// space after it in the markup is a word space, and a generated string that
+// ENDS in a space followed by such a space is one space, not two (the line
+// builder removes a space that follows a space, whichever box it came from).
+TEST_F(GeneratedTextTest, GeneratedTextAndTheSpaceBetweenElementsCollapseTogether) {
+    build("<div><span id=\"a\">aa</span> <span id=\"b\">bb</span></div>"
+          "<div><span id=\"c\">aa</span> <span id=\"d\">bb</span></div>"
+          "<div><span id=\"e\">aa</span><span id=\"f\">bb</span></div>",
+          "body,div{margin:0;padding:0;font-size:10px}"
+          "#a::after{content:\"|\"}"
+          "#c::after{content:\"| \"}"
+          "#e::after{content:\" | \"}");
+
+    // 5px per byte. "aa" "|" " " "bb": the markup's space is kept after the box.
+    EXPECT_NEAR(box("b")->get_rect().x - box("a")->get_rect().x, 20.0f, 0.01f);
+    // "aa" "| " " " "bb": the second space is removed.
+    EXPECT_NEAR(box("d")->get_rect().x - box("c")->get_rect().x, 20.0f, 0.01f);
+    // "aa" " | " "bb": both of the string's own spaces show.
+    EXPECT_NEAR(box("f")->get_rect().x - box("e")->get_rect().x, 25.0f, 0.01f);
+}
+
 // `content: ""` still has no child at all, and a value this engine does not
 // render (`attr()`, a counter) still generates no box: no text box appears
 // that draws nothing or the wrong thing.
