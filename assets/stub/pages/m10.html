@@ -1380,6 +1380,22 @@
       </div>
 
       <div class="card">
+        <h2><code>letter-spacing</code> widens the gap between words too</h2>
+        <p class="card-lead">Letter spacing follows every character: the last letter of a word and the
+          space after it as well. It used to be added only between the letters inside one word, so the
+          more a line was spaced out, the more its words ran together; seznamzpravy.cz's author
+          lines read &ldquo;RADEKKEDROŇ&rdquo;. Below, the same name at four spacings. The gap between
+          the two words should grow with the spacing and always stay clearly wider than the gap
+          between two letters.</p>
+        <p style="margin: 0 0 6px 0; font-size: 12px; font-weight: 600; text-transform: uppercase"><span style="background: #e6eefc">Radek Kedroň</span> &mdash; 0</p>
+        <p style="margin: 0 0 6px 0; font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: 1.8px"><span style="background: #e6eefc">Radek Kedroň</span> &mdash; 1.8px, the page's own value</p>
+        <p style="margin: 0 0 6px 0; font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: 5px"><span style="background: #e6eefc">Radek Kedroň</span> &mdash; 5px</p>
+        <p style="margin: 0; font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: 10px"><span style="background: #e6eefc">Radek Kedroň</span> &mdash; 10px</p>
+        <p class="note">Added in M10: letter spacing after the last character of a word and after a
+          space. The tinted box ends one spacing past the last letter, as it does in Chrome.</p>
+      </div>
+
+      <div class="card">
         <h2><code>text-transform</code> in Czech and German</h2>
         <p class="card-lead">Case changes used to work one byte at a time, so only plain ASCII letters
           changed: seznam.cz showed &ldquo;SVěT&rdquo;, &ldquo;MAGAZíN&rdquo; and &ldquo;NeděLe&rdquo;.

@@ -47,6 +47,7 @@ void draw_spaced_text(IGraphicsContext& context, std::string_view text, float x,
             context.draw_text(std::string(text), run_x, run_y, run_style);
             return;
         }
+        TextMeasurer spaced(context, run_style, letter_spacing);
         float cursor_x = run_x;
         size_t index = 0;
         while (index < text.size()) {
@@ -55,12 +56,8 @@ void draw_spaced_text(IGraphicsContext& context, std::string_view text, float x,
                 break;
             }
             std::string glyph(text.substr(index, next - index));
-            TextMetrics glyph_metrics = context.measure_text(glyph, run_style);
             context.draw_text(glyph, cursor_x, run_y, run_style);
-            cursor_x += glyph_metrics.width;
-            if (next < text.size()) {
-                cursor_x += letter_spacing;
-            }
+            cursor_x += spaced.measure(glyph);
             index = next;
         }
     };
@@ -81,30 +78,9 @@ std::string split_token_by_width(IGraphicsContext& context, std::string_view tok
         remainder = std::string(token);
         return "";
     }
-    float width = 0.0f;
-    TextMeasurer glyph_measurer(context, text_style, 0.0f);
-    std::string head;
-    size_t index = 0;
-    while (index < token.size()) {
-        size_t next = Core::Utils::next_codepoint(token, index);
-        if (next <= index) {
-            break;
-        }
-        std::string_view glyph_view = token.substr(index, next - index);
-        float glyph_width = glyph_measurer.measure(glyph_view);
-        float spacing = head.empty() ? 0.0f : letter_spacing;
-        if (width + spacing + glyph_width > max_width) {
-            remainder = std::string(token.substr(index));
-            return head;
-        }
-        if (!head.empty()) {
-            width += letter_spacing;
-        }
-        head.append(glyph_view.begin(), glyph_view.end());
-        width += glyph_width;
-        index = next;
-    }
-    return head;
+    size_t fitted = TextMeasurer(context, text_style, letter_spacing).fit_prefix(token, max_width);
+    remainder = std::string(token.substr(fitted));
+    return std::string(token.substr(0, fitted));
 }
 
 void build_preserved_lines(IGraphicsContext& context, const std::string& text, const TextStyle& text_style,
@@ -135,9 +111,9 @@ void build_wrapped_lines(IGraphicsContext& context, const std::string& text, con
     auto tokens = TextLayoutUtils::tokenize_text(text);
 
     TextMeasurer measurer(context, text_style, letter_spacing);
-    TextMeasurer glyph_measurer(context, text_style, 0.0f);
     auto measure_word = [&](const std::string& w) { return measurer.measure(w); };
-    float space_width = glyph_measurer.measure(" ");
+    // A space carries its letter spacing like any other character.
+    float space_width = measurer.measure(" ");
 
     std::string line_text;
     float line_width = 0.0f;
@@ -350,7 +326,7 @@ void TextBox::measure_inline(IGraphicsContext& context, const InlineMeasureConte
                 run.owner = this;
                 run.local_index = local_index++;
                 run.text = std::move(glyph);
-                run.width = run.text.empty() ? 0.0f : metrics.width + letter_spacing;
+                run.width = measurer.measure(run.text);
                 run.height = line_height;
                 run.ascent = compute_text_ascent(metrics, line_height);
                 run.vertical_align = resolve_inline_vertical_align(style);
