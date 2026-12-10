@@ -137,7 +137,7 @@ if ($SetupReferenceProfile) {
 }
 # Absolute once, here: Chrome, Test-Path and robocopy would each resolve a
 # relative path against their own idea of the current directory.
-if ($ReferenceProfile) { $ReferenceProfile = [IO.Path]::GetFullPath((Join-Path (Get-Location) $ReferenceProfile)) }
+if ($ReferenceProfile) { $ReferenceProfile = [IO.Path]::GetFullPath([IO.Path]::Combine((Get-Location).Path, $ReferenceProfile)) }
 if ($ReferenceProfile -and -not (Test-Path $ReferenceProfile -PathType Container)) {
     throw "No reference profile at $ReferenceProfile (create it with -SetupReferenceProfile)."
 }
@@ -146,7 +146,7 @@ if ($ReferenceProfile -and -not (Test-Path $ReferenceProfile -PathType Container
 if (-not $OutRoot) { $OutRoot = Join-Path $repo "runs\refdiff" }
 # Absolute: the profile cleanup below runs rd with the \\?\ prefix, which takes
 # no relative path.
-$OutRoot = [IO.Path]::GetFullPath((Join-Path (Get-Location) $OutRoot))
+$OutRoot = [IO.Path]::GetFullPath([IO.Path]::Combine((Get-Location).Path, $OutRoot))
 $slugSource = if ($serveFile) { $serveFile } else { $Target -replace '^https?://', '' }
 $slug = ($slugSource -replace '[^A-Za-z0-9]+', '-').Trim('-').ToLowerInvariant()
 if ($slug.Length -gt 40) { $slug = $slug.Substring(0, 40).Trim('-') }
