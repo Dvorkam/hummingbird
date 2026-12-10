@@ -1,5 +1,7 @@
 #include <gtest/gtest.h>
 
+#include <cstdint>
+#include <iostream>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -9,6 +11,7 @@
 #include "core/dom/Element.h"
 #include "html/HtmlParser.h"
 #include "layout/TreeBuilder.h"
+#include "layout/grid/GridBox.h"
 #include "style/compute/StyleEngine.h"
 #include "style/parser/CssParser.h"
 #include "test_utils/TestGraphicsContext.h"
@@ -442,4 +445,174 @@ TEST(GridAutoRepeatTest, RowsRepeatToFillADefiniteHeight) {
         EXPECT_FLOAT_EQ(fixture.rect("i1").y, 30.0f);
         EXPECT_FLOAT_EQ(fixture.rect("i2").y, 50.0f) << "one 30px row, then implicit 20px rows";
     }
+}
+
+// --- The size of a grid is not the page's to choose (T-LAYOUT-GRID-AUTO-FIT-FREEZE-1) ---
+//
+// Fresh-eyes review 2026-12-10, finding 4. The ceiling on an auto-repeat was
+// 1000 REPETITIONS, so a group of G tracks made 1000 * G columns, and the
+// `auto-fit` collapse erased the empty ones one at a time from the front of
+// the vector. The reviewer's 9 KB rule (a group of a thousand 0.001px tracks in
+// a 1000px container) made a million columns and one layout took 231 s; with a
+// hundred tracks in the group, 478 ms.
+//
+// The tests below COUNT (`GridBox::track_step_count`: tracks written out,
+// columns visited by the collapse, rows visited by placement) or read geometry
+// that only the limit produces. None of them is timed.
+
+namespace {
+
+// A page from markup, with the grid counter reset before layout.
+struct CountedGridPage {
+    Hummingbird::Core::ArenaAllocator arena{1 << 20};
+    Hummingbird::Html::Parser::Result parsed;
+    std::unique_ptr<RenderObject> root;
+    Hummingbird::Test::TestGraphicsContext context;
+    uint64_t steps = 0;
+
+    CountedGridPage(const std::string& html, const std::string& css)
+        : parsed(Hummingbird::Html::Parser(arena, html).parse()) {
+        Parser parser("body, div { margin: 0; padding: 0; } " + css);
+        auto sheet = parser.parse();
+        StyleEngine engine;
+        engine.apply(sheet, parsed.dom.get());
+        root = TreeBuilder().build(parsed.dom.get());
+        if (!root) return;
+        GridBox::reset_track_step_count();
+        root->layout(context, Rect{0, 0, 1280, 800});
+        steps = GridBox::track_step_count();
+    }
+
+    Rect rect(std::string_view id) {
+        auto* node = root ? find_by_id(root.get(), id) : nullptr;
+        return node ? node->get_rect() : Rect{-1, -1, -1, -1};
+    }
+};
+
+std::string repeated(std::string_view piece, int count) {
+    std::string text;
+    for (int i = 0; i < count; ++i) {
+        text += piece;
+    }
+    return text;
+}
+
+constexpr uint64_t kLimit = static_cast<uint64_t>(GridBox::kMaxTracks);
+
+}  // namespace
+
+// The reviewer's input, verbatim but for the ids: the rule, and two children.
+// A thousand tracks of 0.001px are one pixel a repetition, so 1000px asks for
+// a thousand repetitions -- a million columns.
+TEST(GridTrackLimitTest, TheReviewersAutoFitRuleStaysUnderTheTrackLimit) {
+    CountedGridPage page("<div class=g><div id=a>a</div><div id=b>b</div></div>",
+                         ".g{display:grid;width:1000px;grid-template-columns:repeat(auto-fit," +
+                             repeated(" 0.001px", 1000) + ")}");
+    ASSERT_NE(page.root, nullptr);
+    ASSERT_GT(page.steps, 0u) << "the counter is not wired to grid layout";
+    // The tracks written out, each visited once by the collapse, and a
+    // handful of rows for two items.
+    EXPECT_LE(page.steps, 3 * kLimit) << page.steps << " track steps for one layout";
+    // What the page shows is what it showed after 231 s: the two items in the
+    // two columns that are left.
+    EXPECT_NEAR(page.rect("a").x, 0.0f, 0.0001f);
+    EXPECT_NEAR(page.rect("b").x, 0.001f, 0.0001f);
+    EXPECT_FLOAT_EQ(page.rect("b").y, page.rect("a").y);
+    std::cout << "[grid-cost] reviewer's auto-fit rule: " << page.steps << " track steps\n";
+}
+
+// The limit seen from the page, with `auto-fill` so the columns stay: one
+// item more than the limit, auto-placed. The first row holds as many items as
+// there are columns, and the one after them starts the second row. With a
+// million columns they were all on the first.
+TEST(GridTrackLimitTest, AnAutoRepeatedGroupStopsAtTheTrackLimit) {
+    GridFixture fixture;
+    fixture.build("#c { display: grid; width: 1000px; grid-template-columns: repeat(auto-fill," +
+                      repeated(" 0.001px", 1000) + "); }",
+                  GridBox::kMaxTracks + 1);
+    const std::string last_in_row = "i" + std::to_string(GridBox::kMaxTracks - 1);
+    const std::string wrapped = "i" + std::to_string(GridBox::kMaxTracks);
+    EXPECT_FLOAT_EQ(fixture.rect(last_in_row).y, 0.0f);
+    EXPECT_NEAR(fixture.rect(last_in_row).x, static_cast<float>(GridBox::kMaxTracks - 1) * 0.001f, 0.01f);
+    EXPECT_FLOAT_EQ(fixture.rect(wrapped).y, 20.0f) << "the item after the last column starts the second row";
+    EXPECT_FLOAT_EQ(fixture.rect(wrapped).x, 0.0f);
+}
+
+// A row line or a row span past the limit is moved inside it (CSS Grid 1 5.4:
+// the area "must be clamped to within this limited grid"). With a 1px row gap
+// the item's row shows in its y: row N starts after N - 1 gaps.
+// `grid-row: 3000000` used to make three million rows -- and 2 000 000 000,
+// which is as easy to write, two thousand million.
+TEST(GridTrackLimitTest, ARowLineOrSpanPastTheLimitIsMovedInside) {
+    const float last_row_y = static_cast<float>(GridBox::kMaxTracks - 1);
+    {
+        GridFixture fixture;
+        fixture.build("#c { display: grid; row-gap: 1px; } #i0 { grid-row: 3000000; }", 1);
+        EXPECT_FLOAT_EQ(fixture.rect("i0").y, last_row_y);
+        EXPECT_FLOAT_EQ(fixture.rect("c").height, last_row_y + 20.0f);
+    }
+    {
+        GridFixture fixture;
+        fixture.build("#c { display: grid; row-gap: 1px; } #i0 { grid-row: span 2000000000; }", 1);
+        EXPECT_FLOAT_EQ(fixture.rect("i0").y, 0.0f);
+        EXPECT_FLOAT_EQ(fixture.rect("c").height, last_row_y) << "the gaps of the rows it spans hold the 20px item";
+    }
+    {
+        // A line and a span that together pass the limit: the span is kept
+        // and the area ends on the last row.
+        GridFixture fixture;
+        fixture.build("#c { display: grid; row-gap: 1px; } #i0 { grid-row: " +
+                          std::to_string(GridBox::kMaxTracks - 1) + " / span 5; }",
+                      1);
+        EXPECT_FLOAT_EQ(fixture.rect("i0").y, static_cast<float>(GridBox::kMaxTracks - 5));
+    }
+}
+
+// The collapse visits each column once. Four times the columns must cost
+// about four times the steps; erasing from the front cost sixteen.
+TEST(GridCostTest, CollapsingEmptyAutoFitColumnsIsLinearInTheColumns) {
+    const auto steps_at = [](int width) {
+        CountedGridPage page("<div class=g><div>a</div><div>b</div></div>",
+                             ".g{display:grid;width:" + std::to_string(width) +
+                                 "px;grid-template-columns:repeat(auto-fit,1px)}");
+        return page.steps;
+    };
+    const uint64_t narrow = steps_at(200);
+    const uint64_t wide = steps_at(800);
+    ASSERT_GT(narrow, 0u);
+    EXPECT_LT(wide, narrow * 6) << "4x the columns cost " << (static_cast<double>(wide) / narrow) << "x the steps ("
+                                << narrow << " at 200 columns, " << wide << " at 800)";
+}
+
+// Placement costs what is placed, not the area of the grid. Forty items each
+// covering the largest grid there can be are forty ranges in each of its rows;
+// as a matrix of flags they were forty times its area.
+TEST(GridCostTest, ItemsCoveringTheLargestGridCostTheirRowsNotTheirArea) {
+    const int items = 40;
+    const std::string limit = std::to_string(GridBox::kMaxTracks);
+    CountedGridPage page("<div class=g>" + repeated("<div class=all>x</div>", items) + "</div>",
+                         ".g{display:grid;width:" + limit + "px;grid-template-columns:repeat(auto-fill,1px)}"
+                         ".all{grid-column:1 / span " + limit + ";grid-row:1 / span " + limit + "}");
+    ASSERT_NE(page.root, nullptr);
+    ASSERT_GT(page.steps, 0u);
+    EXPECT_LE(page.steps, (static_cast<uint64_t>(items) + 2) * kLimit)
+        << page.steps << " track steps for " << items << " items";
+    std::cout << "[grid-cost] 40 items covering the largest grid: " << page.steps << " track steps\n";
+}
+
+// Items sent to one column look for their row where the last one stopped
+// looking. Eight times the items must cost about eight times the steps;
+// walking the column from the top for each of them cost sixty-four.
+TEST(GridCostTest, ItemsInOneExplicitColumnDoNotRescanTheColumn) {
+    const auto steps_at = [](int items) {
+        CountedGridPage page("<div class=g>" + repeated("<div class=two>x</div>", items) + "</div>",
+                             ".g{display:grid;width:400px;grid-template-columns:100px 100px}"
+                             ".two{grid-column:2}");
+        return page.steps;
+    };
+    const uint64_t few = steps_at(200);
+    const uint64_t many = steps_at(1600);
+    ASSERT_GT(few, 0u);
+    EXPECT_LT(many, few * 12) << "8x the items cost " << (static_cast<double>(many) / few) << "x the steps (" << few
+                              << " at 200 items, " << many << " at 1600)";
 }
