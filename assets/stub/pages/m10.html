@@ -1205,6 +1205,44 @@
       </div>
 
       <div class="card">
+        <h2>A stretched flex item places its children in its new height</h2>
+        <p style="margin: 0 0 4px 0">Each bar is a flex row. The pale blue box is an item stretched to the
+          row's height; the label inside it is that item's own content, placed by the item's
+          alignment. Before the fix every label sat at the top left of its blue box, because the
+          box was only made taller after its content had been placed.</p>
+        <p style="margin: 0 0 4px 0">1 to 4: the row is as tall as the darker 64px block beside the item.
+          Labels: in the middle, at the bottom, in the middle (a column), and filling the whole
+          height (the default, stretch).</p>
+        <div style="display: flex; width: 420px; margin: 0 0 6px 0; border: 1px solid #b8c4d8">
+          <div style="display: flex; align-items: center; width: 200px; background: #e6eefc"><span style="background: #f0d9a8">1 centre</span></div>
+          <div style="width: 40px; height: 64px; background: #c9d6ec"></div>
+        </div>
+        <div style="display: flex; width: 420px; margin: 0 0 6px 0; border: 1px solid #b8c4d8">
+          <div style="display: flex; align-items: flex-end; width: 200px; background: #e6eefc"><span style="background: #f0d9a8">2 bottom</span></div>
+          <div style="width: 40px; height: 64px; background: #c9d6ec"></div>
+        </div>
+        <div style="display: flex; width: 420px; margin: 0 0 6px 0; border: 1px solid #b8c4d8">
+          <div style="display: flex; flex-direction: column; justify-content: center; width: 200px; background: #e6eefc"><span style="background: #f0d9a8">3 column, centre</span></div>
+          <div style="width: 40px; height: 64px; background: #c9d6ec"></div>
+        </div>
+        <div style="display: flex; width: 420px; margin: 0 0 6px 0; border: 1px solid #b8c4d8">
+          <div style="display: flex; align-items: stretch; width: 200px; background: #e6eefc"><span style="background: #f0d9a8">4 stretch</span></div>
+          <div style="width: 40px; height: 64px; background: #c9d6ec"></div>
+        </div>
+        <p style="margin: 0 0 4px 0">5 and 6: the row states its own height (56px, like the header bar of
+          novinky.cz) and has no tall block. Labels: in the middle, at the bottom.</p>
+        <div style="display: flex; width: 420px; margin: 0 0 6px 0; border: 1px solid #b8c4d8; height: 56px">
+          <div style="display: flex; align-items: center; width: 200px; background: #e6eefc"><span style="background: #f0d9a8">5 centre</span></div>
+        </div>
+        <div style="display: flex; width: 420px; margin: 0 0 6px 0; border: 1px solid #b8c4d8; height: 56px">
+          <div style="display: flex; align-items: flex-end; width: 200px; background: #e6eefc"><span style="background: #f0d9a8">6 bottom</span></div>
+        </div>
+        <p class="note">Added in M10: a flex item stretched to its line is laid out at its stretched
+          height, so its own <code>align-items</code> and <code>justify-content</code> place its
+          children in the height it ends up with.</p>
+      </div>
+
+      <div class="card">
         <h2>A flex row runs out of room without breaking words</h2>
         <p class="card-lead">CSS gives a flex item an automatic minimum size: shrinking stops at the
           item&rsquo;s own longest unbreakable word, and the row overflows instead of crushing it

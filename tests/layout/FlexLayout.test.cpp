@@ -1,5 +1,7 @@
 #include <gtest/gtest.h>
 
+#include <memory>
+#include <string>
 #include <string_view>
 #include <utility>
 
@@ -7,7 +9,9 @@
 #include "core/dom/DomFactory.h"
 #include "core/dom/Element.h"
 #include "core/dom/Text.h"
+#include "html/HtmlParser.h"
 #include "layout/TreeBuilder.h"
+#include "layout/geometry/PositioningUtils.h"
 #include "layout/geometry/metrics/IntrinsicProbe.h"
 #include "layout/geometry/metrics/LayoutMetricsUtils.h"
 #include "style/compute/StyleEngine.h"
@@ -1521,4 +1525,255 @@ TEST(FlexLayoutTest, ADefinitePercentageWidthCapsTheAutomaticMinimum) {
         << "px; the percentage was not recognised as a definite specified size";
     // And the cap is real rather than both being uncapped at the 104px word.
     EXPECT_FLOAT_EQ(measure("40px"), 40.0f);
+}
+
+namespace {
+
+// A page from markup and a stylesheet, the way the pipeline builds one.
+struct StretchPage {
+    Hummingbird::Core::ArenaAllocator arena{1 << 20};
+    Hummingbird::Core::ArenaPtr<Node> dom;
+    std::unique_ptr<RenderObject> root;
+    Hummingbird::Test::TestGraphicsContext context;
+    Rect viewport{0, 0, 1280, 800};
+
+    StretchPage(std::string_view html, const std::string& css) {
+        dom = std::move(Hummingbird::Html::Parser(arena, html).parse().dom);
+        Parser parser("body{margin:0}" + css);
+        auto sheet = parser.parse();
+        StyleEngine engine;
+        engine.apply(sheet, dom.get(), MediaContext{viewport.width, viewport.height});
+        root = TreeBuilder().build(dom.get());
+        root->layout(context, {viewport, SizeConstraint::Definite, viewport.width});
+        Positioning::apply_positioning(*root, context, viewport);
+    }
+
+    static const RenderObject* find(const RenderObject* node, std::string_view attribute, std::string_view value) {
+        if (!node) return nullptr;
+        if (const auto* element = dynamic_cast<const Element*>(node->get_dom_node())) {
+            if (const auto* found = element->find_attribute(attribute)) {
+                const std::string padded = " " + *found + " ";
+                if (padded.find(" " + std::string(value) + " ") != std::string::npos) return node;
+            }
+        }
+        for (const auto& child : node->get_children()) {
+            if (const auto* found = find(child.get(), attribute, value)) return found;
+        }
+        return nullptr;
+    }
+
+    // The rect of the first box carrying `name` as a class or as its id,
+    // relative to its parent.
+    Rect rect_of(std::string_view name) const {
+        const auto* box = find(root.get(), "class", name);
+        if (!box) box = find(root.get(), "id", name);
+        EXPECT_NE(box, nullptr) << name;
+        return box ? box->get_rect() : Rect{};
+    }
+};
+
+}  // namespace
+
+// The reported case (T-LAYOUT-FLEX-STRETCH-REALIGN-1): the header bar of
+// novinky.cz (seznamzpravy.cz serves the same component). Markup verbatim from
+// the served page, from `<header>` to the end of `.ribbon__end` (the hidden
+// `.ribbon-menu` after it is left out). Rules verbatim from the page's inline
+// stylesheet: every rule whose selectors name only classes present in that
+// markup, with its `@media` wrapper.
+//
+// Printed on the live page (`HB_DEBUG_LAYOUT_DUMP=ribbon`, rects relative to
+// the parent):
+//   <header> class='ribbon ribbon--base' rect=(0,0 1280x56) display=flex height=56px align-items=stretch
+//     <div> class='ribbon__start' rect=(16,0 149.789x56) display=flex height=auto align-items=center
+//       <div> class='ribbon-button ribbon__menu-button' rect=(-8,0 32x32)
+// The three parts are stretched to the bar's 56px and each centres its own
+// items, but their rects were only grown: the items stayed where a 32px-high
+// part had put them. Chrome 150 on this markup and the page's whole inline
+// stylesheet: menu button y=12, service link y=12, search y=8,
+// `.ribbon__end--reversed` y=7 and 42 high, `.ribbon-seznam` 42 high inside it
+// with its link centred.
+TEST(FlexStretchRealignTest, TheNovinkyHeaderBarCentresItsItems) {
+    StretchPage page(
+        "<header aria-label=\"Hlavi\xC4\x8D" "ka\" data-ribbon=\"56\" data-ribbon-height=\"56\" data-ribbon-version="
+        "\"5.1.1\" role=\"banner\" class=\"ribbon ribbon--base\"><div class=\"ribbon__start\"><div class=\"ribbon-but"
+        "ton ribbon__menu-button\"><button type=\"button\" role=\"navigation\" aria-label=\"Otev\xC5\x99" ""
+        "\xC3\xAD" "t hlavn\xC3\xAD" " menu\" data-dot=\"lista_hamburger\" class=\"ribbon-button__button\"><svg versi"
+        "on=\"1.1\" viewBox=\"0 0 14 12\" aria-label=\"Menu\" xmlns=\"http://www.w3.org/2000/svg\" class=\"ribbon-ico"
+        "n ribbon-icon__menu\"><path fill=\"currentColor\" fill-rule=\"evenodd\" d=\"M1 12h12a1 1 0 100-2H1a1 1 0 100"
+        " 2m0-5h12a1 1 0 100-2H1a1 1 0 100 2m0-7h12a1 1 0 110 2H1a1 1 0 110-2\"></path></svg></button></div><a href="
+        "\"https://www.novinky.cz\" data-dot=\"lista_novinky\" data-e2e=\"ribbon-service\" class=\"ribbon-service\"><"
+        "svg version=\"1.1\" xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 40 40\" class=\"ribbon-service__icon"
+        "\"><defs><mask id=\"ribbon-squircle-mask\"><rect x=\"0\" y=\"0\" width=\"40\" height=\"40\" fill=\"#000000\""
+        "></rect><path fill=\"#ffffff\" fill-rule=\"nonzero\" d=\"M30.49 38.885a10.948 10.948 0 0 0 8.394-8.393A49.60"
+        "7 49.607 0 0 0 40 20c0-3.6-.385-7.11-1.116-10.491a10.948 10.948 0 0 0-8.392-8.393A49.611 49.611 0 0 0 20 0C1"
+        "6.4 0 12.89.385 9.51 1.116A10.949 10.949 0 0 0 1.116 9.51 49.6 49.6 0 0 0 0 19.999c0 3.6.385 7.11 1.116 10.4"
+        "92a10.949 10.949 0 0 0 8.393 8.393A49.584 49.584 0 0 0 20 40c3.6 0 7.11-.385 10.49-1.115\"></path></mask></d"
+        "efs><image xlink:href=\"https://d39-a.sdn.cz/d_39/c_static_QJ_P/NnDBK/novinky-icon.svg\" mask=\"url(#ribbon-"
+        "squircle-mask)\" width=\"40\" height=\"40\"></image></svg><span class=\"ribbon-service__icon-label\">Novinky"
+        ".cz</span><img alt=\"Novinky.cz\" style=\"height:24px;\" src=\"https://d39-a.sdn.cz/d_39/c_static_QJ_P/NnDBK"
+        "/novinky-logo.svg\" class=\"ribbon-service__logo\"/></a></div><div id=\"ribbon__center\" class=\"ribbon__cen"
+        "ter\"><div role=\"search\" aria-labelledby=\"ribbon-search-0\" class=\"ribbon-search ribbon-search--hidden\""
+        "><form target=\"_top\" action=\"?\" data-e2e=\"ribbon-search-form\" class=\"ribbon-search__bar\"><h6 id=\"ri"
+        "bbon-search-0\" class=\"ribbon--blind\">Vyhledat</h6><div class=\"ribbon-search-desktop\"><input data-dot=\""
+        "lista_hledani_kurzor\" enterkeyhint=\"search\" name=\"ribbon--search\" value placeholder=\"Hledat...\" autoc"
+        "omplete=\"off\" size=\"5\" aria-label=\"Vyhledat\" class=\"szn-input-with-suggest-list\"/><div class=\"ribbo"
+        "n-button ribbon-search-desktop__clear\"><button type=\"button\" data-dot=\"lista_hledani_krizek\" class=\"ri"
+        "bbon-button__button\"><svg version=\"1.1\" viewBox=\"0 0 32 32\" aria-label=\"Zav\xC5\x99" "\xC3\xAD" "t\" x"
+        "mlns=\"http://www.w3.org/2000/svg\" class=\"ribbon-icon ribbon-icon__cross ribbon-search-desktop__icon-cross"
+        "\"><g fill=\"currentColor\"><path d=\"M.44 28.73L28.73.44l2.83 2.83L3.27 31.56.44 28.73z\"></path><path d=\""
+        "M31.56 28.73L3.27.44.44 3.27l28.29 28.29 2.83-2.83z\"></path></g></svg></button></div><div class=\"ribbon-se"
+        "arch-desktop__suggest\"></div></div><div class=\"ribbon-button ribbon-search-desktop__submit\"><button type="
+        "\"submit\" aria-label=\"Vyhledat\" data-dot=\"lista_hledani_button\" data-e2e=\"ribbon-search-button\" class"
+        "=\"ribbon-button__button\"><svg version=\"1.1\" viewBox=\"0 0 20 20\" aria-label=\"Vyhledat\" xmlns=\"http:/"
+        "/www.w3.org/2000/svg\" class=\"ribbon-icon ribbon-icon__search ribbon-search-desktop__icon-search\"><path fi"
+        "ll=\"currentColor\" d=\"M 8.66201,15.27201 C 5.017,15.27201 2.054,12.30701 2.054,8.66301 2.054,5.018 5.017,2"
+        ".053 8.66201,2.053 c 3.645,0 6.609,2.965 6.609,6.61001 0,3.644 -2.964,6.609 -6.609,6.609 z m 10.909,2.122 c "
+        "-0.713,-0.744 -1.525,-1.392 -2.366,-2.009 -0.419,-0.31 -0.859,-0.599 -1.313,-0.876 -0.188,-0.106 -0.378,-0.2"
+        "12 -0.57,-0.315 1.249,-1.501 2.003,-3.43 2.003,-5.531 C 17.32501,3.886 13.43801,0 8.66201,0 3.886,0 0,3.886 "
+        "0,8.66301 c 0,4.776 3.886,8.663 8.66201,8.663 2.111,0 4.046,-0.761 5.551,-2.021 0.101,0.191 0.205,0.38 0.309"
+        ",0.568 0.274,0.455 0.561,0.896 0.869,1.317 0.614,0.844 1.256,1.659 1.997,2.377 0.592,0.572 1.538,0.58 2.137,"
+        "0.006 0.615,-0.589 0.635,-1.565 0.046,-2.179 z\"></path></svg></button></div></form><div class=\"szn-mobile-"
+        "input-with-suggest-list--light\"><input autocomplete=\"off\" placeholder=\"Hledat...\" aria-label=\"Vyhledat"
+        "\" value type=\"text\" name=\"ribbon--search\" id=\"ribbon--search\" class=\"ribbon-mobile-search__input\"/>"
+        "</div></div></div><div class=\"ribbon__end\"><nav role=\"navigation\" aria-labelledby=\"ribbon-os-menu\" cla"
+        "ss=\"ribbon__end--reversed\"><h6 id=\"ribbon-os-menu\" class=\"ribbon--blind\">Osobn\xC3\xAD" " menu</h6><di"
+        "v class=\"ribbon-seznam\"><a href=\"https://www.seznam.cz\" rel=\"noopener noreferrer\" target=\"_blank\" da"
+        "ta-dot=\"lista_odkaz_seznam\" class=\"ribbon-seznam__link\">Seznam.cz</a></div><div id=\"ribbon-badge\" aria"
+        "-label=\"Osobn\xC3\xAD" " navigace, p\xC5\x99" "ihl\xC3\xA1" "\xC5\xA1" "en\xC3\xAD" " a dal\xC5\xA1" ""
+        "\xC3\xAD" " slu\xC5\xBE" "by\" class=\"ribbon-badge\"></div></nav></div></header>",
+        ".szn-mobile-input-with-suggest-list--light,.szn-mobile-input-with-suggest-list--system{--color-input-backgro"
+        "und: #fff;--color-input-shadow: #ccc;--color-text: #111;--color-text-placeholder: #999;--color-box-backgroun"
+        "d: #fff;--color-button-primary: #c00;--color-button-search: #f0f0f0;--color-button-roundedBackground: #eee;-"
+        "-color-button-close: #000;--color-button-clear: #999;--color-button-back: #111;--color-button-disabled: #999"
+        "}.szn-mobile-input-with-suggest-list--dark,.szn-mobile-input-with-suggest-list--light,.szn-mobile-input-with"
+        "-suggest-list--system{height:100%}.ribbon-badge{display:flex;z-index:9001;min-width:50px;height:42px;flex-sh"
+        "rink:0;justify-content:flex-end;align-items:center}@media all and (min-width: 600px){.ribbon-badge{min-width"
+        ":192px}}.ribbon-badge szn-login-widget{--icon: var(--ribbon-notifications-color, #c0c0c0);--icon-hover: var("
+        "--ribbon-notifications-color-hover, #000000)}.ribbon-button{display:flex;position:relative;flex-shrink:0;ali"
+        "gn-items:center;text-decoration:none}.ribbon-button__button{display:flex;box-sizing:border-box;margin:0;bord"
+        "er:0;padding:0;width:100%;height:100%;overflow:visible;justify-content:center;align-items:center;font-family"
+        ":inherit;font-size:100%;line-height:100%;text-align:center;color:inherit;text-transform:none;background:tran"
+        "sparent;cursor:pointer;outline:none}.ribbon-button__button .ribbon-icon{color:inherit}.ribbon-search{display"
+        ":flex;position:fixed;left:8px;top:0;z-index:9002;padding-top:8px;width:100%;max-width:calc(100% - 98px);flex"
+        "-direction:column;transition:opacity .4s ease-in-out,visibility .4s}.ribbon-search--hidden{visibility:hidden"
+        ";opacity:0}.ribbon-search__bar{display:flex;height:40px}@media all and (min-width: 600px){.ribbon-search{pos"
+        "ition:relative;left:0;padding-top:0;max-width:614px}}.ribbon-search-desktop{display:flex;position:relative;m"
+        "ax-width:calc(100% - 48px);flex:1;flex-direction:column}@media all and (min-width: 600px){.ribbon-search-des"
+        "ktop{max-width:calc(100% - 64px)}}.ribbon-search-desktop__submit{border-radius:0 4px 4px 0;width:48px;height"
+        ":100%;flex-shrink:0;color:#fff;color:var(--ribbon-search-button-icon-color, #ffffff);background:#c00;backgro"
+        "und:var(--ribbon-search-button-color, #cc0000);box-shadow:inset 0 0 0 1px var(--ribbon-search-button-border-"
+        "color, transparent)}@media all and (min-width: 600px){.ribbon-search-desktop__submit{width:64px}}.ribbon-sea"
+        "rch-desktop__submit:hover{color:#fff;color:var(--ribbon-search-button-icon-hover-color, var(--ribbon-search-"
+        "button-icon-color, #ffffff));background:#a00000;background:var(--ribbon-search-button-hover-color, #a00000);"
+        "box-shadow:inset 0 0 0 1px var(--ribbon-search-button-border-hover-color, transparent)}.ribbon-search-deskto"
+        "p__icon-search{width:20px;height:20px}.ribbon-search-desktop__clear{display:none;position:absolute;right:0;t"
+        "op:0;padding-right:8px;width:32px;height:100%;color:#ccc;color:var(--ribbon-search-clear-icon-color, #cccccc"
+        ")}.ribbon-search-desktop__clear:hover{color:#000;color:var(--ribbon-search-clear-icon-hover-color, #000000)}"
+        ".ribbon-search-desktop__icon-cross{width:16px;height:16px}.ribbon-search-desktop .szn-input-with-suggest-lis"
+        "t{box-sizing:border-box;margin:0;border-color:#ccc;border-color:var(--ribbon-search-border-color, #cccccc);b"
+        "order-radius:4px 0 0 4px;border-style:solid;border-width:1px;border-right:0;padding:0 40px 0 14px;min-height"
+        ":100%;flex-grow:1;font-family:Trivia Seznam,Helvetica,Arial,sans-serif;font-size:16px;line-height:normal;col"
+        "or:#222;color:var(--ribbon-search-font-color, #222222);background:#fff;background:var(--ribbon-search-backgr"
+        "ound-color, #ffffff);-webkit-appearance:none;outline:none}.ribbon-search-desktop .szn-input-with-suggest-lis"
+        "t:hover{border-color:#666;border-color:var(--ribbon-search-border-hover-color, #666666)}.ribbon-search-deskt"
+        "op .szn-input-with-suggest-list::-ms-clear{display:none}.ribbon-search-desktop .szn-input-with-suggest-list:"
+        ":placeholder{color:#757575;color:var(--ribbon-search-placeholder-color, #757575)}.szn-mobile-input-with-sugg"
+        "est-list--light{--color-button-primary: var(--ribbon-search-button-color, #cc0000)}.ribbon-mobile-search__in"
+        "put{display:none}.ribbon-service{display:flex;height:32px;flex-shrink:1;align-items:center;font-size:14px;co"
+        "lor:#000;color:var(--ribbon-service-color, #000000);text-decoration:none}.ribbon-service:hover{text-decorati"
+        "on:none}.ribbon-service:hover,.ribbon-service:visited{color:#000;color:var(--ribbon-service-color, #000000)}"
+        ".ribbon-service__icon{display:none;margin-right:8px;width:32px;height:32px}.ribbon-service__icon-label{displ"
+        "ay:none;white-space:nowrap}.ribbon-service__logo{width:auto;max-width:100%;height:24px;min-height:24px;max-h"
+        "eight:32px}@media all and (min-width: 600px){.ribbon-service__icon,.ribbon-service__icon-label{display:block"
+        ";font-size:16px}.ribbon-service__icon~.ribbon-service__logo{display:none}}.ribbon-seznam{display:flex;flex-s"
+        "hrink:0;align-items:center;color:#c00;color:var(--ribbon-seznam-color, #cc0000)}.ribbon-seznam__link,.ribbon"
+        "-seznam__link:hover,.ribbon-seznam__link:visited{color:#c00;color:var(--ribbon-seznam-color, #cc0000);text-d"
+        "ecoration:none}.ribbon{display:flex;position:fixed;left:0;top:0;z-index:9000;box-sizing:border-box;padding:0"
+        " 16px;width:100%;height:56px;background:#fff;background:var(--ribbon-background-color, #ffffff);box-shadow:0"
+        " 0 2px #0000001a,0 8px 30px -12px #0000001f}.ribbon--base{font-family:Trivia Seznam,Helvetica,Arial,sans-ser"
+        "if;font-size:14px}.ribbon--blind{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(1px 1px 1p"
+        "x 1px);clip:rect(1px,1px,1px,1px)}.ribbon__menu-button{margin-right:8px;margin-left:-8px;color:#909090;color"
+        ":var(--ribbon-menu-button-color, #909090)}.ribbon__menu-button .ribbon-button__button{box-sizing:content-box"
+        ";border-radius:4px;padding:8px;width:16px;height:16px}.ribbon__menu-button .ribbon-button__button:focus-visi"
+        "ble{outline:2px solid black}.ribbon__start,.ribbon__center,.ribbon__end{display:flex;align-items:center}.rib"
+        "bon__center{min-width:0;flex-grow:1}.ribbon__end{margin-left:16px;flex-shrink:0}.ribbon__end--reversed{displ"
+        "ay:flex;flex-shrink:0}@media all and (min-width: 600px){.ribbon__end{margin-left:0}.ribbon__end--reversed{fl"
+        "ex-direction:row-reverse}.ribbon__center{margin:0 16px}}.ribbon__end .ribbon-seznam{margin-right:16px}.ribbo"
+        "n__menu-button .ribbon-icon{height:12px}@media all and (min-width: 600px){.ribbon .ribbon-seznam{margin-righ"
+        "t:0;margin-left:16px}}");
+
+    EXPECT_FLOAT_EQ(page.rect_of("ribbon").height, 56.0f);
+    for (const char* part : {"ribbon__start", "ribbon__center", "ribbon__end"}) {
+        EXPECT_FLOAT_EQ(page.rect_of(part).y, 0.0f) << part;
+        EXPECT_FLOAT_EQ(page.rect_of(part).height, 56.0f) << part;
+    }
+    // Each part is a row with `align-items: center`, 56px high.
+    EXPECT_FLOAT_EQ(page.rect_of("ribbon__menu-button").height, 32.0f);
+    EXPECT_FLOAT_EQ(page.rect_of("ribbon__menu-button").y, 12.0f);
+    EXPECT_FLOAT_EQ(page.rect_of("ribbon-service").height, 32.0f);
+    EXPECT_FLOAT_EQ(page.rect_of("ribbon-service").y, 12.0f);
+    EXPECT_FLOAT_EQ(page.rect_of("ribbon-search").height, 40.0f);
+    EXPECT_FLOAT_EQ(page.rect_of("ribbon-search").y, 8.0f);
+    EXPECT_FLOAT_EQ(page.rect_of("ribbon__end--reversed").height, 42.0f) << "as tall as `.ribbon-badge`";
+    EXPECT_FLOAT_EQ(page.rect_of("ribbon__end--reversed").y, 7.0f);
+    // One level down, in a row whose height is NOT stated: `.ribbon-seznam`
+    // is stretched to the 42px its sibling badge gives the line, and centres
+    // its link in that.
+    const Rect seznam = page.rect_of("ribbon-seznam");
+    const Rect link = page.rect_of("ribbon-seznam__link");
+    EXPECT_FLOAT_EQ(seznam.height, 42.0f);
+    ASSERT_GT(link.height, 0.0f);
+    EXPECT_FLOAT_EQ(link.y, (42.0f - link.height) / 2.0f);
+    EXPECT_LAYOUT_INVARIANTS(*page.root, page.viewport);
+}
+
+// The rule, without the page. Each row is `display: flex` with a 20px item
+// beside an 80px one, so the line is 80px and the first item is stretched to
+// it; `#a` is the 20px box inside that item. Chrome 150: centred 30, end 60,
+// column centred 30, column end 60, stretched child 80 high, start 0.
+TEST(FlexStretchRealignTest, AStretchedItemPlacesItsChildrenInItsNewHeight) {
+    const auto child = [](const std::string& item_style) {
+        StretchPage page("<div class=\"row\"><div class=\"item\" style=\"" + item_style +
+                             "\"><div id=\"a\"></div></div><div class=\"tall\"></div></div>",
+                         ".row{display:flex;width:300px}.item{display:flex;width:100px}"
+                         "#a{width:20px;min-height:20px}.tall{width:50px;height:80px}");
+        EXPECT_FLOAT_EQ(page.rect_of("item").height, 80.0f) << item_style;
+        return page.rect_of("a");
+    };
+    EXPECT_FLOAT_EQ(child("align-items:center").y, 30.0f);
+    EXPECT_FLOAT_EQ(child("align-items:flex-end").y, 60.0f);
+    EXPECT_FLOAT_EQ(child("flex-direction:column;justify-content:center").y, 30.0f);
+    EXPECT_FLOAT_EQ(child("flex-direction:column;justify-content:flex-end").y, 60.0f);
+    EXPECT_FLOAT_EQ(child("align-items:flex-start").y, 0.0f);
+    // The default: the item's own items stretch with it.
+    EXPECT_FLOAT_EQ(child("").height, 80.0f);
+    EXPECT_FLOAT_EQ(child("").y, 0.0f);
+}
+
+// The same six in a row that STATES its height, where the stretched size is
+// known before the item is laid out.
+TEST(FlexStretchRealignTest, ARowWithADefiniteHeightLaysItsStretchedItemsOutOnceAtThatHeight) {
+    const auto page_for = [](const std::string& item_style) {
+        return std::make_unique<StretchPage>(
+            "<div class=\"row\"><div class=\"item\" style=\"" + item_style + "\"><div id=\"a\"></div></div></div>",
+            ".row{display:flex;width:300px;height:80px}.item{display:flex;width:100px}"
+            "#a{width:20px;min-height:20px}");
+    };
+    EXPECT_FLOAT_EQ(page_for("align-items:center")->rect_of("a").y, 30.0f);
+    EXPECT_FLOAT_EQ(page_for("align-items:flex-end")->rect_of("a").y, 60.0f);
+    EXPECT_FLOAT_EQ(page_for("flex-direction:column;justify-content:center")->rect_of("a").y, 30.0f);
+    EXPECT_FLOAT_EQ(page_for("")->rect_of("a").height, 80.0f);
+
+    // Once: stretching costs the item no layout beyond what the same row
+    // costs it with nothing stretched (`align-items: flex-start` on the row).
+    const auto item_layouts = [](const std::string& row_style) {
+        StretchPage page("<div class=\"row\" style=\"" + row_style +
+                             "\"><div class=\"item\" style=\"align-items:center\"><div id=\"a\"></div></div></div>",
+                         ".row{display:flex;width:300px;height:80px}.item{display:flex;width:100px}"
+                         "#a{width:20px;min-height:20px}");
+        const auto* item = StretchPage::find(page.root.get(), "class", "item");
+        return item ? item->layout_calls_this_pass() : 0u;
+    };
+    EXPECT_GT(item_layouts(""), 0u);
+    EXPECT_EQ(item_layouts(""), item_layouts("align-items:flex-start"));
 }
