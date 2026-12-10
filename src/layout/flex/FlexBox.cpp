@@ -78,6 +78,19 @@ struct FlexItem {
     float shrink_floor = -1.0f;
 };
 
+// The border-box height a row gives an item it stretches: the room the line
+// leaves it, held inside the item's own `min-height`/`max-height` (CSS Flexbox
+// 9.4 step 11, "clamped according to the item's used min and max cross
+// sizes"). Every stretch site goes through here because the height it imposes
+// outranks whatever the item computes for itself, so the item's own layout
+// never gets to apply those limits: a `min-height: 120px` item in an 80px row
+// came out 80 (T-LAYOUT-FLEX-STRETCH-MINMAX-1).
+float stretched_cross_height(const FlexItem& item, float line_room, std::optional<float> percent_height_basis) {
+    return Metrics::clamp_border_box_height_to_min_max(item.box->get_computed_style(),
+                                                       Metrics::compute_insets(*item.box), std::max(0.0f, line_room),
+                                                       percent_height_basis);
+}
+
 // `HB_DEBUG_FLEX=<text>`: for every flex container whose tag, class or id
 // contains <text>, log the sizes each line was resolved from -- the available
 // main size and, per item, where the flex base size came from, the base, the
@@ -682,8 +695,9 @@ void FlexBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
                 const bool stretches = align == ComputedStyle::AlignItems::Stretch && !item.has_explicit_cross;
                 const std::optional<float> stretched_up_front =
                     stretches && !wrap && definite_content_height.has_value()
-                        ? std::optional<float>(
-                              std::max(0.0f, *definite_content_height - item.margins.top - item.margins.bottom))
+                        ? std::optional<float>(stretched_cross_height(
+                              item, *definite_content_height - item.margins.top - item.margins.bottom,
+                              definite_content_height))
                         : std::nullopt;
                 item.restretch_promised =
                     stretches && !stretched_up_front.has_value() &&
@@ -865,7 +879,8 @@ void FlexBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
                         // strength of this call, so skipping it because the
                         // stretch turned out to be a no-op would leave those
                         // subtrees laid out for a height nobody ever confirmed.
-                        const float stretched = line.cross - cross_margin_start - cross_margin_end;
+                        const float stretched = stretched_cross_height(
+                            item, line.cross - cross_margin_start - cross_margin_end, definite_content_height);
                         LayoutInput restretch{Rect{0.0f, 0.0f, item.target_main, 0.0f}, constraint,
                                               metrics.content_width, definite_content_height};
                         restretch.imposed_width = item.target_main;
@@ -890,7 +905,8 @@ void FlexBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
                         // shows on real pages: a `height: 100%` child of a
                         // stretched flex item came out zero.
                         Rect rect = item.box->get_rect();
-                        const float stretched = line.cross - cross_margin_start - cross_margin_end;
+                        const float stretched = stretched_cross_height(
+                            item, line.cross - cross_margin_start - cross_margin_end, definite_content_height);
                         if (stretched > rect.height) {
                             rect.height = stretched;
                             item.box->set_rect(rect);
@@ -945,25 +961,8 @@ void FlexBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
     }
 
     // Honor min/max height like other boxes.
-    if (style) {
-        auto resolve_height = [&](const ComputedStyle::LengthValue& value) -> std::optional<float> {
-            const auto resolved = Metrics::resolve_percent_axis(value, input.percent_height_basis);
-            if (!resolved.has_value()) {
-                return std::nullopt;
-            }
-            return Metrics::resolve_border_box_height(style, *resolved, insets);
-        };
-        if (style->min_height.has_value()) {
-            if (auto target = resolve_height(*style->min_height)) {
-                m_rect.height = std::max(m_rect.height, *target);
-            }
-        }
-        if (style->max_height.has_value()) {
-            if (auto target = resolve_height(*style->max_height)) {
-                m_rect.height = std::min(m_rect.height, *target);
-            }
-        }
-    }
+    m_rect.height =
+        Metrics::clamp_border_box_height_to_min_max(style, insets, m_rect.height, input.percent_height_basis);
 }
 
 }  // namespace Hummingbird::Layout

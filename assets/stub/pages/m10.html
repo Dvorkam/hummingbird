@@ -1270,9 +1270,20 @@
         <div style="display: flex; width: 420px; margin: 0 0 6px 0; border: 1px solid #b8c4d8; height: 56px">
           <div style="display: flex; align-items: flex-end; width: 200px; background: #e6eefc"><span style="background: #f0d9a8">6 bottom</span></div>
         </div>
+        <p style="margin: 0 0 4px 0">7 and 8: the same 56px row, and the item limits its own height. 7
+          says <code>max-height: 28px</code>: the blue box stops halfway down the row. 8 says
+          <code>min-height: 80px</code>: the blue box runs out of the bottom of the row. Each label
+          is in the middle of its own blue box.</p>
+        <div style="display: flex; width: 420px; margin: 0 0 6px 0; border: 1px solid #b8c4d8; height: 56px">
+          <div style="display: flex; align-items: center; width: 200px; max-height: 28px; background: #e6eefc"><span style="background: #f0d9a8">7 at most 28</span></div>
+        </div>
+        <div style="display: flex; width: 420px; margin: 0 0 30px 0; border: 1px solid #b8c4d8; height: 56px">
+          <div style="display: flex; align-items: center; width: 200px; min-height: 80px; background: #e6eefc"><span style="background: #f0d9a8">8 at least 80</span></div>
+        </div>
         <p class="note">Added in M10: a flex item stretched to its line is laid out at its stretched
           height, so its own <code>align-items</code> and <code>justify-content</code> place its
-          children in the height it ends up with.</p>
+          children in the height it ends up with. The stretched height stays inside the
+          item&rsquo;s own <code>min-height</code> and <code>max-height</code>.</p>
       </div>
 
       <div class="card">

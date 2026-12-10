@@ -1777,3 +1777,135 @@ TEST(FlexStretchRealignTest, ARowWithADefiniteHeightLaysItsStretchedItemsOutOnce
     EXPECT_GT(item_layouts(""), 0u);
     EXPECT_EQ(item_layouts(""), item_layouts("align-items:flex-start"));
 }
+
+namespace {
+
+// One probe case: the markup as it was shown to Chrome, and the rects of the
+// stretched item (`.it`) and of its child (`.ch`), each relative to its parent.
+struct StretchProbe {
+    Rect item;
+    Rect child;
+};
+
+StretchProbe stretch_probe(const std::string& html) {
+    StretchPage page(html, "");
+    return {page.rect_of("it"), page.rect_of("ch")};
+}
+
+const char* const kCentredChild = "<div class=\"ch\" style=\"width:20px;height:20px\"></div>";
+const char* const kTallSibling = "<div style=\"width:20px;height:80px\"></div>";
+
+}  // namespace
+
+// T-LAYOUT-FLEX-STRETCH-MINMAX-1. A stretched item's cross size is "clamped
+// according to the item's used min and max cross sizes" (CSS Flexbox 9.4 step
+// 11). Laying the item out AT its stretched height imposed that height over
+// whatever the item computed for itself, limits included, so `min-height: 120px`
+// in an 80px row came out 80 where it had been 120 the day before; and
+// `max-height` had never been honoured, because growing the rect did not ask.
+//
+// Markup verbatim from the probes shown to Chrome 150 (c03 and c04 of
+// `albers-s061/`, the rest of `euclid-minmax/`); every number is Chrome's.
+TEST(FlexStretchRealignTest, AStretchedItemStaysInsideItsOwnMinAndMaxHeight) {
+    const std::string definite = "<div style=\"display:flex;width:300px;height:80px\">";
+    const std::string automatic = std::string("<div style=\"display:flex;width:300px\">") + kTallSibling;
+    const std::string centring = "display:flex;align-items:center";
+
+    // c04, the regression: the row is 80, the item says at least 120.
+    auto probe = stretch_probe(definite + "<div class=\"it\" style=\"width:100px;min-height:120px;" + centring + "\">" +
+                               kCentredChild + "</div></div>");
+    EXPECT_FLOAT_EQ(probe.item.height, 120.0f);
+    EXPECT_FLOAT_EQ(probe.child.y, 50.0f);
+
+    // c03: at most 40, and its child is centred in the 40.
+    probe = stretch_probe(definite + "<div class=\"it\" style=\"width:100px;max-height:40px;" + centring + "\">" +
+                          kCentredChild + "</div></div>");
+    EXPECT_FLOAT_EQ(probe.item.height, 40.0f);
+    EXPECT_FLOAT_EQ(probe.child.y, 10.0f);
+
+    // d05: a percentage limit resolves against the row's definite height.
+    probe = stretch_probe(definite + "<div class=\"it\" style=\"width:100px;max-height:50%;" + centring + "\">" +
+                          kCentredChild + "</div></div>");
+    EXPECT_FLOAT_EQ(probe.item.height, 40.0f);
+    EXPECT_FLOAT_EQ(probe.child.y, 10.0f);
+
+    // d06, d07: the limit is a content-box height unless the item says
+    // otherwise, and the stretched size is a border-box one.
+    probe = stretch_probe(definite + "<div class=\"it\" style=\"width:100px;padding:10px;max-height:40px;" + centring +
+                          "\">" + kCentredChild + "</div></div>");
+    EXPECT_FLOAT_EQ(probe.item.height, 60.0f);
+    EXPECT_FLOAT_EQ(probe.child.y, 20.0f);
+    probe = stretch_probe(definite +
+                          "<div class=\"it\" style=\"width:100px;padding:10px;box-sizing:border-box;max-height:40px;" +
+                          centring + "\">" + kCentredChild + "</div></div>");
+    EXPECT_FLOAT_EQ(probe.item.height, 40.0f);
+    EXPECT_FLOAT_EQ(probe.child.y, 10.0f);
+
+    // d09: the limit holds against content taller than it, too.
+    probe = stretch_probe(definite + "<div class=\"it\" style=\"width:100px;max-height:40px\">"
+                                     "<div class=\"ch\" style=\"height:200px\"></div></div></div>");
+    EXPECT_FLOAT_EQ(probe.item.height, 40.0f);
+    EXPECT_FLOAT_EQ(probe.child.height, 200.0f);
+
+    // d10: the item's margins come off the row before the minimum is applied.
+    probe = stretch_probe(definite + "<div class=\"it\" style=\"width:100px;margin:10px 0;min-height:120px;" +
+                          centring + "\">" + kCentredChild + "</div></div>");
+    EXPECT_FLOAT_EQ(probe.item.y, 10.0f);
+    EXPECT_FLOAT_EQ(probe.item.height, 120.0f);
+    EXPECT_FLOAT_EQ(probe.child.y, 50.0f);
+
+    // The same limits in a row whose height comes from a taller sibling, where
+    // the stretched size is only known once the line is. d03 and d04 hold a
+    // child placed by the item's height (the item is laid out again); d08 and
+    // d11 hold one that is not (the rect is grown).
+    probe = stretch_probe(automatic + "<div class=\"it\" style=\"width:100px;max-height:40px;" + centring + "\">" +
+                          kCentredChild + "</div></div>");
+    EXPECT_FLOAT_EQ(probe.item.height, 40.0f);
+    EXPECT_FLOAT_EQ(probe.child.y, 10.0f);
+    probe = stretch_probe(automatic + "<div class=\"it\" style=\"width:100px;min-height:120px;" + centring + "\">" +
+                          kCentredChild + "</div></div>");
+    EXPECT_FLOAT_EQ(probe.item.height, 120.0f);
+    // Not asserted: Chrome centres the child at y=50 here; this engine leaves
+    // it at 0, because the item is itself a row with ONLY a min-height and
+    // such a row does not align in the height its minimum gave it. That is
+    // T-LAYOUT-STRETCH-REALIGN-SITES-1 ("a row with only `min-height`"), with
+    // or without a stretch above it.
+    probe = stretch_probe(automatic + "<div class=\"it\" style=\"width:100px;max-height:40px\">"
+                                      "<div class=\"ch\" style=\"height:10px\"></div></div></div>");
+    EXPECT_FLOAT_EQ(probe.item.height, 40.0f);
+    probe = stretch_probe(automatic + "<div class=\"it\" style=\"width:100px;min-height:120px\">"
+                                      "<div class=\"ch\" style=\"height:10px\"></div></div></div>");
+    EXPECT_FLOAT_EQ(probe.item.height, 120.0f);
+}
+
+// c02 of the same probes, owed since S061: content taller than a row that
+// states its height does not make the stretched item taller. The item is the
+// row's height and its content overflows it (Chrome: item 80, child 200).
+TEST(FlexStretchRealignTest, AStretchedItemIsExactlyAsTallAsADefiniteRowWhateverItHolds) {
+    const auto probe = stretch_probe("<div style=\"display:flex;width:300px;height:80px\">"
+                                     "<div class=\"it\" style=\"width:100px\">"
+                                     "<div class=\"ch\" style=\"height:200px\"></div></div></div>");
+    EXPECT_FLOAT_EQ(probe.item.height, 80.0f);
+    EXPECT_FLOAT_EQ(probe.child.height, 200.0f);
+}
+
+// The other direction: a column stretches its items' WIDTH, held inside their
+// min/max-width (d01, d02, d12; Chrome's numbers).
+TEST(FlexStretchRealignTest, AStretchedColumnItemStaysInsideItsOwnMinAndMaxWidth) {
+    const std::string column = "<div style=\"display:flex;flex-direction:column;width:300px\">";
+    auto probe = stretch_probe(column + "<div class=\"it\" style=\"max-width:100px\">"
+                                        "<div class=\"ch\" style=\"height:20px\"></div></div></div>");
+    EXPECT_FLOAT_EQ(probe.item.width, 100.0f);
+    EXPECT_FLOAT_EQ(probe.child.width, 100.0f);
+
+    probe = stretch_probe(column + "<div class=\"it\" style=\"min-width:400px\">"
+                                   "<div class=\"ch\" style=\"height:20px\"></div></div></div>");
+    EXPECT_FLOAT_EQ(probe.item.width, 400.0f);
+    EXPECT_FLOAT_EQ(probe.child.width, 400.0f);
+
+    probe = stretch_probe("<div style=\"display:flex;flex-direction:column;width:300px;height:100px\">"
+                          "<div class=\"it\" style=\"max-width:100px;display:flex;justify-content:center\">" +
+                          std::string(kCentredChild) + "</div></div>");
+    EXPECT_FLOAT_EQ(probe.item.width, 100.0f);
+    EXPECT_FLOAT_EQ(probe.child.x, 40.0f);
+}
