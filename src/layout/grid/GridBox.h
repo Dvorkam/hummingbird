@@ -57,10 +57,19 @@ public:
     // Larger than `kMaxTracks` because a row made by placement costs one
     // record, not an entry in every matching element's style, and because
     // pages do have long grids: a list of N items in one column is N rows, and
-    // a masonry grid (`grid-auto-rows: 10px`, items spanning thirty rows) is
-    // tens of rows per item. Ten thousand is the range the specification says
-    // a limit "should accommodate" and the number Firefox clamps at.
-    static constexpr int kMaxRows = 10000;
+    // a masonry grid with `grid-auto-rows: 1px` has a row for every pixel of
+    // its height, ten thousand of them on a page 10 000px tall.
+    //
+    // The specification says a limit "should accommodate lines in the range
+    // [-10000, 10000]". This is ten times that, because what happens past
+    // the limit is not a slower or a shorter page but items painted on top of
+    // each other, which a reader cannot interpret. It is not more, because
+    // auto-placement of an item taller than one row still looks at the item's
+    // whole span from every row its cursor passes (rows x span,
+    // T-LAYOUT-GRID-AUTO-CURSOR-ROW-STEP-1): the worst page measured, ten
+    // thousand auto-placed items a thousand rows high, takes a few hundred
+    // milliseconds at this limit and would take seconds at a million.
+    static constexpr int kMaxRows = 100000;
 
     // Track-sized steps taken by grid layout since the last reset: tracks
     // written out from a template, columns visited by the `auto-fit` collapse,
