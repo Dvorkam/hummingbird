@@ -1808,21 +1808,49 @@
           <div style="height: 20px; background: #f0d9a8">5rem</div>
           <div style="height: 20px; background: #e5c98c">10rem</div>
         </div>
-        <p style="margin: 0 0 4px 0">3. Not yet: <code>grid-template-columns: repeat(auto-fill, 4.375rem)</code>
-          should put these six boxes side by side, 70px each. The style now carries the column list, but
-          layout does not count the columns yet, so they are still stacked in one column.</p>
-        <div style="display: grid; grid-template-columns: repeat(auto-fill, 4.375rem); width: 480px">
-          <div style="height: 20px; background: #fce6e6">1</div>
-          <div style="height: 20px; background: #f5d0d0">2</div>
-          <div style="height: 20px; background: #fce6e6">3</div>
-          <div style="height: 20px; background: #f5d0d0">4</div>
-          <div style="height: 20px; background: #fce6e6">5</div>
-          <div style="height: 20px; background: #f5d0d0">6</div>
+        <p style="margin: 0 0 4px 0">3. <code>grid-template-columns: repeat(auto-fill, 4.375rem)</code>, the
+          rule of seznam.cz's services panel, in a 480px box: as many 70px columns as fit, which is six,
+          so boxes 1 to 6 are side by side and 7 and 8 start a second row. Before, all eight were stacked
+          in one column.</p>
+        <div style="display: grid; grid-template-columns: repeat(auto-fill, 4.375rem); width: 480px; border: 1px solid #b8c4d8; margin: 0 0 10px 0">
+          <div style="height: 20px; background: #e6eefc">1</div>
+          <div style="height: 20px; background: #cfdcf5">2</div>
+          <div style="height: 20px; background: #e6eefc">3</div>
+          <div style="height: 20px; background: #cfdcf5">4</div>
+          <div style="height: 20px; background: #e6eefc">5</div>
+          <div style="height: 20px; background: #cfdcf5">6</div>
+          <div style="height: 20px; background: #e6eefc">7</div>
+          <div style="height: 20px; background: #cfdcf5">8</div>
+        </div>
+        <p style="margin: 0 0 4px 0">4. The same grid with a 10px gap in a 310px box: four columns need
+          310px with their three gaps, so exactly four fit and box 5 wraps.</p>
+        <div style="display: grid; grid-template-columns: repeat(auto-fill, 4.375rem); gap: 10px; width: 310px; border: 1px solid #b8c4d8; margin: 0 0 10px 0">
+          <div style="height: 20px; background: #e6eefc">1</div>
+          <div style="height: 20px; background: #cfdcf5">2</div>
+          <div style="height: 20px; background: #e6eefc">3</div>
+          <div style="height: 20px; background: #cfdcf5">4</div>
+          <div style="height: 20px; background: #e6eefc">5</div>
+        </div>
+        <p style="margin: 0 0 4px 0">5. <code>repeat(auto-fill, minmax(100px, 1fr))</code> (blue) and
+          <code>repeat(auto-fit, minmax(100px, 1fr))</code> (yellow), two items in a 400px box. Four
+          columns fit either way. <code>auto-fill</code> keeps the two empty ones, so the blue items are
+          100px each and half the box stays empty; <code>auto-fit</code> collapses them, so the yellow
+          items share the whole box, 200px each.</p>
+        <div style="display: grid; grid-template-columns: repeat(auto-fill, minmax(100px, 1fr)); width: 400px; border: 1px solid #b8c4d8; margin: 0 0 4px 0">
+          <div style="height: 20px; background: #e6eefc">fill 1</div>
+          <div style="height: 20px; background: #cfdcf5">fill 2</div>
+        </div>
+        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(100px, 1fr)); width: 400px; border: 1px solid #b8c4d8; margin: 0 0 10px 0">
+          <div style="height: 20px; background: #f0d9a8">fit 1</div>
+          <div style="height: 20px; background: #e5c98c">fit 2</div>
         </div>
         <p class="note">Added in M10: gaps and grid tracks keep their length unit (<code>rem</code>,
           <code>vw</code>, <code>in</code>, &hellip;), and a track list the engine cannot represent is
-          dropped and named in the log. Rows 1 and 2 landed; row 3 shows the half of
-          <code>repeat(auto-fill | auto-fit, &hellip;)</code> that has not (the column count, in layout).</p>
+          dropped and named in the log. <code>repeat(auto-fill | auto-fit, &hellip;)</code> repeats its
+          tracks as often as the box's width allows (gaps counted, at least once), and
+          <code>auto-fit</code> drops the repetitions left empty. Not yet: a grid's
+          <code>justify-content</code> (seznam.cz spreads its columns with <code>space-evenly</code>;
+          here they start at the left).</p>
       </div>
 
       <div class="card">

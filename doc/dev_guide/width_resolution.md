@@ -82,6 +82,7 @@ the clamp — a `min-width: 100px` inline-block reading "hi" was 16px wide, and 
 | Replaced (`img`, `video`) | `ReplacedElementUtils` | containing block, plus the intrinsic aspect ratio | Legitimately separate: an intrinsic ratio can supply a width from a height. |
 | Flex item (main axis) | `FlexBox` basis resolution | the flex container's content width | `flex-basis` wins over `width`. The item is then laid out with `imposed_width` = its flexed main size and resolves none of its own width: handed the flexed size as SPACE instead, a `width: 50%` item resolved its percentage again against it. |
 | Grid item | `GridBox` | the track | Only reads `width.has_value()` as a flag; the track sizing decides. |
+| Grid CONTAINER counting `repeat(auto-fill \| auto-fit)` | `inline_auto_repeat_space` in `GridBox.cpp` | its own used content width (from `compute_box_metrics`) in a definite pass | Does not resolve a width; asks whether there is one to count against. In an intrinsic pass the content width is a probe, so it reads the grid's own `width`, then `max_width`, then `min_width`, **non-percentage only** (the `length_constrains` rule), converted to a content width by `resolve_border_box_width`. None of them: one repetition (CSS Grid 1 §7.2.3.2). |
 
 ## Exceptions, and why each is one
 

@@ -1,6 +1,8 @@
 #include "layout/grid/GridBox.h"
 
 #include <algorithm>
+#include <cmath>
+#include <cstddef>
 #include <optional>
 #include <vector>
 
@@ -46,6 +48,118 @@ GridTrack track_at(const std::vector<GridTrack>& tracks, int index, GridTrack fa
     return fallback;
 }
 
+// The content-box space an axis has for counting `repeat(auto-fill | auto-fit)`
+// repetitions (CSS Grid 1 §7.2.3.2). `limit` is the size the repetitions must
+// not overflow: the definite size, or failing that the max size. `minimum` is
+// asked only when there is no limit.
+struct AutoRepeatSpace {
+    std::optional<float> limit;
+    std::optional<float> minimum;
+};
+
+// The inline axis. In a definite pass the used content width is the answer,
+// whatever produced it (`compute_box_metrics` has applied width, max-width and
+// min-width already). In an intrinsic pass that width is a measurement probe,
+// and only a length the author wrote is definite; a percentage has nothing to
+// be a percentage of (`length_constrains`).
+AutoRepeatSpace inline_auto_repeat_space(const ComputedStyle* style, SizeConstraint constraint, float content_width,
+                                         const Metrics::Insets& insets) {
+    if (!is_intrinsic_measurement(constraint)) {
+        return {content_width, std::nullopt};
+    }
+    const auto written = [&](const std::optional<ComputedStyle::LengthValue>& length) -> std::optional<float> {
+        if (!style || !length.has_value() || length->has_percent) {
+            return std::nullopt;
+        }
+        return Metrics::content_width(Metrics::resolve_border_box_width(style, length->px, insets), insets);
+    };
+    if (!style) {
+        return {};
+    }
+    if (const auto width = written(style->width)) {
+        return {width, std::nullopt};
+    }
+    return {written(style->max_width), written(style->min_width)};
+}
+
+// A track list with its auto-repeat group written out, and where the
+// repetitions sit in it.
+struct ExpandedTracks {
+    std::vector<GridTrack> tracks;
+    int repeat_begin = 0;         // index of the first repeated track
+    int repeat_end = 0;           // one past the last
+    bool collapse_empty = false;  // `auto-fit`
+};
+
+// How many times the group is repeated: the largest count whose tracks and
+// gaps do not overflow `space.limit`; with no limit, the smallest count that
+// reaches `space.minimum`; with neither, one. Never less than one. Explicit
+// tracks beside the group take their share first, and a track with no definite
+// size (fr, auto) counts as zero.
+int auto_repeat_count(const std::vector<GridTrack>& explicit_tracks, const ComputedStyle::GridAutoRepeat& repeat,
+                      float gap, const AutoRepeatSpace& space) {
+    // Far more columns than any real page asks for, and a ceiling on what a
+    // one-pixel track in a huge container can allocate.
+    constexpr int kMaxRepetitions = 1000;
+    const std::optional<float> target = space.limit.has_value() ? space.limit : space.minimum;
+    if (!target.has_value()) {
+        return 1;
+    }
+    const auto counted = [&](const GridTrack& track) {
+        switch (track.kind) {
+            case GridTrack::Kind::Fixed:
+                return std::max(0.0f, track.value);
+            case GridTrack::Kind::Percent:
+                return std::max(0.0f, track.value * 0.01f * *target);
+            case GridTrack::Kind::Fr:
+            case GridTrack::Kind::Auto:
+                return 0.0f;
+        }
+        return 0.0f;
+    };
+    const float explicit_count = static_cast<float>(explicit_tracks.size());
+    float taken = (explicit_count - 1.0f) * gap;  // N groups add N * group_count gaps
+    for (const auto& track : explicit_tracks) {
+        taken += counted(track);
+    }
+    float per_repetition = static_cast<float>(repeat.count_sizes.size()) * gap;
+    for (const auto& track : repeat.count_sizes) {
+        per_repetition += counted(track);
+    }
+    if (per_repetition <= 0.0f) {
+        return 1;
+    }
+    // A sum of float tracks that is an exact fit must count as a fit: a
+    // hundredth of a pixel of slack, on the space and not on the ratio.
+    constexpr float kSlack = 0.01f;
+    const float room = *target - taken;
+    const float count = space.limit.has_value() ? std::floor((room + kSlack) / per_repetition)
+                                                : std::ceil((room - kSlack) / per_repetition);
+    return static_cast<int>(std::clamp(count, 1.0f, static_cast<float>(kMaxRepetitions)));
+}
+
+ExpandedTracks expand_auto_repeat(const std::vector<GridTrack>& explicit_tracks,
+                                  const ComputedStyle::GridAutoRepeat& repeat, float gap,
+                                  const AutoRepeatSpace& space) {
+    ExpandedTracks expanded;
+    if (repeat.mode == ComputedStyle::GridAutoRepeat::Mode::None || repeat.tracks.empty()) {
+        expanded.tracks = explicit_tracks;
+        return expanded;
+    }
+    const int count = auto_repeat_count(explicit_tracks, repeat, gap, space);
+    const size_t insert_at = std::min(repeat.insert_at, explicit_tracks.size());
+    expanded.tracks.assign(explicit_tracks.begin(), explicit_tracks.begin() + static_cast<std::ptrdiff_t>(insert_at));
+    expanded.repeat_begin = static_cast<int>(expanded.tracks.size());
+    for (int i = 0; i < count; ++i) {
+        expanded.tracks.insert(expanded.tracks.end(), repeat.tracks.begin(), repeat.tracks.end());
+    }
+    expanded.repeat_end = static_cast<int>(expanded.tracks.size());
+    expanded.tracks.insert(expanded.tracks.end(), explicit_tracks.begin() + static_cast<std::ptrdiff_t>(insert_at),
+                           explicit_tracks.end());
+    expanded.collapse_empty = repeat.mode == ComputedStyle::GridAutoRepeat::Mode::AutoFit;
+    return expanded;
+}
+
 float horizontal_margins(const GridItem& item) {
     return item.margins.left + item.margins.right;
 }
@@ -67,16 +181,27 @@ void GridBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
     // own percentage heights both resolve against it.
     const std::optional<float> container_content_height = Metrics::offered_content_height(*this, input, insets);
 
-    const std::vector<GridTrack> empty_tracks;
-    const std::vector<GridTrack>& col_tracks = style ? style->grid_template_columns : empty_tracks;
-    const std::vector<GridTrack>& row_tracks = style ? style->grid_template_rows : empty_tracks;
     const GridTrack auto_row = style ? style->grid_auto_rows : GridTrack::automatic();
     const float column_gap = style ? style->column_gap : 0.0f;
     const float row_gap = style ? style->row_gap : 0.0f;
 
+    // The track lists, with any `repeat(auto-fill | auto-fit, ...)` written out
+    // for the space this container has. Rows count against a definite height
+    // only (no max-height / min-height step yet).
+    ExpandedTracks columns;
+    ExpandedTracks rows;
+    if (style) {
+        columns = expand_auto_repeat(style->grid_template_columns, style->grid_auto_repeat_columns, column_gap,
+                                     inline_auto_repeat_space(style, constraint, content_width, insets));
+        rows = expand_auto_repeat(style->grid_template_rows, style->grid_auto_repeat_rows, row_gap,
+                                  AutoRepeatSpace{container_content_height, std::nullopt});
+    }
+    std::vector<GridTrack>& col_tracks = columns.tracks;
+    const std::vector<GridTrack>& row_tracks = rows.tracks;
+
     // A grid always has at least one column; without an explicit template it is a
     // single flexible column (items stack in one column).
-    const int num_cols = std::max<int>(1, static_cast<int>(col_tracks.size()));
+    int num_cols = std::max<int>(1, static_cast<int>(col_tracks.size()));
 
     // Collect in-flow items and read their placement.
     std::vector<GridItem> items;
@@ -175,6 +300,36 @@ void GridBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
         item.col = col;
         item.row = row;
         mark(row, col, rspan, cspan);
+    }
+
+    // `auto-fit`: a repetition's track that holds no item collapses to nothing,
+    // and the gaps on either side of it collapse into one (CSS Grid 1
+    // §7.2.3.2). A track no item touches can simply leave the grid, with the
+    // columns after it moving down: the same geometry, and nothing downstream
+    // has to know about zero-width tracks or uneven gaps. Columns only: this
+    // grid creates no row beyond the last one an item is placed in, so a
+    // repeated row is empty only between explicitly placed items.
+    if (columns.collapse_empty) {
+        std::vector<int> new_index(num_cols, 0);
+        int kept = 0;
+        for (int c = 0; c < num_cols; ++c) {
+            bool empty = c >= columns.repeat_begin && c < columns.repeat_end;
+            for (size_t r = 0; empty && r < occupied.size(); ++r) {
+                empty = !occupied[r][c];
+            }
+            new_index[c] = kept;
+            if (empty) {
+                col_tracks.erase(col_tracks.begin() + kept);
+            } else {
+                ++kept;
+            }
+        }
+        // An item always sits in columns that are not empty, so its span stays
+        // contiguous; with no items at all one column remains, as for any grid.
+        for (auto& item : items) {
+            item.col = new_index[item.col];
+        }
+        num_cols = std::max(1, kept);
     }
 
     const int num_rows = std::max<int>(1, static_cast<int>(occupied.size()));
