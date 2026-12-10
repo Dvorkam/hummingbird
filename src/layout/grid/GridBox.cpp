@@ -216,30 +216,53 @@ public:
         return col;
     }
 
-    bool is_free(int row, int rspan, int col, int cspan) const {
+    // The first row of [row, row + rspan) in which some of the `cspan` columns
+    // from `col` are taken, or -1 when the whole area is free.
+    int first_blocked_row(int row, int rspan, int col, int cspan) const {
         const int last = std::min(row + rspan, row_count());
         for (int r = row; r < last; ++r) {
             GridBox::count_track_steps(1);
             const auto blocker = first_range_ending_after(m_rows[r], col);
             if (blocker != m_rows[r].end() && blocker->begin < col + cspan) {
-                return false;
+                return r;
             }
         }
-        return true;
+        return -1;
     }
 
-    // The first row from which an item of this span fits at `col`. Cells are
-    // only ever taken, never given back, so a row that did not fit one item
-    // does not fit the next one asking the same question: the search resumes
-    // where the last one for the same column and span ended. A thousand items
-    // in `grid-column: 2` used to walk the column from the top a thousand times.
-    int first_free_row(int col, int rspan, int cspan) {
-        const uint64_t key =
-            (static_cast<uint64_t>(col) << 40) | (static_cast<uint64_t>(cspan) << 20) | static_cast<uint64_t>(rspan);
-        int& row = m_first_candidate_row[key];
-        while (!is_free(row, rspan, col, cspan)) {
-            ++row;
+    // The first row from which an item of this span fits at `col`, and never
+    // a row from which it would end past `row_limit`: with no fit above it the
+    // answer is the last area inside the limit, taken or not.
+    //
+    // Cells are only ever taken, never given back, so a row that did not fit
+    // one item does not fit the next one asking the same question. Three
+    // things follow, and each removes a walk that the page could multiply:
+    //  - the search for one (column, spans) resumes where its last one ended.
+    //    A thousand items in `grid-column: 2` walked the column from the top
+    //    a thousand times;
+    //  - it never starts above the first row in which these columns are free
+    //    AT ALL, which is remembered per (column, column span) and so shared
+    //    by every row span. An area cannot start on a taken row whatever its
+    //    height. Without it each new row span walked the column from the top:
+    //    ten thousand items with a thousand different spans took 13.7 s;
+    //  - a candidate that fails on its Nth row is followed by the row after
+    //    that one, not by the next row: no area starting in between can avoid
+    //    the same taken row. So one search visits a row once.
+    int first_free_row(int col, int rspan, int cspan, int row_limit) {
+        const uint64_t columns_key = (static_cast<uint64_t>(col) << 40) | (static_cast<uint64_t>(cspan) << 20);
+        int& first_open_row = m_first_open_row[columns_key];
+        while (first_blocked_row(first_open_row, 1, col, cspan) >= 0) {
+            ++first_open_row;
         }
+        const int last_start = std::max(0, row_limit - rspan);
+        int& row = m_first_candidate_row[columns_key | static_cast<uint64_t>(rspan)];
+        row = std::max(row, first_open_row);
+        while (row < last_start) {
+            const int blocked = first_blocked_row(row, rspan, col, cspan);
+            if (blocked < 0) break;
+            row = blocked + 1;
+        }
+        row = std::min(row, last_start);
         return row;
     }
 
@@ -281,6 +304,9 @@ private:
     }
 
     std::vector<std::vector<ColumnRange>> m_rows;
+    // Keyed by column and column span: the first row where those columns are free.
+    std::unordered_map<uint64_t, int> m_first_open_row;
+    // Keyed by column and both spans: where the last search for a row ended.
     std::unordered_map<uint64_t, int> m_first_candidate_row;
 };
 
@@ -379,19 +405,25 @@ void GridBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
         if (col >= 0 && row >= 0) {
             // Fully explicit.
         } else if (col >= 0) {
-            row = occupied.first_free_row(col, rspan, cspan);
+            row = occupied.first_free_row(col, rspan, cspan, kMaxRows);
         } else if (row >= 0) {
             col = occupied.first_free_column(row, rspan, 0, cspan);
             if (col + cspan > num_cols) col = 0;  // no fit: overlap at column 0 (edge case)
         } else {
-            row = cursor_row;
-            col = cursor_col;
+            // The cursor stops at the last area inside the row limit: an
+            // item with no room above it is put there, at column 0, over
+            // whatever is there (CSS Grid 1 section 5.4), and so is every
+            // item after it.
+            const int last_start = kMaxRows - rspan;
+            row = std::min(cursor_row, last_start);
+            col = row == cursor_row ? cursor_col : 0;
             while (true) {
                 if (col + cspan <= num_cols) {
                     col = occupied.first_free_column(row, rspan, col, cspan);
                 }
                 if (col + cspan <= num_cols) break;
                 col = 0;
+                if (row == last_start) break;
                 ++row;
             }
             cursor_row = row;
