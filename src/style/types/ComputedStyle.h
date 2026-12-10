@@ -487,51 +487,37 @@ struct ComputedStyle {
     ListStylePosition list_style_position = ListStylePosition::Outside;
     CustomProperties custom_properties;
 
-    // --- Generated content (T-CSS-GENERATED-CONTENT-1, geometry slice) ------
+    // --- Generated content (T-CSS-GENERATED-CONTENT-1 geometry slice, ----------
+    // --- T-CSS-GENERATED-CONTENT-TEXT-1 string slice) -----------------------
     //
     // `content`, as far as this engine renders it. Not inherited; meaningful on
-    // a `::before` / `::after` style only. `Unsupported` is every value with
-    // something to SHOW (a non-empty string, `attr()`, a counter, an image,
-    // quotes): the engine cannot render it yet, so it must not generate an
-    // empty box that looks handled. `normal` and `none` both mean "no box" on
-    // these two pseudo-elements. `Whitespace` is a string of spaces, tabs and
-    // newlines only (the `content: " "` clearfix): it renders as nothing in a
-    // block-level box whose white-space collapses, and as a space anywhere
-    // else, so the cascade decides between the two once `display` is known.
-    enum class Content { Normal, None, EmptyString, Whitespace, Unsupported };
+    // a `::before` / `::after` style only. `String` is one or more strings
+    // (`"\00BB"`, `"a" "b"`) with something in them; `content_text` then holds
+    // what they spell. `Unsupported` is every value with something to show
+    // that is NOT a plain string (`attr()`, a counter, an image, quotes, or a
+    // string mixed with one of those): the engine cannot render it, so it must
+    // not generate a box that looks handled, and the parser warns naming the
+    // value. `normal` and `none` both mean "no box" on these two
+    // pseudo-elements. `parse_content_value` (`style/parser/CssValueUtils.h`)
+    // is the one place that classifies a value.
+    enum class Content { Normal, None, EmptyString, String, Unsupported };
     Content content = Content::Normal;
-
-    // The `content` value as `consume_content_declaration` keeps it: source
-    // text, strings re-quoted with `"`. `inherit`, `initial` and `unset` read
-    // as `normal`: the initial value, and what an element's own `content`
-    // nearly always is, since `content` on an element does nothing here.
-    static constexpr std::string_view kCollapsibleSpaces = " \t\n";
-    static Content content_from_text(std::string_view text) {
-        if (text == "\"\"") return Content::EmptyString;
-        if (text.size() > 2 && text.front() == '"' && text.back() == '"' &&
-            text.substr(1, text.size() - 2).find_first_not_of(kCollapsibleSpaces) == std::string_view::npos) {
-            return Content::Whitespace;
-        }
-        std::string lowered(text);
-        for (char& c : lowered) {
-            if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
-        }
-        if (lowered == "none") return Content::None;
-        if (lowered == "normal" || lowered == "initial" || lowered == "unset" || lowered == "inherit") {
-            return Content::Normal;
-        }
-        return Content::Unsupported;
-    }
+    // The text of a `String`: UTF-8, CSS escapes decoded (`\00BB` is U+00BB,
+    // `\"` a quote, `\A` a newline), adjacent strings concatenated in order.
+    // Never empty when `content == String`, always empty otherwise. White space
+    // in it is NOT processed: it is text like a DOM text node's, and
+    // `white-space` applies to it the same way.
+    std::string content_text;
 
     // THE STYLE -> LAYOUT CONTRACT FOR GENERATED BOXES (Albers -> Euclid).
     //
     // Set on an ELEMENT's computed style, and only there, when its `::before`
     // (`::after`) generates a box. Null means "no box": no rule matched, or
-    // `content` computed to anything but `EmptyString`, or `display` to
-    // `none`, or the element generates no box of its own (`display: none`), or
-    // it is a void or replaced element (`<img>`, `<input>`, `<br>`,
-    // `<select>`, `<textarea>`, `<svg>`, `<video>`, ...), which browsers give
-    // no generated content either.
+    // `content` computed to `none`, `normal` or something unsupported, or
+    // `display` to `none`, or the element generates no box of its own
+    // (`display: none`), or it is a void or replaced element (`<img>`,
+    // `<input>`, `<br>`, `<select>`, `<textarea>`, `<svg>`, `<video>`, ...),
+    // which browsers give no generated content either.
     //
     // A non-null style is final and self-contained:
     //   * inherited properties come from the originating element;
@@ -539,17 +525,30 @@ struct ComputedStyle {
     //     absolute/fixed position (CSS 2.1 §9.7), and as a flex item when the
     //     originating element is a flex container, since the pseudo-element is
     //     that element's child;
-    //   * `content` is always `EmptyString` (a whitespace-only string in a
-    //     block-level box with collapsing white-space is normalised to it,
-    //     since it renders nothing): the box holds NO text and no children. Its size comes from its own
-    //     width/height/padding/border, which is the whole point of this slice (`padding-top: 56.25%` aspect boxes,
-    //     `display: table; clear: both` clearfixes).
+    //   * `content` is `EmptyString` or `String`, nothing else.
+    //
+    // `EmptyString`: the box holds NO text and no children. Its size comes
+    // from its own width/height/padding/border (`padding-top: 56.25%` aspect
+    // boxes, `display: table; clear: both` clearfixes). A string of nothing
+    // but collapsible white space in a box that is not `display: inline`, with
+    // collapsing `white-space`, is normalised to this, because its line holds
+    // nothing once the white space is removed (CSS 2.1 §16.6.1).
+    //
+    // `String`: the box has exactly ONE child, a text run of `content_text`,
+    // styled by `content_text_style` (non-null exactly in this case). That
+    // style is what a DOM text node inside the pseudo-element would compute
+    // to: the inherited properties of the pseudo-element's style (font,
+    // colour, line-height, `white-space`, `text-transform`, letter-spacing...)
+    // and none of its box properties, so the padding, border, margin and
+    // background stay on the generated box and are not applied a second time
+    // to the text.
     //
     // Layout builds the box from `display` like any element's box, as the
     // FIRST (`before_style`) or LAST (`after_style`) child of the originating
     // element's principal box. It has no DOM node of its own. Copies of an
     // element's style made for anonymous boxes must not generate boxes again;
     // only the style the element itself carries does.
+    std::shared_ptr<const ComputedStyle> content_text_style;
     std::shared_ptr<const ComputedStyle> before_style;
     std::shared_ptr<const ComputedStyle> after_style;
 };
