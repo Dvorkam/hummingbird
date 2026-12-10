@@ -118,8 +118,17 @@ std::vector<InlineLine> InlineLineBuilder::layout(float max_width, float start_x
 
     // Whether the current line holds anything a reader can see yet. The first
     // line of a group that starts part-way along (`start_x > 0`) continues a
-    // line an earlier group began, so it already has content.
+    // line an earlier group began, so it already has content. This reads a
+    // POSITION as a fact about content: a continuing group that starts at
+    // x = 0 (the earlier group left nothing with width) is taken for a fresh
+    // line, and removing its leading space is right there too.
     bool line_has_content = start_x > 0.0f;
+    // Whether the last run placed on this line was a collapsible space. A
+    // space that follows one is removed (CSS Text 3 §4.1.1), across element
+    // boundaries too: `<b>a </b> <i>b</i>` has one space between its words,
+    // not three. Each text node collapses its own runs, so the line is the
+    // first place two nodes' spaces meet.
+    bool after_space = false;
 
     for (size_t i = 0; i < m_runs.size(); ++i) {
         const auto& run = m_runs[i];
@@ -142,6 +151,7 @@ std::vector<InlineLine> InlineLineBuilder::layout(float max_width, float start_x
                 advance_line(cursor);
                 has_line = false;
                 line_has_content = false;
+                after_space = false;
             }
         }
 
@@ -159,14 +169,18 @@ std::vector<InlineLine> InlineLineBuilder::layout(float max_width, float start_x
         }
         // A collapsible space at the start of a line is removed (CSS Text 3
         // §4.1.3): it keeps its fragment, so its owner still has a position on
-        // this line, but takes no room. Its height still counts, as the text
-        // it belongs to would.
-        const bool removed_space = run.collapsible_space && !line_has_content;
+        // this line, but takes no room: no width, and no height either. A
+        // line holding nothing but removed spaces is CSS 2.1 §9.4.2's line box
+        // with "no text, no preserved white space" and is zero high, which
+        // matters now that the space between two EMPTY inlines
+        // (`<a id=x></a> <a id=y></a>`) makes a box: it must not open a line.
+        const bool removed_space = run.collapsible_space && (!line_has_content || after_space);
+        after_space = run.collapsible_space;
         if (removed_space) {
             current_line.fragments.back().rect.width = 0.0f;
-        } else {
-            line_has_content = true;
+            continue;
         }
+        line_has_content = true;
 
         float run_ascent = resolve_run_ascent(run);
         float run_descent = run.height - run_ascent;
@@ -176,9 +190,7 @@ std::vector<InlineLine> InlineLineBuilder::layout(float max_width, float start_x
         line_ascent = std::max(line_ascent, run_ascent);
         line_descent = std::max(line_descent, run_descent);
         cursor.line_height = std::max(cursor.line_height, line_ascent + line_descent);
-        if (!removed_space) {
-            cursor.x += run.width;
-        }
+        cursor.x += run.width;
     }
 
     if (has_line || !m_runs.empty()) {

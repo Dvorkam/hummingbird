@@ -12,6 +12,7 @@
 #include "core/dom/DomFactory.h"
 #include "core/dom/Element.h"
 #include "core/dom/Text.h"
+#include "html/HtmlParser.h"
 #include "layout/TreeBuilder.h"
 #include "layout/flow/TextLayoutUtils.h"
 #include "layout/flow/TextMeasurer.h"
@@ -440,6 +441,12 @@ float rightmost_word_end(const std::vector<DrawCaptureContext::DrawCall>& line, 
     return end;
 }
 
+// The texts are the page's, verbatim. The page's computed style (the 664px
+// column, the byline's width) is NOT: the trigger is geometric -- a word that
+// ends within a space's width of the edge -- and under the test font that
+// happens at a different width, so each test derives its edge from the
+// measured words instead (S047, review nit 3).
+//
 // The novinky.cz perex, `<p data-dot="ogm-article-perex">`.
 constexpr std::string_view kNovinkyPerex =
     "Nedělní demonstrace na podporu veřejnoprávních médií má ohlasy v\xC2\xA0zahraničí. S\xC2\xA0odkazem na "
@@ -500,6 +507,196 @@ TEST(TextWrapTest, RightAlignedWrappedLinesEndAtTheEdge) {
     for (size_t i = 0; i + 1 < lines.size(); ++i) {
         EXPECT_FLOAT_EQ(rightmost_word_end(lines[i], page.context), kWidth)
             << "line " << i << " ends a trailing space short of the edge";
+    }
+}
+
+// ---------------------------------------------------------------------------
+// T-TEXT-MISSING-SPACES-1, cause (a): whitespace-only text between two inline
+// boxes is a word space (CSS Text 3 §4.1.1); only where no line would show it
+// does it make no box. The markup goes through the real HTML parser, since the
+// whole defect is about which text nodes the parser's output turns into boxes.
+// ---------------------------------------------------------------------------
+namespace {
+
+struct ParsedPage {
+    Hummingbird::Core::ArenaAllocator arena{1 << 16};
+    Hummingbird::Html::Parser::Result parsed;
+    std::unique_ptr<Hummingbird::Layout::RenderObject> root;
+    DrawCaptureContext context;
+
+    explicit ParsedPage(std::string_view html, std::string_view css = "", float width = 1000.0f)
+        : parsed(Hummingbird::Html::Parser(arena, html).parse()) {
+        Hummingbird::Css::Parser parser(std::string("body, p, h3, div { margin: 0; padding: 0; } ") +
+                                        std::string(css));
+        auto sheet = parser.parse();
+        Hummingbird::Css::StyleEngine engine;
+        engine.apply(sheet, parsed.dom.get());
+        root = Hummingbird::Layout::TreeBuilder().build(parsed.dom.get());
+        root->layout(context, Hummingbird::Layout::Rect{0, 0, width, 2000});
+        root->paint(context, {0.0f, 0.0f});
+    }
+
+    const DrawCaptureContext::DrawCall& draw_of(std::string_view word) const {
+        static const DrawCaptureContext::DrawCall missing{"<missing>", -1000.0f, -1000.0f};
+        for (const auto& draw : context.draws) {
+            if (draw.text == word) return draw;
+        }
+        return missing;
+    }
+    float x_of(std::string_view word) const { return draw_of(word).x; }
+    float y_of(std::string_view word) const { return draw_of(word).y; }
+};
+
+// The test font is a fixed width per BYTE, so from two words on one line whose
+// separation is known the width of one byte follows, and with it the gap
+// between any other two.
+constexpr float kSlack = 0.01f;  // positions are sums of float advances
+
+float gap_after(const ParsedPage& page, std::string_view word, std::string_view next, float byte_width) {
+    return page.x_of(next) - page.x_of(word) - static_cast<float>(word.size()) * byte_width;
+}
+
+}  // namespace
+
+// search.seznam.cz, the first result's title for "počasí praha", verbatim (the
+// link's long attributes shortened to the ones that select or style): the page
+// read "Předpověď počasíPraha po minutě".
+TEST(InterElementSpaceTest, TheSeznamSearchTitleKeepsTheSpaceBetweenItsHighlightedWords) {
+    ParsedPage page(
+        "<h3><a tabindex=\"0\" class=\"cbf6a627c23\" data-e-a=\"heading\" "
+        "href=\"https://www.meteocentrum.cz/predpoved-pocasi/praha\"><span>P\xC5\x99" "edpov\xC4\x9B\xC4\x8F "
+        "<b class=sec>po\xC4\x8D" "as\xC3\xAD</b> <b class=sec>Praha</b> po minut\xC4\x9B</span></a></h3>",
+        ".cbf6a627c23{color:inherit;cursor:pointer;text-decoration:none}");
+    // "Praha" and "po" are separated by a space INSIDE a text node, which
+    // always worked: 5 bytes and a space.
+    const float byte_width = (page.x_of("po") - page.x_of("Praha")) / 6.0f;
+    ASSERT_GT(byte_width, 0.0f);
+    EXPECT_FLOAT_EQ(page.y_of("Praha"), page.y_of("po\xC4\x8D" "as\xC3\xAD"));
+    EXPECT_NEAR(gap_after(page, "po\xC4\x8D" "as\xC3\xAD", "Praha", byte_width), byte_width, kSlack)
+        << "one space between </b> and <b>";
+}
+
+// The same pair in the result's description (`div.e69e8d > span`), with its
+// rule, and the URL line where the two <b> are separated by "/" and must stay
+// tight.
+TEST(InterElementSpaceTest, TheSeznamSearchSnippetAndUrlLine) {
+    ParsedPage page(
+        "<span class=\"a57efd\">/predpoved-<b class=sec>pocasi</b>/<b class=sec>praha</b></span>"
+        "<div class=\"e69e8d\"><span>P\xC5\x99" "esn\xC3\xA1 p\xC5\x99" "edpov\xC4\x9B\xC4\x8F "
+        "<b class=sec>po\xC4\x8D" "as\xC3\xAD</b> <b class=sec>Praha</b>  - spolehliv\xC3\xA9 po\xC4\x8D" "as\xC3\xAD "
+        "po hodin\xC4\x9B  a nowcasting.</span></div>",
+        ".e69e8d{color:#666;font-size:1.4rem;line-height:2rem;overflow-wrap:break-word;overflow-wrap:anywhere}");
+    const float url_byte = (page.x_of("praha") - page.x_of("/")) / 1.0f;
+    EXPECT_NEAR(page.x_of("/") - page.x_of("pocasi"), 6.0f * url_byte, kSlack) << "no space appears around '/'";
+
+    const float byte_width = (page.x_of("-") - page.x_of("Praha")) / 6.0f;
+    ASSERT_GT(byte_width, 0.0f);
+    EXPECT_NEAR(gap_after(page, "po\xC4\x8D" "as\xC3\xAD", "Praha", byte_width), byte_width, kSlack);
+}
+
+// Gutenberg's probe for the ticket.
+TEST(InterElementSpaceTest, GutenbergsProbeReadsWithAllItsSpaces) {
+    ParsedPage page("<p>A: <span>One <b class=sec>two</b> <b class=sec>three</b> four</span></p>");
+    const float byte_width = (page.x_of("One") - page.x_of("A:")) / 3.0f;
+    ASSERT_GT(byte_width, 0.0f);
+    EXPECT_NEAR(gap_after(page, "One", "two", byte_width), byte_width, kSlack);
+    EXPECT_NEAR(gap_after(page, "two", "three", byte_width), byte_width, kSlack);
+    EXPECT_NEAR(gap_after(page, "three", "four", byte_width), byte_width, kSlack);
+}
+
+// Spaces from different nodes collapse to ONE (S047 nit 4), an absolutely
+// positioned box between two words does not eat their space, and two
+// whitespace nodes around a comment are one space.
+TEST(InterElementSpaceTest, SpacesFromSeveralNodesAreOneSpace) {
+    ParsedPage page(
+        "<p>x <b>a </b> <i> b</i> <u>c</u> <span style=\"position:absolute\">g</span> <u>d</u> <!-- note --> "
+        "<u>e</u></p>");
+    const float byte_width = (page.x_of("a") - page.x_of("x")) / 2.0f;
+    ASSERT_GT(byte_width, 0.0f);
+    EXPECT_NEAR(gap_after(page, "a", "b", byte_width), byte_width, kSlack) << "three spaces in the source";
+    EXPECT_NEAR(gap_after(page, "b", "c", byte_width), byte_width, kSlack);
+    EXPECT_NEAR(gap_after(page, "c", "d", byte_width), byte_width, kSlack) << "across an absolute box";
+    EXPECT_NEAR(gap_after(page, "d", "e", byte_width), byte_width, kSlack) << "across a comment";
+}
+
+// A float between two words: the whitespace on its two sides is ONE space box,
+// kept before the float. Counted rather than measured, because a float in the
+// middle of a line still ends that line in this engine (so does plain text
+// around one; not this ticket), which leaves no gap to measure.
+TEST(InterElementSpaceTest, WhitespaceAroundAFloatIsOneSpaceBox) {
+    const auto spaces = [](const ParsedPage& page) {
+        size_t count = 0;
+        for (const auto& draw : page.context.draws) count += draw.text == " " ? 1u : 0u;
+        return count;
+    };
+    ParsedPage both("<p><u>c</u> <span style=\"float:right\">f</span> <u>d</u></p>");
+    ParsedPage before("<p><u>c</u> <span style=\"float:right\">f</span><u>d</u></p>");
+    ParsedPage after("<p><u>c</u><span style=\"float:right\">f</span> <u>d</u></p>");
+    ParsedPage none("<p><u>c</u><span style=\"float:right\">f</span><u>d</u></p>");
+    EXPECT_EQ(spaces(both), 1u);
+    EXPECT_EQ(spaces(before), 1u);
+    EXPECT_EQ(spaces(after), 1u);
+    EXPECT_EQ(spaces(none), 0u);
+}
+
+// Two inline-blocks with whitespace between them sit a space apart, the gap
+// every inline-block menu on the web has.
+TEST(InterElementSpaceTest, InlineBlocksAreASpaceApart) {
+    const std::string_view css = "span { display: inline-block; }";
+    ParsedPage apart("<p>x y <span>one</span> <span>two</span></p>", css);
+    ParsedPage tight("<p>x y <span>one</span><span>two</span></p>", css);
+    const float byte_width = (apart.x_of("y") - apart.x_of("x")) / 2.0f;
+    ASSERT_GT(byte_width, 0.0f);
+    EXPECT_NEAR(apart.x_of("two") - tight.x_of("two"), byte_width, kSlack);
+}
+
+// A kept space is an ordinary collapsible space: at a wrap it hangs, and the
+// next line starts at the edge.
+TEST(InterElementSpaceTest, ASpaceBetweenElementsNeverStartsALine) {
+    ParsedPage wide("<p><b>po\xC4\x8D" "as\xC3\xAD</b> <b>Praha</b></p>");
+    const float byte_width = (wide.x_of("Praha") - wide.x_of("po\xC4\x8D" "as\xC3\xAD")) / 9.0f;
+    ParsedPage narrow("<p><b>po\xC4\x8D" "as\xC3\xAD</b> <b>Praha</b></p>", "", 8.5f * byte_width);
+    EXPECT_GT(narrow.y_of("Praha"), narrow.y_of("po\xC4\x8D" "as\xC3\xAD")) << "the fixture must wrap";
+    EXPECT_FLOAT_EQ(narrow.x_of("Praha"), 0.0f);
+}
+
+// Where no line would show it, whitespace still makes no box. Each page is
+// compared with the same markup minus the whitespace.
+TEST(InterElementSpaceTest, WhitespaceThatNoLineShowsStillMakesNoBox) {
+    struct Case {
+        const char* what;
+        const char* spaced;
+        const char* tight;
+        const char* css;
+    };
+    const Case cases[] = {
+        {"between blocks", "<div>one</div> <div>two</div> <p>last</p>", "<div>one</div><div>two</div><p>last</p>", ""},
+        {"between an inline and a block", "<div><b>one</b> <div>two</div> <b>last</b></div>",
+         "<div><b>one</b><div>two</div><b>last</b></div>", ""},
+        {"at the ends of a block", "<div> <b>one</b> </div><p> <i>two</i> </p><p>last</p>",
+         "<div><b>one</b></div><p><i>two</i></p><p>last</p>", ""},
+        {"between flex items", "<div class=f> <span>one</span> <span>two</span> </div><p>last</p>",
+         "<div class=f><span>one</span><span>two</span></div><p>last</p>", ".f { display: flex; }"},
+        {"between inline-flex items", "<div class=f> <span>one</span> <span>two</span> </div><p>last</p>",
+         "<div class=f><span>one</span><span>two</span></div><p>last</p>", ".f { display: inline-flex; }"},
+        {"between grid items", "<div class=g> <span>one</span> <span>two</span> </div><p>last</p>",
+         "<div class=g><span>one</span><span>two</span></div><p>last</p>",
+         ".g { display: grid; grid-template-columns: 100px 100px; }"},
+        {"between table rows and cells",
+         "<table> <tr> <td>one</td> <td>two</td> </tr> <tr> <td>three</td> </tr> </table><p>last</p>",
+         "<table><tr><td>one</td><td>two</td></tr><tr><td>three</td></tr></table><p>last</p>", ""},
+        {"between two EMPTY inlines, which must not open a line",
+         "<div>one</div><div><a id=x></a> <a id=y></a></div><div>two</div><p>last</p>",
+         "<div>one</div><div><a id=x></a><a id=y></a></div><div>two</div><p>last</p>", ""},
+    };
+    for (const auto& c : cases) {
+        ParsedPage spaced(c.spaced, c.css);
+        ParsedPage tight(c.tight, c.css);
+        for (const char* word : {"one", "two", "last"}) {
+            ASSERT_GT(tight.x_of(word), -1000.0f) << c.what << ": '" << word << "' was not painted";
+            EXPECT_FLOAT_EQ(spaced.x_of(word), tight.x_of(word)) << c.what << ": x of '" << word << "'";
+            EXPECT_FLOAT_EQ(spaced.y_of(word), tight.y_of(word)) << c.what << ": y of '" << word << "'";
+        }
     }
 }
 

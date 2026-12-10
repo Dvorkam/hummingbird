@@ -657,13 +657,15 @@ TEST(InlineLayoutTest, AlignsInlineTextOnBaseline) {
     render_root->layout(context, viewport);
 
     const auto& para = render_root->get_children()[0];
-    ASSERT_EQ(para->get_children().size(), 2u);
+    // The space between the two spans is a box of its own (CSS Text 3 §4.1.1,
+    // T-TEXT-MISSING-SPACES-1): [0] span, [1] " ", [2] span.
+    ASSERT_EQ(para->get_children().size(), 3u);
 
     const auto& big_span = para->get_children()[0];
     ASSERT_EQ(big_span->get_children().size(), 1u);
     const auto& big_rect = big_span->get_rect();
 
-    const auto& small_span = para->get_children()[1];
+    const auto& small_span = para->get_children()[2];
     ASSERT_EQ(small_span->get_children().size(), 1u);
     const auto& small_rect = small_span->get_rect();
 
@@ -737,9 +739,11 @@ TEST(InlineLayoutTest, AlignsInlineBlockOnTextBaseline) {
     render_root->layout(context, viewport);
 
     const auto& para = render_root->get_children()[0];
-    ASSERT_EQ(para->get_children().size(), 2u);
+    // The space between the two spans is a box of its own (CSS Text 3 §4.1.1,
+    // T-TEXT-MISSING-SPACES-1): [0] span, [1] " ", [2] span.
+    ASSERT_EQ(para->get_children().size(), 3u);
     const auto& big_span = para->get_children()[0];
-    const auto& ib_span = para->get_children()[1];
+    const auto& ib_span = para->get_children()[2];
 
     // Inline-block should share the line baseline with surrounding text, which
     // means it sits below larger text runs rather than drifting upward.
@@ -782,9 +786,11 @@ TEST(InlineLayoutTest, VerticalAlignTopLiftsInlineTextRun) {
     render_root->layout(context, viewport);
 
     const auto& para = render_root->get_children()[0];
-    ASSERT_EQ(para->get_children().size(), 2u);
+    // The space between the two spans is a box of its own (CSS Text 3 §4.1.1,
+    // T-TEXT-MISSING-SPACES-1): [0] span, [1] " ", [2] span.
+    ASSERT_EQ(para->get_children().size(), 3u);
     const auto& top_span = para->get_children()[0];
-    const auto& base_span = para->get_children()[1];
+    const auto& base_span = para->get_children()[2];
 
     EXPECT_LT(top_span->get_rect().y, base_span->get_rect().y);
 }
