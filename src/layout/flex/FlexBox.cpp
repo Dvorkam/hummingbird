@@ -7,8 +7,8 @@
 #include <string>
 #include <vector>
 
-#include "core/dom/Element.h"
 #include "core/utils/Log.h"
+#include "layout/debug/BoxDescription.h"
 #include "layout/flow/FlowLayoutUtils.h"
 #include "layout/geometry/PositioningUtils.h"
 #include "layout/geometry/metrics/InlineBaselineUtils.h"
@@ -95,18 +95,9 @@ const std::string& flex_trace_filter() {
     return filter;
 }
 
-std::string describe_for_trace(const RenderObject& box) {
-    const auto* element = dynamic_cast<const DOM::Element*>(box.get_dom_node());
-    if (!element) return "(anonymous)";
-    std::string out = "<" + element->get_tag_name() + ">";
-    if (const auto* value = element->find_attribute("class")) out += " class='" + *value + "'";
-    if (const auto* value = element->find_attribute("id")) out += " id='" + *value + "'";
-    return out;
-}
-
 bool matches_flex_trace(const RenderObject& box) {
     if (flex_trace_filter().empty()) return false;
-    return describe_for_trace(box).find(flex_trace_filter()) != std::string::npos;
+    return Debug::describe_box_identity(box).find(flex_trace_filter()) != std::string::npos;
 }
 
 const char* constraint_name(SizeConstraint constraint) {
@@ -620,16 +611,16 @@ void FlexBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
         }
 
         if (matches_flex_trace(*this)) {
-            HB_LOG_INFO("[flex] " << describe_for_trace(*this) << " " << (row ? "row" : "column")
+            HB_LOG_INFO("[flex] " << Debug::describe_box_identity(*this) << " " << (row ? "row" : "column")
                                   << " constraint=" << constraint_name(constraint)
                                   << " main_available=" << main_available << " sum_outer=" << sum_outer
                                   << " free_space=" << free_space << " items=" << (line.end - line.begin));
             for (size_t i = line.begin; i < line.end; ++i) {
                 const FlexItem& item = items[i];
-                HB_LOG_INFO("[flex]   " << describe_for_trace(*item.box) << " basis_from=" << item.basis_source
-                                        << " base=" << item.base_main << " grow=" << item.grow
-                                        << " shrink=" << item.shrink << " floor=" << item.shrink_floor
-                                        << " final=" << item.target_main);
+                HB_LOG_INFO("[flex]   " << Debug::describe_box_identity(*item.box)
+                                        << " basis_from=" << item.basis_source << " base=" << item.base_main
+                                        << " grow=" << item.grow << " shrink=" << item.shrink
+                                        << " floor=" << item.shrink_floor << " final=" << item.target_main);
             }
         }
 

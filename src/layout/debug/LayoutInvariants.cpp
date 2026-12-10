@@ -10,6 +10,7 @@
 
 #include "core/dom/Element.h"
 #include "core/utils/Log.h"
+#include "layout/debug/BoxDescription.h"
 #include "layout/geometry/PositioningUtils.h"
 #include "layout/geometry/metrics/IntrinsicProbe.h"
 #include "layout/replaced/RenderImage.h"
@@ -39,39 +40,8 @@ const char* position_name(const Css::ComputedStyle* style) {
     }
 }
 
-// What to call a box with no element of its own: a generated box names its
-// pseudo-element, so a violation on `.wrap::before` does not read as some
-// anonymous box nobody can find in the markup.
-std::string unnamed_box_label(const RenderObject& box, const char* fallback) {
-    switch (box.generated_box()) {
-        case RenderObject::GeneratedBox::Before:
-            return "::before";
-        case RenderObject::GeneratedBox::After:
-            return "::after";
-        case RenderObject::GeneratedBox::BeforeText:
-            return "::before text";
-        case RenderObject::GeneratedBox::AfterText:
-            return "::after text";
-        case RenderObject::GeneratedBox::None:
-        default:
-            return fallback;
-    }
-}
-
 std::string describe_box(const RenderObject& box) {
-    std::ostringstream out;
-    const auto* element = dynamic_cast<const Hummingbird::DOM::Element*>(box.get_dom_node());
-    out << "<" << (element ? std::string(element->get_tag_name()) : unnamed_box_label(box, "anonymous")) << ">";
-    if (element) {
-        if (const auto* id = element->find_attribute("id")) {
-            out << " id='" << *id << "'";
-        }
-        if (const auto* classes = element->find_attribute("class")) {
-            out << " class='" << *classes << "'";
-        }
-    }
-    out << " position=" << position_name(box.get_computed_style());
-    return out.str();
+    return Debug::describe_box_identity(box) + " position=" + position_name(box.get_computed_style());
 }
 
 // The path from the document down to the box, with each ancestor's width. A
@@ -162,12 +132,7 @@ void capture_subtree(const RenderObject& box, int depth, int max_depth, int& bud
     --budget;
     std::ostringstream line;
     line << "[layout-capture] " << std::string(static_cast<size_t>(depth) * 2, ' ');
-    const auto* element = dynamic_cast<const Hummingbird::DOM::Element*>(box.get_dom_node());
-    line << "<" << (element ? std::string(element->get_tag_name()) : unnamed_box_label(box, "#anon")) << ">";
-    if (element) {
-        if (const auto* id = element->find_attribute("id")) line << " id='" << *id << "'";
-        if (const auto* classes = element->find_attribute("class")) line << " class='" << *classes << "'";
-    }
+    line << Debug::describe_box_identity(box, "#anon");
     const Rect& rect = box.get_rect();
     line << " rect=(" << rect.x << "," << rect.y << " " << rect.width << "x" << rect.height << ")" << style_digest(box);
     HB_LOG_INFO(line.str());

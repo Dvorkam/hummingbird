@@ -5,8 +5,8 @@
 #include <string>
 #include <vector>
 
-#include "core/dom/Element.h"
 #include "core/utils/Log.h"
+#include "layout/debug/BoxDescription.h"
 #include "layout/geometry/metrics/LayoutMetricsUtils.h"
 #include "layout/table/TableBorderPainter.h"
 #include "layout/table/TableColumnLayout.h"
@@ -222,26 +222,18 @@ float RenderTableCell::measure_min_intrinsic_width(IGraphicsContext& context) {
     // the signal, and printing every cell of every table buries it.
     static const bool trace = std::getenv("HB_DEBUG_TABLE_COLUMNS") != nullptr;
     if (trace && result > 2000.0f) {
-        const auto* element = dynamic_cast<const DOM::Element*>(get_dom_node());
-        std::string identity = element ? std::string(element->get_tag_name()) : std::string("#anon");
-        if (element) {
-            if (const auto* classes = element->find_attribute("class")) {
-                identity += " class='" + std::string(*classes) + "'";
-            }
-        }
-        HB_LOG_INFO("[table-columns] CELL min-content=" << result << " content_right=" << content_right << " <"
-                                                        << identity << "> children=" << m_children.size());
+        HB_LOG_INFO("[table-columns] CELL min-content=" << result << " content_right=" << content_right << " "
+                                                        << Debug::describe_box_identity(*this, "#anon")
+                                                        << " children=" << m_children.size());
         // And the child that carries it: intrinsic_content_right is a max over
         // the children, so exactly one of them is the reason.
         for (const auto& child : m_children) {
             if (!child) continue;
             const float child_min = Metrics::intrinsic_width(*child, Metrics::IntrinsicSize::MinContent);
             if (child_min <= 2000.0f) continue;
-            const auto* child_element = dynamic_cast<const DOM::Element*>(child->get_dom_node());
-            HB_LOG_INFO("[table-columns]   culprit child min="
-                        << child_min << " rect_w=" << child->get_rect().width << " <"
-                        << (child_element ? std::string(child_element->get_tag_name()) : std::string("#anon"))
-                        << "> inline=" << static_cast<bool>(child->Inline()));
+            HB_LOG_INFO("[table-columns]   culprit child min=" << child_min << " rect_w=" << child->get_rect().width
+                                                               << " " << Debug::describe_box_identity(*child, "#anon")
+                                                               << " inline=" << static_cast<bool>(child->Inline()));
         }
     }
     return result;
