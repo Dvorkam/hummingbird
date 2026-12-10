@@ -11,8 +11,11 @@
 #include "html/HtmlTagNames.h"
 #include "layout/RenderFactory.h"
 #include "layout/TagRenderMap.h"
+#include "layout/flex/FlexBox.h"
 #include "layout/flow/InlineBox.h"
+#include "layout/flow/TextBox.h"
 #include "layout/geometry/PositioningUtils.h"
+#include "layout/grid/GridBox.h"
 #include "layout/table/RenderTable.h"
 #include "style/types/ComputedStyle.h"
 #include "style/types/ComputedStyleNames.h"
@@ -114,14 +117,32 @@ std::unique_ptr<RenderObject> create_render_for_display(const DOM::Element& elem
 }
 
 bool should_skip_text_node(const DOM::Text* text_node) {
-    if (!text_node || text_node->get_text().empty()) {
-        return true;
-    }
-    const auto& text = text_node->get_text();
-    if (!is_whitespace_only(text)) {
+    return !text_node || text_node->get_text().empty();
+}
+
+// A float or an absolutely positioned box: in the child list, but not on the
+// line. Text is always on the line, whatever style its node carries.
+bool takes_no_place_on_the_line(const RenderObject& box) {
+    if (dynamic_cast<const TextBox*>(&box)) {
         return false;
     }
-    auto style = text_node->get_computed_style();
+    const auto* style = box.get_computed_style();
+    return style && (style->float_type != Css::ComputedStyle::Float::None || Positioning::is_out_of_flow(style));
+}
+
+// Whitespace-only text whose `white-space` collapses it. Whether it makes a
+// box depends on its NEIGHBOURS, which only `build_children` sees; see
+// `drop_unrendered_whitespace`.
+bool is_collapsible_whitespace(const RenderObject& box) {
+    const auto* text_box = dynamic_cast<const TextBox*>(&box);
+    if (!text_box) {
+        return false;
+    }
+    const auto* text_node = text_box->get_dom_node();
+    if (!text_node || !is_whitespace_only(text_node->get_text())) {
+        return false;
+    }
+    const auto style = text_node->get_computed_style();
     return !style || style->whitespace != Css::ComputedStyle::WhiteSpace::Preserve;
 }
 }  // namespace
@@ -249,6 +270,77 @@ bool lays_out_children_by_type(const RenderObject& box) {
 
 RenderSequence build_recursive(const DOM::Node* node);
 
+// Does this box sit on a line, where a word space beside it would show?
+bool sits_on_the_line(const RenderObject& box) {
+    return box.is_inline_level() && !takes_no_place_on_the_line(box);
+}
+
+// Containers whose children are not laid out in lines: a flex or grid
+// container ignores whitespace-only text (CSS Flexbox §4, CSS Grid §6.1: "is
+// not rendered, just as if its text nodes were display:none"), and a table,
+// row group or row places its children by type.
+bool children_form_lines(const RenderObject& box) {
+    return !dynamic_cast<const FlexBox*>(&box) && !dynamic_cast<const GridBox*>(&box) &&
+           !lays_out_children_by_type(box);
+}
+
+// Whitespace-only text between two boxes that sit on a line is a word space
+// (CSS Text 3 §4.1.1: it collapses to one space, it does not disappear):
+// `<b>počasí</b> <b>Praha</b>` reads "počasí Praha". The tree used to drop every
+// whitespace-only node and painted "počasíPraha" in search.seznam.cz's result
+// titles (T-TEXT-MISSING-SPACES-1, cause (a)).
+//
+// A whitespace node makes a box only when the nearest sibling on EACH side
+// sits on a line. "Nearest" looks past floats and absolutely positioned boxes,
+// which take no place on the line (`a <img float> b` has a space), and past
+// other whitespace nodes (two of them with a comment or a `display: none`
+// element between are still one space; the first is kept). Everywhere else it
+// makes no box, as before: next to a block, at either end of its parent, in a
+// flex or grid container, in a table, row group or row.
+//
+// NOT covered, and still dropped: a whitespace node at the edge of an inline
+// parent (`<a>x</a><span> <b>y</b></span>`), which CSS also keeps. Keeping it
+// needs the last line of a block to drop its trailing space first, or every
+// pretty-printed link (`<a>`, newline, `<span>Home</span>`, newline, `</a>`)
+// grows by a space (T-TEXT-INLINE-EDGE-SPACE-1, after
+// T-TEXT-LINE-END-SPACE-LAST-LINE-1).
+//
+// A kept space is an ordinary collapsible-space run, so the line builder
+// removes one at the start of a line or after another space, and lets one at a
+// wrap hang (T-TEXT-WRAP-LEADING-SPACE-1).
+void drop_unrendered_whitespace(const RenderObject& parent, RenderSequence& children) {
+    const bool lines = children_form_lines(parent);
+    // Whether the nearest sibling AFTER `index` that takes a place is on a line.
+    const auto followed_by_inline = [&](size_t index) {
+        for (size_t next = index + 1; next < children.size(); ++next) {
+            const RenderObject& sibling = *children[next];
+            if (is_collapsible_whitespace(sibling) || takes_no_place_on_the_line(sibling)) {
+                continue;
+            }
+            return sits_on_the_line(sibling);
+        }
+        return false;
+    };
+
+    RenderSequence kept;
+    kept.reserve(children.size());
+    // The nearest kept sibling that takes a place, and whether it is a box on a
+    // line that a space may follow (not itself a space).
+    bool after_inline = false;
+    for (size_t i = 0; i < children.size(); ++i) {
+        if (is_collapsible_whitespace(*children[i])) {
+            if (!lines || !after_inline || !followed_by_inline(i)) {
+                continue;
+            }
+            after_inline = false;  // a second space here would be a double space
+        } else if (!takes_no_place_on_the_line(*children[i])) {
+            after_inline = sits_on_the_line(*children[i]);
+        }
+        kept.push_back(std::move(children[i]));
+    }
+    children = std::move(kept);
+}
+
 // The boxes `node`'s principal box `box` contains, in order: its `::before`
 // box, the boxes of its DOM children, its `::after` box (CSS 2.1 §12.1:
 // "before and after the content of an element"). The generated boxes join the
@@ -274,6 +366,7 @@ RenderSequence build_children(const DOM::Node* node, const RenderObject& box) {
             children.push_back(std::move(after));
         }
     }
+    drop_unrendered_whitespace(box, children);
     return children;
 }
 
