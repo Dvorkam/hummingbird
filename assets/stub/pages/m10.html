@@ -1620,6 +1620,51 @@
       </div>
 
       <div class="card">
+        <h2>Gaps and grid tracks in rem; auto-fill grids</h2>
+        <p class="card-lead">A <code>gap</code> or a grid track written in any unit but <code>px</code> or
+          <code>em</code> was read as that many pixels, so <code>gap: 1.5rem</code> was a 1.5px gap. And
+          <code>repeat(auto-fill, &hellip;)</code> lost the whole column list without a word, which left
+          seznam.cz's services panel as one long column.</p>
+        <p style="margin: 0 0 4px 0">1. Two flex rows, <code>gap: 24px</code> and <code>gap: 1.5rem</code>:
+          the boxes line up exactly.</p>
+        <div style="display: flex; gap: 24px; margin: 0 0 4px 0">
+          <div style="width: 60px; height: 20px; background: #e6eefc"></div>
+          <div style="width: 60px; height: 20px; background: #e6eefc"></div>
+          <div style="width: 60px; height: 20px; background: #e6eefc"></div>
+        </div>
+        <div style="display: flex; gap: 1.5rem; margin: 0 0 10px 0">
+          <div style="width: 60px; height: 20px; background: #f0d9a8"></div>
+          <div style="width: 60px; height: 20px; background: #f0d9a8"></div>
+          <div style="width: 60px; height: 20px; background: #f0d9a8"></div>
+        </div>
+        <p style="margin: 0 0 4px 0">2. Two grids, <code>grid-template-columns: 80px 160px</code> and
+          <code>5rem 10rem</code>: the same two columns.</p>
+        <div style="display: grid; grid-template-columns: 80px 160px; margin: 0 0 4px 0">
+          <div style="height: 20px; background: #e6eefc">80px</div>
+          <div style="height: 20px; background: #cfdcf5">160px</div>
+        </div>
+        <div style="display: grid; grid-template-columns: 5rem 10rem; margin: 0 0 10px 0">
+          <div style="height: 20px; background: #f0d9a8">5rem</div>
+          <div style="height: 20px; background: #e5c98c">10rem</div>
+        </div>
+        <p style="margin: 0 0 4px 0">3. Not yet: <code>grid-template-columns: repeat(auto-fill, 4.375rem)</code>
+          should put these six boxes side by side, 70px each. The style now carries the column list, but
+          layout does not count the columns yet, so they are still stacked in one column.</p>
+        <div style="display: grid; grid-template-columns: repeat(auto-fill, 4.375rem); width: 480px">
+          <div style="height: 20px; background: #fce6e6">1</div>
+          <div style="height: 20px; background: #f5d0d0">2</div>
+          <div style="height: 20px; background: #fce6e6">3</div>
+          <div style="height: 20px; background: #f5d0d0">4</div>
+          <div style="height: 20px; background: #fce6e6">5</div>
+          <div style="height: 20px; background: #f5d0d0">6</div>
+        </div>
+        <p class="note">Added in M10: gaps and grid tracks keep their length unit (<code>rem</code>,
+          <code>vw</code>, <code>in</code>, &hellip;), and a track list the engine cannot represent is
+          dropped and named in the log. Rows 1 and 2 landed; row 3 shows the half of
+          <code>repeat(auto-fill | auto-fit, &hellip;)</code> that has not (the column count, in layout).</p>
+      </div>
+
+      <div class="card">
         <h2>Home, End, PageUp and PageDown</h2>
         <p class="card-lead">The wheel was the only way to move a long page, and this one is long
           on purpose. <kbd>End</kbd> should land on this card, <kbd>Home</kbd> on the title,

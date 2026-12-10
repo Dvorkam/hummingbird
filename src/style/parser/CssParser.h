@@ -67,9 +67,13 @@ private:
     // Grid values are captured as a canonical whitespace-separated string (with
     // repeat() expanded and units normalized) that the apply hook re-parses into
     // ComputedStyle grid structures, so Value/Stylesheet stay grid-agnostic.
-    std::string parse_grid_track_list_text(bool* important = nullptr);
+    //
+    // `invalid` is set when the value is one this engine cannot represent (an
+    // unknown length unit, a repeat() it cannot expand); the declaration is
+    // then dropped and named.
+    std::string parse_grid_track_list_text(bool& invalid, bool* important = nullptr);
     std::string parse_grid_placement_text(bool* important = nullptr);
-    std::string parse_gap_text(bool* important = nullptr);
+    std::string parse_gap_text(bool& invalid, bool* important = nullptr);
     // Grammars that need the raw token stream rather than a parsed value list
     // (font-family's comma list, the grid trio). Returns true when consumed.
     bool consume_content_declaration(Property property, std::vector<Declaration>& decls);
@@ -80,7 +84,7 @@ private:
     void note_unsupported_selector(std::string_view text);
     static std::string describe_selector_context(const SelectorPart& part, std::string_view unsupported);
     std::string source_between(size_t from, size_t to) const;
-    std::string read_one_grid_track();
+    std::string read_one_grid_track(bool& invalid, std::string* minmax_min = nullptr);
     // Steps over a balanced (...) group the cursor is sitting on.
     void skip_parenthesized_group();
     // The rest of a declaration's value as source text (to its `;` or `}`),
