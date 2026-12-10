@@ -29,6 +29,26 @@ bool InlineLineBuilder::should_wrap(float max_width, const LayoutCursor& cursor,
     return max_width > 0.0f && cursor.x > 0.0f && (cursor.x + next_width) > max_width;
 }
 
+// What has to fit after the cursor for there to be no wrap before run `index`.
+//
+// For most runs that is the run. A word under `overflow-wrap: break-word`
+// arrives as one run per character, and breaking inside it is the last resort
+// (see `InlineRun::emergency_break_before`), so at its first run the question
+// is whether the WHOLE word fits: if not, and the line already holds something,
+// the word moves down whole. At a later run of the word the answer is the run
+// itself -- that is only reached overflowing when the word started its line
+// and is wider than it, the one case the property allows a break inside.
+float InlineLineBuilder::width_kept_together(size_t index) const {
+    float width = m_runs[index].width;
+    if (m_runs[index].emergency_break_before) {
+        return width;
+    }
+    for (size_t next = index + 1; next < m_runs.size() && m_runs[next].emergency_break_before; ++next) {
+        width += m_runs[next].width;
+    }
+    return width;
+}
+
 void InlineLineBuilder::advance_line(LayoutCursor& cursor) {
     cursor.y += cursor.line_height;
     cursor.x = 0.0f;
@@ -142,7 +162,7 @@ std::vector<InlineLine> InlineLineBuilder::layout(float max_width, float start_x
         // line whose last word ended within a space's width of the edge then
         // started with a space -- novinky.cz's " na kritiku", " 19:59"
         // (T-TEXT-WRAP-LEADING-SPACE-1).
-        if (!run.no_break_before && !run.collapsible_space && should_wrap(max_width, cursor, run.width)) {
+        if (!run.no_break_before && !run.collapsible_space && should_wrap(max_width, cursor, width_kept_together(i))) {
             if (has_line) {
                 remove_trailing_collapsible_spaces(current_line);
                 finalize_line(current_line);

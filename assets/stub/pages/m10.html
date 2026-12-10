@@ -1477,15 +1477,35 @@
             </div>
           </div>
         </div>
-        <p style="margin: 0 0 4px 0">5. Not fixed yet: with <code>word-wrap: break-word</code> a line still
-          ends in the middle of a word (&ldquo;předp / ověď&rdquo;) where Chrome moves the whole word
-          down; the property should only split a word that is longer than a whole line.</p>
-        <div style="display: flex; width: 300px; border: 1px solid #b8c4d8">
-          <span style="word-wrap: break-word; background: #fce6e6">Skoro zataženo, silný déšť, denní teploty v rozmezí 4 až 5 °C. Bio předpověď hlásí stupeň 1.</span>
-        </div>
         <p class="note">Added in M10: a flex item's base size is its max-content width as measured, not
-          as read back from whatever layout last touched the item. Rows 1 to 4 landed; row 5 shows a
-          separate defect in <code>word-wrap: break-word</code> that has not.</p>
+          as read back from whatever layout last touched the item.</p>
+      </div>
+
+      <div class="card">
+        <h2><code>word-wrap: break-word</code> splits only a word that fits no line</h2>
+        <p style="margin: 0 0 4px 0">1. The weather sentence from search.seznam.cz in a 300px flex row:
+          every line ends at a space. Before the fix a line ended wherever it filled
+          (&ldquo;předp / ověď&rdquo;).</p>
+        <div style="display: flex; width: 300px; border: 1px solid #b8c4d8; margin: 0 0 10px 0">
+          <span style="word-wrap: break-word; background: #e6eefc">Skoro zataženo, silný déšť, denní teploty v rozmezí 4 až 5 °C. Bio předpověď hlásí stupeň 1.</span>
+        </div>
+        <p style="margin: 0 0 4px 0">2. A 160px box, with the property (blue) and without (grey). In the
+          blue box &ldquo;aa&rdquo; has the first line to itself, the long word starts on the second,
+          is cut at the box's right edge and continues below, and &ldquo;bb&rdquo; follows its last
+          piece on the same line. In the grey box the long word is whole and runs out of the box.</p>
+        <div style="width: 160px; word-wrap: break-word; background: #e6eefc; border: 1px solid #b8c4d8; margin: 0 0 6px 0">aa Supercalifragilisticexpialidocious bb</div>
+        <div style="width: 160px; background: #f4f4f4; border: 1px solid #b8c4d8; margin: 0 0 10px 0">aa Supercalifragilisticexpialidocious bb</div>
+        <p style="margin: 0 0 4px 0">3. The narrowest such a text can be is its longest word, not one
+          character: in this 30px flex row the blue item is as wide as &ldquo;nejdelší&rdquo; and
+          sticks out of the row's border, with one whole word per line. Before the fix it was 30px
+          wide and its words were cut.</p>
+        <div style="display: flex; width: 30px; border: 1px solid #b8c4d8; margin: 0 0 10px 0">
+          <div style="word-wrap: break-word; background: #e6eefc">tři nejdelší slova</div>
+        </div>
+        <p class="note">Added in M10: <code>word-wrap: break-word</code> breaks inside a word only when
+          the word is wider than a whole line, and does not make the box's minimum width one
+          character. Not yet: the property's standard name <code>overflow-wrap</code>, its value
+          <code>anywhere</code>, and <code>word-break</code> are not parsed.</p>
       </div>
 
       <div class="card">
@@ -1504,6 +1524,38 @@
           be one flowing sentence, wrapping only where the card is too narrow. <code>&lt;source&gt;</code>,
           <code>&lt;template&gt;</code> and their kind make no box at all; <code>&lt;noscript&gt;</code>
           is still rendered, on purpose, until scripts can write their own stylesheets in.</p>
+      </div>
+
+      <div class="card">
+        <h2>An SVG takes its shape from its <code>viewBox</code></h2>
+        <p style="margin: 0 0 4px 0">Every picture below is the same three bars, <code>viewBox="0 0 14 12"</code>,
+          on a blue background that shows the box it was given.</p>
+        <p style="margin: 0 0 4px 0">1. The menu button of novinky.cz: a 32px grey square with the three bars
+          in its middle. The icon has <code>height: 12px</code> and no width; before the fix it was 0px
+          wide and the square was empty.</p>
+        <div style="display: flex; align-items: center; margin: 0 0 10px 0">
+          <button type="button" style="display: flex; box-sizing: content-box; margin: 0; border: 0; padding: 8px; width: 16px; height: 16px; justify-content: center; align-items: center; background: #dddddd; color: #404040"><svg version="1.1" viewBox="0 0 14 12" xmlns="http://www.w3.org/2000/svg" style="height: 12px"><path fill="currentColor" fill-rule="evenodd" d="M1 12h12a1 1 0 100-2H1a1 1 0 100 2m0-5h12a1 1 0 100-2H1a1 1 0 100 2m0-7h12a1 1 0 110 2H1a1 1 0 110-2"></path></svg></button>
+        </div>
+        <p style="margin: 0 0 4px 0">2. Height only (<code>height: 24px</code>): 28 by 24. Width only
+          (<code>width: 56px</code>): 56 by 48. Both (<code>70px</code> by <code>24px</code>): the box is
+          as asked, wider than the picture's shape.</p>
+        <p style="margin: 0 0 10px 0">
+          <svg viewBox="0 0 14 12" xmlns="http://www.w3.org/2000/svg" style="height: 24px; background: #e6eefc"><path fill="currentColor" fill-rule="evenodd" d="M1 12h12a1 1 0 100-2H1a1 1 0 100 2m0-5h12a1 1 0 100-2H1a1 1 0 100 2m0-7h12a1 1 0 110 2H1a1 1 0 110-2"></path></svg>
+          <svg viewBox="0 0 14 12" xmlns="http://www.w3.org/2000/svg" style="width: 56px; background: #e6eefc"><path fill="currentColor" fill-rule="evenodd" d="M1 12h12a1 1 0 100-2H1a1 1 0 100 2m0-5h12a1 1 0 100-2H1a1 1 0 100 2m0-7h12a1 1 0 110 2H1a1 1 0 110-2"></path></svg>
+          <svg viewBox="0 0 14 12" xmlns="http://www.w3.org/2000/svg" style="width: 70px; height: 24px; background: #e6eefc"><path fill="currentColor" fill-rule="evenodd" d="M1 12h12a1 1 0 100-2H1a1 1 0 100 2m0-5h12a1 1 0 100-2H1a1 1 0 100 2m0-7h12a1 1 0 110 2H1a1 1 0 110-2"></path></svg>
+        </p>
+        <p style="margin: 0 0 4px 0">3. No width and no height, in a 140px box: the picture fills the box's
+          width and is 120px high.</p>
+        <div style="width: 140px; border: 1px solid #b8c4d8; margin: 0 0 10px 0"><svg viewBox="0 0 14 12" xmlns="http://www.w3.org/2000/svg" style="display: block; background: #e6eefc"><path fill="currentColor" fill-rule="evenodd" d="M1 12h12a1 1 0 100-2H1a1 1 0 100 2m0-5h12a1 1 0 100-2H1a1 1 0 100 2m0-7h12a1 1 0 110 2H1a1 1 0 110-2"></path></svg></div>
+        <p style="margin: 0 0 4px 0">4. No <code>viewBox</code> and no size: the 300 by 150 default, here with a
+          <code>height: 30px</code> beside it (300 by 30).</p>
+        <div style="margin: 0 0 10px 0"><svg xmlns="http://www.w3.org/2000/svg" style="display: block; height: 30px; background: #e6eefc"><rect x="0" y="0" width="14" height="12" fill="#404040"></rect></svg></div>
+        <p class="note">Added in M10: an <code>&lt;svg&gt;</code> with one dimension gets the other from its
+          <code>viewBox</code>, with neither it fills its containing block, and as a flex item it is
+          measured as a picture and not as its child elements. Not yet, and not sizing: the picture
+          is drawn 14 by 12 pixels and stretched to its box, so it is blurred where the box is larger
+          (rows 2 and 3), distorted where the shapes differ (row 2, third picture), and in row 4 it
+          fills the whole 300 by 30 box where it should be a small dark rectangle at the left.</p>
       </div>
 
       <div class="card">

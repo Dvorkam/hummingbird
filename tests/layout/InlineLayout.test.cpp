@@ -4,6 +4,8 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <string_view>
+#include <utility>
 #include <vector>
 
 #include "core/ArenaAllocator.h"
@@ -12,12 +14,14 @@
 #include "core/dom/Text.h"
 #include "core/platform_api/IImageDecoder.h"
 #include "html/HtmlAttributeNames.h"
+#include "html/HtmlParser.h"
 #include "layout/TreeBuilder.h"
 #include "layout/geometry/PositioningUtils.h"
 #include "layout/replaced/RenderImage.h"
 #include "layout/replaced/RenderSvg.h"
 #include "style/compute/StyleEngine.h"
 #include "style/parser/CssParser.h"
+#include "test_utils/LayoutInvariants.h"
 #include "test_utils/TestGraphicsContext.h"
 
 using namespace Hummingbird::Layout;
@@ -1284,4 +1288,182 @@ TEST(InlineLayoutTest, AFixedChildDoesNotInflateItsInlineParent) {
 
     EXPECT_LT(link_box->get_rect().width, 100.0f)
         << "the link is " << link_box->get_rect().width << "px wide — it absorbed its fixed child's 500px box";
+}
+
+namespace {
+
+// A page parsed, styled and laid out the way the pipeline does it, 600px wide.
+struct SvgPage {
+    Hummingbird::Core::ArenaAllocator arena{1 << 16};
+    Hummingbird::Core::ArenaPtr<Node> dom;
+    std::unique_ptr<RenderObject> root;
+    Hummingbird::Test::TestGraphicsContext context;
+
+    SvgPage(std::string_view html, const std::string& css) {
+        dom = std::move(Hummingbird::Html::Parser(arena, html).parse().dom);
+        Parser parser("body{margin:0}" + css);
+        auto sheet = parser.parse();
+        StyleEngine engine;
+        engine.apply(sheet, dom.get());
+        root = TreeBuilder().build(dom.get());
+        const Rect viewport{0, 0, 600, 400};
+        root->layout(context, {viewport, SizeConstraint::Definite, viewport.width});
+        Positioning::apply_positioning(*root, context, viewport);
+    }
+
+    static const RenderObject* find(const RenderObject* node, std::string_view attribute, std::string_view value) {
+        if (!node) return nullptr;
+        if (const auto* element = dynamic_cast<const Element*>(node->get_dom_node())) {
+            if (const auto* found = element->find_attribute(attribute)) {
+                const std::string padded = " " + *found + " ";
+                if (padded.find(" " + std::string(value) + " ") != std::string::npos) return node;
+            }
+        }
+        for (const auto& child : node->get_children()) {
+            if (const auto* found = find(child.get(), attribute, value)) return found;
+        }
+        return nullptr;
+    }
+
+    Rect rect_of(std::string_view id) const {
+        const auto* box = find(root.get(), "id", id);
+        EXPECT_NE(box, nullptr) << id;
+        return box ? box->get_rect() : Rect{};
+    }
+    const RenderObject* by_class(std::string_view name) const {
+        const auto* box = find(root.get(), "class", name);
+        EXPECT_NE(box, nullptr) << name;
+        return box;
+    }
+};
+
+}  // namespace
+
+// The reported case (T-LAYOUT-SVG-VIEWBOX-RATIO-1): the hamburger button in the
+// header of novinky.cz and seznamzpravy.cz. Markup verbatim from the served
+// page; rules verbatim from its inline stylesheet (the ones that reach these
+// four elements). `HB_DEBUG_LAYOUT_DUMP=ribbon-button` printed on the live page:
+//   <button> rect=(0,0 32x32) display=flex width=16px height=16px
+//            box-sizing=content-box pad=(8,8,8,8) justify=center align-items=center
+//     <svg> class='ribbon-icon ribbon-icon__menu' rect=(16,10 0x12) display=block
+//           width=auto height=12px
+//       <path> rect=(0,0 0x0) display=inline
+// and `HB_DEBUG_FLEX=ribbon-button__button`:
+//   <svg> basis_from=max-content-probe base=0 ... final=0
+// The icon is a flex item, so it is blockified, and a block-level box was
+// measured from its children: the `<path>`. Chrome (150, the same markup and
+// rules): svg 14x12 at (9,10) in the button.
+TEST(SvgSizingTest, TheNovinkyHamburgerIconGetsItsWidthFromItsViewBox) {
+    SvgPage page(
+        "<div class=\"ribbon__start\"><div class=\"ribbon-button ribbon__menu-button\"><button type=\"button\" "
+        "role=\"navigation\" aria-label=\"Otev\xC5\x99\xC3\xADt hlavn\xC3\xAD menu\" data-dot=\"lista_hamburger\" "
+        "class=\"ribbon-button__button\"><svg version=\"1.1\" viewBox=\"0 0 14 12\" aria-label=\"Menu\" "
+        "xmlns=\"http://www.w3.org/2000/svg\" class=\"ribbon-icon ribbon-icon__menu\"><path fill=\"currentColor\" "
+        "fill-rule=\"evenodd\" d=\"M1 12h12a1 1 0 100-2H1a1 1 0 100 2m0-5h12a1 1 0 100-2H1a1 1 0 100 2m0-7h12a1 1 0 "
+        "110 2H1a1 1 0 110-2\"></path></svg></button></div></div>",
+        ".ribbon-button{display:flex;position:relative;flex-shrink:0;align-items:center;text-decoration:none}"
+        ".ribbon-button__button{display:flex;box-sizing:border-box;margin:0;border:0;padding:0;width:100%;"
+        "height:100%;overflow:visible;justify-content:center;align-items:center;font-family:inherit;"
+        "font-size:100%;line-height:100%;text-align:center;color:inherit;text-transform:none;"
+        "background:transparent;cursor:pointer;outline:none}"
+        ".ribbon__menu-button{margin-right:8px;margin-left:-8px;color:#909090}"
+        ".ribbon__menu-button .ribbon-button__button{box-sizing:content-box;border-radius:4px;padding:8px;"
+        "width:16px;height:16px}"
+        ".ribbon__start,.ribbon__center,.ribbon__end{display:flex;align-items:center}"
+        ".ribbon__menu-button .ribbon-icon{height:12px}");
+
+    const RenderObject* button = page.by_class("ribbon-button__button");
+    const RenderObject* icon = page.by_class("ribbon-icon__menu");
+    ASSERT_NE(button, nullptr);
+    ASSERT_NE(icon, nullptr);
+    EXPECT_FLOAT_EQ(button->get_rect().width, 32.0f);
+    EXPECT_FLOAT_EQ(button->get_rect().height, 32.0f);
+    EXPECT_FLOAT_EQ(icon->get_rect().width, 14.0f) << "12px high, viewBox 14:12";
+    EXPECT_FLOAT_EQ(icon->get_rect().height, 12.0f);
+    EXPECT_FLOAT_EQ(icon->get_rect().x, 9.0f) << "centred in the 16px content box behind 8px of padding";
+    EXPECT_FLOAT_EQ(icon->get_rect().y, 10.0f);
+    EXPECT_TRUE(icon->get_children().empty()) << "the <path> is the picture, not a CSS box";
+}
+
+// Every size below is what Chrome 150 gives the same markup in a 600px body
+// (printed with getBoundingClientRect; 514.29 is 600 * 12 / 14).
+TEST(SvgSizingTest, ASizeComesFromTheViewBoxRatioWhereverOneDimensionIsMissing) {
+    SvgPage page(
+        "<div><svg id=\"height-css\" viewBox=\"0 0 14 12\" style=\"height:12px\"></svg></div>"
+        "<div><svg id=\"width-css\" viewBox=\"0 0 14 12\" style=\"width:28px\"></svg></div>"
+        "<div><svg id=\"height-attr\" height=\"12\" viewBox=\"0 0 14 12\"></svg></div>"
+        "<div><svg id=\"width-attr\" width=\"28\" viewBox=\"0 0 14 12\"></svg></div>"
+        "<div><svg id=\"both-css\" viewBox=\"0 0 14 12\" style=\"width:28px;height:28px\"></svg></div>"
+        "<div><svg id=\"attrs-and-css\" width=\"48\" height=\"24\" viewBox=\"0 0 14 12\" style=\"height:12px\">"
+        "</svg></div>"
+        "<div><svg id=\"commas\" viewBox=\"0,0,14,12\" style=\"height:12px\"></svg></div>"
+        "<div><svg id=\"no-viewbox\" style=\"height:12px\"></svg></div>"
+        "<div><svg id=\"bad-viewbox\" viewBox=\"0 0 0 12\" style=\"height:12px\"></svg></div>"
+        "<div style=\"display:flex;align-items:center\"><svg id=\"flex-item\" viewBox=\"0 0 14 12\" "
+        "style=\"height:12px\"></svg></div>",
+        "");
+    const auto expect_size = [&](std::string_view id, float width, float height) {
+        const Rect rect = page.rect_of(id);
+        EXPECT_NEAR(rect.width, width, 0.01f) << id;
+        EXPECT_NEAR(rect.height, height, 0.01f) << id;
+    };
+    expect_size("height-css", 14.0f, 12.0f);
+    expect_size("width-css", 28.0f, 24.0f);
+    expect_size("height-attr", 14.0f, 12.0f);
+    expect_size("width-attr", 28.0f, 24.0f);
+    expect_size("both-css", 28.0f, 28.0f);
+    // The attributes are dimensions; CSS overrides the one it names.
+    expect_size("attrs-and-css", 48.0f, 12.0f);
+    expect_size("commas", 14.0f, 12.0f);
+    // No ratio: the 300px default stands beside the specified height.
+    expect_size("no-viewbox", 300.0f, 12.0f);
+    expect_size("bad-viewbox", 300.0f, 12.0f);
+    expect_size("flex-item", 14.0f, 12.0f);
+}
+
+// Neither dimension given. Without a viewBox that is the 300x150 default.
+// With one the element has a shape and no size, and takes the width a block
+// would: Chrome 150 lays `<svg viewBox="0 0 14 12">` out 600 x 514.29 in a
+// 600px block, inline or `display: block`, and 70 x 60 under `max-width: 70px`.
+TEST(SvgSizingTest, WithNoDimensionsAViewBoxFillsTheContainingBlockAndNoViewBoxIsTheDefault) {
+    SvgPage page(
+        "<div><svg id=\"plain\"></svg></div>"
+        "<div><svg id=\"inline\" viewBox=\"0 0 14 12\"></svg></div>"
+        "<div><svg id=\"block\" viewBox=\"0 0 14 12\" style=\"display:block\"></svg></div>"
+        "<div><svg id=\"capped\" viewBox=\"0 0 14 12\" style=\"max-width:70px\"></svg></div>"
+        "<div style=\"width:200px;padding:0 10px\"><svg id=\"narrow\" viewBox=\"0 0 14 12\" "
+        "style=\"display:block;margin:0 15px\"></svg></div>"
+        "<div style=\"display:flex;flex-direction:column\"><svg id=\"column-item\" viewBox=\"0 0 14 12\"></svg></div>",
+        "");
+    const auto expect_size = [&](std::string_view id, float width, float height) {
+        const Rect rect = page.rect_of(id);
+        EXPECT_NEAR(rect.width, width, 0.01f) << id;
+        EXPECT_NEAR(rect.height, height, 0.01f) << id;
+    };
+    expect_size("plain", 300.0f, 150.0f);
+    expect_size("inline", 600.0f, 600.0f * 12.0f / 14.0f);
+    expect_size("block", 600.0f, 600.0f * 12.0f / 14.0f);
+    expect_size("capped", 70.0f, 60.0f);
+    expect_size("narrow", 170.0f, 170.0f * 12.0f / 14.0f);
+    expect_size("column-item", 600.0f, 600.0f * 12.0f / 14.0f);
+    EXPECT_LAYOUT_INVARIANTS(*page.root, (Rect{0, 0, 600, 400}));
+}
+
+// The same rule for the other replaced element. A flex item is blockified,
+// and a block-level box with no authored width was measured from its children;
+// an `<img>` has none, so its base size was 0 and the next item started on top
+// of it. Pinned: the item after the picture starts where the picture ends.
+TEST(SvgSizingTest, ABlockLevelImageIsMeasuredAsItselfInAFlexRow) {
+    SvgPage page(
+        "<div style=\"display:flex\"><img id=\"picture\" width=\"40\" height=\"20\" style=\"width:auto;height:20px\">"
+        "<span id=\"after\">x</span></div>"
+        "<div style=\"display:flex\"><svg id=\"icon\" viewBox=\"0 0 14 12\" style=\"height:12px\"><path d=\"M0 0h14\">"
+        "</path></svg><span id=\"after-icon\">x</span></div>",
+        "");
+    const Rect picture = page.rect_of("picture");
+    EXPECT_FLOAT_EQ(picture.width, 40.0f) << "20px high, 40:20 from its attributes";
+    EXPECT_FLOAT_EQ(page.rect_of("after").x, picture.x + picture.width);
+    const Rect icon = page.rect_of("icon");
+    EXPECT_FLOAT_EQ(icon.width, 14.0f);
+    EXPECT_FLOAT_EQ(page.rect_of("after-icon").x, icon.x + icon.width);
 }
