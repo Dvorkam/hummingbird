@@ -6,6 +6,7 @@
 #include <utility>
 
 #include "core/utils/Log.h"
+#include "core/utils/PathEncoding.h"
 #include "platform/graphics/CacheUtils.h"
 
 namespace Hummingbird::Platform {
@@ -31,9 +32,12 @@ const FontSetup* Blend2DFontCache::get_or_load(const std::string& font_path, flo
         return &it->second.setup;
     }
 
-    const auto mtime = modification_time(font_path);
+    // The file is stat'ed only for a path that has failed before (to see
+    // whether it changed) or fails now (to remember when). A font that loads
+    // never is: this runs on every cache miss, and a miss is every new size
+    // of every face.
     if (auto failed = failed_.find(font_path); failed != failed_.end()) {
-        if (failed->second == mtime) {
+        if (failed->second == modification_time(font_path)) {
             return nullptr;
         }
         failed_.erase(failed);  // the file changed since it failed: try it again
@@ -41,7 +45,7 @@ const FontSetup* Blend2DFontCache::get_or_load(const std::string& font_path, flo
 
     Entry entry;
     if (!load_font_setup(font_path, font_size, entry.setup)) {
-        failed_[font_path] = mtime;
+        failed_[font_path] = modification_time(font_path);
         return nullptr;
     }
     entry.last_used = ++tick_;
@@ -77,8 +81,11 @@ bool Blend2DFontCache::has_failed(const std::string& font_path) const {
 
 std::filesystem::file_time_type Blend2DFontCache::modification_time(const std::string& font_path) {
     std::error_code ec;
-    const auto time = std::filesystem::last_write_time(
-        std::filesystem::path(std::u8string(font_path.begin(), font_path.end())), ec);  // Blend2D reads it as UTF-8
+    // path_from_utf8, never a path constructor: `font_path` is UTF-8 (Blend2D
+    // opens it as such below), and both standard constructors throw or
+    // misread on Windows (PathEncoding.h). The u8string one that stood here
+    // threw on the code-page bytes its callers then passed, on every text run.
+    const auto time = std::filesystem::last_write_time(Core::Utils::path_from_utf8(font_path), ec);
     return ec ? std::filesystem::file_time_type{} : time;
 }
 

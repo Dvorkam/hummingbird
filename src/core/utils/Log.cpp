@@ -9,6 +9,8 @@
 #include <iostream>
 #include <mutex>
 
+#include "core/utils/PathEncoding.h"
+
 namespace Hummingbird::Core::Log {
 
 namespace {
@@ -30,24 +32,6 @@ std::string& opened_path() {
 std::ofstream& file_sink() {
     static std::ofstream file;
     return file;
-}
-
-std::string env_or_empty(const char* name) {
-#ifdef _MSC_VER
-    // getenv is deprecated under MSVC's secure-CRT warnings; _dupenv_s is the
-    // sanctioned form and hands back an allocation we own.
-    char* value = nullptr;
-    size_t size = 0;
-    if (_dupenv_s(&value, &size, name) != 0 || !value) {
-        return {};
-    }
-    std::string result(value);
-    free(value);
-    return result;
-#else
-    const char* value = std::getenv(name);
-    return value ? std::string(value) : std::string{};
-#endif
 }
 
 std::string format_local_time(const char* format) {
@@ -129,11 +113,14 @@ std::string start_file_logging() {
     }
 
     std::filesystem::path path;
-    if (const std::string explicit_path = env_or_empty("HB_LOG_FILE"); !explicit_path.empty()) {
-        path = explicit_path;
+    // Read as UTF-8 and converted in one place (PathEncoding.h): `getenv`
+    // best-fits to the code page on Windows, so a log asked for under a folder
+    // named with an r-caron was written to one named with a plain r.
+    if (const std::string explicit_path = Utils::environment_variable("HB_LOG_FILE"); !explicit_path.empty()) {
+        path = Utils::path_from_utf8(explicit_path);
     } else {
-        const std::string dir = env_or_empty("HB_LOG_DIR");
-        path = std::filesystem::path(dir.empty() ? "logs" : dir) / timestamped_name();
+        const std::string dir = Utils::environment_variable("HB_LOG_DIR");
+        path = Utils::path_from_utf8(dir.empty() ? "logs" : dir) / timestamped_name();
     }
 
     std::error_code ec;
@@ -145,7 +132,8 @@ std::string start_file_logging() {
 
     file.open(path, std::ios::out | std::ios::trunc);
     if (!file.is_open()) {
-        std::cerr << "[warn] [log] could not open log file " << path.string() << "; console only" << std::endl;
+        std::cerr << "[warn] [log] could not open log file " << Utils::path_to_utf8(path) << "; console only"
+                  << std::endl;
         return {};
     }
 
@@ -156,7 +144,7 @@ std::string start_file_logging() {
     file << elapsed_stamp() << "[info] [log] session started " << format_local_time("%Y-%m-%d %H:%M:%S")
          << " local; line times are seconds since process start" << std::endl;
 
-    opened_path() = std::filesystem::absolute(path, ec).string();
+    opened_path() = Utils::path_to_utf8(std::filesystem::absolute(path, ec));
     return opened_path();
 }
 

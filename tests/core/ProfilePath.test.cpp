@@ -8,12 +8,15 @@
 #include <initializer_list>
 #include <optional>
 #include <string>
+#include <system_error>
 
 #include "core/BookmarkStore.h"
 #include "core/net/CookieJar.h"
 #include "core/net/IdentityPolicyStore.h"
 #include "core/net/Origin.h"
 #include "core/net/StorageManager.h"
+#include "core/utils/PathEncoding.h"
+#include "test_utils/NonAsciiNames.h"
 #include "test_utils/ScopedEnv.h"
 #include "test_utils/TestProfile.h"
 
@@ -191,4 +194,114 @@ TEST(ProfilePathTest, WithNoProfileStorageNeverTouchesTheWorkingDirectory) {
     EXPECT_EQ(storage.save_all(), 0u);
     EXPECT_FALSE(std::filesystem::exists(stray)) << "wrote site storage into the working directory";
     std::filesystem::remove(stray, ec);
+}
+
+// --- non-ASCII folders (T-PROFILE-PATH-WIDE-ENV-1) ---------------------------
+//
+// On Windows `getenv` converts to the ANSI code page with best-fit
+// substitution: LOCALAPPDATA under a user folder spelled with an r-caron came
+// back spelled with a plain r, which is another directory -- nothing was
+// saved, or it was saved under somebody else's name.
+
+namespace {
+using Hummingbird::Core::Utils::path_from_utf8;
+using Hummingbird::Core::Utils::path_to_utf8;
+
+const std::string kNonAsciiNames[] = {Hummingbird::Test::kLatin1Name, Hummingbird::Test::kCzechName,
+                                      Hummingbird::Test::kNonBmpName};
+}  // namespace
+
+TEST(ProfilePathTest, EnvironmentValuesAreUtf8OnBothLayouts) {
+    for (const std::string& name : kNonAsciiNames) {
+        ProfileEnvironment windows;
+        windows.local_app_data = "C:\\Users\\" + name + "\\AppData\\Local";
+        EXPECT_EQ(resolve_profile_directory(ProfileLayout::Windows, windows),
+                  path_from_utf8(windows.local_app_data) / "Hummingbird");
+
+        ProfileEnvironment xdg;
+        xdg.home = "/home/" + name;
+        EXPECT_EQ(resolve_profile_directory(ProfileLayout::Xdg, xdg),
+                  path_from_utf8(xdg.home) / ".local/share" / "hummingbird");
+
+        ProfileEnvironment override_only;
+        override_only.profile_override = "portable-" + name;
+        const auto directory = resolve_profile_directory(ProfileLayout::Windows, override_only);
+        EXPECT_EQ(path_to_utf8(directory), override_only.profile_override);
+    }
+}
+
+TEST(ProfilePathTest, ANonAsciiProfileVariableIsReadExactly) {
+    for (const std::string& name : kNonAsciiNames) {
+        const auto profile = fresh_profile("non-ascii-env") / path_from_utf8(name);
+        EnvVarGuard profile_dir("HB_PROFILE_DIR", path_to_utf8(profile));
+        EXPECT_EQ(profile_directory(), profile);
+        EXPECT_EQ(CookieJar::default_path(), profile / "cookies.tsv");
+
+        // The per-store overrides are read the same way.
+        const auto elsewhere = profile / path_from_utf8(name + ".tsv");
+        EnvVarGuard cookies("HB_COOKIES_FILE", path_to_utf8(elsewhere));
+        EXPECT_EQ(CookieJar::default_path(), elsewhere);
+    }
+}
+
+// The platform's own variable, which is the one a real user's name is in.
+TEST(ProfilePathTest, ANonAsciiPlatformFolderIsReadExactly) {
+    const bool windows = Hummingbird::Core::Utils::native_profile_layout() == ProfileLayout::Windows;
+    for (const std::string& name : kNonAsciiNames) {
+        const auto base = fresh_profile("non-ascii-platform") / path_from_utf8(name);
+        EnvVarGuard profile_dir("HB_PROFILE_DIR", std::nullopt);
+        EnvVarGuard platform(windows ? "LOCALAPPDATA" : "XDG_DATA_HOME", path_to_utf8(base));
+        EXPECT_EQ(profile_directory(), base / (windows ? "Hummingbird" : "hummingbird"));
+    }
+}
+
+// End to end on the real filesystem: the stores create the folder that was
+// named, with that name, and write into it.
+TEST(ProfilePathTest, AProfileUnderANonAsciiFolderIsCreatedAndWritten) {
+    const auto parent = fresh_profile("non-ascii-write");
+    const auto profile = parent / path_from_utf8(Hummingbird::Test::kNonAsciiName);
+    EnvVarGuard profile_dir("HB_PROFILE_DIR", path_to_utf8(profile));
+
+    CookieJar jar;
+    const auto now = Hummingbird::Core::CookieTime{} + std::chrono::hours{24 * 365 * 50};
+    ASSERT_TRUE(jar.store_from_header("https://example.dev/", "kept=1; Max-Age=86400", now));
+    EXPECT_EQ(jar.save_to(CookieJar::default_path(), now), 1u);
+
+    BookmarkStore bookmarks;
+    bookmarks.add("https://example.dev/", "Example");
+    bookmarks.save();
+
+    std::error_code ec;
+    EXPECT_TRUE(std::filesystem::exists(profile / "cookies.tsv", ec));
+    EXPECT_TRUE(std::filesystem::exists(profile / "bookmarks.tsv", ec));
+
+    // Exactly one folder was created, and a directory listing spells it as asked
+    // (a best-fitted or mojibake sibling would be a second, differently named one).
+    int folders = 0;
+    for (const auto& entry : std::filesystem::directory_iterator(parent, ec)) {
+        ++folders;
+        EXPECT_EQ(path_to_utf8(entry.path().filename()), Hummingbird::Test::kNonAsciiName);
+    }
+    EXPECT_EQ(folders, 1);
+
+    BookmarkStore reloaded;
+    ASSERT_FALSE(reloaded.entries().empty());
+    EXPECT_EQ(reloaded.entries().back().url, "https://example.dev/");
+}
+
+// T-PROFILE-NO-PROFILE-GUARDS-1: with no profile there is no bookmarks file,
+// and saving is a silent no-op rather than a failed open of "" on every change.
+TEST(ProfilePathTest, WithNoProfileSavingBookmarksDoesNothing) {
+    EnvVarGuard profile_dir("HB_PROFILE_DIR", std::nullopt);
+    EnvVarGuard local_app_data("LOCALAPPDATA", std::nullopt);
+    EnvVarGuard xdg_data_home("XDG_DATA_HOME", std::nullopt);
+    EnvVarGuard home("HOME", std::nullopt);
+    ASSERT_TRUE(BookmarkStore::default_path().empty());
+
+    testing::internal::CaptureStderr();
+    BookmarkStore bookmarks;
+    bookmarks.add("https://example.dev/", "Example");
+    bookmarks.save();
+    const std::string log = testing::internal::GetCapturedStderr();
+    EXPECT_EQ(log.find("could not write"), std::string::npos) << log;
 }

@@ -34,6 +34,11 @@ namespace Hummingbird::Core::Utils {
 // time) or into downloaded_font_directory(), and has no ".." component. So no
 // caller can reach outside the asset root, whatever string it is handed: a
 // page's `@font-face src:url("C:/Windows/Fonts/comic.ttf")` comes back empty.
+//
+// Encoding: `asset_id` is UTF-8 and so is the string form of the result, on
+// every platform (PathEncoding.h). It used to be `path.string()`, which on
+// Windows is the ANSI code page and throws for a character outside it: the
+// browser died at startup when unzipped into a folder named with one.
 std::filesystem::path resolve_asset_path(std::string_view asset_id);
 const std::string& resolve_asset_path_string(std::string_view asset_id);
 

@@ -6,6 +6,7 @@
 
 #include "core/utils/Log.h"
 #include "core/utils/ParseUtils.h"
+#include "core/utils/PathEncoding.h"
 #include "core/utils/ProfilePath.h"
 #include "core/utils/StringUtils.h"
 #include "core/utils/Url.h"
@@ -381,7 +382,7 @@ size_t CookieJar::save_to(const std::filesystem::path& path, CookieTime now) con
     std::filesystem::create_directories(path.parent_path(), ec);
     std::ofstream file(path, std::ios::binary | std::ios::trunc);
     if (!file) {
-        HB_LOG_WARN("[cookies] could not write " << path.string());
+        HB_LOG_WARN("[cookies] could not write " << Utils::path_to_utf8(path));
         return 0;
     }
     file << kFileHeader << '\n';
@@ -419,7 +420,7 @@ size_t CookieJar::load_from(const std::filesystem::path& path, CookieTime now) {
     }
     if (!line.empty() && line.back() == '\r') line.pop_back();
     if (line != kFileHeader) {
-        HB_LOG_WARN("[cookies] unrecognized cookie file format, starting empty: " << path.string());
+        HB_LOG_WARN("[cookies] unrecognized cookie file format, starting empty: " << Utils::path_to_utf8(path));
         return 0;
     }
 
@@ -465,7 +466,7 @@ size_t CookieJar::load_from(const std::filesystem::path& path, CookieTime now) {
     }
 
     if (skipped > 0) {
-        HB_LOG_WARN("[cookies] skipped " << skipped << " malformed line(s) in " << path.string());
+        HB_LOG_WARN("[cookies] skipped " << skipped << " malformed line(s) in " << Utils::path_to_utf8(path));
     }
     // The file is as untrusted as the network that filled it — an oversized jar
     // on disk must not become an oversized jar in memory (§6.1, story 9.0.3.2).

@@ -11,6 +11,7 @@
 #include "core/net/CookieJar.h"
 #include "core/net/IdentityPolicyStore.h"
 #include "core/net/StorageManager.h"
+#include "core/utils/PathEncoding.h"
 #include "core/utils/ProfilePath.h"
 #include "test_utils/ScopedEnv.h"
 
@@ -36,7 +37,7 @@ std::filesystem::path unique_profile_directory() {
 class SuiteProfile {
 public:
     SuiteProfile() : directory_(unique_profile_directory()) {
-        set_env_var("HB_PROFILE_DIR", directory_.string());
+        set_env_var("HB_PROFILE_DIR", Core::Utils::path_to_utf8(directory_));
         for (const char* name : kPerStoreOverrides) {
             unset_env_var(name);
         }

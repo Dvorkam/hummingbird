@@ -21,6 +21,14 @@ namespace Hummingbird::Test {
 // real logins. With a per-user profile the same tests would have rewritten
 // the real profile from any checkout.
 //
+// NEVER construct a store (CookieJar, BookmarkStore, IdentityPolicyStore,
+// StorageManager) or a BrowserApp at namespace scope in a test file. The
+// profile above is installed by a static initialiser in TestProfile.cpp, and
+// the order of static initialisers across translation units is unspecified: a
+// store built in another file's initialiser can resolve its path before
+// HB_PROFILE_DIR points here, which is the user's real profile. Build stores
+// inside the test body or a fixture.
+//
 // The guarantee is checked loudly: TestProfile.cpp also defines a test, so
 // every binary that links it fails if any store resolves outside this folder.
 const std::filesystem::path& suite_profile_directory();

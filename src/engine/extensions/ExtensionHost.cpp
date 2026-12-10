@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "core/utils/Log.h"
+#include "core/utils/PathEncoding.h"
 #include "engine/extensions/ExtensionLoader.h"
 #include "engine/extensions/FilterRuleSet.h"
 
@@ -180,13 +181,17 @@ bool ExtensionHost::start_background_script(Runtime& runtime) {
     if (!source) {
         errors_.push_back(ExtensionRuntimeError{runtime.extension.manifest.name, "failed to read background script",
                                                 runtime.extension.background_entry_path});
-        HB_LOG_WARN("[ext] failed to read background script for " << runtime.extension.manifest.name << ": "
-                                                                  << runtime.extension.background_entry_path.string());
+        HB_LOG_WARN("[ext] failed to read background script for "
+                    << runtime.extension.manifest.name << ": "
+                    << Core::Utils::path_to_utf8(runtime.extension.background_entry_path));
         return false;
     }
 
     HB_LOG_INFO("[ext] starting background script: " << runtime.extension.manifest.name);
-    auto result = runtime.engine->eval(*source, runtime.extension.background_entry_path.string());
+    // path_to_utf8, not path.string(): that one throws on Windows for a
+    // character outside the ANSI code page, which killed the browser at
+    // startup when it was installed under a folder named with one.
+    auto result = runtime.engine->eval(*source, Core::Utils::path_to_utf8(runtime.extension.background_entry_path));
     if (!result.ok) {
         errors_.push_back(ExtensionRuntimeError{runtime.extension.manifest.name, result.error,
                                                 runtime.extension.background_entry_path});

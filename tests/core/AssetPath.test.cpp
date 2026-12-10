@@ -8,7 +8,10 @@
 #include <fstream>
 #include <optional>
 #include <string>
+#include <system_error>
 
+#include "core/utils/PathEncoding.h"
+#include "test_utils/NonAsciiNames.h"
 #include "test_utils/ScopedEnv.h"
 
 using Hummingbird::Test::EnvVarGuard;
@@ -198,4 +201,87 @@ TEST(AssetPathTest, SiblingsOfTrustedTreesAreRefused) {
     EXPECT_TRUE(resolve_asset_path(font_sibling.string()).empty()) << font_sibling.string();
     const fs::path asset_sibling = fs::current_path() / "assets-evil" / "x.ttf";
     EXPECT_TRUE(resolve_asset_path(asset_sibling.string()).empty()) << asset_sibling.string();
+}
+
+// --- non-ASCII roots ---------------------------------------------------------
+//
+// The string form of a resolved path is UTF-8 on every platform. It was
+// `path.string()`: on Windows that is the ANSI code page, and it THROWS for a
+// character outside it, so the browser died at startup when unzipped into a
+// folder named with one (the exe-directory root makes that the zip layout).
+
+namespace {
+using Hummingbird::Core::Utils::path_from_utf8;
+using Hummingbird::Core::Utils::path_to_utf8;
+using Hummingbird::Core::Utils::resolve_asset_path_string;
+
+const std::string kNonAsciiNames[] = {Hummingbird::Test::kLatin1Name, Hummingbird::Test::kCzechName,
+                                      Hummingbird::Test::kNonBmpName};
+}  // namespace
+
+TEST(AssetPathTest, ANonAsciiExecutableDirectoryResolvesToAUtf8String) {
+    ScratchTree tree("exe-non-ascii");
+    for (const std::string& name : kNonAsciiNames) {
+        const fs::path root = tree.root() / path_from_utf8(name);
+        fs::create_directories(root / "assets/fonts");
+        const fs::path file = (root / "assets/fonts/NonAsciiProbe.ttf").make_preferred();  // as resolved
+        { std::ofstream(file, std::ios::binary) << "x"; }
+        ExecutableDirectoryGuard exe_dir(root);
+
+        EXPECT_EQ(resolve_asset_path("assets/fonts/NonAsciiProbe.ttf"), file);
+        const std::string text = resolve_asset_path_string("assets/fonts/NonAsciiProbe.ttf");
+        EXPECT_EQ(text, path_to_utf8(file));
+        EXPECT_NE(text.find(name), std::string::npos) << "the folder name is not in the string as UTF-8";
+        // The text renderer resolves the resolved string a second time.
+        EXPECT_EQ(resolve_asset_path_string(text), text);
+        EXPECT_EQ(resolve_asset_path(text), file);
+    }
+}
+
+// `getenv` best-fits to the code page on Windows: an HB_ASSET_ROOT under a
+// folder spelled with an r-caron was read back spelled with a plain r, and
+// startup failed with "missing bundled file(s)" (exit 5).
+TEST(AssetPathTest, ANonAsciiAssetRootVariableIsReadExactly) {
+    ScratchTree tree("env-non-ascii");
+    int index = 0;
+    for (const std::string& name : kNonAsciiNames) {
+        const fs::path root = tree.root() / path_from_utf8(name);
+        // A fresh id each time: a resolution is cached per id.
+        const std::string id = "assets/fonts/NonAsciiEnvProbe" + std::to_string(index++) + ".ttf";
+        fs::create_directories(root / "assets/fonts");
+        const fs::path file = (root / path_from_utf8(id)).make_preferred();  // as resolved
+        { std::ofstream(file, std::ios::binary) << "x"; }
+        EnvVarGuard guard("HB_ASSET_ROOT", path_to_utf8(root));
+
+        const auto roots = Hummingbird::Core::Utils::asset_search_roots();
+        ASSERT_FALSE(roots.empty());
+        EXPECT_EQ(roots.front(), root);
+        EXPECT_EQ(resolve_asset_path(id), file);
+        EXPECT_EQ(resolve_asset_path_string(id), path_to_utf8(file));
+    }
+}
+
+// A user whose name has such a character has it in %TEMP%, which is where
+// downloaded web fonts are written. DocumentResources hands the file's path
+// over as UTF-8 and it must be recognised as inside the font cache.
+TEST(AssetPathTest, ADownloadedFontUnderANonAsciiTempDirectoryIsAccepted) {
+#ifdef _WIN32
+    const char* const kTempVariable = "TMP";
+#else
+    const char* const kTempVariable = "TMPDIR";
+#endif
+    // Built before the variable changes: ScratchTree itself lives in the temp directory.
+    ScratchTree tree("temp-non-ascii");
+    for (const std::string& name : kNonAsciiNames) {
+        const fs::path temp = tree.root() / path_from_utf8(name);
+        fs::create_directories(temp);
+        EnvVarGuard guard(kTempVariable, path_to_utf8(temp));
+
+        const fs::path fonts = Hummingbird::Core::Utils::downloaded_font_directory();
+        ASSERT_EQ(fonts, temp / "hummingbird" / "fonts");
+        const fs::path cached = fonts / "0123456789abcdef.font";
+        const std::string text = path_to_utf8(cached);
+        EXPECT_EQ(resolve_asset_path_string(text), text) << "refused as outside the font cache";
+        EXPECT_EQ(resolve_asset_path(text), cached);
+    }
 }

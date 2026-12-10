@@ -21,6 +21,7 @@
 #include "core/platform_api/ScriptEngineFactory.h"
 #include "core/utils/EnvFlags.h"
 #include "core/utils/Log.h"
+#include "core/utils/PathEncoding.h"
 #include "core/utils/ProfilePath.h"
 #include "engine/extensions/ExtensionHost.h"
 #include "engine/tab/Tab.h"
@@ -57,7 +58,7 @@ void report_profile_directory() {
                     << "): cookies, bookmarks and site storage will not be saved this session");
         return;
     }
-    HB_LOG_INFO("[profile] " << profile.string());
+    HB_LOG_INFO("[profile] " << Core::Utils::path_to_utf8(profile));
 }
 }  // namespace
 
@@ -110,7 +111,7 @@ BrowserApp::BrowserApp(std::unique_ptr<IWindow> window)
 void BrowserApp::initialize_extensions(Hummingbird::Engine::TabId first_tab_id) {
     auto bootstrap = Hummingbird::App::load_extension_bootstrap();
     for (const auto& e : bootstrap.errors) {
-        HB_LOG_WARN("[ext] " << e.message << ": " << e.path.string());
+        HB_LOG_WARN("[ext] " << e.message << ": " << Hummingbird::Core::Utils::path_to_utf8(e.path));
     }
     extension_host_->set_settings(std::move(bootstrap.settings));
     extension_host_->set_insert_css_handler([this](Hummingbird::Engine::TabId tab_id, std::string_view css_text) {

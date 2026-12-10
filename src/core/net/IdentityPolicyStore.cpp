@@ -3,6 +3,7 @@
 #include <fstream>
 
 #include "core/utils/Log.h"
+#include "core/utils/PathEncoding.h"
 #include "core/utils/ProfilePath.h"
 
 namespace Hummingbird::Core {
@@ -40,7 +41,7 @@ size_t IdentityPolicyStore::save_to(const std::filesystem::path& path) const {
     std::filesystem::create_directories(path.parent_path(), ec);
     std::ofstream file(path, std::ios::binary | std::ios::trunc);
     if (!file) {
-        HB_LOG_WARN("[identity] could not write " << path.string());
+        HB_LOG_WARN("[identity] could not write " << Utils::path_to_utf8(path));
         return 0;
     }
     file << kFileHeader << '\n';
@@ -63,7 +64,7 @@ size_t IdentityPolicyStore::load_from(const std::filesystem::path& path) {
     }
     if (!line.empty() && line.back() == '\r') line.pop_back();
     if (line != kFileHeader) {
-        HB_LOG_WARN("[identity] unrecognized file format, starting empty: " << path.string());
+        HB_LOG_WARN("[identity] unrecognized file format, starting empty: " << Utils::path_to_utf8(path));
         return 0;
     }
 

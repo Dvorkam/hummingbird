@@ -6,6 +6,7 @@
 #include <memory>
 #include <string>
 
+#include "core/utils/PathEncoding.h"
 #include "platform/resources/FileResourceProvider.h"
 
 namespace Hummingbird {
@@ -23,7 +24,7 @@ std::filesystem::path executable_directory() {
     if (!base) {
         return {};
     }
-    std::filesystem::path directory(std::u8string(reinterpret_cast<const char8_t*>(base)));
+    std::filesystem::path directory = Core::Utils::path_from_utf8(base);
     SDL_free(base);
     if (!directory.has_filename()) {
         directory = directory.parent_path();  // drop the trailing separator
