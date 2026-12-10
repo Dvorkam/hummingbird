@@ -1,10 +1,9 @@
 #include "core/net/IdentityPolicyStore.h"
 
-#include <cstdlib>
 #include <fstream>
 
-#include "core/utils/AssetPath.h"
 #include "core/utils/Log.h"
+#include "core/utils/ProfilePath.h"
 
 namespace Hummingbird::Core {
 
@@ -33,10 +32,7 @@ IdentityMode IdentityPolicyStore::toggle(const Origin& origin) {
 }
 
 std::filesystem::path IdentityPolicyStore::default_path() {
-    if (const char* configured = std::getenv("HB_IDENTITY_FILE"); configured && configured[0]) {
-        return std::filesystem::path(configured);
-    }
-    return Utils::resolve_asset_path("assets/config/identity.tsv");
+    return Utils::profile_path("identity.tsv", "HB_IDENTITY_FILE");
 }
 
 size_t IdentityPolicyStore::save_to(const std::filesystem::path& path) const {

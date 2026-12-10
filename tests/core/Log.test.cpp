@@ -11,6 +11,8 @@
 #include <thread>
 #include <vector>
 
+#include "test_utils/ScopedEnv.h"
+
 TEST(LogTest, EmitsWhenEnabled) {
     std::stringstream buffer;
     auto* old = std::cerr.rdbuf(buffer.rdbuf());
@@ -40,18 +42,6 @@ TEST(LogTest, EmitsWhenEnabled) {
 // logging — loses its own beginning. These cover the file tee.
 
 namespace {
-void set_env(const char* name, const char* value) {
-#ifdef _WIN32
-    _putenv_s(name, value ? value : "");
-#else
-    if (value) {
-        setenv(name, value, 1);
-    } else {
-        unsetenv(name);
-    }
-#endif
-}
-
 std::string read_all(const std::filesystem::path& path) {
     std::ifstream file(path, std::ios::binary);
     std::ostringstream ss;
@@ -91,7 +81,7 @@ std::vector<std::string> read_lines(const std::filesystem::path& path) {
 TEST(LogTest, FileSinkCapturesLinesAndLeavesTheConsoleIntact) {
     const auto path = std::filesystem::temp_directory_path() / "hb_log_sink_test.log";
     std::filesystem::remove(path);
-    set_env("HB_LOG_FILE", path.string().c_str());
+    Hummingbird::Test::set_env_var("HB_LOG_FILE", path.string().c_str());
 
     // The console must keep receiving everything: this is a tee, not a
     // redirect. Losing console output would trade one problem for another.
@@ -103,7 +93,7 @@ TEST(LogTest, FileSinkCapturesLinesAndLeavesTheConsoleIntact) {
     Hummingbird::Core::Log::stop_file_logging();
 
     std::cerr.rdbuf(old);
-    set_env("HB_LOG_FILE", nullptr);
+    Hummingbird::Test::unset_env_var("HB_LOG_FILE");
 
     EXPECT_FALSE(started.empty()) << "the log file should have opened";
     EXPECT_NE(console.str().find("[error] to both sinks"), std::string::npos) << "console output must survive";
@@ -124,7 +114,7 @@ TEST(LogTest, FileSinkCapturesLinesAndLeavesTheConsoleIntact) {
 TEST(LogTest, AMultiPartLineIsEmittedWhole) {
     const auto path = std::filesystem::temp_directory_path() / "hb_log_atomic_test.log";
     std::filesystem::remove(path);
-    set_env("HB_LOG_FILE", path.string().c_str());
+    Hummingbird::Test::set_env_var("HB_LOG_FILE", path.string().c_str());
 
     std::stringstream console;
     auto* old = std::cerr.rdbuf(console.rdbuf());
@@ -144,7 +134,7 @@ TEST(LogTest, AMultiPartLineIsEmittedWhole) {
 
     Hummingbird::Core::Log::stop_file_logging();
     std::cerr.rdbuf(old);
-    set_env("HB_LOG_FILE", nullptr);
+    Hummingbird::Test::unset_env_var("HB_LOG_FILE");
 
     // Every line must be intact: stamp, prefix, all three fields, nothing
     // spliced in.
@@ -170,7 +160,7 @@ TEST(LogTest, AMultiPartLineIsEmittedWhole) {
 TEST(LogTest, FileLinesCarryAMonotonicTimestampAndTheConsoleStaysTerse) {
     const auto path = std::filesystem::temp_directory_path() / "hb_log_stamp_test.log";
     std::filesystem::remove(path);
-    set_env("HB_LOG_FILE", path.string().c_str());
+    Hummingbird::Test::set_env_var("HB_LOG_FILE", path.string().c_str());
 
     std::stringstream console;
     auto* old = std::cerr.rdbuf(console.rdbuf());
@@ -184,7 +174,7 @@ TEST(LogTest, FileLinesCarryAMonotonicTimestampAndTheConsoleStaysTerse) {
     Hummingbird::Core::Log::stop_file_logging();
 
     std::cerr.rdbuf(old);
-    set_env("HB_LOG_FILE", nullptr);
+    Hummingbird::Test::unset_env_var("HB_LOG_FILE");
 
     const auto lines = read_lines(path);
     ASSERT_GE(lines.size(), 3u) << "expected the session header plus two lines";
@@ -217,14 +207,14 @@ TEST(LogTest, FileLinesCarryAMonotonicTimestampAndTheConsoleStaysTerse) {
 TEST(LogTest, TheSessionHeaderAnchorsTheOffsetsToWallClockTime) {
     const auto path = std::filesystem::temp_directory_path() / "hb_log_header_test.log";
     std::filesystem::remove(path);
-    set_env("HB_LOG_FILE", path.string().c_str());
+    Hummingbird::Test::set_env_var("HB_LOG_FILE", path.string().c_str());
 
     std::stringstream console;
     auto* old = std::cerr.rdbuf(console.rdbuf());
     Hummingbird::Core::Log::start_file_logging();
     Hummingbird::Core::Log::stop_file_logging();
     std::cerr.rdbuf(old);
-    set_env("HB_LOG_FILE", nullptr);
+    Hummingbird::Test::unset_env_var("HB_LOG_FILE");
 
     const auto lines = read_lines(path);
     ASSERT_FALSE(lines.empty());
@@ -247,7 +237,7 @@ TEST(LogTest, TheSessionHeaderAnchorsTheOffsetsToWallClockTime) {
 TEST(LogTest, TheLogNamesItselfOnTheConsoleAfterTheSinkCloses) {
     const auto path = std::filesystem::temp_directory_path() / "hb_log_farewell_test.log";
     std::filesystem::remove(path);
-    set_env("HB_LOG_FILE", path.string().c_str());
+    Hummingbird::Test::set_env_var("HB_LOG_FILE", path.string().c_str());
 
     const std::string started = Hummingbird::Core::Log::start_file_logging();
     ASSERT_FALSE(started.empty());
@@ -257,7 +247,7 @@ TEST(LogTest, TheLogNamesItselfOnTheConsoleAfterTheSinkCloses) {
     auto* old = std::cout.rdbuf(console.rdbuf());
     Hummingbird::Core::Log::announce_file_on_exit();
     std::cout.rdbuf(old);
-    set_env("HB_LOG_FILE", nullptr);
+    Hummingbird::Test::unset_env_var("HB_LOG_FILE");
 
     EXPECT_NE(console.str().find(started), std::string::npos)
         << "the last console line should name the log file, but said: " << console.str();
@@ -279,20 +269,20 @@ TEST(LogTest, TheLogNamesItselfOnTheConsoleAfterTheSinkCloses) {
 TEST(LogTest, AFailedRestartAnnouncesNothingRatherThanTheOldFile) {
     const auto path = std::filesystem::temp_directory_path() / "hb_log_restart_test.log";
     std::filesystem::remove(path);
-    set_env("HB_LOG_FILE", path.string().c_str());
+    Hummingbird::Test::set_env_var("HB_LOG_FILE", path.string().c_str());
     const std::string first = Hummingbird::Core::Log::start_file_logging();
     ASSERT_FALSE(first.empty());
 
     // A directory is not a file, so this open cannot succeed.
     const auto unopenable = std::filesystem::temp_directory_path() / "hb_log_restart_dir";
     std::filesystem::create_directories(unopenable);
-    set_env("HB_LOG_FILE", unopenable.string().c_str());
+    Hummingbird::Test::set_env_var("HB_LOG_FILE", unopenable.string().c_str());
 
     std::stringstream swallowed;
     auto* old_cerr = std::cerr.rdbuf(swallowed.rdbuf());
     const std::string second = Hummingbird::Core::Log::start_file_logging();
     std::cerr.rdbuf(old_cerr);
-    set_env("HB_LOG_FILE", nullptr);
+    Hummingbird::Test::unset_env_var("HB_LOG_FILE");
     ASSERT_TRUE(second.empty()) << "opening a directory as a log file should have failed";
 
     std::stringstream console;
