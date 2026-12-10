@@ -1573,6 +1573,30 @@ TEST_F(FlexItemBaseSizeTest, AnItemMeasuredAfterAnAncestorMeasuredItsMinimumStil
     }
 }
 
+// A third reader, which needs no outer flex row at all (Albers's probe, S055#2):
+// a table cell holding a flex row. The cell measures its minimum and then its
+// maximum, and the maximum was read off the rects the minimum pass had left,
+// so the column was as wide as the longest word and the table was 64px wide in
+// a 300px block. Chrome: the table takes the 300px and the text wraps in it.
+// Fixed through `intrinsic_width` with the others; pinned here because no test
+// named a table. The same 472px of text as above; the table is left with its
+// default cell padding and border spacing, as in the probe.
+TEST_F(FlexItemBaseSizeTest, ATableCellHoldingAFlexRowIsAsWideAsItsBlockNotItsLongestWord) {
+    const std::string words = "aaaa bbbb cccc dddd eeee ffff gggg hhhh iiii jjjj kkkk llll";
+    build("<div id=\"block\"><table id=\"table\"><tr><td id=\"cell\"><div id=\"row\"><span id=\"item\">" + words +
+              "</span></div></td></tr></table></div>",
+          "body{margin:0;font-size:16px}"
+          "#block{width:300px}"
+          "#row{display:flex}");
+    ASSERT_NE(box("item"), nullptr);
+    EXPECT_FLOAT_EQ(box("table")->get_rect().width, 300.0f)
+        << "472px of text: the table fills its 300px block and the text wraps";
+    EXPECT_GT(box("item")->get_rect().width, 250.0f) << "the item has the cell's width, not one 32px word";
+    EXPECT_LE(box("item")->get_rect().width, 300.0f);
+    EXPECT_GT(box("item")->get_rect().height, box("row")->get_rect().height * 0.99f);
+    EXPECT_LAYOUT_INVARIANTS(*root, viewport);
+}
+
 // The second reader of the same stale rects, one level up, and the
 // novinky.cz half of T-LAYOUT-SEZNAM-PODCAST-LIST-NARROW-1: the article
 // byline. Markup verbatim from the served article (the `<svg>` contents left
