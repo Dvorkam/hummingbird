@@ -196,6 +196,26 @@ float measure_text_block(IGraphicsContext& context, const std::string& rendered_
     return last_metrics.height;
 }
 
+// Whether a word that fits no line may break at any character
+// (`overflow-wrap`, CSS Text 3 §5.5). `break-word` and `anywhere` both say
+// yes; they differ in the min-content pass only. `break-word`'s opportunities
+// do not count towards min-content, so the narrowest such text is its longest
+// word; `anywhere`'s do, so it is one character.
+bool breaks_long_words(const Css::ComputedStyle* style, bool min_content) {
+    if (!style) {
+        return false;
+    }
+    switch (style->word_wrap) {
+        case Css::ComputedStyle::WordWrap::Normal:
+            return false;
+        case Css::ComputedStyle::WordWrap::BreakWord:
+            return !min_content;
+        case Css::ComputedStyle::WordWrap::Anywhere:
+            return true;
+    }
+    return false;
+}
+
 float compute_text_ascent(const TextMetrics& metrics, float line_height) {
     return TextMetricsUtils::resolve_text_ascent(metrics, line_height);
 }
@@ -232,10 +252,8 @@ void TextBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
 
     float content_width = 0.0f;
     float available_width = Metrics::compute_available_width(style, bounds, insets);
-    // Not while measuring min-content: these break opportunities do not count
-    // towards it (CSS Text 3 §5.5), so the narrowest text is its longest word.
-    const bool break_long_words = style && style->word_wrap == Css::ComputedStyle::WordWrap::BreakWord &&
-                                  input.constraint != SizeConstraint::MinContent;
+    const bool break_long_words =
+        breaks_long_words(style, /*min_content=*/input.constraint == SizeConstraint::MinContent);
     if (style && style->whitespace == Css::ComputedStyle::WhiteSpace::Preserve) {
         build_preserved_lines(context, m_rendered_text, text_style, m_lines, m_line_widths, content_width,
                               letter_spacing);
@@ -340,7 +358,9 @@ void TextBox::measure_inline(IGraphicsContext& context, const InlineMeasureConte
     // as one run per character with every run after the first marked as an
     // emergency opportunity, and the line builder decides. A min-content pass
     // has no such opportunities: its words stay whole runs.
-    bool break_words = style && style->word_wrap == Css::ComputedStyle::WordWrap::BreakWord && !measure.min_content;
+    // `anywhere` differs in that one point: its opportunities do count, so a
+    // min-content pass gets the same per-character runs (`breaks_long_words`).
+    bool break_words = breaks_long_words(style, measure.min_content);
     m_inline_runs.reserve(tokens.size());
     size_t local_index = 0;
     for (const auto& token : tokens) {

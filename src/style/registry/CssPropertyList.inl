@@ -210,6 +210,11 @@ HB_CSS_PROPERTY(Clip, Clip, "clip", "clip", ParserHook::parse_clip, ApplyHook::a
                 PropertyFlags::LayoutAffecting)
 HB_CSS_PROPERTY(WordWrap, WordWrap, "word-wrap", "word-wrap", ParserHook::parse_identifier, ApplyHook::apply_word_wrap,
                 PropertyFlags::Inherited | PropertyFlags::LayoutAffecting)
+// The property's standard name (CSS Text 3 §5.5); `word-wrap` is the legacy
+// one and the two are the same property. Registered the other way round only
+// because `word-wrap` was here first.
+HB_CSS_PROPERTY_ALIAS(WordWrap, OverflowWrap, "overflow-wrap", "word-wrap", ParserHook::parse_identifier,
+                      ApplyHook::apply_word_wrap, PropertyFlags::Inherited | PropertyFlags::LayoutAffecting)
 HB_CSS_PROPERTY(TextDecoration, TextDecoration, "text-decoration", "text-decoration", ParserHook::parse_text_decoration,
                 ApplyHook::apply_text_decoration, PropertyFlags::Inherited)
 HB_CSS_PROPERTY(TextDecorationThickness, TextDecorationThickness, "text-decoration-thickness",

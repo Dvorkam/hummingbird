@@ -5135,6 +5135,30 @@ TEST(StyleEngineTest, TheSeznamServicesGridKeepsItsAutoFillColumns) {
     EXPECT_FLOAT_EQ(gap->column_gap, 8.0f);
 }
 
+// T-CSS-OVERFLOW-WRAP-1. `overflow-wrap` was not a property at all, so the
+// standard spelling of `word-wrap` did nothing. The first rule is
+// search.seznam.cz's result snippet, verbatim: a fallback and then `anywhere`.
+TEST(StyleEngineTest, OverflowWrapIsWordWrapAndKnowsAnywhere) {
+    PseudoFixture page(
+        "<html><body><div class=\"snippet\" id=\"snippet\"><span id=\"inherited\">x</span></div>"
+        "<p class=\"standard\" id=\"standard\">x</p><p class=\"legacy\" id=\"legacy\">x</p>"
+        "<div class=\"standard\"><p class=\"off\" id=\"off\">x</p><p class=\"typo\" id=\"typo\">x</p></div>"
+        "</body></html>",
+        ".snippet{overflow-wrap:break-word;overflow-wrap:anywhere}"
+        ".standard{overflow-wrap:break-word}"
+        ".legacy{word-wrap:anywhere}"
+        ".off{overflow-wrap:normal}"
+        ".typo{overflow-wrap:break-wurd}");
+    using WordWrap = ComputedStyle::WordWrap;
+    EXPECT_EQ(page.style("snippet")->word_wrap, WordWrap::Anywhere) << "the later declaration wins";
+    EXPECT_EQ(page.style("inherited")->word_wrap, WordWrap::Anywhere) << "inherited, under either name";
+    EXPECT_EQ(page.style("standard")->word_wrap, WordWrap::BreakWord);
+    EXPECT_EQ(page.style("legacy")->word_wrap, WordWrap::Anywhere) << "both names take both values";
+    EXPECT_EQ(page.style("off")->word_wrap, WordWrap::Normal);
+    EXPECT_EQ(page.style("typo")->word_wrap, WordWrap::BreakWord)
+        << "an unknown keyword sets nothing, so the inherited value stands";
+}
+
 // A colour this engine cannot read must be NAMED, not dropped in silence, and
 // must leave the earlier valid declaration standing. `currentcolor` is valid:
 // on `color` it is `inherit`; elsewhere it is kept and reported as unresolved.

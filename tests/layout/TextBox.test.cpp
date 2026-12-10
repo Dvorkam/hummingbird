@@ -543,6 +543,16 @@ struct ParsedPage {
         for (const auto& draw : context.draws) {
             if (draw.text == word) return draw;
         }
+        // Text under `overflow-wrap: break-word | anywhere` paints one draw per
+        // character: the word is then a run of consecutive draws on one line.
+        for (size_t first = 0; first < context.draws.size(); ++first) {
+            std::string joined;
+            for (size_t i = first; i < context.draws.size() && joined.size() < word.size(); ++i) {
+                if (context.draws[i].y != context.draws[first].y) break;
+                joined += context.draws[i].text;
+            }
+            if (joined == word) return context.draws[first];
+        }
         return missing;
     }
     float x_of(std::string_view word) const { return draw_of(word).x; }
@@ -936,6 +946,47 @@ TEST(BreakWordTest, MinContentIsTheLongestWordNotOneCharacter) {
     const auto* cell = box_with_id(table.root.get(), "cell");
     ASSERT_NE(cell, nullptr);
     EXPECT_FLOAT_EQ(cell->get_rect().width, 160.0f);
+}
+
+// T-CSS-OVERFLOW-WRAP-1, layout half. `overflow-wrap: anywhere` breaks a word
+// exactly as `break-word` does (only one that fits no line), and differs in
+// one thing: its break opportunities DO count for min-content (CSS Text 3
+// §5.5), so the narrowest such a box can be is one character. Before this,
+// layout knew `break-word` only and `anywhere` laid out as `normal`. The rule
+// is search.seznam.cz's result snippet, verbatim.
+TEST(BreakWordTest, AnywhereBreaksLikeBreakWordAndCountsForMinContent) {
+    const char* rule =
+        ".e69e8d{color:#666;font-size:16px;line-height:2rem;overflow-wrap:break-word;overflow-wrap:anywhere}";
+    ParsedPage fits("<div class=\"e69e8d\" style=\"width:100px\"><span>aaaa bbbbbbbbbb cc</span></div>", rule);
+    EXPECT_EQ(painted_lines(fits), (std::vector<std::string>{"aaaa", "bbbbbbbbbb", "cc"}))
+        << "a word that fits a line is never cut";
+    ParsedPage longer("<div class=\"e69e8d\" style=\"width:100px\"><span>aa Supercalifragilistic bb</span></div>",
+                      rule);
+    EXPECT_EQ(painted_lines(longer), (std::vector<std::string>{"aa", "Supercalifra", "gilistic bb"}));
+
+    // The difference. The same flex row as `MinContentIsTheLongestWord...`:
+    // there the item stayed 160px (its longest word) and overflowed the 100px
+    // row; an `anywhere` item's minimum is one character, so it shrinks to the
+    // row and the long word is cut to fit it.
+    ParsedPage page(
+        "<div style=\"display:flex;width:100px\"><div id=\"item\" class=\"e69e8d\">alpha "
+        "Supercalifragilistic beta</div></div>",
+        rule);
+    const auto* item = box_with_id(page.root.get(), "item");
+    ASSERT_NE(item, nullptr);
+    EXPECT_FLOAT_EQ(item->get_rect().width, 100.0f);
+    EXPECT_EQ(painted_lines(page), (std::vector<std::string>{"alpha", "Supercalifra", "gilistic", "beta"}));
+
+    // And the standalone text box: one character wide at min-content.
+    Hummingbird::Core::ArenaAllocator arena(1024);
+    auto dom_text = Hummingbird::DOM::DomFactory::create_text(arena, "aa Supercalifragilistic bb");
+    auto style = Hummingbird::Css::default_computed_style();
+    style.word_wrap = Hummingbird::Css::ComputedStyle::WordWrap::Anywhere;
+    dom_text->set_computed_style(std::make_shared<Hummingbird::Css::ComputedStyle>(style));
+    auto text_box = Hummingbird::Layout::TextBox::create(dom_text.get());
+    DrawCaptureContext context;
+    text_box->layout(context, {{0, 0, 1, 400}, Hummingbird::Layout::SizeConstraint::MinContent});
+    EXPECT_FLOAT_EQ(text_box->get_rect().width, 8.0f) << "min-content is one character";
 }
 
 // A text box laid out on its own (not through a block's inline loop) follows
