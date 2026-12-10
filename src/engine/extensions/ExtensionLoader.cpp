@@ -8,6 +8,7 @@
 #include <utility>
 
 #include "core/utils/AssetPath.h"
+#include "core/utils/PathEncoding.h"
 
 namespace Hummingbird::Engine {
 
@@ -70,8 +71,8 @@ std::optional<std::filesystem::path> resolve_extension_file(const std::filesyste
 }
 
 std::filesystem::path default_extensions_root() {
-    if (const char* dir = std::getenv("HB_EXTENSIONS_DIR"); dir && *dir) {
-        return std::filesystem::path(dir);
+    if (const std::string dir = Hummingbird::Core::Utils::environment_variable("HB_EXTENSIONS_DIR"); !dir.empty()) {
+        return Hummingbird::Core::Utils::path_from_utf8(dir);
     }
     return Hummingbird::Core::Utils::resolve_asset_path("assets/extensions");
 }
@@ -97,8 +98,10 @@ std::vector<LoadedExtension> load_extensions_from_root(const std::filesystem::pa
         candidates.push_back(entry.path());
     }
 
-    std::sort(candidates.begin(), candidates.end(),
-              [](const auto& a, const auto& b) { return a.filename().string() < b.filename().string(); });
+    std::sort(candidates.begin(), candidates.end(), [](const auto& a, const auto& b) {
+        return Hummingbird::Core::Utils::path_to_utf8(a.filename()) <
+               Hummingbird::Core::Utils::path_to_utf8(b.filename());
+    });
 
     for (const auto& ext_root : candidates) {
         auto manifest_path = ext_root / kManifestFileName;

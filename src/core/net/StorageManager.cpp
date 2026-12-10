@@ -4,6 +4,7 @@
 #include <string>
 
 #include "core/utils/Log.h"
+#include "core/utils/PathEncoding.h"
 #include "core/utils/ProfilePath.h"
 
 namespace Hummingbird::Core {
@@ -147,7 +148,7 @@ bool write_area_file(const std::filesystem::path& path, const StorageArea& area)
     }
     std::ofstream file(path, std::ios::binary | std::ios::trunc);
     if (!file) {
-        HB_LOG_WARN("[storage] could not write " << path.string());
+        HB_LOG_WARN("[storage] could not write " << Utils::path_to_utf8(path));
         return false;
     }
     file << kFileHeader << '\n';

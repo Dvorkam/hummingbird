@@ -7,12 +7,15 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <utility>
 #include <vector>
 
 #include "core/platform_api/ResourceProviderFactory.h"
 #include "core/platform_api/ScriptEngineFactory.h"
+#include "core/utils/PathEncoding.h"
 #include "test_utils/HeadlessTabHarness.h"
+#include "test_utils/NonAsciiNames.h"
 #include "test_utils/TestFakes.h"
 
 namespace {
@@ -128,6 +131,36 @@ TEST(ExtensionHostTest, StartsBackgroundScriptsOncePerExtension) {
     host.shutdown();
     host.start_background_scripts();
     EXPECT_EQ(sink.evals.size(), 8u);
+}
+
+// Installed under a folder named with a character outside the ANSI code page,
+// the windowed browser died at "[ext] starting background script" with an
+// uncaught C++ exception: the script's file name was taken with
+// `path.string()`, which throws there. Seen live in a folder spelled with an
+// r-caron, with the two bundled extensions.
+TEST(ExtensionHostTest, StartsABackgroundScriptUnderANonAsciiInstallFolder) {
+    using Hummingbird::Core::Utils::path_from_utf8;
+    using Hummingbird::Core::Utils::path_to_utf8;
+    std::error_code ec;
+    TempDirGuard root(std::filesystem::temp_directory_path(ec) / "hummingbird-ext-host-test-non-ascii");
+    for (const std::string& name :
+         {Hummingbird::Test::kLatin1Name, Hummingbird::Test::kCzechName, Hummingbird::Test::kNonBmpName}) {
+        const auto ext_root = root.path() / path_from_utf8(name) / "assets" / "extensions" / "probe";
+        ASSERT_TRUE(std::filesystem::create_directories(ext_root, ec)) << ec.message();
+        { std::ofstream(ext_root / "bg.js", std::ios::binary) << "globalThis.__a = 1;"; }
+
+        std::vector<Hummingbird::Engine::LoadedExtension> extensions;
+        extensions.push_back(make_loaded_extension(ext_root, "Probe", "bg.js"));
+        EvalSink sink;
+        Hummingbird::Engine::ExtensionHost host([&sink]() { return std::make_unique<RecordingScriptEngine>(&sink); });
+        host.set_extensions(std::move(extensions));
+        host.start_background_scripts();
+
+        ASSERT_EQ(sink.evals.size(), 2u);  // bootstrap + background
+        EXPECT_EQ(sink.evals.back().source, "globalThis.__a = 1;");
+        EXPECT_EQ(sink.evals.back().filename, path_to_utf8(ext_root / "bg.js"));
+        EXPECT_TRUE(host.errors().empty());
+    }
 }
 
 TEST(ExtensionHostTest, SurfacesEvalErrorsPerExtension) {
@@ -258,8 +291,7 @@ TEST(ExtensionHostTest, InsertCssApiRoutesToHostHandler) {
 TEST(ExtensionHostTest, AnExtensionWithoutTheScriptingPermissionCannotInjectCss) {
     TempDirGuard root(std::filesystem::temp_directory_path() / "hummingbird-ext-host-test-css-denied");
     auto ext_root = root.path() / "nosy";
-    write_text(ext_root / "bg.js",
-               "globalThis.__result = browser.scripting.insertCSS({tabId: 5, cssText: 'body{}'});");
+    write_text(ext_root / "bg.js", "globalThis.__result = browser.scripting.insertCSS({tabId: 5, cssText: 'body{}'});");
 
     std::vector<Hummingbird::Engine::LoadedExtension> extensions;
     // Declares "tabs" but NOT "scripting".
@@ -582,7 +614,8 @@ TEST(ExtensionHostTest, DynamicRulesNeedTheDeclarativeRequestPermission) {
     host.start_background_scripts();
 
     EXPECT_TRUE(filter->empty());
-    EXPECT_FALSE(host.set_filter_rules("sneaky", R"([{"id":1,"condition":{"urlFilter":"/x"},"action":{"type":"block"}}])"));
+    EXPECT_FALSE(
+        host.set_filter_rules("sneaky", R"([{"id":1,"condition":{"urlFilter":"/x"},"action":{"type":"block"}}])"));
 }
 
 // Dynamic and static rules occupy separate filter sources. Sharing one would
