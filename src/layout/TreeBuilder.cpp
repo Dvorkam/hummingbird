@@ -311,15 +311,32 @@ bool children_form_lines(const RenderObject& box) {
 void drop_unrendered_whitespace(const RenderObject& parent, RenderSequence& children) {
     const bool lines = children_form_lines(parent);
     // Whether the nearest sibling AFTER `index` that takes a place is on a line.
+    //
+    // The answer belongs to that sibling, not to `index`: every node before it
+    // gets the same one. So it is found once and kept until the walk below
+    // passes the sibling it came from. Asking afresh for each whitespace node
+    // rescanned the rest of the list whenever the answer was "nothing on a line
+    // follows" - an inline and then N whitespace nodes separated by
+    // `display: none` elements (a filterable list, a row of templates) cost
+    // N^2/2 sibling visits, 37 s of tree building at N = 40 000
+    // (T-LAYOUT-WHITESPACE-SCAN-QUADRATIC-1).
+    size_t answered_before = 0;  // the cached answer holds for every index below this
+    bool inline_follows = false;
     const auto followed_by_inline = [&](size_t index) {
-        for (size_t next = index + 1; next < children.size(); ++next) {
-            const RenderObject& sibling = *children[next];
-            if (is_collapsible_whitespace(sibling) || takes_no_place_on_the_line(sibling)) {
-                continue;
-            }
-            return sits_on_the_line(sibling);
+        if (index < answered_before) {
+            return inline_follows;
         }
-        return false;
+        size_t next = index + 1;
+        for (; next < children.size(); ++next) {
+            TreeBuilder::count_whitespace_sibling_visit();
+            const RenderObject& sibling = *children[next];
+            if (!is_collapsible_whitespace(sibling) && !takes_no_place_on_the_line(sibling)) {
+                break;
+            }
+        }
+        answered_before = next;
+        inline_follows = next < children.size() && sits_on_the_line(*children[next]);
+        return inline_follows;
     };
 
     RenderSequence kept;

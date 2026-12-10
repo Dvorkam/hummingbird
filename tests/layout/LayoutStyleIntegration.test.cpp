@@ -1576,10 +1576,12 @@ TEST_F(FlexItemBaseSizeTest, AnItemMeasuredAfterAnAncestorMeasuredItsMinimumStil
 // A third reader, which needs no outer flex row at all (Albers's probe, S055#2):
 // a table cell holding a flex row. The cell measures its minimum and then its
 // maximum, and the maximum was read off the rects the minimum pass had left,
-// so the column was as wide as the longest word and the table was 64px wide in
-// a 300px block. Chrome: the table takes the 300px and the text wraps in it.
-// Fixed through `intrinsic_width` with the others; pinned here because no test
-// named a table. The same 472px of text as above; the table is left with its
+// so the column was as wide as the longest word and the table was 36px wide in
+// a 300px block (one 32px word plus the cell's padding). Chrome: the table
+// takes the 300px and the text wraps in it. Fixed by the FLEX half of S055 (the
+// item's recorded probe), not by the `intrinsic_width` half: with only that
+// half reverted this test still passes. Pinned here because no test named a
+// table. The same 472px of text as above; the table is left with its
 // default cell padding and border spacing, as in the probe.
 TEST_F(FlexItemBaseSizeTest, ATableCellHoldingAFlexRowIsAsWideAsItsBlockNotItsLongestWord) {
     const std::string words = "aaaa bbbb cccc dddd eeee ffff gggg hhhh iiii jjjj kkkk llll";

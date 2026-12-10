@@ -6,6 +6,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -13,6 +14,7 @@
 #include "core/dom/DomFactory.h"
 #include "core/dom/Element.h"
 #include "core/dom/Text.h"
+#include "html/HtmlParser.h"
 #include "layout/RenderObject.h"
 #include "layout/TreeBuilder.h"
 #include "layout/geometry/metrics/LayoutMetricsUtils.h"
@@ -606,4 +608,59 @@ TEST(LayoutCostTest, RealignRetriesDoNotMultiplyWithNestingDepth) {
         << " boxes / " << deep.calls << " calls at depth 12";
     std::cout << "[realign-cost] depth 6: " << shallow.calls << " calls / " << shallow.boxes << " boxes; depth 12: "
               << deep.calls << " calls / " << deep.boxes << " boxes\n";
+}
+
+// Building the render tree decides, for each whitespace-only text node, whether
+// the nearest sibling on each side sits on a line. Looking forward for that
+// sibling afresh from every whitespace node is quadratic whenever the answer is
+// "none": the reviewer's input (fresh-eyes review 2026-12-10, finding 5) is an
+// inline followed by N hidden elements with a space before each, and it built
+// in 1.4 s at N = 10 000, 6.9 s at 20 000 and 37 s at 40 000, against 1.5 ms
+// without the spaces (T-LAYOUT-WHITESPACE-SCAN-QUADRATIC-1). A filterable list
+// or a row of unused templates has this shape.
+//
+// Counted, not timed: the builder reports how many siblings it examined, and
+// that number must grow with the list, not with its square.
+TEST(LayoutCostTest, WhitespaceBetweenHiddenSiblingsIsScannedOnceNotOncePerNode) {
+    struct Scan {
+        uint64_t visits = 0;
+        size_t boxes = 0;
+    };
+    const auto build = [](int hidden_siblings, std::string_view tail) {
+        std::string html = "<div><b>x</b>";
+        for (int i = 0; i < hidden_siblings; ++i) {
+            html += " <s hidden></s>";
+        }
+        html += tail;
+        html += "</div>";
+        Hummingbird::Core::ArenaAllocator arena(1 << 20);
+        auto parsed = Hummingbird::Html::Parser(arena, html).parse();
+        Stylesheet sheet = Parser("body, div { margin: 0; padding: 0; }").parse();
+        StyleEngine engine;
+        engine.apply(sheet, parsed.dom.get());
+        TreeBuilder::reset_whitespace_sibling_visits();
+        auto root = TreeBuilder().build(parsed.dom.get());
+        return Scan{TreeBuilder::whitespace_sibling_visits(), root ? count_boxes(*root) : 0};
+    };
+
+    // Nothing on a line follows the run: every space is dropped, and the old
+    // code found that out again for each of them.
+    const Scan small = build(200, "");
+    const Scan large = build(1600, "");
+    ASSERT_GT(small.boxes, 0u);
+    EXPECT_EQ(small.boxes, large.boxes) << "the hidden elements and the spaces between them make no boxes";
+    ASSERT_GT(small.visits, 0u) << "the counter is not wired to the scan this test is about";
+    EXPECT_LE(large.visits, 2u * 1600u)
+        << "each sibling is looked at a bounded number of times; " << large.visits << " visits for 1600 spaces";
+    EXPECT_LT(large.visits, small.visits * 12)
+        << "8x the siblings cost " << (static_cast<double>(large.visits) / small.visits) << "x the visits ("
+        << small.visits << " at 200, " << large.visits << " at 1600)";
+
+    // The same run with an inline at its end: the answer is "yes" now, one
+    // space is kept (the first), and the cost is the same single scan.
+    const Scan closed = build(1600, " <b>y</b>");
+    EXPECT_EQ(closed.boxes, large.boxes + 3) << "the kept space, and <b>y</b> with its text";
+    EXPECT_LE(closed.visits, 2u * 1601u + 2u) << closed.visits << " visits for 1601 spaces";
+    std::cout << "[whitespace-scan] 200 spaces: " << small.visits << " visits; 1600: " << large.visits
+              << "; 1600 closed by an inline: " << closed.visits << "\n";
 }
