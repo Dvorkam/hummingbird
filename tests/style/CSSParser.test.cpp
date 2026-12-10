@@ -2060,3 +2060,19 @@ TEST(CSSParserTest, AGridTrackListIsLimitedInTracksNotInRepetitions) {
     EXPECT_EQ(tracks("repeat(auto-fit, " + repeated("0.001px ", kMaxGridTracks + 1) + ")"), -1);
     EXPECT_EQ(tracks("repeat(auto-fill, " + repeated("1px ", kMaxGridTracks + 1) + ")"), -1);
 }
+
+// A line or span too large for an int had no defined conversion, and two large
+// lines overflowed their difference. They are held to a range the grid limit is
+// far inside of, so layout's own clamp sees an honest "very large".
+TEST(CSSParserTest, HugeGridLinesAndSpansAreHeldToARange) {
+    const auto canonical = [](const std::string& value) -> std::string {
+        Parser parser(".i { grid-row: " + value + "; }");
+        auto sheet = parser.parse();
+        if (sheet.rules.size() != 1u || sheet.rules[0].declarations.size() != 1u) return "<dropped>";
+        return sheet.rules[0].declarations[0].value.ident;
+    };
+    EXPECT_EQ(canonical("3 / span 2"), "3/2") << "an ordinary placement is untouched";
+    EXPECT_EQ(canonical("99999999999"), "1000000/1");
+    EXPECT_EQ(canonical("span 99999999999"), "0/1000000");
+    EXPECT_EQ(canonical("-2000000000 / 2000000000"), "0/2000000") << "a negative start line is auto, as before";
+}
