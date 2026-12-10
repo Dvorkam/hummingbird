@@ -14,6 +14,7 @@
 #include "core/dom/ElementUtils.h"
 #include "core/ResourceRef.h"
 #include "core/dom/Text.h"
+#include "core/utils/ColorUtils.h"
 #include "html/HtmlAttributeNames.h"
 #include "html/HtmlParser.h"
 #include "html/HtmlTagNames.h"
@@ -4748,4 +4749,198 @@ TEST(StyleEngineTest, AnExponentialSubstitutionThroughFallbacksFinishes) {
     Hummingbird::Core::ArenaAllocator arena(8192);
     auto body = style_one_div(arena, css);
     EXPECT_FLOAT_EQ(subject_style(body)->margin.top, 2.0f);
+}
+
+// ---------------------------------------------------------------------------
+// T-CSS-NAMED-COLORS-1 and T-CSS-HEX-ALPHA-1.
+// ---------------------------------------------------------------------------
+namespace {
+
+// novinky.cz article breadcrumb as served 2026-12-10, the three links verbatim
+// (ids added to find them). The page painted them in the UA's link colour:
+// `gray` was not one of the five names the table knew.
+constexpr const char* kNovinkyBreadcrumbLinksHtml =
+    "<html><body><nav aria-labelledby=\"id-623096af20969a139a7e3d9d\" role=\"navigation\">"
+    "<div class=\"f_hI\" data-dot=\"ogm-breadcrumb-navigation\">"
+    "<a data-dot=\"ogm-breadcrumb-navigation-item\" data-dot-data=\"{&quot;position&quot;:&quot;0&quot;}\" "
+    "href=\"https://www.novinky.cz/\" class=\"c_N f_hJ\" id=\"first\"><span id=\"first-text\">Novinky.cz</span></a>"
+    "<a data-dot=\"ogm-breadcrumb-navigation-item\" data-dot-data=\"{&quot;position&quot;:&quot;1&quot;}\" "
+    "href=\"https://www.novinky.cz/sekce/historie-326\" class=\"c_N f_hJ\" id=\"second\"><span>Historie</span></a>"
+    "</div></nav></body></html>";
+
+void expect_rgba(const Hummingbird::Color& color, int r, int g, int b, int a, const std::string& what) {
+    EXPECT_EQ(static_cast<int>(color.r), r) << what << ": red";
+    EXPECT_EQ(static_cast<int>(color.g), g) << what << ": green";
+    EXPECT_EQ(static_cast<int>(color.b), b) << what << ": blue";
+    EXPECT_EQ(static_cast<int>(color.a), a) << what << ": alpha";
+}
+
+}  // namespace
+
+// The rule as the sheet's first bundle has it, alone.
+TEST(StyleEngineTest, TheNovinkyBreadcrumbLinksAreGray) {
+    PseudoFixture page(kNovinkyBreadcrumbLinksHtml,
+                       ".f_hJ{color:gray;-webkit-text-decoration:none;text-decoration:none}");
+    for (const char* id : {"first", "second", "first-text"}) {
+        const auto style = page.style(id);
+        ASSERT_TRUE(style) << id;
+        expect_rgba(style->color, 128, 128, 128, 255, id);
+    }
+}
+
+// What the cascade really computes there: a later rule sets the same colour
+// through a custom property, so the name arrives by substitution.
+TEST(StyleEngineTest, TheNovinkyBreadcrumbGrayAlsoArrivesThroughItsCustomProperty) {
+    PseudoFixture page(kNovinkyBreadcrumbLinksHtml,
+                       ":root{--color-gray-neutral:gray}"
+                       ".f_hJ{color:gray;-webkit-text-decoration:none;text-decoration:none}"
+                       ".f_hJ{color:var(--color-gray-neutral);font-size:.875rem;line-height:.875rem;"
+                       "vertical-align:baseline}");
+    const auto style = page.style("first");
+    ASSERT_TRUE(style);
+    expect_rgba(style->color, 128, 128, 128, 255, "first");
+
+    // The same sheet's `.y_kU,.y_kV{background-color:gray;...}`.
+    Hummingbird::Core::ArenaAllocator arena(8192);
+    auto body = style_one_div(arena, "#subject,.y_kV{background-color:gray;border-radius:50%;cursor:pointer;"
+                                     "height:2.5rem;margin-right:2rem;width:2.5rem}");
+    const auto dot = subject_style(body);
+    ASSERT_TRUE(dot->background.has_value());
+    expect_rgba(*dot->background, 128, 128, 128, 255, "background-color: gray");
+}
+
+// The table is CSS Color 4 §6.1: 148 names, ASCII case-insensitive.
+TEST(StyleEngineTest, TheNamedColourTableIsCssColor4) {
+    using Hummingbird::Core::Utils::kNamedColors;
+    using Hummingbird::Core::Utils::parse_named_color;
+    EXPECT_EQ(kNamedColors.size(), 148u);
+    for (const auto& entry : kNamedColors) {
+        const auto found = parse_named_color(entry.name);
+        ASSERT_TRUE(found.has_value()) << entry.name;
+        const unsigned int rgb = (static_cast<unsigned int>(found->r) << 16) |
+                                 (static_cast<unsigned int>(found->g) << 8) | static_cast<unsigned int>(found->b);
+        EXPECT_EQ(rgb, entry.rgb) << entry.name;
+        EXPECT_EQ(static_cast<int>(found->a), 255) << entry.name;
+    }
+
+    struct Spot {
+        const char* name;
+        int r, g, b;
+    };
+    for (const Spot& spot : {Spot{"gray", 128, 128, 128},
+                             Spot{"silver", 192, 192, 192},
+                             Spot{"navy", 0, 0, 128},
+                             Spot{"lime", 0, 255, 0},
+                             Spot{"green", 0, 128, 0},
+                             Spot{"rebeccapurple", 102, 51, 153},
+                             Spot{"aliceblue", 240, 248, 255},
+                             Spot{"yellowgreen", 154, 205, 50},
+                             Spot{"lightgoldenrodyellow", 250, 250, 210},
+                             Spot{"orange", 255, 165, 0},
+                             Spot{"darkorange", 255, 140, 0},
+                             Spot{"tomato", 255, 99, 71},
+                             Spot{"Gray", 128, 128, 128},
+                             Spot{"REBECCAPURPLE", 102, 51, 153},
+                             Spot{"  DarkSlateGrey ", 47, 79, 79}}) {
+        const auto found = parse_named_color(spot.name);
+        ASSERT_TRUE(found.has_value()) << spot.name;
+        expect_rgba(*found, spot.r, spot.g, spot.b, 255, spot.name);
+    }
+    // Both spellings of every grey.
+    for (const char* stem : {"", "dark", "dim", "light", "darkslate", "lightslate", "slate"}) {
+        const auto gray = parse_named_color(std::string(stem) + "gray");
+        const auto grey = parse_named_color(std::string(stem) + "grey");
+        ASSERT_TRUE(gray.has_value() && grey.has_value()) << stem;
+        EXPECT_EQ(gray->r, grey->r) << stem;
+        EXPECT_EQ(gray->g, grey->g) << stem;
+        EXPECT_EQ(gray->b, grey->b) << stem;
+    }
+    EXPECT_EQ(static_cast<int>(parse_named_color("transparent")->a), 0);
+    // Not names: a misspelling, a prefix of a name, a keyword that is not a
+    // colour, and identifiers made of hex digits.
+    for (const char* not_a_name : {"grayy", "gra", "", "currentcolor", "inherit", "dad", "beaded", "light gray"}) {
+        EXPECT_FALSE(parse_named_color(not_a_name).has_value()) << not_a_name;
+    }
+}
+
+// T-CSS-HEX-ALPHA-1. The three eight-digit colours of novinky.cz's sheet
+// verbatim, and the ribbon's shadow from seznam's shared header: its first
+// colour is a 10% black, which painted as opaque black.
+TEST(StyleEngineTest, HexColoursWithAlpha) {
+    PseudoFixture page("<html><body><div class=\"g_b5\"><div class=\"g_b6\"><a class=\"c_aY\" id=\"button\">x</a>"
+                       "</div></div><div class=\"g_b4\"><div class=\"c_bw\" id=\"veil\"></div></div>"
+                       "<div class=\"ribbon\" id=\"ribbon\"></div><p id=\"short\">y</p><p id=\"bad\">z</p>"
+                       "</body></html>",
+                       ".g_b4 .c_bw:after{background-color:#000000b3;content:\"\";inset:0;position:absolute}"
+                       ".g_b5 .g_b6 .c_aY{background-color:#cc0000a3;color:#fff;font-size:.875rem;"
+                       "padding:1.125rem 1rem}"
+                       ".ribbon{box-shadow:0 0 2px #0000001a,0 8px 30px -12px #0000001f}"
+                       "#short{color:#F008;background-color:#0000}"
+                       "#bad{color:#c00;color:#12345;color:#1234567;color:#12345g78}");
+    const auto button = page.style("button");
+    ASSERT_TRUE(button && button->background.has_value());
+    expect_rgba(*button->background, 204, 0, 0, 0xA3, "#cc0000a3");
+
+    const auto veil = page.style("veil");
+    ASSERT_TRUE(veil && veil->after_style && veil->after_style->background.has_value());
+    expect_rgba(*veil->after_style->background, 0, 0, 0, 0xB3, "#000000b3");
+
+    const auto ribbon = page.style("ribbon");
+    ASSERT_TRUE(ribbon && ribbon->box_shadow.has_value());
+    expect_rgba(ribbon->box_shadow->color, 0, 0, 0, 0x1A, "the ribbon shadow's #0000001a");
+
+    const auto short_form = page.style("short");
+    ASSERT_TRUE(short_form);
+    expect_rgba(short_form->color, 255, 0, 0, 0x88, "#F008 doubles every digit");
+    EXPECT_FALSE(short_form->background.has_value()) << "#0000 is fully transparent: no background";
+
+    const auto bad = page.style("bad");
+    ASSERT_TRUE(bad);
+    expect_rgba(bad->color, 204, 0, 0, 255, "five and seven digits, or a non-hex digit, are not colours");
+
+    // HTML attributes keep the legacy forms only: `bgcolor=#0008` is not a
+    // translucent black there.
+    using Hummingbird::Core::Utils::parse_html_color;
+    EXPECT_FALSE(parse_html_color("#0008").has_value());
+    EXPECT_FALSE(parse_html_color("00000080").has_value());
+    ASSERT_TRUE(parse_html_color("c00").has_value());
+    ASSERT_TRUE(parse_html_color("gray").has_value());
+    expect_rgba(*parse_html_color("#CC0000"), 204, 0, 0, 255, "bgcolor=#CC0000");
+}
+
+// A colour this engine cannot read must be NAMED, not dropped in silence, and
+// must leave the earlier valid declaration standing. `currentcolor` is valid:
+// on `color` it is `inherit`; elsewhere it is kept and reported as unresolved.
+TEST(StyleEngineTest, AnUnreadableColourIsNamedAndTheEarlierValueStands) {
+    testing::internal::CaptureStderr();
+    PseudoFixture page("<html><body><div id=\"parent\"><p id=\"typo\">a</p><p id=\"function\">b</p>"
+                       "<p id=\"current\">c</p><p id=\"border\">d</p><p id=\"wide\">e</p></div></body></html>",
+                       "#parent{color:navy}"
+                       "#typo{color:#c00;color:grayy;background-color:zz-nocolour}"
+                       "#function{color:#c00;color:hsl(0 0% 50%);border-top-color:zz-system-colour}"
+                       "#current{color:#c00;color:currentColor}"
+                       "#border{border:2px solid #c00;border-color:currentcolor;outline-color:zz-outline}"
+                       "#wide{color:#c00;color:inherit}");
+    const std::string log = testing::internal::GetCapturedStderr();
+
+    expect_rgba(page.style("typo")->color, 204, 0, 0, 255, "color: grayy");
+    EXPECT_FALSE(page.style("typo")->background.has_value());
+    expect_rgba(page.style("function")->color, 204, 0, 0, 255, "color: hsl()");
+    expect_rgba(page.style("current")->color, 0, 0, 128, 255, "color: currentColor inherits");
+    // `border-color: currentcolor` is not asserted on: the engine cannot
+    // resolve it yet (T-CSS-CURRENTCOLOR-1), which is what its warning says.
+#if HB_LOG_LEVEL >= 2
+    for (const char* named : {"declaration dropped: color: grayy", "declaration dropped: background-color: zz-nocolour",
+                              "declaration dropped: color: hsl(0 0% 50%)",
+                              "declaration dropped: border-top-color: zz-system-colour",
+                              "declaration dropped: outline-color: zz-outline",
+                              "declaration sets nothing: border-color: currentcolor"}) {
+        EXPECT_NE(log.find(named), std::string::npos) << "no warning says `" << named << "`";
+    }
+    for (const char* silent : {"color: currentColor", "color: inherit", "color: #c00", "color: navy"}) {
+        EXPECT_EQ(log.find(silent), std::string::npos) << "a valid value was reported: " << silent;
+    }
+#else
+    (void)log;
+#endif
 }

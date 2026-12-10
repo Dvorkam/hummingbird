@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdlib>
+#include <initializer_list>
 #include <optional>
 #include <ostream>
 #include <span>
@@ -2127,6 +2128,52 @@ bool Parser::drops_unusable_value(std::string_view property_name, const std::vec
     return true;
 }
 
+// A colour property (`color`, `background-color`, `border-*-color`,
+// `outline-color`) whose value is not a colour this engine can read: a name
+// outside the table (`color: grayy`), a system colour (`canvastext`) or a colour
+// function other than rgb()/rgba() (`hsl(...)`, `rgb(0 0 0 / 50%)`). The value
+// reaches here as an identifier and applying it set nothing, silently, which
+// is how `.f_hJ{color:gray}` went unnoticed while the table had five names
+// (T-CSS-NAMED-COLORS-1). Kept, it also replaced the valid declaration written
+// before it as a fallback (`color:#c00;color:hsl(...)` computed to the
+// inherited colour, not to #c00). Such a declaration is invalid, so it is
+// dropped at parse time, as css-syntax asks, and named once.
+//
+// Kept: the CSS-wide keywords, and `currentcolor`. On `color` itself
+// `currentcolor` IS `inherit` (CSS Color 4 §6.4) and is rewritten to it. On the
+// other properties it is valid but this engine cannot resolve it yet, so the
+// declaration is kept (it sets nothing, as before) and says so once
+// (T-CSS-CURRENTCOLOR-1).
+bool Parser::drops_unknown_color(Property property, std::string_view property_name, std::vector<Value>& values,
+                                 size_t value_start, size_t value_end) {
+    if (PropertyRegistry::parser_hook(property) != PropertyRegistry::ParserHook::parse_color ||
+        values.front().type != Value::Type::Identifier) {
+        return false;
+    }
+    const std::string_view ident = values.front().ident;
+    const bool single = values.size() == 1;
+    if (single) {
+        for (const std::string_view keyword : {"inherit", "initial", "unset", "revert", "revert-layer"}) {
+            if (Core::Utils::equals_ignore_case(ident, keyword)) {
+                return false;
+            }
+        }
+    }
+    const std::string text = std::string(property_name) + ": " + source_between(value_start, value_end);
+    if (single && Core::Utils::equals_ignore_case(ident, "currentcolor")) {
+        if (property == Property::Color) {
+            values.front() = Value::identifier("inherit");
+        } else if (m_unsupported_values.should_log(text)) {
+            HB_LOG_WARN("[parser] Unsupported CSS colour value, declaration sets nothing: " << text);
+        }
+        return false;
+    }
+    if (m_unsupported_values.should_log(text)) {
+        HB_LOG_WARN("[parser] Unsupported CSS colour value, declaration dropped: " << text);
+    }
+    return true;
+}
+
 bool Parser::consume_declaration(std::vector<Declaration>& decls) {
     std::string_view property_name;
     if (peek().type == TokenType::Identifier) {
@@ -2185,6 +2232,9 @@ bool Parser::consume_declaration(std::vector<Declaration>& decls) {
         return true;
     }
     if (drops_unusable_value(property_name, values, value_start, value_end)) {
+        return true;
+    }
+    if (drops_unknown_color(property, property_name, values, value_start, value_end)) {
         return true;
     }
 
