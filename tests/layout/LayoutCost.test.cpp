@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 
+#include <iostream>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -576,4 +577,33 @@ TEST(LayoutCostTest, NestedTablesDoNotMultiplyWithDepth) {
         << "tripling the depth multiplied the cost by " << (static_cast<double>(deep.calls) / shallow.calls)
         << "x: " << shallow.boxes << " boxes / " << shallow.calls << " calls at depth 3, versus " << deep.boxes
         << " boxes / " << deep.calls << " calls at depth 9. A three-level step near 27x is 3^depth coming back";
+}
+
+// The other reason a stretched item is laid out again: it places its own
+// children by its height (T-LAYOUT-FLEX-STRETCH-REALIGN-1). Here every item is
+// itself a centring row, so every level is stretched by its taller sibling,
+// re-centres its content, and holds the next row as an item that is NOT
+// stretched -- which is the shape that doubles per level if the redo is done
+// without the promise that defers the redos underneath it (reasoned from the
+// code: each level's redo lays the next row out from scratch a second time;
+// that variant was not measured). Doubling the depth must stay polynomial.
+TEST(LayoutCostTest, RealignRetriesDoNotMultiplyWithNestingDepth) {
+    const auto measure = [](int depth) {
+        Hummingbird::Core::ArenaAllocator arena(1 << 20);
+        auto body = DomFactory::create_element(arena, "body");
+        body->append_child(nested_stretching_rows(arena, depth));
+        return measure_page(body.get(), "body, div { margin: 0; padding: 0; } .fx { display: flex; } "
+                                        ".tall { width: 20px; } "
+                                        ".item { width: 200px; display: flex; align-items: center; }");
+    };
+    const Cost shallow = measure(6);
+    const Cost deep = measure(12);
+
+    ASSERT_GT(shallow.calls, 0u);
+    EXPECT_LT(deep.calls, shallow.calls * 8)
+        << "doubling the depth multiplied the cost by " << (static_cast<double>(deep.calls) / shallow.calls)
+        << "x: " << shallow.boxes << " boxes / " << shallow.calls << " calls at depth 6, versus " << deep.boxes
+        << " boxes / " << deep.calls << " calls at depth 12";
+    std::cout << "[realign-cost] depth 6: " << shallow.calls << " calls / " << shallow.boxes << " boxes; depth 12: "
+              << deep.calls << " calls / " << deep.boxes << " boxes\n";
 }

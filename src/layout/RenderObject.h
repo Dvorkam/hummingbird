@@ -420,6 +420,16 @@ public:
     // asked whether the box would end up any different. This is that question.
     virtual bool intrinsic_size_changed(IGraphicsContext& /*context*/) const { return false; }
 
+    // Whether this box places its OWN children by its own height: a flex
+    // container that centres or end-aligns its items, stretches them, or runs
+    // down a column. Resizing such a box after it was laid out leaves its
+    // children where the old height put them, so whoever decides its height
+    // late (a flex line stretching it) has to lay it out again knowing it.
+    // Asked of the box itself, not of its subtree: a box that merely CONTAINS
+    // one does not pass its new height down, unless a percentage does, and
+    // that is `subtree_needs_definite_height`'s question.
+    virtual bool places_children_by_own_height() const { return false; }
+
     // seznam.cz headline (T-CSS-INLINE-FLEX-1). Read from the computed display;
     // a box built from its TAG rather than its display (`RenderTable`) overrides
     // this with what it actually is.

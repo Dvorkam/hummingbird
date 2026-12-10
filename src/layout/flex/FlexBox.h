@@ -16,6 +16,7 @@ public:
     }
 
     void layout_impl(IGraphicsContext& context, const LayoutInput& input) override;
+    bool places_children_by_own_height() const override;
 
 protected:
     // Reachable by InlineFlexBox, which is this box on a line.

@@ -270,6 +270,23 @@ void apply_explicit_height(RenderObject& box, const ComputedStyle* style,
 
 }  // namespace
 
+bool FlexBox::places_children_by_own_height() const {
+    const auto* style = get_computed_style();
+    if (!style) {
+        return true;  // the defaults: a row whose items stretch
+    }
+    const bool row = style->flex_direction == ComputedStyle::FlexDirection::Row ||
+                     style->flex_direction == ComputedStyle::FlexDirection::RowReverse;
+    if (!row) {
+        // The height is the main axis: `justify-content` and `flex-grow` both
+        // hand out whatever of it the items do not use.
+        return true;
+    }
+    return style->align_items == ComputedStyle::AlignItems::Center ||
+           style->align_items == ComputedStyle::AlignItems::FlexEnd ||
+           style->align_items == ComputedStyle::AlignItems::Stretch;
+}
+
 void FlexBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
     const SizeConstraint constraint = input.constraint;
     // Read BEFORE any probe below opens a scope of its own, or it would report
@@ -647,13 +664,40 @@ void FlexBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
                 // wrong. `align-items: stretch` is the default, so this is the
                 // ordinary case rather than an exotic one.
                 //
+                // Two kinds of item need it: one with a percentage height
+                // somewhere underneath, and one that places its own children
+                // by its height (`places_children_by_own_height`), which
+                // growing the rect afterwards leaves where the old height put
+                // them (T-LAYOUT-FLEX-STRETCH-REALIGN-1). The second kind is
+                // promised like the first rather than redone only when it
+                // turns out to have grown: a redo that is not promised cannot
+                // defer the redos underneath it, and nests of such items
+                // (stretched, centred, stretched, ...) then double per level.
+                //
                 // NOT promised while a retry is already deferred above: inside
                 // such a region every pass is going to be redone anyway, so
                 // promising again would reintroduce the second pass at every
                 // level, which is the exponent this exists to remove.
-                item.restretch_promised = align == ComputedStyle::AlignItems::Stretch && !item.has_explicit_cross &&
-                                          item.box->subtree_needs_definite_height() &&
-                                          !Metrics::stretch_retry_is_deferred();
+                //
+                // And not promised when there is nothing to wait for. A row
+                // that cannot wrap and has a definite height has one line, and
+                // that line is as tall as the row (CSS Flexbox §9.4 step 8):
+                // the stretched size is known before the item is laid out, so
+                // it is laid out ONCE, at it. That is the cheap half of
+                // T-LAYOUT-FLEX-STRETCH-REALIGN-1 and the reason its other
+                // half cannot multiply: a stretched item laid out again at its
+                // final height is a container with a definite height, so
+                // everything stretched underneath it takes this path.
+                const bool stretches = align == ComputedStyle::AlignItems::Stretch && !item.has_explicit_cross;
+                const std::optional<float> stretched_up_front =
+                    stretches && !wrap && definite_content_height.has_value()
+                        ? std::optional<float>(
+                              std::max(0.0f, *definite_content_height - item.margins.top - item.margins.bottom))
+                        : std::nullopt;
+                item.restretch_promised =
+                    stretches && !stretched_up_front.has_value() &&
+                    (item.box->subtree_needs_definite_height() || item.box->places_children_by_own_height()) &&
+                    !Metrics::stretch_retry_is_deferred();
                 if (item.measured_for_minimum || !items_are_provisional || !Metrics::has_probe_geometry(*item.box)) {
                     // A flex item's containing block is the flex container's
                     // CONTENT box, so that is the height its percentages resolve
@@ -669,6 +713,7 @@ void FlexBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
                     LayoutInput final_pass{Rect{0.0f, 0.0f, item.target_main, 0.0f}, constraint, metrics.content_width,
                                            definite_content_height};
                     final_pass.imposed_width = item.target_main;
+                    final_pass.imposed_height = stretched_up_front;
                     item.box->layout(context, final_pass);
                 } else {
                     item.box->note_skipped_pass(RenderObject::SkippedPass::FlexRowFinal);
