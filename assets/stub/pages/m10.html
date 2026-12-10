@@ -1507,6 +1507,38 @@
       </div>
 
       <div class="card">
+        <h2>An SVG takes its shape from its <code>viewBox</code></h2>
+        <p style="margin: 0 0 4px 0">Every picture below is the same three bars, <code>viewBox="0 0 14 12"</code>,
+          on a blue background that shows the box it was given.</p>
+        <p style="margin: 0 0 4px 0">1. The menu button of novinky.cz: a 32px grey square with the three bars
+          in its middle. The icon has <code>height: 12px</code> and no width; before the fix it was 0px
+          wide and the square was empty.</p>
+        <div style="display: flex; align-items: center; margin: 0 0 10px 0">
+          <button type="button" style="display: flex; box-sizing: content-box; margin: 0; border: 0; padding: 8px; width: 16px; height: 16px; justify-content: center; align-items: center; background: #dddddd; color: #404040"><svg version="1.1" viewBox="0 0 14 12" xmlns="http://www.w3.org/2000/svg" style="height: 12px"><path fill="currentColor" fill-rule="evenodd" d="M1 12h12a1 1 0 100-2H1a1 1 0 100 2m0-5h12a1 1 0 100-2H1a1 1 0 100 2m0-7h12a1 1 0 110 2H1a1 1 0 110-2"></path></svg></button>
+        </div>
+        <p style="margin: 0 0 4px 0">2. Height only (<code>height: 24px</code>): 28 by 24. Width only
+          (<code>width: 56px</code>): 56 by 48. Both (<code>70px</code> by <code>24px</code>): the box is
+          as asked, wider than the picture's shape.</p>
+        <p style="margin: 0 0 10px 0">
+          <svg viewBox="0 0 14 12" xmlns="http://www.w3.org/2000/svg" style="height: 24px; background: #e6eefc"><path fill="currentColor" fill-rule="evenodd" d="M1 12h12a1 1 0 100-2H1a1 1 0 100 2m0-5h12a1 1 0 100-2H1a1 1 0 100 2m0-7h12a1 1 0 110 2H1a1 1 0 110-2"></path></svg>
+          <svg viewBox="0 0 14 12" xmlns="http://www.w3.org/2000/svg" style="width: 56px; background: #e6eefc"><path fill="currentColor" fill-rule="evenodd" d="M1 12h12a1 1 0 100-2H1a1 1 0 100 2m0-5h12a1 1 0 100-2H1a1 1 0 100 2m0-7h12a1 1 0 110 2H1a1 1 0 110-2"></path></svg>
+          <svg viewBox="0 0 14 12" xmlns="http://www.w3.org/2000/svg" style="width: 70px; height: 24px; background: #e6eefc"><path fill="currentColor" fill-rule="evenodd" d="M1 12h12a1 1 0 100-2H1a1 1 0 100 2m0-5h12a1 1 0 100-2H1a1 1 0 100 2m0-7h12a1 1 0 110 2H1a1 1 0 110-2"></path></svg>
+        </p>
+        <p style="margin: 0 0 4px 0">3. No width and no height, in a 140px box: the picture fills the box's
+          width and is 120px high.</p>
+        <div style="width: 140px; border: 1px solid #b8c4d8; margin: 0 0 10px 0"><svg viewBox="0 0 14 12" xmlns="http://www.w3.org/2000/svg" style="display: block; background: #e6eefc"><path fill="currentColor" fill-rule="evenodd" d="M1 12h12a1 1 0 100-2H1a1 1 0 100 2m0-5h12a1 1 0 100-2H1a1 1 0 100 2m0-7h12a1 1 0 110 2H1a1 1 0 110-2"></path></svg></div>
+        <p style="margin: 0 0 4px 0">4. No <code>viewBox</code> and no size: the 300 by 150 default, here with a
+          <code>height: 30px</code> beside it (300 by 30).</p>
+        <div style="margin: 0 0 10px 0"><svg xmlns="http://www.w3.org/2000/svg" style="display: block; height: 30px; background: #e6eefc"><rect x="0" y="0" width="14" height="12" fill="#404040"></rect></svg></div>
+        <p class="note">Added in M10: an <code>&lt;svg&gt;</code> with one dimension gets the other from its
+          <code>viewBox</code>, with neither it fills its containing block, and as a flex item it is
+          measured as a picture and not as its child elements. Not yet, and not sizing: the picture
+          is drawn 14 by 12 pixels and stretched to its box, so it is blurred where the box is larger
+          (rows 2 and 3), distorted where the shapes differ (row 2, third picture), and in row 4 it
+          fills the whole 300 by 30 box where it should be a small dark rectangle at the left.</p>
+      </div>
+
+      <div class="card">
         <h2><code>letter-spacing</code> widens the gap between words too</h2>
         <p class="card-lead">Letter spacing follows every character: the last letter of a word and the
           space after it as well. It used to be added only between the letters inside one word, so the

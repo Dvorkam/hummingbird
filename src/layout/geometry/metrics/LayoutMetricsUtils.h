@@ -465,6 +465,11 @@ inline float intrinsic_width(RenderObject& box, IntrinsicSize which) {
     if (static_cast<bool>(box.Inline())) {
         return box.get_rect().width;
     }
+    // Nor does a replaced element, at any display: it sized itself, and it has
+    // no content boxes to be derived from (`RenderObject::is_replaced`).
+    if (box.is_replaced()) {
+        return box.get_rect().width;
+    }
     // Block-level: it stretched to fill, so size it from its content instead --
     // and that content size is only the TENTATIVE width. The box's own
     // `min-width`/`max-width` clamp its contribution exactly as they clamp its

@@ -9,6 +9,7 @@
 #include "layout/flow/inline/IInlineParticipant.h"
 #include "layout/flow/inline/InlineLayoutUtils.h"
 #include "layout/geometry/Geometry.h"
+#include "layout/replaced/ReplacedSizingUtils.h"
 
 namespace Hummingbird::Layout {
 
@@ -23,6 +24,8 @@ public:
 
     bool set_image(std::unique_ptr<ImageBitmap> image);
     const ImageBitmap* image() const { return m_image.get(); }
+
+    bool is_replaced() const override { return true; }
 
     IInlineParticipant* as_inline_participant() override;
     const IInlineParticipant* as_inline_participant() const override;
@@ -42,6 +45,7 @@ private:
     explicit RenderSvg(const DOM::Element* dom_node) : RenderObject(dom_node) {}
 
     bool should_inline() const;
+    ReplacedSizing::IntrinsicSize intrinsic_size() const;
 
     float m_inline_measured_width = 0.0f;
     float m_inline_measured_height = 0.0f;

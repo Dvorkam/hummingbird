@@ -42,6 +42,8 @@ public:
     // (T-PERF-RELAYOUT-ON-LOAD-1).
     bool intrinsic_size_changed(IGraphicsContext& context) const override;
 
+    bool is_replaced() const override { return true; }
+
     IInlineParticipant* as_inline_participant() override;
     const IInlineParticipant* as_inline_participant() const override;
 
