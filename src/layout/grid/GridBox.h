@@ -4,6 +4,7 @@
 #include <memory>
 
 #include "layout/block/BlockBox.h"
+#include "style/types/GridLimits.h"
 
 namespace Hummingbird::Layout {
 
@@ -34,15 +35,13 @@ public:
     // million columns and one layout took 231 s, and `grid-row: 2000000000`
     // asked for two thousand million rows (T-LAYOUT-GRID-AUTO-FIT-FREEZE-1).
     //
-    // The number is the one the CSS parser applies to a track list (agreed
-    // with Albers in S066; his `Css::kMaxGridTracks` replaces this definition
-    // once both halves are merged), and it is what both sides already allowed
-    // as a repetition count. The specification says a limit "should
-    // accommodate lines in the range [-10000, 10000]"; layout was measured
-    // linear in the tracks up to there, and what keeps the number at 1000 for
-    // now is the computed style, which holds a track list by value in every
-    // element the rule matches.
-    static constexpr int kMaxTracks = 1000;
+    // The number is the CSS parser's, by definition: one constant, so the
+    // list the parser accepts and the list layout writes out cannot drift
+    // apart. The specification says a limit "should accommodate lines in the
+    // range [-10000, 10000]"; layout was measured linear in the tracks up to
+    // there, and what keeps the number at 1000 for now is the computed style,
+    // which holds a track list by value in every element the rule matches.
+    static constexpr int kMaxTracks = Css::kMaxGridTracks;
 
     // Track-sized steps taken by grid layout since the last reset: tracks
     // written out from a template, columns visited by the `auto-fit` collapse,
