@@ -232,6 +232,34 @@ inline std::optional<float> resolve_percent_axis(const Css::ComputedStyle::Lengt
     return length.resolve(basis.value_or(0.0f));
 }
 
+// A border-box height held inside the box's own `min-height` and `max-height`.
+//
+// For a height somebody else decided -- a flex line stretching an item, a
+// container closing over its content -- where the box's own layout is not the
+// one applying its limits. Minimum last, so it wins a conflict (CSS 2.1 10.7).
+// A percentage limit with no basis does not resolve and is skipped.
+inline float clamp_border_box_height_to_min_max(const Css::ComputedStyle* style, const Insets& insets, float height,
+                                                std::optional<float> percent_basis) {
+    if (!style) {
+        return height;
+    }
+    const auto border_box = [&](const std::optional<Css::ComputedStyle::LengthValue>& limit) -> std::optional<float> {
+        if (!limit.has_value()) {
+            return std::nullopt;
+        }
+        const auto resolved = resolve_percent_axis(*limit, percent_basis);
+        return resolved.has_value() ? std::optional<float>(resolve_border_box_height(style, *resolved, insets))
+                                    : std::nullopt;
+    };
+    if (const auto ceiling = border_box(style->max_height)) {
+        height = std::min(height, *ceiling);
+    }
+    if (const auto floor = border_box(style->min_height)) {
+        height = std::max(height, *floor);
+    }
+    return height;
+}
+
 // What a box offers its own children as a containing-block height: its content
 // height, when that height is DEFINITE (story 10.4.2).
 //
