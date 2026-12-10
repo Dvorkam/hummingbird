@@ -196,10 +196,17 @@ bool apply_text_property(Property property, const Value& value, ComputedStyle& s
             return true;
         case Property::WordWrap:
             if (value.type == Value::Type::Identifier) {
+                // A keyword that is none of the three is not a value of this
+                // property and sets nothing; it used to set `normal`, which
+                // also switched off an inherited `break-word`.
                 if (value.ident == ValueNames::BreakWord) {
                     style.word_wrap = ComputedStyle::WordWrap::BreakWord;
-                } else {
+                } else if (value.ident == ValueNames::Anywhere) {
+                    style.word_wrap = ComputedStyle::WordWrap::Anywhere;
+                } else if (value.ident == ValueNames::Normal) {
                     style.word_wrap = ComputedStyle::WordWrap::Normal;
+                } else {
+                    return true;
                 }
                 overrides.word_wrap = true;
             }
