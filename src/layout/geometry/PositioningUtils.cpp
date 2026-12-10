@@ -140,9 +140,21 @@ bool height_is_definite(const Css::ComputedStyle* style, bool containing_is_defi
     return !style->height->has_percent || containing_is_definite;
 }
 
-bool apply_positioning_recursive(RenderObject& node, IGraphicsContext& context, const Rect& viewport,
-                                 const Rect& parent_abs, const ContainingBlock& containing,
-                                 bool containing_height_definite) {
+// What a subtree holds out of flow, as its PARENT needs to know it.
+struct OutOfFlowBelow {
+    // Any `absolute` or `fixed` box, the subtree's root included.
+    bool any = false;
+    // An `absolute` box, the root included, whose containing block is above
+    // the subtree's root. A positioned box is the containing block of the
+    // absolutes under it, so it reports none of theirs -- only itself, if it
+    // is absolute. `fixed` is left out on purpose: paint drops every ancestor
+    // clip for a fixed box by its own rule, so it needs no exemption from one.
+    bool escaping = false;
+};
+
+OutOfFlowBelow apply_positioning_recursive(RenderObject& node, IGraphicsContext& context, const Rect& viewport,
+                                           const Rect& parent_abs, const ContainingBlock& containing,
+                                           bool containing_height_definite) {
     const auto* style = node.get_computed_style();
     Rect rect = node.get_rect();
     Rect abs{parent_abs.x + rect.x, parent_abs.y + rect.y, rect.width, rect.height};
@@ -375,19 +387,29 @@ bool apply_positioning_recursive(RenderObject& node, IGraphicsContext& context, 
     const bool own_height_definite = height_is_definite(style, containing_height_definite) || stretched_by_insets;
 
     bool has_absolute = is_out_of_flow(style);
+    bool child_escapes = false;
     for (const auto& child : node.get_children()) {
-        if (apply_positioning_recursive(*child, context, viewport, abs, next_containing, own_height_definite)) {
-            has_absolute = true;
-        }
+        const OutOfFlowBelow below =
+            apply_positioning_recursive(*child, context, viewport, abs, next_containing, own_height_definite);
+        has_absolute = has_absolute || below.any;
+        child_escapes = child_escapes || below.escaping;
     }
     node.set_has_absolute_descendant(has_absolute);
+    // Two flags, not one: "holds something out of flow" was also being read as
+    // "holds something my clip must let out", and a static `overflow: hidden`
+    // box stopped clipping as soon as anything under it was absolute, however
+    // deep and whatever it was positioned against. seznam.cz's collapsed TV
+    // programme (a 0px-high clip around 270px of rows, each row `relative`
+    // with three absolutes of its own) was painted over the next box
+    // (T-SEZNAM-RIGHT-COLUMN-OVERLAP-1).
+    node.set_has_escaping_absolute_descendant(child_escapes);
     // Positioning MOVED boxes after layout computed their overflow, so the value
     // layout left behind is stale for anything out of flow. Recomputing on the
     // way out costs O(1) per box — the children above are already current — and
     // it is what lets an absolutely positioned descendant extend the scroll
     // range of the container it escapes into.
     node.update_visual_overflow();
-    return has_absolute;
+    return {has_absolute, is_absolute(style) || (child_escapes && !is_positioned(style))};
 }
 }  // namespace
 

@@ -591,6 +591,39 @@
       </div>
 
       <div class="card">
+        <h2>A closed box stays closed when its rows hold positioned pieces</h2>
+        <p style="margin: 0 0 4px 0">Both grey frames hold a box that is 0px high with
+          <code>overflow: hidden</code> around three 24px rows, then a green bar. 1: each row is
+          <code>position: relative</code> and holds an absolutely positioned blue square, placed
+          against its row. Nothing of the rows may show: the green bar sits directly under the
+          top edge of the frame. Before the fix the rows and squares were painted over the green
+          bar (the "TV program" box on seznam.cz). 2: the orange square is positioned against the
+          grey FRAME, which is outside the closed box, so the closed box may not hide it: it shows
+          at the right, over the green bar, and here the rows show too.</p>
+        <div style="width: 300px; margin: 0 0 8px 0; border: 1px solid #94a3b8">
+          <div style="max-height: 0; overflow: hidden">
+            <div style="position: relative; height: 24px">1 hidden row<span style="position: absolute; right: 4px; top: 2px; width: 20px; height: 20px; background: #60a5fa"></span></div>
+            <div style="position: relative; height: 24px">1 hidden row<span style="position: absolute; right: 4px; top: 2px; width: 20px; height: 20px; background: #60a5fa"></span></div>
+            <div style="position: relative; height: 24px">1 hidden row<span style="position: absolute; right: 4px; top: 2px; width: 20px; height: 20px; background: #60a5fa"></span></div>
+          </div>
+          <div style="height: 30px; background: #bbf7d0">1 green bar</div>
+        </div>
+        <div style="position: relative; width: 300px; margin: 0 0 60px 0; border: 1px solid #94a3b8">
+          <div style="max-height: 0; overflow: hidden">
+            <div style="height: 24px">2 row<span style="position: absolute; right: 4px; top: 5px; width: 20px; height: 20px; background: #fb923c"></span></div>
+            <div style="height: 24px">2 row</div>
+            <div style="height: 24px">2 row</div>
+          </div>
+          <div style="height: 30px; background: #bbf7d0">2 green bar</div>
+        </div>
+        <p class="note">Added in M10: a box with <code>overflow: hidden</code> and no
+          <code>position</code> of its own stops clipping only when something absolutely positioned
+          inside it is placed against a box OUTSIDE it. Only half of that case is right: in frame 2
+          the three rows should still be hidden and only the orange square shown; the engine shows
+          both (T-PAINT-ABSOLUTE-ESCAPES-CLIP-1).</p>
+      </div>
+
+      <div class="card">
         <h2>A <code>&lt;select&gt;</code> is a control, not a list</h2>
         <p class="card-lead">Until this landed the engine had never heard of <code>&lt;select&gt;</code>, so a
         drop-down was a plain block and every <code>&lt;option&gt;</code> was a plain block containing text.

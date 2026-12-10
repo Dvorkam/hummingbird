@@ -434,3 +434,230 @@ TEST(StackingContextTest, ABoxWhoseOverflowIsAlsoOffScreenIsStillCulled) {
                   "#spacer { height: 2000px; } #gone { height: 0; } #kid { height: 40px; }");
     EXPECT_EQ(fixture.index_of("kid"), -1) << "a subtree entirely below the viewport was painted";
 }
+
+// --- T-SEZNAM-RIGHT-COLUMN-OVERLAP-1: which absolutes switch a clip off --------
+//
+// A static `overflow: hidden` box does not clip an absolute whose containing
+// block is ABOVE it, and since one clip rectangle cannot say "all but that
+// subtree" such a box declines to clip at all (T-PAINT-ABSOLUTE-ESCAPES-CLIP-1).
+// The flag that decided it said "any out-of-flow box below, at any depth", so
+// the clip also went for absolutes positioned against something INSIDE the box.
+
+namespace {
+
+struct Painted {
+    Rect absolute;
+    std::optional<Rect> clip;
+
+    // How much of the box survives its clip.
+    float visible_area() const {
+        if (!clip.has_value()) {
+            return absolute.width * absolute.height;
+        }
+        const float left = std::max(absolute.x, clip->x);
+        const float top = std::max(absolute.y, clip->y);
+        const float right = std::min(absolute.x + absolute.width, clip->x + clip->width);
+        const float bottom = std::min(absolute.y + absolute.height, clip->y + clip->height);
+        return std::max(0.0f, right - left) * std::max(0.0f, bottom - top);
+    }
+};
+
+bool has_token(const Element& element, const std::string& attribute, const std::string& value) {
+    const auto* found = element.find_attribute(attribute);
+    return found && (" " + *found + " ").find(" " + value + " ") != std::string::npos;
+}
+
+// Every painted box carrying `value` as a class or as its id.
+std::vector<Painted> painted_with(const PaintOrderFixture& fixture, const std::string& value) {
+    std::vector<Painted> found;
+    for (const auto& entry : Stacking::build_paint_order(*fixture.root, &fixture.viewport)) {
+        if (entry.kind != Stacking::PaintEntry::Kind::Box || !entry.node) {
+            continue;
+        }
+        const auto* element = dynamic_cast<const Element*>(entry.node->get_dom_node());
+        if (element && (has_token(*element, "class", value) || has_token(*element, "id", value))) {
+            found.push_back({entry.absolute, entry.clip});
+        }
+    }
+    return found;
+}
+
+// The class attribute of whatever a click at this point lands on.
+std::string class_hit(const PaintOrderFixture& fixture, float x, float y) {
+    auto found = Hummingbird::Engine::HitTest::hit_test_z_order<std::string>(
+        fixture.root.get(), Point{x, y}, fixture.viewport,
+        [](const RenderObject& node, const Rect&) -> std::optional<std::string> {
+            if (const auto* element = dynamic_cast<const Element*>(node.get_dom_node())) {
+                if (const auto* value = element->find_attribute("class")) {
+                    return *value;
+                }
+            }
+            return std::nullopt;
+        });
+    return found.value_or("<none>");
+}
+
+// seznam.cz's "TV program" box as Albers rebuilt it for S064 (scratchpad
+// `albers-rc-fix/clip2.html`, `clip3.html`): the page's markup, and the rules
+// of the page's `<noscript>` skin verbatim. Printed on the live page: the
+// `.atm-collapsible-content--with-preview` box is 482.641x0 with
+// `overflow: hidden`, position static, around a 270px child of 26px rows.
+const char* const kTvProgramCss =
+    "html{font-size:16px}body{font:14px/19px Arial}"
+    ".col{width:300px;float:left;margin-right:20px}"
+    ".atm-collapsible .atm-collapsible-content{min-height:0;max-height:0;overflow:hidden;transition:max-height "
+    ".25s ease-in-out 0s,opacity .25s ease-in-out 0s,visibility 0s ease-in-out .25s;visibility:hidden;opacity:0}"
+    ".atm-collapsible .atm-collapsible-content--with-preview{transition-delay:0s;visibility:visible;opacity:1}"
+    ".blind{position:absolute;left:-312.5rem;top:auto;width:.0625rem;height:.0625rem;overflow:hidden}"
+    ".d-inline-block{display:inline-block}"
+    ".position-relative{position:relative}"
+    ".position-absolute{position:absolute}"
+    ".text-ellipsis{overflow:hidden;text-overflow:ellipsis}"
+    ".font-14{font-size:.875rem}"
+    ".line-height-24{line-height:1.5rem}"
+    ".mt-1{margin-top:.25rem}"
+    ".mr-2{margin-right:.5rem}"
+    ".mr-3{margin-right:.75rem}"
+    ".gadget-container{position:relative;flex:0 0 auto}"
+    ".gadget{padding-bottom:1.5rem;width:100%;line-height:1.1875rem;text-align:left}"
+    ".mol-tv-program-running-item{padding-right:2.875rem;height:1.625rem}"
+    ".mol-tv-program-running-item__image-wrapper{right:.25rem;top:0;width:1.625rem;height:1.625rem;background:#99f}"
+    ".mol-tv-program-running-item__progress{margin-right:.4375rem;width:4rem;height:.5rem;background-color:#ddd}"
+    ".mol-tv-program-running-item__progress--percent{left:0;top:0;bottom:0;background-color:#fa0}"
+    ".next{background:#dfd;height:50px}";
+
+const char* const kTvRowClasses = "mt-1 position-relative font-14 line-height-24 text-ellipsis mol-tv-program-running-item";
+
+// A row as the page serves it: three absolutes, each positioned against the
+// `relative` row or the `relative` progress bar inside it.
+std::string tv_row_from_the_page(const std::string& title) {
+    return std::string("<div class=\"") + kTvRowClasses +
+           "\"><span class=\"d-inline-block mr-2\"><span class=\"blind\">od</span> <!-- -->19:10</span>"
+           "<span class=\"d-inline-block position-relative mol-tv-program-running-item__progress\">"
+           "<span class=\"position-absolute mol-tv-program-running-item__progress--percent\" style=\"width:40%\">"
+           "</span></span><span class=\"mr-3 mol-tv-program-running-item__end\"><span class=\"blind\">do</span> "
+           "<!-- -->20:10</span><a href=\"#\">" +
+           title + "</a><span class=\"position-absolute mol-tv-program-running-item__image-wrapper\"></span></div>";
+}
+
+std::string tv_rows(const std::string& before_text, const std::string& after_text) {
+    std::string rows;
+    for (const char* title : {"JAG X (7)", "Udalosti", "Zazracna planeta"}) {
+        rows += std::string("<div class=\"") + kTvRowClasses + "\">" + before_text + "19:10 20:10 " + title +
+                after_text + "</div>";
+    }
+    return rows;
+}
+
+// The page's nesting around the rows (clip2.html). `outer` is the class of the
+// box that is `position: relative` on the page.
+std::string tv_box(const std::string& outer, const std::string& rows) {
+    return "<div class=\"col\"><div class=\"" + outer +
+           "\"><div class=\"animated-height\"><div class=\"gadget\"><div class=\"gadget__content\"><div>"
+           "<div class=\"atm-collapsible\"><input type=\"checkbox\" id=\"cA\" hidden=\"\"/>"
+           "<div class=\"atm-collapsible-content atm-collapsible-content--with-preview\" style=\""
+           "--collapsible-content-height:270px;--collapsible-content-preview-height:120px\"><div>" +
+           rows +
+           "</div></div><label for=\"cA\">Zobrazit vsechny vase stanice</label></div></div></div></div></div></div>"
+           "<div class=\"next\">next box</div></div>";
+}
+
+}  // namespace
+
+// The reported case and its three variants, all of which Chrome shows with no
+// rows at all (`clip2-chrome.png`, `clip3-chrome.png`).
+TEST(StackingContextTest, ACollapsedBoxClipsRowsWhoseAbsolutesArePositionedInsideIt) {
+    struct Case {
+        const char* name;
+        std::string html;
+    };
+    const std::string page_rows = tv_row_from_the_page("JAG X (7)") + tv_row_from_the_page("Udalosti") +
+                                  tv_row_from_the_page("Zazracna planeta");
+    const std::vector<Case> cases = {
+        {"A: the page", tv_box("gadget-container", page_rows)},
+        {"B: no positioned ancestor", tv_box("x", page_rows)},
+        {"F: plain relative rows, one .blind absolute each",
+         tv_box("gadget-container", tv_rows("<span class=\"blind\">od</span>", ""))},
+        {"G: plain relative rows, the absolute logo in each",
+         tv_box("gadget-container",
+                tv_rows("", "<span class=\"position-absolute mol-tv-program-running-item__image-wrapper\"></span>"))},
+    };
+    for (const auto& test_case : cases) {
+        SCOPED_TRACE(test_case.name);
+        PaintOrderFixture fixture;
+        fixture.build(test_case.html, kTvProgramCss);
+
+        for (const auto& row : painted_with(fixture, "mol-tv-program-running-item")) {
+            EXPECT_FLOAT_EQ(row.visible_area(), 0.0f) << "a row of the collapsed list is painted";
+        }
+        for (const auto& logo : painted_with(fixture, "mol-tv-program-running-item__image-wrapper")) {
+            EXPECT_FLOAT_EQ(logo.visible_area(), 0.0f) << "a row's logo is painted";
+        }
+        // And what the reader saw: the rows lay over the box that follows.
+        const auto next = painted_with(fixture, "next");
+        ASSERT_EQ(next.size(), 1u);
+        EXPECT_EQ(class_hit(fixture, next[0].absolute.x + 150.0f, next[0].absolute.y + 25.0f), "next")
+            << "a click on the next box lands on a hidden row";
+    }
+}
+
+// What must NOT change: an absolute whose containing block is above the static
+// clipping box is not clipped by it.
+TEST(StackingContextTest, AnAbsoluteThatEscapesAStaticClipStillPaints) {
+    PaintOrderFixture fixture;
+    fixture.build("<div id='rel'><div id='clipper'><div id='escapee'></div></div></div>",
+                  "#rel { position: relative; width: 200px; } "
+                  "#clipper { overflow: hidden; height: 20px; } "
+                  "#escapee { position: absolute; top: 50px; left: 0; width: 50px; height: 50px; }");
+    const auto escapee = painted_with(fixture, "escapee");
+    ASSERT_EQ(escapee.size(), 1u);
+    EXPECT_FLOAT_EQ(escapee[0].visible_area(), 2500.0f);
+    EXPECT_EQ(fixture.hit(10.0f, 60.0f), "escapee");
+}
+
+// The decision is made per clipping box, against where each absolute's
+// containing block is.
+TEST(StackingContextTest, AnAbsoluteEscapesOnlyTheClipsBelowItsContainingBlock) {
+    // The containing block (`#rel`) is inside the clipping box: clipped.
+    {
+        PaintOrderFixture fixture;
+        fixture.build("<div id='clipper'><div id='rel'><div id='inside'></div></div></div>",
+                      "#clipper { overflow: hidden; width: 200px; height: 20px; } "
+                      "#rel { position: relative; } "
+                      "#inside { position: absolute; top: 50px; left: 0; width: 50px; height: 50px; }");
+        for (const auto& inside : painted_with(fixture, "inside")) {
+            EXPECT_FLOAT_EQ(inside.visible_area(), 0.0f);
+        }
+        EXPECT_NE(fixture.hit(10.0f, 60.0f), "inside");
+    }
+    // Two clipping boxes with the containing block between them: the inner one
+    // lets the absolute out, the outer one cuts it at 80px.
+    {
+        PaintOrderFixture fixture;
+        fixture.build("<div id='outer'><div id='rel'><div id='inner'><div id='box'></div></div></div></div>",
+                      "#outer { overflow: hidden; width: 200px; height: 80px; } "
+                      "#rel { position: relative; } "
+                      "#inner { overflow: hidden; height: 20px; } "
+                      "#box { position: absolute; top: 50px; left: 0; width: 50px; height: 50px; }");
+        const auto box = painted_with(fixture, "box");
+        ASSERT_EQ(box.size(), 1u);
+        EXPECT_FLOAT_EQ(box[0].visible_area(), 50.0f * 30.0f);
+        EXPECT_EQ(fixture.hit(10.0f, 60.0f), "box");
+        EXPECT_NE(fixture.hit(10.0f, 90.0f), "box");
+    }
+}
+
+// A fixed box leaves every ancestor clip by its own rule, so holding one is no
+// reason for a box to stop clipping the rest of its content.
+TEST(StackingContextTest, AFixedDescendantDoesNotSwitchAClipOff) {
+    PaintOrderFixture fixture;
+    fixture.build("<div id='clipper'><div id='pinned'></div><div id='tall'></div></div>",
+                  "#clipper { overflow: hidden; width: 200px; height: 20px; } "
+                  "#pinned { position: fixed; top: 400px; left: 0; width: 50px; height: 50px; } "
+                  "#tall { height: 300px; }");
+    EXPECT_EQ(fixture.hit(10.0f, 410.0f), "pinned");
+    EXPECT_NE(fixture.hit(10.0f, 200.0f), "tall") << "the in-flow overflow is no longer clipped";
+    const auto tall = painted_with(fixture, "tall");
+    ASSERT_EQ(tall.size(), 1u);
+    EXPECT_FLOAT_EQ(tall[0].visible_area(), 200.0f * 20.0f);
+}

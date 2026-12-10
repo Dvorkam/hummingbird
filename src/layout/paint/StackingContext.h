@@ -51,9 +51,11 @@ namespace Hummingbird::Layout::Stacking {
 //   * Step 5 is not subdivided. Appendix E orders an inline box's own background
 //     before its text; here inline-level boxes and text paint in tree order
 //     within the step, which differs only when inline backgrounds overlap.
-//   * A static box with an absolutely-positioned descendant declines to clip at
-//     all, rather than clipping everything except that subtree — which one
-//     rectangle cannot express — `T-PAINT-ABSOLUTE-ESCAPES-CLIP-1`.
+//   * A static box with an absolutely-positioned descendant that ESCAPES it
+//     (containing block above the box) declines to clip at all, rather than
+//     clipping everything except that subtree — which one rectangle cannot
+//     express — `T-PAINT-ABSOLUTE-ESCAPES-CLIP-1`. An absolute positioned
+//     against something inside the box does not switch the clip off.
 struct PaintEntry {
     enum class Kind {
         Box,             // draw the box: background, border, and its own content
