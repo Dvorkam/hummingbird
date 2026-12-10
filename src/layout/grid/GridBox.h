@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <memory>
 
 #include "layout/block/BlockBox.h"
@@ -20,8 +21,42 @@ public:
 
     void layout_impl(IGraphicsContext& context, const LayoutInput& input) override;
 
+    // The most tracks a grid has on one axis from its TEMPLATE and from the
+    // lines its items name; what lies beyond is dropped, and an item placed
+    // there is moved inside (CSS Grid 1 section 5.4, "Limiting Large Grids":
+    // a UA may clamp the grid to a limit of its own, and an item outside it
+    // "must be clamped to within this limited grid"). Rows that items fill by
+    // auto-placement are not counted against it: two thousand items in one
+    // column are two thousand rows, and cost what their items cost.
+    //
+    // Without it the page chose the size of the grid's bookkeeping:
+    // `repeat(auto-fit, <1000 tracks of 0.001px>)` in a 1000px container was a
+    // million columns and one layout took 231 s, and `grid-row: 2000000000`
+    // asked for two thousand million rows (T-LAYOUT-GRID-AUTO-FIT-FREEZE-1).
+    //
+    // The number is the one the CSS parser applies to a track list (agreed
+    // with Albers in S066; his `Css::kMaxGridTracks` replaces this definition
+    // once both halves are merged), and it is what both sides already allowed
+    // as a repetition count. The specification says a limit "should
+    // accommodate lines in the range [-10000, 10000]"; layout was measured
+    // linear in the tracks up to there, and what keeps the number at 1000 for
+    // now is the computed style, which holds a track list by value in every
+    // element the rule matches.
+    static constexpr int kMaxTracks = 1000;
+
+    // Track-sized steps taken by grid layout since the last reset: tracks
+    // written out from a template, columns visited by the `auto-fit` collapse,
+    // rows visited by placement. A cost counter in the manner of
+    // `RenderObject::layout_call_count`, so a test can say "bounded by the
+    // tracks and the items" where wall-clock cannot.
+    static uint64_t track_step_count() { return s_track_steps; }
+    static void reset_track_step_count() { s_track_steps = 0; }
+    static void count_track_steps(uint64_t steps) { s_track_steps += steps; }
+
 private:
     explicit GridBox(const DOM::Node* dom_node) : BlockBox(dom_node) {}
+
+    inline static uint64_t s_track_steps = 0;
 };
 
 }  // namespace Hummingbird::Layout

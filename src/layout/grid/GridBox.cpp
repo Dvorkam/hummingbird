@@ -3,7 +3,10 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
+#include <iterator>
 #include <optional>
+#include <unordered_map>
 #include <vector>
 
 #include "layout/flow/FlowLayoutUtils.h"
@@ -96,11 +99,16 @@ struct ExpandedTracks {
 // reaches `space.minimum`; with neither, one. Never less than one. Explicit
 // tracks beside the group take their share first, and a track with no definite
 // size (fr, auto) counts as zero.
+//
+// And never more than fit under `GridBox::kMaxTracks` beside the explicit
+// tracks. The ceiling is on TRACKS: it used to be 1000 repetitions, which for a
+// group of G tracks is 1000 * G columns.
 int auto_repeat_count(const std::vector<GridTrack>& explicit_tracks, const ComputedStyle::GridAutoRepeat& repeat,
                       float gap, const AutoRepeatSpace& space) {
-    // Far more columns than any real page asks for, and a ceiling on what a
-    // one-pixel track in a huge container can allocate.
-    constexpr int kMaxRepetitions = 1000;
+    const size_t group_size = std::max<size_t>(1, repeat.tracks.size());
+    const size_t limit = static_cast<size_t>(GridBox::kMaxTracks);
+    const size_t room_for_tracks = limit > explicit_tracks.size() ? limit - explicit_tracks.size() : 0;
+    const int max_repetitions = static_cast<int>(std::max<size_t>(1, room_for_tracks / group_size));
     const std::optional<float> target = space.limit.has_value() ? space.limit : space.minimum;
     if (!target.has_value()) {
         return 1;
@@ -135,7 +143,21 @@ int auto_repeat_count(const std::vector<GridTrack>& explicit_tracks, const Compu
     const float room = *target - taken;
     const float count = space.limit.has_value() ? std::floor((room + kSlack) / per_repetition)
                                                 : std::ceil((room - kSlack) / per_repetition);
-    return static_cast<int>(std::clamp(count, 1.0f, static_cast<float>(kMaxRepetitions)));
+    return static_cast<int>(std::clamp(count, 1.0f, static_cast<float>(max_repetitions)));
+}
+
+// Drops the tracks past `GridBox::kMaxTracks`. One repetition of a group is
+// always written out, and an explicit list is whatever the style holds, so
+// either can still be longer than the grid may be.
+void drop_tracks_past_the_limit(ExpandedTracks& expanded) {
+    const size_t limit = static_cast<size_t>(GridBox::kMaxTracks);
+    if (expanded.tracks.size() > limit) {
+        expanded.tracks.resize(limit);
+    }
+    const int count = static_cast<int>(expanded.tracks.size());
+    expanded.repeat_begin = std::min(expanded.repeat_begin, count);
+    expanded.repeat_end = std::min(expanded.repeat_end, count);
+    GridBox::count_track_steps(expanded.tracks.size());
 }
 
 ExpandedTracks expand_auto_repeat(const std::vector<GridTrack>& explicit_tracks,
@@ -144,6 +166,7 @@ ExpandedTracks expand_auto_repeat(const std::vector<GridTrack>& explicit_tracks,
     ExpandedTracks expanded;
     if (repeat.mode == ComputedStyle::GridAutoRepeat::Mode::None || repeat.tracks.empty()) {
         expanded.tracks = explicit_tracks;
+        drop_tracks_past_the_limit(expanded);
         return expanded;
     }
     const int count = auto_repeat_count(explicit_tracks, repeat, gap, space);
@@ -157,8 +180,109 @@ ExpandedTracks expand_auto_repeat(const std::vector<GridTrack>& explicit_tracks,
     expanded.tracks.insert(expanded.tracks.end(), explicit_tracks.begin() + static_cast<std::ptrdiff_t>(insert_at),
                            explicit_tracks.end());
     expanded.collapse_empty = repeat.mode == ComputedStyle::GridAutoRepeat::Mode::AutoFit;
+    drop_tracks_past_the_limit(expanded);
     return expanded;
 }
+
+// Which cells hold an item: for each row, the column ranges that are taken,
+// sorted, disjoint and merged where they touch.
+//
+// This was a rows x columns matrix of flags, which is the grid's AREA: every
+// item spanning the grid wrote all of it, and an item on a far row line
+// allocated every row before it at full width. A row here costs what was
+// placed in it -- one range, for a row filled left to right.
+class GridOccupancy {
+public:
+    // One past the last row any item was placed in.
+    int row_count() const { return static_cast<int>(m_rows.size()); }
+
+    // The first column at or after `col` from which `cspan` columns are free
+    // in every row of [row, row + rspan). Not bounded by the grid's width: the
+    // caller compares the answer with its column count.
+    int first_free_column(int row, int rspan, int col, int cspan) const {
+        const int last = std::min(row + rspan, row_count());
+        bool moved = true;
+        while (moved) {
+            moved = false;
+            for (int r = row; r < last; ++r) {
+                GridBox::count_track_steps(1);
+                const auto blocker = first_range_ending_after(m_rows[r], col);
+                if (blocker != m_rows[r].end() && blocker->begin < col + cspan) {
+                    col = blocker->end;
+                    moved = true;
+                }
+            }
+        }
+        return col;
+    }
+
+    bool is_free(int row, int rspan, int col, int cspan) const {
+        const int last = std::min(row + rspan, row_count());
+        for (int r = row; r < last; ++r) {
+            GridBox::count_track_steps(1);
+            const auto blocker = first_range_ending_after(m_rows[r], col);
+            if (blocker != m_rows[r].end() && blocker->begin < col + cspan) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // The first row from which an item of this span fits at `col`. Cells are
+    // only ever taken, never given back, so a row that did not fit one item
+    // does not fit the next one asking the same question: the search resumes
+    // where the last one for the same column and span ended. A thousand items
+    // in `grid-column: 2` used to walk the column from the top a thousand times.
+    int first_free_row(int col, int rspan, int cspan) {
+        const uint64_t key =
+            (static_cast<uint64_t>(col) << 40) | (static_cast<uint64_t>(cspan) << 20) | static_cast<uint64_t>(rspan);
+        int& row = m_first_candidate_row[key];
+        while (!is_free(row, rspan, col, cspan)) {
+            ++row;
+        }
+        return row;
+    }
+
+    void mark(int row, int rspan, int col, int cspan) {
+        if (row_count() < row + rspan) {
+            m_rows.resize(static_cast<size_t>(row + rspan));
+        }
+        for (int r = row; r < row + rspan; ++r) {
+            GridBox::count_track_steps(1);
+            auto& ranges = m_rows[r];
+            ColumnRange added{col, col + cspan};
+            // Every range that overlaps or touches the new one becomes part of it.
+            const auto first = std::partition_point(ranges.begin(), ranges.end(),
+                                                    [&](const ColumnRange& range) { return range.end < added.begin; });
+            auto last = first;
+            for (; last != ranges.end() && last->begin <= added.end; ++last) {
+                added.begin = std::min(added.begin, last->begin);
+                added.end = std::max(added.end, last->end);
+            }
+            if (first == last) {
+                ranges.insert(first, added);
+            } else {
+                *first = added;
+                ranges.erase(std::next(first), last);
+            }
+        }
+    }
+
+private:
+    struct ColumnRange {
+        int begin = 0;
+        int end = 0;  // one past the last column
+    };
+
+    static std::vector<ColumnRange>::const_iterator first_range_ending_after(const std::vector<ColumnRange>& ranges,
+                                                                             int col) {
+        return std::partition_point(ranges.begin(), ranges.end(),
+                                    [&](const ColumnRange& range) { return range.end <= col; });
+    }
+
+    std::vector<std::vector<ColumnRange>> m_rows;
+    std::unordered_map<uint64_t, int> m_first_candidate_row;
+};
 
 float horizontal_margins(const GridItem& item) {
     return item.margins.left + item.margins.right;
@@ -222,41 +346,24 @@ void GridBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
             item.has_width = child_style->width.has_value();
             item.has_height = child_style->height.has_value();
             item.col_span = std::clamp(child_style->grid_column.span, 1, num_cols);
-            item.row_span = std::max(1, child_style->grid_row.span);
+            // A row line or span past the limit is moved inside it, the area
+            // keeping as much of its span as fits (CSS Grid 1 section 5.4).
+            // Columns need no such step: there are no implicit columns, so a
+            // column line is clamped to the tracks the template made, below.
+            item.row_span = std::clamp(child_style->grid_row.span, 1, kMaxTracks);
             // Explicit 1-based lines -> 0-based, or -1 for auto-placement.
-            item.col = child_style->grid_column.line > 0 ? child_style->grid_column.line - 1 : -1;
-            item.row = child_style->grid_row.line > 0 ? child_style->grid_row.line - 1 : -1;
+            item.col = child_style->grid_column.line > 0 ? std::min(child_style->grid_column.line, kMaxTracks) - 1 : -1;
+            item.row = child_style->grid_row.line > 0
+                           ? std::min(child_style->grid_row.line - 1, kMaxTracks - item.row_span)
+                           : -1;
         }
         items.push_back(item);
     }
 
     // --- Placement: row-major auto-placement honoring explicit lines/spans. ---
-    std::vector<std::vector<char>> occupied;  // occupied[row][col]
-    auto ensure_rows = [&](int row) {
-        while (static_cast<int>(occupied.size()) <= row) {
-            occupied.emplace_back(num_cols, 0);
-        }
-    };
-    auto fits = [&](int row, int col, int rspan, int cspan) {
-        if (col < 0 || col + cspan > num_cols || row < 0) {
-            return false;
-        }
-        ensure_rows(row + rspan - 1);
-        for (int r = row; r < row + rspan; ++r) {
-            for (int c = col; c < col + cspan; ++c) {
-                if (occupied[r][c]) return false;
-            }
-        }
-        return true;
-    };
-    auto mark = [&](int row, int col, int rspan, int cspan) {
-        ensure_rows(row + rspan - 1);
-        for (int r = row; r < row + rspan; ++r) {
-            for (int c = col; c < col + cspan; ++c) {
-                occupied[r][c] = 1;
-            }
-        }
-    };
+    GridOccupancy occupied;
+    // For `auto-fit`: the columns some item covers.
+    std::vector<char> column_used(columns.collapse_empty ? static_cast<size_t>(num_cols) : 0, 0);
 
     int cursor_row = 0;
     int cursor_col = 0;
@@ -272,23 +379,20 @@ void GridBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
         if (col >= 0 && row >= 0) {
             // Fully explicit.
         } else if (col >= 0) {
-            row = 0;
-            while (!fits(row, col, rspan, cspan)) ++row;
+            row = occupied.first_free_row(col, rspan, cspan);
         } else if (row >= 0) {
-            col = 0;
-            while (col + cspan <= num_cols && !fits(row, col, rspan, cspan)) ++col;
+            col = occupied.first_free_column(row, rspan, 0, cspan);
             if (col + cspan > num_cols) col = 0;  // no fit: overlap at column 0 (edge case)
         } else {
             row = cursor_row;
             col = cursor_col;
             while (true) {
-                if (col + cspan > num_cols) {
-                    col = 0;
-                    ++row;
-                    continue;
+                if (col + cspan <= num_cols) {
+                    col = occupied.first_free_column(row, rspan, col, cspan);
                 }
-                if (fits(row, col, rspan, cspan)) break;
-                ++col;
+                if (col + cspan <= num_cols) break;
+                col = 0;
+                ++row;
             }
             cursor_row = row;
             cursor_col = col + cspan;
@@ -299,31 +403,36 @@ void GridBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
         }
         item.col = col;
         item.row = row;
-        mark(row, col, rspan, cspan);
+        occupied.mark(row, rspan, col, cspan);
+        if (!column_used.empty()) {
+            std::fill(column_used.begin() + col, column_used.begin() + col + cspan, static_cast<char>(1));
+        }
     }
 
     // `auto-fit`: a repetition's track that holds no item collapses to nothing,
     // and the gaps on either side of it collapse into one (CSS Grid 1
-    // §7.2.3.2). A track no item touches can simply leave the grid, with the
-    // columns after it moving down: the same geometry, and nothing downstream
-    // has to know about zero-width tracks or uneven gaps. Columns only: this
-    // grid creates no row beyond the last one an item is placed in, so a
-    // repeated row is empty only between explicitly placed items.
+    // section 7.2.3.2). A track no item touches can simply leave the grid, with
+    // the columns after it moving down: the same geometry, and nothing
+    // downstream has to know about zero-width tracks or uneven gaps. Columns
+    // only: this grid creates no row beyond the last one an item is placed in,
+    // so a repeated row is empty only between explicitly placed items.
+    //
+    // One pass, each kept track moved once to its final place. Erasing the
+    // empty ones one at a time from the front moved every later track for each
+    // of them, which is the square of the track count.
     if (columns.collapse_empty) {
         std::vector<int> new_index(num_cols, 0);
         int kept = 0;
         for (int c = 0; c < num_cols; ++c) {
-            bool empty = c >= columns.repeat_begin && c < columns.repeat_end;
-            for (size_t r = 0; empty && r < occupied.size(); ++r) {
-                empty = !occupied[r][c];
-            }
+            const bool empty = c >= columns.repeat_begin && c < columns.repeat_end && !column_used[c];
             new_index[c] = kept;
-            if (empty) {
-                col_tracks.erase(col_tracks.begin() + kept);
-            } else {
+            if (!empty) {
+                col_tracks[kept] = col_tracks[c];
                 ++kept;
             }
         }
+        count_track_steps(static_cast<uint64_t>(num_cols));
+        col_tracks.resize(static_cast<size_t>(kept));
         // An item always sits in columns that are not empty, so its span stays
         // contiguous; with no items at all one column remains, as for any grid.
         for (auto& item : items) {
@@ -332,7 +441,7 @@ void GridBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
         num_cols = std::max(1, kept);
     }
 
-    const int num_rows = std::max<int>(1, static_cast<int>(occupied.size()));
+    const int num_rows = std::max(1, occupied.row_count());
 
     // --- Column track sizing. Fixed/percent take their size; fr (and auto,
     // treated as 1fr) share the remaining free space. ---
