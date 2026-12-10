@@ -5,40 +5,58 @@
 
 #include "core/platform_api/IGraphicsContext.h"
 #include "layout/geometry/Geometry.h"
+#include "layout/geometry/metrics/LayoutMetricsUtils.h"
 #include "style/types/ComputedStyle.h"
 
 namespace Hummingbird::Layout {
 
 namespace {
 constexpr float kDefaultRuleHeight = 2.0f;
-
-float resolve_axis(const Css::ComputedStyle::LengthValue& length, float reference) {
-    return length.resolve(reference);
-}
 }  // namespace
 
-void RenderRule::layout(IGraphicsContext& /*context*/, const Rect& bounds) {
+void RenderRule::layout_impl(IGraphicsContext& /*context*/, const LayoutInput& input) {
+    const Rect& bounds = input.bounds;
     const auto* style = get_computed_style();
+    // Percentages against the containing block, not the space in `bounds`
+    // (T-LAYOUT-PERCENT-WIDTH-BASIS-1); with no definite basis they do not
+    // apply. The rule still sizes itself outside `compute_box_metrics`, which
+    // is T-FORM-SELECT-SIZING-RULES-1.
+    const std::optional<float> width_basis = Metrics::definite_percent_basis(input);
     float width = bounds.width;
     if (style && style->width.has_value()) {
-        width = resolve_axis(*style->width, bounds.width);
+        width = Metrics::resolve_percent_axis(*style->width, width_basis).value_or(width);
     }
     if (style && style->min_width.has_value()) {
-        float min_width = resolve_axis(*style->min_width, bounds.width);
-        width = std::max(width, min_width);
+        if (const auto min_width = Metrics::resolve_percent_axis(*style->min_width, width_basis)) {
+            width = std::max(width, *min_width);
+        }
     }
     if (style && style->max_width.has_value()) {
-        float max_width = resolve_axis(*style->max_width, bounds.width);
-        width = std::min(width, max_width);
+        if (const auto max_width = Metrics::resolve_percent_axis(*style->max_width, width_basis)) {
+            width = std::min(width, *max_width);
+        }
     }
     if (width < 0.0f) {
         width = 0.0f;
     }
 
     float h = kDefaultRuleHeight;
+    // The containing block's height, not the bounds: `bounds.height` is the
+    // space handed to this box and is zero everywhere in normal flow, so a
+    // percentage read from it silently became nothing (story 10.4.2). Absent
+    // means indefinite, and the default height stands.
+    const std::optional<float> height_basis = input.percent_height_basis;
     if (style && style->height.has_value()) {
-        h = resolve_axis(*style->height, bounds.height);
-    } else if (style && style->border_style == Css::ComputedStyle::BorderStyle::Solid) {
+        if (const auto resolved = Metrics::resolve_percent_axis(*style->height, height_basis)) {
+            h = *resolved;
+        }
+        // Any style that DRAWS, not just `solid`. This asked for Solid alone
+        // until 2026-08-17, so an `<hr style="border: 2px dashed">` fell past
+        // it to the legacy dark fill and ignored the declared size and colour
+        // entirely (T-CSS-BORDER-STYLE-VALUES-1's consumer sweep missed this
+        // file, because the grep that found the other three sites looked for
+        // comparisons against `None`).
+    } else if (style && style->border_style.any_paints()) {
         const auto& bw = style->border_width;
         float border_height = bw.top + bw.bottom;
         if (border_height > 0.0f) {
@@ -46,12 +64,14 @@ void RenderRule::layout(IGraphicsContext& /*context*/, const Rect& bounds) {
         }
     }
     if (style && style->min_height.has_value()) {
-        float min_height = resolve_axis(*style->min_height, bounds.height);
-        h = std::max(h, min_height);
+        if (const auto min_height = Metrics::resolve_percent_axis(*style->min_height, height_basis)) {
+            h = std::max(h, *min_height);
+        }
     }
     if (style && style->max_height.has_value()) {
-        float max_height = resolve_axis(*style->max_height, bounds.height);
-        h = std::min(h, max_height);
+        if (const auto max_height = Metrics::resolve_percent_axis(*style->max_height, height_basis)) {
+            h = std::min(h, *max_height);
+        }
     }
     if (h < 0.0f) {
         h = 0.0f;
@@ -66,7 +86,7 @@ void RenderRule::paint_self(IGraphicsContext& context, const Point& offset) cons
     const auto* style = get_computed_style();
     bool has_background = style && style->background.has_value();
     bool has_border = false;
-    if (style && style->border_style == Css::ComputedStyle::BorderStyle::Solid) {
+    if (style && style->border_style.any_paints()) {
         const auto& bw = style->border_width;
         has_border = bw.top > 0.0f || bw.right > 0.0f || bw.bottom > 0.0f || bw.left > 0.0f;
     }

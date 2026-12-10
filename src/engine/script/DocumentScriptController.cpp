@@ -77,6 +77,14 @@ std::optional<std::string> resolve_onload_handler(const DOM::Node* node) {
 
 DocumentScriptController::DocumentScriptController(ScriptEnginePtr engine) : script_engine_(std::move(engine)) {}
 
+void DocumentScriptController::set_render_tree(Layout::RenderObject* root) {
+    script_host_.set_render_tree(root);
+}
+
+void DocumentScriptController::set_viewport_scroll_sink(std::function<void(Layout::Point)> sink) {
+    script_host_.set_viewport_scroll_sink(std::move(sink));
+}
+
 void DocumentScriptController::set_focus_sink(std::function<void(DOM::Element*, bool)> sink) {
     script_host_.set_focus_sink(std::move(sink));
 }
@@ -112,6 +120,96 @@ DocumentScriptController::ScriptDispatchResult DocumentScriptController::navigat
     return {hash_changed, script_host_.consume_mutations(), false};
 }
 
+bool DocumentScriptController::scroll_fragment_into_view(DOM::Node* dom_root, Core::ArenaAllocator* arena,
+                                                         std::string_view fragment) {
+    if (fragment.empty()) return false;
+    if (!bind_host(dom_root, arena)) return false;
+    auto* target = script_host_.get_element_by_id(fragment);
+    if (!target) return false;
+    script_host_.scroll_into_view(target);
+    return true;
+}
+
+// Story 10.2.2. The scroll event is throttled to one per frame per container,
+// and this is where that is enforced — by DIFFING positions once a frame rather
+// than by counting events at each place a scroll can originate.
+//
+// That choice is deliberate. Scrolling has several sources (the wheel, a script
+// write, scrollIntoView, a fragment link, a reflow that re-clamps an offset),
+// and a per-source notification would have to be added to each of them and kept
+// in step forever. A diff catches all of them by construction and cannot fire
+// twice for one frame no matter how many of them ran.
+//
+// Positions are keyed by DOM node, not by render object: the render tree is
+// rebuilt wholesale on mutation, so box pointers do not survive between frames
+// while the nodes they came from do.
+DocumentScriptController::ScrollDiff DocumentScriptController::diff_scroll_positions(
+    const Layout::RenderObject* render_tree) const {
+    ScrollDiff diff;
+    std::function<void(const Layout::RenderObject*, bool)> visit = [&](const Layout::RenderObject* box, bool is_root) {
+        if (!box) return;
+        if (is_root || box->is_scroll_container()) {
+            // The page reports as a null target; a pane reports as its element.
+            DOM::Node* node = is_root ? nullptr : const_cast<DOM::Node*>(box->get_dom_node());
+            if (is_root || node) {
+                const Layout::Point position = box->scroll_offset();
+                const DOM::Node* key = node;
+                diff.positions[key] = position;
+                const auto previous = last_scroll_positions_.find(key);
+                const bool changed = previous == last_scroll_positions_.end()
+                                         ? (position.x != 0.0f || position.y != 0.0f)
+                                         : (previous->second.x != position.x || previous->second.y != position.y);
+                if (changed) {
+                    diff.moved.push_back({node, position});
+                }
+            }
+        }
+        for (const auto& child : box->get_children()) {
+            visit(child.get(), false);
+        }
+    };
+    visit(render_tree, true);
+    return diff;
+}
+
+DocumentScriptController::ScriptDispatchResult DocumentScriptController::dispatch_scroll_events(
+    DOM::Node* dom_root, Core::ArenaAllocator* arena, Layout::RenderObject* render_tree) {
+    if (!render_tree || !script_engine_) {
+        return {};
+    }
+
+    // Collect first, dispatch second. A listener may mutate the DOM and force a
+    // render-tree rebuild, which would invalidate a walk still in progress.
+    auto diff = diff_scroll_positions(render_tree);
+
+    // Record BEFORE dispatching: a listener that scrolls something else must
+    // fire on the NEXT frame, not recursively on this one.
+    last_scroll_positions_ = std::move(diff.positions);
+    if (diff.moved.empty()) {
+        return {};
+    }
+
+    DispatchScope scope(script_host_);
+    if (!bind_host(dom_root, arena)) {
+        return {};
+    }
+    for (const auto& entry : diff.moved) {
+        script_engine_->dispatch_scroll_event(entry.target);
+    }
+    return {true, script_host_.consume_mutations(), false};
+}
+
+// The same guard as the flush, so the answer is exactly "the next flush would
+// fire": without a script engine the flush fires nothing, so nothing is
+// unflushed. Read-only by construction (const): it can be called any number of
+// times between flushes without changing which events the next one fires.
+bool DocumentScriptController::has_unflushed_scroll(const Layout::RenderObject* render_tree) const {
+    if (!render_tree || !script_engine_) {
+        return false;
+    }
+    return !diff_scroll_positions(render_tree).moved.empty();
+}
+
 void DocumentScriptController::clear() {
     // Drop cached node wrappers before the host forgets the document: their
     // opaque pointers become dangling once the DOM arena is reset on navigation.
@@ -119,6 +217,10 @@ void DocumentScriptController::clear() {
         script_engine_->reset_bindings();
     }
     script_host_.clear();
+    // DOM pointers are document-local keys. Keeping them across navigation can
+    // both synthesize a page-scroll event for the next document and alias a new
+    // pane whose arena allocation happens to reuse an old address.
+    last_scroll_positions_.clear();
 }
 
 bool DocumentScriptController::run_scripts(const std::vector<ScriptSource>& scripts, DOM::Node* dom_root,
@@ -157,7 +259,8 @@ DocumentScriptController::ScriptDispatchResult DocumentScriptController::dispatc
 
     // The event target is the topmost DOM node under the cursor.
     auto target = HitTest::hit_test_z_order<DOM::Node*>(
-        render_tree, point, viewport, scroll_y, [](const Layout::RenderObject& node) -> std::optional<DOM::Node*> {
+        render_tree, point, viewport,
+        [](const Layout::RenderObject& node, const Layout::Rect&) -> std::optional<DOM::Node*> {
             if (const auto* dom = node.get_dom_node()) {
                 return const_cast<DOM::Node*>(dom);
             }
@@ -197,9 +300,10 @@ DocumentScriptController::ScriptDispatchResult DocumentScriptController::dispatc
 
     // Legacy inline onclick="" attribute handler (walks ancestors for the nearest).
     bool handled = false;
-    auto handler = HitTest::hit_test_z_order<std::string>(
-        render_tree, point, viewport, scroll_y,
-        [&](const Layout::RenderObject& node) { return resolve_onclick_handler(node.get_dom_node()); });
+    auto handler = HitTest::hit_test_z_order<std::string>(render_tree, point, viewport,
+                                                          [&](const Layout::RenderObject& node, const Layout::Rect&) {
+                                                              return resolve_onclick_handler(node.get_dom_node());
+                                                          });
     if (handler && script_engine_) {
         std::string wrapped = "(function(){";
         wrapped.append(*handler);

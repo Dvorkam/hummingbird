@@ -1,13 +1,26 @@
 #include <gtest/gtest.h>
 
+#include <algorithm>
+#include <cstdint>
+#include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "core/ArenaAllocator.h"
+#include "core/dom/DomDepthLimit.h"
 #include "core/dom/Element.h"
 #include "core/dom/Text.h"
 #include "core/platform_api/ScriptEngineFactory.h"
+#include "core/platform_api/ScriptFetch.h"
+#include "core/utils/Url.h"
 #include "engine/script/DocumentScriptHost.h"
+#include "html/HtmlParser.h"
+#include "layout/RenderObject.h"
+#include "layout/TreeBuilder.h"
+#include "style/compute/StyleEngine.h"
+#include "style/parser/CssParser.h"
+#include "test_utils/TestGraphicsContext.h"
 
 TEST(ScriptEngineTest, EvalSucceedsInQuickJsEngine) {
     auto engine = Hummingbird::create_script_engine();
@@ -16,6 +29,29 @@ TEST(ScriptEngineTest, EvalSucceedsInQuickJsEngine) {
     auto result = engine->eval("1 + 1", "inline");
     EXPECT_TRUE(result.ok);
     EXPECT_TRUE(result.error.empty());
+}
+
+// QuickJS's default 1 MiB recursion budget is the whole of a Windows thread's
+// default stack, so this one line used to kill the process with
+// STATUS_STACK_OVERFLOW before QuickJS's own check could fire. It must be an
+// ordinary, catchable RangeError that leaves the engine usable.
+TEST(ScriptEngineTest, UnboundedRecursionThrowsRangeErrorInsteadOfOverflowingTheStack) {
+    auto engine = Hummingbird::create_script_engine();
+    ASSERT_NE(engine, nullptr);
+
+    auto uncaught = engine->eval("function f(n) { return f(n + 1) + 1; } f(0);", "inline");
+    EXPECT_FALSE(uncaught.ok);
+    EXPECT_NE(uncaught.error.find("RangeError"), std::string::npos) << uncaught.error.substr(0, 200);
+
+    // Catchable, and modest real recursion still works afterwards.
+    auto caught = engine->eval(
+        "var depth = 0; function g() { depth++; g(); }"
+        "try { g(); } catch (e) { if (!(e instanceof RangeError)) throw e; }"
+        "if (depth < 32) throw new Error('recursion budget too small: ' + depth);"
+        "function sum(n) { return n === 0 ? 0 : n + sum(n - 1); }"
+        "if (sum(30) !== 465) throw new Error('bounded recursion broke');",
+        "inline");
+    EXPECT_TRUE(caught.ok) << caught.error;
 }
 
 TEST(ScriptEngineTest, EvalReportsErrors) {
@@ -97,6 +133,32 @@ TEST(ScriptEngineTest, BuildsListFromScratchThroughBindings) {
     EXPECT_TRUE(host.consume_mutations());
 }
 
+TEST(ScriptEngineTest, DepthLimitRejectsPublicAppendWithoutLosingTheNode) {
+    Hummingbird::Core::ArenaAllocator arena(1 << 18, 16);
+    auto root = Hummingbird::DOM::Element::create(arena, "div");
+    root->set_attribute("id", "root");
+    Hummingbird::Engine::DocumentScriptHost host;
+    host.reset(root.get(), &arena);
+    auto engine = Hummingbird::create_script_engine();
+    ASSERT_NE(engine, nullptr);
+    engine->bind_host(&host);
+
+    const std::string script =
+        "var root = document.getElementById('root');"
+        "var cursor = root;"
+        "for (var i = 1; i < " +
+        std::to_string(Hummingbird::DOM::kMaxDomDepth) +
+        "; ++i) { var child = document.createElement('div');"
+        "  if (cursor.appendChild(child) !== child) throw new Error('boundary'); cursor = child; }"
+        "var extra = document.createElement('span');"
+        "if (cursor.appendChild(extra) != null) throw new Error('limit');"
+        "if (extra.parentNode !== null) throw new Error('ownership');"
+        "if (root.appendChild(extra) !== extra) throw new Error('reusable');";
+    const auto result = engine->eval(script, "inline");
+    ASSERT_TRUE(result.ok) << result.error;
+    EXPECT_EQ(host.parent_node(root->last_child()), root.get());
+}
+
 TEST(ScriptEngineTest, ClassListDatasetAndAttributesThroughBindings) {
     Hummingbird::Core::ArenaAllocator arena(8192, 8);
     auto root = Hummingbird::DOM::Element::create(arena, "div");
@@ -138,6 +200,108 @@ TEST(ScriptEngineTest, ClassListDatasetAndAttributesThroughBindings) {
     // removeAttribute took effect.
     EXPECT_FALSE(host.has_attribute(el, "title"));
     EXPECT_TRUE(host.consume_mutations());
+}
+
+// The seven tree-navigation getters share one body and select with `magic`
+// (10.10.7). That collapse is only safe if each enumerator is wired to the
+// property it claims, and four of the seven had NO test at all when it was
+// made — a transposed pair would have shipped silently and been found by a page.
+//
+// The fixture puts a text node BETWEEN every element for one reason: without
+// them `nextSibling` and `nextElementSibling` return the same node, and a test
+// that cannot tell two bindings apart does not cover either of them. Here every
+// one of the seven has a distinct correct answer.
+TEST(ScriptEngineTest, TreeNavigationGettersEachResolveTheirOwnRelation) {
+    Hummingbird::Core::ArenaAllocator arena(8192, 8);
+    auto root = Hummingbird::DOM::Element::create(arena, "div");
+    root->set_attribute("id", "root");
+
+    const auto add_para = [&](const char* id) {
+        auto para = Hummingbird::DOM::Element::create(arena, "p");
+        para->set_attribute("id", id);
+        root->append_child(std::move(para));
+    };
+    root->append_child(Hummingbird::DOM::Text::create(arena, "lead"));
+    add_para("a");
+    root->append_child(Hummingbird::DOM::Text::create(arena, "mid"));
+    add_para("b");
+    root->append_child(Hummingbird::DOM::Text::create(arena, "tail"));
+    add_para("c");
+
+    Hummingbird::Engine::DocumentScriptHost host;
+    host.reset(root.get(), &arena);
+
+    auto engine = Hummingbird::create_script_engine();
+    ASSERT_NE(engine, nullptr);
+    engine->bind_host(&host);
+
+    // `nodeType` distinguishes a text node (3) from an element (1), which is how
+    // the sibling-vs-element-sibling pairs are told apart.
+    auto result = engine->eval(
+        "var b = document.getElementById('b');"
+        "var root = document.getElementById('root');"
+        "var name = function (n) { return n === null ? 'null' : (n.nodeType === 3 ? 'text' : n.id); };"
+        "root.setAttribute('data-result', ["
+        "  'parent=' + name(b.parentNode),"
+        "  'first=' + name(root.firstChild),"
+        "  'last=' + name(root.lastChild),"
+        "  'next=' + name(b.nextSibling),"
+        "  'prev=' + name(b.previousSibling),"
+        "  'nextEl=' + name(b.nextElementSibling),"
+        "  'prevEl=' + name(b.previousElementSibling),"
+        "  'childNodes=' + root.childNodes.length,"
+        "  'children=' + root.children.length"
+        "].join(' '));",
+        "inline");
+    ASSERT_TRUE(result.ok) << result.error;
+
+    auto* found = host.get_element_by_id("root");
+    ASSERT_NE(found, nullptr);
+    EXPECT_EQ(host.get_attribute(found, "data-result"),
+              "parent=root "
+              "first=text "
+              "last=c "
+              "next=text "
+              "prev=text "
+              "nextEl=c "
+              "prevEl=a "
+              // Six children counting the three text nodes, three counting only
+              // elements — the pair that catches a ChildNodes/Children swap.
+              "childNodes=6 "
+              "children=3");
+}
+
+// The element-sibling getters must stop at the edges rather than wrapping or
+// returning the adjacent text node.
+TEST(ScriptEngineTest, ElementSiblingGettersReturnNullAtTheEdges) {
+    Hummingbird::Core::ArenaAllocator arena(8192, 8);
+    auto root = Hummingbird::DOM::Element::create(arena, "div");
+    root->set_attribute("id", "root");
+    auto only = Hummingbird::DOM::Element::create(arena, "p");
+    only->set_attribute("id", "only");
+    root->append_child(Hummingbird::DOM::Text::create(arena, "before"));
+    root->append_child(std::move(only));
+    root->append_child(Hummingbird::DOM::Text::create(arena, "after"));
+
+    Hummingbird::Engine::DocumentScriptHost host;
+    host.reset(root.get(), &arena);
+
+    auto engine = Hummingbird::create_script_engine();
+    ASSERT_NE(engine, nullptr);
+    engine->bind_host(&host);
+
+    auto result = engine->eval(
+        "var only = document.getElementById('only');"
+        "document.getElementById('root').setAttribute('data-result',"
+        "  (only.nextElementSibling === null) + '/' + (only.previousElementSibling === null) + '/' +"
+        "  (only.nextSibling === null) + '/' + (only.previousSibling === null));",
+        "inline");
+    ASSERT_TRUE(result.ok) << result.error;
+
+    auto* found = host.get_element_by_id("root");
+    ASSERT_NE(found, nullptr);
+    // No element neighbours, but the text nodes on both sides are still there.
+    EXPECT_EQ(host.get_attribute(found, "data-result"), "true/true/false/false");
 }
 
 TEST(ScriptEngineTest, FormControlSurfaceThroughBindings) {
@@ -376,6 +540,16 @@ TEST(ScriptEngineTest, CaptureTargetBubblePropagationOrder) {
         "on('gp', 'gp-cap', true);  on('gp', 'gp-bub', false);"
         "on('p',  'p-cap',  true);  on('p',  'p-bub',  false);"
         "on('child', 'c-cap', true); on('child', 'c-bub', false);"
+        "window.addEventListener('x', function(e) {"
+        "  globalThis.log.push('win-cap');"
+        "  globalThis.winCapture = e.target === document.getElementById('child') &&"
+        "    e.currentTarget === window && e.eventPhase === 1;"
+        "}, true);"
+        "window.addEventListener('x', function(e) {"
+        "  globalThis.log.push('win-bub');"
+        "  globalThis.winBubble = e.target === document.getElementById('child') &&"
+        "    e.currentTarget === window && e.eventPhase === 3;"
+        "});"
         // document catches the bubbling event too (delegation).
         "document.addEventListener('x', function(e) {"
         "  globalThis.log.push('doc-bub');"
@@ -383,9 +557,10 @@ TEST(ScriptEngineTest, CaptureTargetBubblePropagationOrder) {
         "  globalThis.docCurrent = (e.currentTarget === document);"
         "});"
         "document.getElementById('child').dispatchEvent({ type: 'x', bubbles: true });"
-        "check('order', globalThis.log.join(',') === 'gp-cap,p-cap,c-cap,c-bub,p-bub,gp-bub,doc-bub');"
+        "check('order', globalThis.log.join(',') === 'win-cap,gp-cap,p-cap,c-cap,c-bub,p-bub,gp-bub,doc-bub,win-bub');"
         "check('doc-target', globalThis.docTarget === true);"
         "check('doc-current', globalThis.docCurrent === true);"
+        "check('window-phases', globalThis.winCapture && globalThis.winBubble);"
         "true;",
         "inline");
     EXPECT_TRUE(result.ok) << result.error;
@@ -974,6 +1149,274 @@ TEST(ScriptEngineTest, UrlPolyfillParsesAndNeverThrows) {
     EXPECT_TRUE(result.ok) << result.error;
 }
 
+// T-URL-POLYFILL-DIVERGENCE-1 (story 10.10.2). The polyfill used to resolve URLs
+// with its own regex, so it carried a bug the native `Core::resolve_url` had
+// already fixed in 05efc9e. Two resolvers with diverging behaviour is the defect;
+// these assert the JS side now answers whatever the engine itself would.
+TEST(ScriptEngineTest, UrlResolutionMatchesTheEngineResolver) {
+    Hummingbird::Core::ArenaAllocator arena(4096, 4);
+    auto root = Hummingbird::DOM::Element::create(arena, "div");
+    Hummingbird::Engine::DocumentScriptHost host;
+    host.reset(root.get(), &arena);
+    auto engine = Hummingbird::create_script_engine();
+    ASSERT_NE(engine, nullptr);
+    engine->bind_host(&host);
+
+    // The regression the native resolver fixed: a bare fragment keeps the base's
+    // query. The old JS path rebuilt the URL from origin+path and dropped `?id=9`,
+    // so a page following such a link lost its item id.
+    const std::string base = "https://news.ycombinator.com/item?id=9";
+    EXPECT_EQ(Hummingbird::Core::resolve_url(base, "#frag"), "https://news.ycombinator.com/item?id=9#frag")
+        << "guards the native behaviour this test pins the JS side to";
+
+    auto result = engine->eval(
+        "function check(n, c) { if (!c) throw new Error('failed: ' + n); }"
+        "var base = 'https://news.ycombinator.com/item?id=9';"
+        "check('frag-keeps-query', new URL('#frag', base).href === base + '#frag');"
+        // Components that did not exist at all. `undefined` is not a missing
+        // feature — `u.origin.indexOf(...)` throws and takes the handler with it,
+        // which is the shape T-JS-UNDEFINED-PROPERTY-SWEEP-1 is chasing.
+        "var u = new URL('https://x.test:8443/a/b?k=1#f');"
+        "check('origin', u.origin === 'https://x.test:8443');"
+        "check('port', u.port === '8443');"
+        "check('no-port', new URL('https://x.test/a').port === '');"
+        "check('username', u.username === '');"
+        "check('password', u.password === '');"
+        // Without toString, String(url) is "[object Object]" — and that text is
+        // what a page concatenating a URL into a request would actually send.
+        "check('toString', String(u) === 'https://x.test:8443/a/b?k=1#f');"
+        "check('concat', ('' + u) === u.href);"
+        "check('toJSON', JSON.stringify({u: u}) === '{\"u\":\"' + u.href + '\"}');"
+        // Every component must be a string, never undefined, even for garbage.
+        "var g = new URL('%%% not a url @@@', base);"
+        "var names = ['href','protocol','host','hostname','port','pathname','search','hash','origin'];"
+        "for (var i = 0; i < names.length; i++) {"
+        "  check('string-' + names[i], typeof g[names[i]] === 'string');"
+        "}"
+        "true;",
+        "inline");
+    EXPECT_TRUE(result.ok) << result.error;
+}
+
+// Story 10.0.4 — the property half of the missing-API guardrail the roadmap has
+// specified since M7. The fail-soft stubs can only see a missing GLOBAL that
+// gets CALLED; a missing PROPERTY reads as undefined and throws at the use site
+// with nothing reported. Four separate gaps (document.body, window.console,
+// location.pathname, a.href) were found by hand-reading logs because of it.
+TEST(ScriptEngineTest, UnknownPropertyReadsAreReportedOnEveryWatchedObject) {
+    Hummingbird::Core::ArenaAllocator arena(4096, 4);
+    auto root = Hummingbird::DOM::Element::create(arena, "div");
+    Hummingbird::Engine::DocumentScriptHost host;
+    host.reset(root.get(), &arena);
+    auto engine = Hummingbird::create_script_engine();
+    ASSERT_NE(engine, nullptr);
+    engine->bind_host(&host);
+    engine->set_location("https://site.test/");
+
+    auto result = engine->eval(
+        "var el = document.createElement('div');"
+        // The gap this instrument exists to have caught on its own: a DOM
+        // property nobody implemented, read off an ordinary element.
+        "var a = el.offsetWidth;"
+        "var b = document.cookieJar;"
+        "var c = location.notAPart;"
+        "var d = navigator.webkitTemporaryStorage;"
+        // Observing must not change what the read returns.
+        "if (a !== undefined || b !== undefined || c !== undefined || d !== undefined)"
+        "  { throw new Error('the trap altered a returned value'); }"
+        "true;",
+        "inline");
+    ASSERT_TRUE(result.ok) << result.error;
+
+    const auto& missing = engine->missing_apis();
+    auto reported = [&](const std::string& name) {
+        return std::find(missing.begin(), missing.end(), name) != missing.end();
+    };
+    EXPECT_TRUE(reported("Element.offsetWidth (undefined property read)")) << "element miss not reported";
+    EXPECT_TRUE(reported("document.cookieJar (undefined property read)")) << "document miss not reported";
+    EXPECT_TRUE(reported("location.notAPart (undefined property read)")) << "location miss not reported";
+    EXPECT_TRUE(reported("navigator.webkitTemporaryStorage (undefined property read)")) << "navigator miss";
+}
+
+// An instrument that fires on things that DO exist is worse than none: the real
+// signal drowns. This is the half that keeps the telemetry readable.
+TEST(ScriptEngineTest, PropertyTelemetryDoesNotFireOnPropertiesThatExist) {
+    Hummingbird::Core::ArenaAllocator arena(4096, 4);
+    auto root = Hummingbird::DOM::Element::create(arena, "div");
+    Hummingbird::Engine::DocumentScriptHost host;
+    host.reset(root.get(), &arena);
+    auto engine = Hummingbird::create_script_engine();
+    ASSERT_NE(engine, nullptr);
+    engine->bind_host(&host);
+    engine->set_location("https://site.test/a");
+
+    auto result = engine->eval(
+        "function check(n, c) { if (!c) throw new Error('failed: ' + n); }"
+        "var el = document.createElement('a');"
+        "el.setAttribute('href', '/x');"
+        // Real members, across all three prototype levels plus Object.prototype.
+        "check('href', el.href === 'https://site.test/x');"
+        "check('tagName', el.tagName === 'A');"
+        "check('appendChild', typeof el.appendChild === 'function');"
+        "check('addEventListener', typeof el.addEventListener === 'function');"
+        "check('toString', typeof el.toString === 'function');"
+        "check('hasOwnProperty', typeof el.hasOwnProperty === 'function');"
+        "check('location', location.pathname === '/a');"
+        "check('navigator', navigator.language === 'en-US');"
+        // instanceof still works — including Object, whose prototype must stay
+        // behind the telemetry sentinel rather than being replaced by it.
+        "check('instanceof', el instanceof Element && el instanceof EventTarget && el instanceof Object);"
+        "check('document-object', document instanceof Object);"
+        "check('location-object', location instanceof Object);"
+        "check('navigator-object', navigator instanceof Object);"
+        "true;",
+        "inline");
+    ASSERT_TRUE(result.ok) << result.error;
+
+    for (const auto& name : engine->missing_apis()) {
+        EXPECT_EQ(name.find("(undefined property read)"), std::string::npos) << "false positive: " << name;
+    }
+}
+
+// Story 10.9.3's instrument, now served by the shared 10.0.4 mechanism.
+TEST(ScriptEngineTest, ReadingAnUnknownNavigatorPropertyIsReported) {
+    Hummingbird::Core::ArenaAllocator arena(4096, 4);
+    auto root = Hummingbird::DOM::Element::create(arena, "div");
+    Hummingbird::Engine::DocumentScriptHost host;
+    host.reset(root.get(), &arena);
+    auto engine = Hummingbird::create_script_engine();
+    ASSERT_NE(engine, nullptr);
+    engine->bind_host(&host);
+
+    auto result = engine->eval(
+        "function check(n, c) { if (!c) throw new Error('failed: ' + n); }"
+        // The properties the stub does define must still resolve normally — the
+        // trap must not change anything that works today.
+        "check('language', navigator.language === 'en-US');"
+        "check('appName', navigator.appName === 'Netscape');"
+        "check('vendor', typeof navigator.vendor === 'string');"
+        // An unknown read still yields undefined (the trap observes, it does not
+        // fabricate a value a page could branch on wrongly).
+        "check('unknown-undefined', navigator.webkitTemporaryStorage === undefined);"
+        "true;",
+        "inline");
+    ASSERT_TRUE(result.ok) << result.error;
+
+    const auto& missing = engine->missing_apis();
+    const bool reported = std::find(missing.begin(), missing.end(),
+                                    "navigator.webkitTemporaryStorage (undefined property read)") != missing.end();
+    EXPECT_TRUE(reported) << "the unknown read should be named in the telemetry";
+
+    // A property the stub defines must NOT be reported as missing, or the signal
+    // drowns in noise the moment any page touches navigator at all.
+    for (const auto& name : missing) {
+        EXPECT_EQ(name.find("navigator.language"), std::string::npos) << "false positive: " << name;
+    }
+}
+
+// A page that catches its own errors and logs them produced lines naming the
+// failure with no way to locate it. An Error stringifies to its message alone,
+// so `console.error(err)` said WHAT broke and never WHERE.
+TEST(ScriptEngineTest, ConsoleErrorWithAnErrorObjectLogsItsStack) {
+    Hummingbird::Core::ArenaAllocator arena(4096, 4);
+    auto root = Hummingbird::DOM::Element::create(arena, "div");
+    Hummingbird::Engine::DocumentScriptHost host;
+    host.reset(root.get(), &arena);
+    auto engine = Hummingbird::create_script_engine();
+    ASSERT_NE(engine, nullptr);
+    engine->bind_host(&host);
+
+    testing::internal::CaptureStderr();
+    auto result = engine->eval(
+        "function inner() { var u; return u.indexOf('x'); }"
+        "function outer() { inner(); }"
+        "try { outer(); } catch (e) { console.error(e); }"
+        "console.error('a plain string');",
+        "the-script.js");
+    const std::string logged = testing::internal::GetCapturedStderr();
+    ASSERT_TRUE(result.ok) << result.error;
+
+    EXPECT_NE(logged.find("cannot read property 'indexOf' of undefined"), std::string::npos);
+    // The frames are the point: they name the function and the script.
+    EXPECT_NE(logged.find("inner"), std::string::npos) << "no stack frames in: " << logged;
+    EXPECT_NE(logged.find("the-script.js"), std::string::npos) << "the stack must name the script: " << logged;
+    // A non-Error argument must not grow a stack it never had.
+    EXPECT_NE(logged.find("a plain string"), std::string::npos);
+}
+
+// Story 10.9.3, root cause. `a.href` was undefined, so Cloudflare's
+// email-decode.min.js — which runs on a large share of the web — threw on
+// `a.href.indexOf(...)` once per anchor.
+TEST(ScriptEngineTest, ElementsReflectTheirContentAttributes) {
+    Hummingbird::Core::ArenaAllocator arena(4096, 4);
+    auto root = Hummingbird::DOM::Element::create(arena, "div");
+    Hummingbird::Engine::DocumentScriptHost host;
+    host.reset(root.get(), &arena);
+    auto engine = Hummingbird::create_script_engine();
+    ASSERT_NE(engine, nullptr);
+    engine->bind_host(&host);
+    engine->set_location("https://site.test/blog/post");
+
+    auto result = engine->eval(
+        "function check(n, c) { if (!c) throw new Error('failed: ' + n); }"
+        "var a = document.createElement('a');"
+        "a.setAttribute('href', '/cdn-cgi/l/email-protection#abc');"
+        "a.setAttribute('id', 'lnk');"
+        // The exact call that was throwing.
+        "check('indexOf-works', a.href.indexOf('/cdn-cgi/l/email-protection') >= 0);"
+        // href reflects the RESOLVED absolute URL; getAttribute keeps the raw one.
+        "check('href-absolute', a.href === 'https://site.test/cdn-cgi/l/email-protection#abc');"
+        "check('getAttribute-raw', a.getAttribute('href') === '/cdn-cgi/l/email-protection#abc');"
+        "check('id', a.id === 'lnk');"
+        // An absent reflected attribute is "" — never undefined, which is the
+        // whole point: undefined throws at the use site, "" degrades.
+        "var p = document.createElement('p');"
+        "check('absent-href', p.href === '');"
+        "check('absent-id', p.id === '');"
+        "check('absent-title', p.title === '');"
+        "check('absent-not-undefined', typeof p.href === 'string');"
+        // Writing stores the raw value; reading resolves it.
+        "var i = document.createElement('img');"
+        "i.src = 'pic.png';"
+        "check('src-raw-stored', i.getAttribute('src') === 'pic.png');"
+        "check('src-resolved', i.src === 'https://site.test/blog/pic.png');"
+        // An empty href must not resolve to the document URL.
+        "var e = document.createElement('a');"
+        "e.setAttribute('href', '');"
+        "check('empty-href', e.href === '');"
+        "true;",
+        "inline");
+    EXPECT_TRUE(result.ok) << result.error;
+}
+
+// The engine's own uncaught-exception report had the same blind spot
+// console.error did: an Error stringifies to its message, so `eval failed`
+// named the failure and never its origin.
+TEST(ScriptEngineTest, AnUncaughtExceptionIsReportedWithItsStack) {
+    Hummingbird::Core::ArenaAllocator arena(4096, 4);
+    auto root = Hummingbird::DOM::Element::create(arena, "div");
+    Hummingbird::Engine::DocumentScriptHost host;
+    host.reset(root.get(), &arena);
+    auto engine = Hummingbird::create_script_engine();
+    ASSERT_NE(engine, nullptr);
+    engine->bind_host(&host);
+
+    auto result = engine->eval("function deep() { var u; return u.length; } function shallow() { deep(); } shallow();",
+                               "broken.js");
+    ASSERT_FALSE(result.ok);
+    EXPECT_NE(result.error.find("cannot read property 'length' of undefined"), std::string::npos) << result.error;
+    EXPECT_NE(result.error.find("deep"), std::string::npos) << "no frames: " << result.error;
+    EXPECT_NE(result.error.find("broken.js"), std::string::npos) << "no script name: " << result.error;
+
+    // A thrown non-Error has no stack and must not grow a bogus one.
+    auto thrown = engine->eval("throw 'just a string';", "plain.js");
+    ASSERT_FALSE(thrown.ok);
+    EXPECT_NE(thrown.error.find("just a string"), std::string::npos);
+    // No stack at all, not merely a differently-shaped one: a thrown string has
+    // nothing to report, so the message must stay a single line.
+    EXPECT_EQ(thrown.error.find('\n'), std::string::npos) << "invented a stack: " << thrown.error;
+}
+
 TEST(ScriptEngineTest, RequestAnimationFrameFiresOncePerFrameWithTimestamp) {
     TimerFixture fx;
     auto r = fx.engine->eval(
@@ -1166,7 +1609,8 @@ TEST(ScriptEngineTest, ReferenceErrorsAreHarvestedAsMissingApis) {
     // working: it pins the harvesting MECHANISM, and the mechanism must keep
     // being demonstrated against something real rather than against a name we
     // have since implemented.
-    EXPECT_FALSE(engine->eval("HTMLInputElement.prototype.foo = function () {};", "index.js").ok);
+    auto threw = engine->eval("HTMLInputElement.prototype.foo = function () {};", "index.js");
+    EXPECT_FALSE(threw.ok);
 
     const auto reported = engine->missing_apis();
     ASSERT_EQ(reported.size(), 1u);
@@ -1174,6 +1618,14 @@ TEST(ScriptEngineTest, ReferenceErrorsAreHarvestedAsMissingApis) {
     // feature, this means the script DIED and nothing after it ran. A triage
     // that merged the two would rank a fatal gap alongside a handled one.
     EXPECT_EQ(reported[0], "HTMLInputElement (ReferenceError)");
+
+    // Harvesting reads the MESSAGE line, which now has a stack after it. This
+    // pairing is a real regression that reached the suite on 2026-08-03: adding
+    // frames broke the whole-string suffix match and the telemetry went SILENT
+    // rather than wrong — the harder failure to notice, and the reason this
+    // assertion is spelled out rather than left implicit above.
+    EXPECT_NE(threw.error.find("index.js"), std::string::npos)
+        << "the stack must be present for this to be guarding anything: " << threw.error;
 }
 
 // Minified bundles throw on their own mangled locals. `aa is not defined` was
@@ -1617,6 +2069,50 @@ TEST(ScriptEngineTest, PushStateRejectsACrossOriginUrlWithoutChangingState) {
     EXPECT_FALSE(engine->consume_history_change().has_value()) << "a rejected URL must not reach the Tab";
 }
 
+// The document URL never carries credentials: a typed or followed
+// `https://user:pass@host/` loads with them removed (README "Behaviour notes").
+// Same origin is not enough for a history URL: per HTML "can have its URL
+// rewritten", the username and password must match too, so any credentials
+// throw SecurityError. Otherwise a page could put them back into the address
+// bar and the history list with push/replaceState.
+TEST(ScriptEngineTest, PushAndReplaceStateRejectAUrlWithCredentials) {
+    Hummingbird::Core::ArenaAllocator arena(4096, 4);
+    auto root = Hummingbird::DOM::Element::create(arena, "div");
+    Hummingbird::Engine::DocumentScriptHost host;
+    host.reset(root.get(), &arena);
+    auto engine = Hummingbird::create_script_engine();
+    ASSERT_NE(engine, nullptr);
+    engine->bind_host(&host);
+    engine->set_location("https://example.dev/app/list");
+
+    const auto result = engine->eval(
+        "var urls = ['https://user:pass@example.dev/app/next', 'https://user@example.dev/',"
+        "            'https://:pass@example.dev/', '//user:pass@example.dev/app/next'];"
+        "for (var i = 0; i < urls.length; i++) {"
+        "  for (var m = 0; m < 2; m++) {"
+        "    var caught = null;"
+        "    try {"
+        "      if (m === 0) history.pushState({ n: i }, '', urls[i]);"
+        "      else history.replaceState({ n: i }, '', urls[i]);"
+        "    } catch (error) { caught = error; }"
+        "    var call = (m === 0 ? 'pushState ' : 'replaceState ') + urls[i];"
+        "    if (!caught || caught.name !== 'SecurityError') throw new Error('no SecurityError: ' + call);"
+        "    if (location.href !== 'https://example.dev/app/list') throw new Error('location changed: ' + call);"
+        "    if (history.state !== null) throw new Error('history state changed: ' + call);"
+        "  }"
+        "}",
+        "inline");
+
+    EXPECT_TRUE(result.ok) << result.error;
+    EXPECT_FALSE(engine->consume_history_change().has_value()) << "a rejected URL must not reach the Tab";
+
+    // An '@' after the authority is not userinfo: such a URL is still allowed.
+    ASSERT_TRUE(engine->eval("history.pushState(null, '', '/users/@me?cc=a@b#c@d');", "inline").ok);
+    const auto change = engine->consume_history_change();
+    ASSERT_TRUE(change.has_value());
+    EXPECT_EQ(change->url, "https://example.dev/users/@me?cc=a@b#c@d");
+}
+
 TEST(ScriptEngineTest, SynchronousPushStateCallsPreserveEveryEntryInOrder) {
     Hummingbird::Core::ArenaAllocator arena(4096, 4);
     auto root = Hummingbird::DOM::Element::create(arena, "div");
@@ -1845,4 +2341,670 @@ TEST(ScriptEngineTest, LocationComponentsFollowPushState) {
                            "true;",
                            "inline")
                     .ok);
+}
+
+// --- scroll geometry (story 10.2.2) -----------------------------------------
+//
+// These go end to end on purpose: DOM -> style -> render tree -> layout -> host
+// -> binding -> JS. The numbers only mean anything if they come from a box that
+// was really laid out, and a host stubbed to return fixed values would assert
+// that the binding can read a struct rather than that `el.scrollTop` reports
+// where the pane actually is.
+namespace {
+struct ScrollScriptFixture {
+    Hummingbird::Core::ArenaAllocator arena{65536, 32};
+    Hummingbird::Test::TestGraphicsContext context;
+    Hummingbird::Core::ArenaPtr<Hummingbird::DOM::Node> dom;
+    std::unique_ptr<Hummingbird::Layout::RenderObject> render_tree;
+    Hummingbird::Engine::DocumentScriptHost host;
+    std::unique_ptr<Hummingbird::IScriptEngine> engine;
+
+    void build(const std::string& body_html, const std::string& css) {
+        const std::string document = "<html><body>" + body_html + "</body></html>";
+        Hummingbird::Html::Parser parser(arena, document);
+        auto parsed = parser.parse();
+        dom = std::move(parsed.dom);
+
+        Hummingbird::Css::Parser css_parser(css);
+        auto sheet = css_parser.parse();
+        Hummingbird::Css::StyleEngine style_engine;
+        style_engine.apply(sheet, dom.get());
+
+        Hummingbird::Layout::TreeBuilder builder;
+        render_tree = builder.build(dom.get());
+        render_tree->layout(context, Hummingbird::Layout::Rect{0, 0, 800, 600});
+
+        host.reset(dom.get(), &arena);
+        host.set_render_tree(render_tree.get());
+        engine = Hummingbird::create_script_engine();
+        engine->bind_host(&host);
+    }
+
+    // Runs `expression` and returns what it evaluated to, as a string, by
+    // routing it back through an attribute the host can read.
+    std::string eval_to_string(const std::string& expression) {
+        const auto result = engine->eval(
+            "document.getElementById('pane').setAttribute('data-out', String(" + expression + "));", "inline");
+        EXPECT_TRUE(result.ok) << result.error;
+        auto* pane = host.get_element_by_id("pane");
+        EXPECT_NE(pane, nullptr);
+        return pane ? host.get_attribute(pane, "data-out") : std::string{};
+    }
+};
+}  // namespace
+
+TEST(ScriptEngineTest, ViewportScrollTargetsDocumentAndBubblesToWindowOnce) {
+    ScrollScriptFixture fixture;
+    fixture.build("<div id='pane'></div>", "");
+    const auto setup = fixture.engine->eval(R"JS(
+        var log = [], saved;
+        function record(tag, current, phase) {
+            return function(e) {
+                saved = e;
+                log.push(tag + ':' + (e.target === document && e.currentTarget === current &&
+                    this === current && e.eventPhase === phase && e.bubbles && !e.cancelable));
+                e.preventDefault();
+            };
+        }
+        window.addEventListener('scroll', record('window-capture', window, 1), true);
+        document.addEventListener('scroll', record('document-first', document, 2));
+        document.addEventListener('scroll', record('document-capture', document, 2), true);
+        window.addEventListener('scroll', record('window-bubble', window, 3));
+    )JS",
+                                            "inline");
+    ASSERT_TRUE(setup.ok) << setup.error;
+    ASSERT_TRUE(fixture.engine->dispatch_scroll_event(nullptr));
+    EXPECT_EQ(fixture.eval_to_string("log.join(',')"),
+              "window-capture:true,document-capture:true,document-first:true,window-bubble:true");
+    EXPECT_EQ(fixture.eval_to_string("saved.target === document && saved.currentTarget === null && "
+                                     "saved.eventPhase === 0 && !saved.defaultPrevented"),
+              "true");
+}
+
+TEST(ScriptEngineTest, ElementScrollCapturesThroughWindowWithoutBubbling) {
+    ScrollScriptFixture fixture;
+    fixture.build("<div id='parent'><div id='pane'></div></div>", "");
+    const auto setup = fixture.engine->eval(R"JS(
+        var log = [], pane = document.getElementById('pane'), parent = document.getElementById('parent');
+        function record(tag, current, phase) {
+            return function(e) {
+                log.push(tag + ':' + (e.target === pane && e.currentTarget === current &&
+                    e.eventPhase === phase && !e.bubbles && !e.cancelable));
+            };
+        }
+        window.addEventListener('scroll', record('window-capture', window, 1), true);
+        document.addEventListener('scroll', record('document-capture', document, 1), true);
+        parent.addEventListener('scroll', record('parent-capture', parent, 1), true);
+        pane.addEventListener('scroll', record('pane', pane, 2));
+        window.addEventListener('scroll', record('window-bubble', window, 3));
+        document.addEventListener('scroll', record('document-bubble', document, 3));
+        parent.addEventListener('scroll', record('parent-bubble', parent, 3));
+    )JS",
+                                            "inline");
+    ASSERT_TRUE(setup.ok) << setup.error;
+    ASSERT_TRUE(fixture.engine->dispatch_scroll_event(fixture.host.get_element_by_id("pane")));
+    EXPECT_EQ(fixture.eval_to_string("log.join(',')"),
+              "window-capture:true,document-capture:true,parent-capture:true,pane:true");
+}
+
+TEST(ScriptEngineTest, ViewportScrollPropagationStopsAtWindowCaptureAndDocumentTarget) {
+    ScrollScriptFixture fixture;
+    fixture.build("<div id='pane'></div>", "");
+    const auto setup = fixture.engine->eval(R"JS(
+        var log = [], mode = '';
+        window.addEventListener('scroll', function(e) {
+            log.push('window-first');
+            if (mode === 'capture-stop') e.stopPropagation();
+            if (mode === 'capture-immediate') e.stopImmediatePropagation();
+        }, true);
+        window.addEventListener('scroll', function() { log.push('window-second'); }, true);
+        document.addEventListener('scroll', function(e) {
+            log.push('document-first');
+            if (mode === 'target-stop') e.stopPropagation();
+            if (mode === 'target-immediate') e.stopImmediatePropagation();
+        });
+        document.addEventListener('scroll', function() { log.push('document-second'); });
+        document.addEventListener('scroll', function(e) {
+            log.push('document-capture');
+            if (mode === 'target-capture-stop') e.stopPropagation();
+            if (mode === 'target-capture-immediate') e.stopImmediatePropagation();
+        }, true);
+        document.addEventListener('scroll', function() { log.push('document-capture-second'); }, true);
+        window.addEventListener('scroll', function() { log.push('window-bubble'); });
+    )JS",
+                                            "inline");
+    ASSERT_TRUE(setup.ok) << setup.error;
+    const auto dispatch = [&](const std::string& mode, const std::string& expected) {
+        ASSERT_TRUE(fixture.engine->eval("log = []; mode = '" + mode + "';", "inline").ok);
+        ASSERT_TRUE(fixture.engine->dispatch_scroll_event(nullptr));
+        EXPECT_EQ(fixture.eval_to_string("log.join(',')"), expected) << mode;
+    };
+    dispatch("capture-stop", "window-first,window-second");
+    dispatch("capture-immediate", "window-first");
+    dispatch("target-stop",
+             "window-first,window-second,document-capture,document-capture-second,document-first,document-second");
+    dispatch("target-immediate", "window-first,window-second,document-capture,document-capture-second,document-first");
+    dispatch("target-capture-stop", "window-first,window-second,document-capture,document-capture-second");
+    dispatch("target-capture-immediate", "window-first,window-second,document-capture");
+}
+
+TEST(ScriptEngineTest, DetachedEventPathsStayWithinTheirTreeAfterRemoval) {
+    ScrollScriptFixture fixture;
+    fixture.build("<div id='pane'></div><div id='parent'><div id='removable'></div></div>", "");
+    EXPECT_TRUE(fixture.host.is_connected(fixture.dom.get()));
+    EXPECT_TRUE(fixture.host.is_connected(fixture.host.get_element_by_id("pane")));
+    EXPECT_FALSE(fixture.host.is_connected(nullptr));
+    const auto result = fixture.engine->eval(R"JS(
+        var log = [], saved, expectedTarget;
+        function record(tag) {
+            return function(e) {
+                saved = e;
+                log.push(tag + ':' + e.eventPhase + ':' + (e.target === expectedTarget && e.currentTarget === this));
+            };
+        }
+        window.addEventListener('local', record('window-capture'), true);
+        window.addEventListener('local', record('window-bubble'));
+        document.addEventListener('local', record('document-capture'), true);
+        document.addEventListener('local', record('document-bubble'));
+        var detached = document.createElement('div'), child = document.createElement('span');
+        detached.appendChild(child);
+        detached.addEventListener('local', record('root-capture'), true);
+        detached.addEventListener('local', record('root-bubble'));
+        child.addEventListener('local', record('child'));
+        expectedTarget = child;
+        child.dispatchEvent({ type: 'local', bubbles: true });
+        var childLog = log.join(',');
+        log = []; expectedTarget = detached;
+        detached.dispatchEvent({ type: 'local', bubbles: true });
+        var rootLog = log.join(',');
+        var pane = document.getElementById('removable');
+        pane.addEventListener('local', record('pane'));
+        log = []; expectedTarget = pane;
+        pane.dispatchEvent({ type: 'local', bubbles: true });
+        var connectedLog = log.join(',');
+        document.getElementById('parent').removeChild(pane);
+        log = [];
+        pane.dispatchEvent({ type: 'local', bubbles: true });
+    )JS",
+                                             "inline");
+    ASSERT_TRUE(result.ok) << result.error;
+    EXPECT_EQ(fixture.eval_to_string("childLog"), "root-capture:1:true,child:2:true,root-bubble:3:true");
+    EXPECT_EQ(fixture.eval_to_string("rootLog"), "root-capture:2:true,root-bubble:2:true");
+    EXPECT_EQ(fixture.eval_to_string("connectedLog"),
+              "window-capture:1:true,document-capture:1:true,pane:2:true,document-bubble:3:true,window-bubble:3:true");
+    EXPECT_EQ(fixture.eval_to_string("log.join(',')"), "pane:2:true");
+    EXPECT_EQ(fixture.eval_to_string("saved.eventPhase === 0 && saved.currentTarget === null"), "true");
+}
+
+TEST(ScriptEngineTest, DirectWindowDispatchHasNoDocumentAncestor) {
+    ScrollScriptFixture fixture;
+    fixture.build("<div id='pane'></div>", "");
+    const auto result = fixture.engine->eval(R"JS(
+        var log = [], saved;
+        document.addEventListener('direct', function() { log.push('document-capture'); }, true);
+        document.addEventListener('direct', function() { log.push('document-bubble'); });
+        window.addEventListener('direct', function(e) {
+            saved = e;
+            log.push('window:' + (e.target === window && e.currentTarget === window && e.eventPhase === 2));
+        });
+        window.dispatchEvent({ type: 'direct', bubbles: true });
+    )JS",
+                                             "inline");
+    ASSERT_TRUE(result.ok) << result.error;
+    EXPECT_EQ(fixture.eval_to_string("log.join(',')"), "window:true");
+    EXPECT_EQ(fixture.eval_to_string("saved.currentTarget === null && saved.eventPhase === 0"), "true");
+}
+
+TEST(ScriptEngineTest, DocumentLoadDoesNotPropagateToWindow) {
+    ScrollScriptFixture fixture;
+    fixture.build("<div id='pane'></div>", "");
+    const auto result = fixture.engine->eval(R"JS(
+        var log = [], pane = document.getElementById('pane'), expectedTarget;
+        function record(tag) {
+            return function(e) {
+                log.push(tag + ':' + e.eventPhase + ':' + (e.target === expectedTarget && e.currentTarget === this));
+            };
+        }
+        ['load', 'ordinary'].forEach(function(type) {
+            window.addEventListener(type, record('window-capture'), true);
+            window.addEventListener(type, record('window-bubble'));
+            document.addEventListener(type, record('document-capture'), true);
+            document.addEventListener(type, record('document-bubble'));
+        });
+        pane.addEventListener('load', record('pane'));
+        expectedTarget = document;
+        document.dispatchEvent({ type: 'load', bubbles: true });
+        var documentLoad = log.join(',');
+        log = []; expectedTarget = pane;
+        pane.dispatchEvent({ type: 'load', bubbles: true });
+        var elementLoad = log.join(',');
+        log = []; expectedTarget = document;
+        document.dispatchEvent({ type: 'ordinary', bubbles: true });
+    )JS",
+                                             "inline");
+    ASSERT_TRUE(result.ok) << result.error;
+    EXPECT_EQ(fixture.eval_to_string("documentLoad"), "document-capture:2:true,document-bubble:2:true");
+    EXPECT_EQ(fixture.eval_to_string("elementLoad"), "document-capture:1:true,pane:2:true,document-bubble:3:true");
+    EXPECT_EQ(fixture.eval_to_string("log.join(',')"),
+              "window-capture:1:true,document-capture:2:true,document-bubble:2:true,window-bubble:3:true");
+}
+
+TEST(ScriptEngineTest, ScrollMetricsReportTheLaidOutBox) {
+    ScrollScriptFixture fixture;
+    fixture.build("<div id='pane'><div id='tall'></div></div>",
+                  "#pane { width: 200px; height: 100px; overflow: auto; }"
+                  "#tall { height: 500px; }");
+
+    // clientHeight is the visible content box; scrollHeight includes the
+    // overflow. Their difference IS the scroll range, which is the arithmetic
+    // every "am I at the bottom" check on the web is built from.
+    EXPECT_EQ(fixture.eval_to_string("document.getElementById('pane').clientHeight"), "100");
+    EXPECT_EQ(fixture.eval_to_string("document.getElementById('pane').scrollHeight"), "500");
+    EXPECT_EQ(fixture.eval_to_string("document.getElementById('pane').clientWidth"), "200");
+    // Nothing has scrolled yet.
+    EXPECT_EQ(fixture.eval_to_string("document.getElementById('pane').scrollTop"), "0");
+}
+
+TEST(ScriptEngineTest, ClientAndScrollMetricsUseThePaddingBox) {
+    ScrollScriptFixture fixture;
+    fixture.build("<div id='pane'><div id='tall'></div></div>",
+                  "#pane { width: 100px; height: 100px; padding: 10px; border: 2px solid; overflow: auto; }"
+                  "#tall { width: 200px; height: 500px; }");
+
+    // CSSOM client dimensions include padding and exclude borders. The scroll
+    // extent starts from that same padding box, then adds the overflow range.
+    EXPECT_EQ(fixture.eval_to_string("document.getElementById('pane').clientWidth"), "120");
+    EXPECT_EQ(fixture.eval_to_string("document.getElementById('pane').clientHeight"), "120");
+    EXPECT_EQ(fixture.eval_to_string("document.getElementById('pane').scrollWidth"), "220");
+    EXPECT_EQ(fixture.eval_to_string("document.getElementById('pane').scrollHeight"), "520");
+}
+
+TEST(ScriptEngineTest, WritingScrollTopMovesThePaneAndReadsBack) {
+    ScrollScriptFixture fixture;
+    fixture.build("<div id='pane'><div id='tall'></div></div>",
+                  "#pane { width: 200px; height: 100px; overflow: auto; }"
+                  "#tall { height: 500px; }");
+
+    EXPECT_EQ(fixture.eval_to_string("(document.getElementById('pane').scrollTop = 120, "
+                                     "document.getElementById('pane').scrollTop)"),
+              "120");
+
+    // And the ENGINE moved, not just the number: the binding is only useful if
+    // the pane it reports on actually scrolled.
+    auto* pane = fixture.host.get_element_by_id("pane");
+    ASSERT_NE(pane, nullptr);
+    EXPECT_FLOAT_EQ(fixture.host.scroll_metrics(pane).scroll_top, 120.0f);
+}
+
+// `el.scrollTop = 1e9` is how a page scrolls a log or a chat pane to the
+// bottom. It must land at the maximum rather than storing an impossible offset
+// that later reads report back.
+TEST(ScriptEngineTest, AnOversizedScrollTopClampsToTheBottom) {
+    ScrollScriptFixture fixture;
+    fixture.build("<div id='pane'><div id='tall'></div></div>",
+                  "#pane { width: 200px; height: 100px; overflow: auto; }"
+                  "#tall { height: 500px; }");
+
+    // 500 of content in 100 of viewport leaves 400 of travel.
+    EXPECT_EQ(fixture.eval_to_string("(document.getElementById('pane').scrollTop = 1e9, "
+                                     "document.getElementById('pane').scrollTop)"),
+              "400");
+}
+
+// The two axes share one host call, so writing one must not reset the other.
+TEST(ScriptEngineTest, TheTwoScrollAxesAreIndependent) {
+    ScrollScriptFixture fixture;
+    // The horizontal overflow comes from `white-space: nowrap` text rather than
+    // an explicit `width`. That began as a workaround — an explicit width wider
+    // than its container used to be clamped to fit — but
+    // T-LAYOUT-EXPLICIT-WIDTH-CLAMP-1 is fixed, so this fixture is now a choice
+    // rather than a constraint: long unwrapped text is how real pages get a
+    // horizontal scrollbar (code blocks and URLs), and the explicit-width route
+    // is covered by ClientAndScrollMetricsUseThePaddingBox above.
+    fixture.build(
+        "<div id='pane'><div id='wide'>aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa</div>"
+        "<div id='tall'></div></div>",
+        "#pane { width: 100px; height: 100px; overflow: auto; }"
+        "#wide { white-space: nowrap; }"
+        "#tall { height: 500px; }");
+
+    // Both axes genuinely overflow, or the case proves nothing.
+    ASSERT_EQ(fixture.eval_to_string("document.getElementById('pane').scrollWidth > "
+                                     "document.getElementById('pane').clientWidth"),
+              "true");
+
+    EXPECT_EQ(fixture.eval_to_string("(function () {"
+                                     "  var p = document.getElementById('pane');"
+                                     "  p.scrollTop = 50;"
+                                     "  p.scrollLeft = 70;"
+                                     "  return p.scrollLeft + '/' + p.scrollTop;"
+                                     "})()"),
+              "70/50");
+
+    // And in the other order, because "writes the field it was given" and
+    // "preserves the field it was not" are different failures.
+    EXPECT_EQ(fixture.eval_to_string("(function () {"
+                                     "  var p = document.getElementById('pane');"
+                                     "  p.scrollLeft = 10;"
+                                     "  p.scrollTop = 20;"
+                                     "  return p.scrollLeft + '/' + p.scrollTop;"
+                                     "})()"),
+              "10/20");
+}
+
+// A non-finite assignment is 0 per CSSOM, not "ignore the write". A page that
+// computes an offset from an empty measurement gets NaN, and scrolling to the
+// top is a far better answer than leaving the pane where it was and pretending.
+TEST(ScriptEngineTest, ANonFiniteScrollTopBecomesZero) {
+    ScrollScriptFixture fixture;
+    fixture.build("<div id='pane'><div id='tall'></div></div>",
+                  "#pane { width: 200px; height: 100px; overflow: auto; }"
+                  "#tall { height: 500px; }");
+
+    EXPECT_EQ(fixture.eval_to_string("(function () {"
+                                     "  var p = document.getElementById('pane');"
+                                     "  p.scrollTop = 200;"
+                                     "  p.scrollTop = NaN;"
+                                     "  return p.scrollTop;"
+                                     "})()"),
+              "0");
+}
+
+// An element with no box reports 0 rather than undefined. `undefined` would
+// poison arithmetic into NaN, turning a missing measurement into a wrong scroll
+// position instead of a harmless one.
+TEST(ScriptEngineTest, AnUnlaidOutElementReportsZeroNotUndefined) {
+    ScrollScriptFixture fixture;
+    fixture.build("<div id='pane'><div id='gone'></div></div>",
+                  "#pane { width: 200px; height: 100px; overflow: auto; }"
+                  "#gone { display: none; }");
+
+    EXPECT_EQ(fixture.eval_to_string("typeof document.getElementById('gone').scrollHeight"), "number");
+    EXPECT_EQ(fixture.eval_to_string("document.getElementById('gone').scrollHeight"), "0");
+}
+
+// --- window scroll surface + scrollIntoView (10.2.2) -------------------------
+
+// `window.scrollY` must read the same position the page is actually at, which
+// is why it goes through the same host call as `el.scrollTop` rather than a
+// second source of truth that can drift.
+TEST(ScriptEngineTest, WindowScrollReadsThePageThroughTheSameHostCall) {
+    ScrollScriptFixture fixture;
+    fixture.build("<div id='pane'><div id='tall'></div></div>", "#tall { height: 2000px; }");
+
+    // The root box is the viewport scroll container (story 10.2.1.1).
+    fixture.render_tree->set_visible_size_override(800, 600);
+    fixture.render_tree->set_scroll_offset(Hummingbird::Layout::Point{0.0f, 250.0f});
+
+    EXPECT_EQ(fixture.eval_to_string("window.scrollY"), "250");
+    // The legacy spelling is an alias, not an omission — shipped code still uses it.
+    EXPECT_EQ(fixture.eval_to_string("window.pageYOffset"), "250");
+    EXPECT_EQ(fixture.eval_to_string("window.scrollX"), "0");
+}
+
+// `scrollTo({top})` must not reset the axis it was not given. The dictionary
+// form is what modern code writes, and an engine that only understood the
+// positional form would scroll to NaN — silently, and to the top.
+TEST(ScriptEngineTest, ScrollToAcceptsBothArgumentForms) {
+    ScrollScriptFixture fixture;
+    fixture.build(
+        "<div id='pane'><div id='wide'>aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa</div>"
+        "<div id='tall'></div></div>",
+        "#pane { width: 100px; height: 100px; overflow: auto; }"
+        "#wide { white-space: nowrap; }"
+        "#tall { height: 500px; }");
+
+    // Positional form.
+    EXPECT_EQ(fixture.eval_to_string("(function () {"
+                                     "  var p = document.getElementById('pane');"
+                                     "  p.scrollTo(30, 40);"
+                                     "  return p.scrollLeft + '/' + p.scrollTop;"
+                                     "})()"),
+              "30/40");
+
+    // Dictionary form naming ONE axis: the other must hold its value.
+    EXPECT_EQ(fixture.eval_to_string("(function () {"
+                                     "  var p = document.getElementById('pane');"
+                                     "  p.scrollTo({ top: 90 });"
+                                     "  return p.scrollLeft + '/' + p.scrollTop;"
+                                     "})()"),
+              "30/90");
+
+    // scrollBy is relative to where it already is.
+    EXPECT_EQ(fixture.eval_to_string("(function () {"
+                                     "  var p = document.getElementById('pane');"
+                                     "  p.scrollBy({ top: 10, left: 5 });"
+                                     "  return p.scrollLeft + '/' + p.scrollTop;"
+                                     "})()"),
+              "35/100");
+}
+
+// `behavior: 'smooth'` must not make the call fail. There is no animation clock
+// here, so the jump is instant — but landing in the right place beats refusing.
+TEST(ScriptEngineTest, SmoothBehaviourIsAcceptedAndJumps) {
+    ScrollScriptFixture fixture;
+    fixture.build("<div id='pane'><div id='tall'></div></div>",
+                  "#pane { width: 200px; height: 100px; overflow: auto; }"
+                  "#tall { height: 500px; }");
+
+    EXPECT_EQ(fixture.eval_to_string("(function () {"
+                                     "  var p = document.getElementById('pane');"
+                                     "  p.scrollTo({ top: 200, behavior: 'smooth' });"
+                                     "  return p.scrollTop;"
+                                     "})()"),
+              "200");
+}
+
+// scrollIntoView scrolls the element's OWN scroll container. This is the
+// Wikipedia table-of-contents shape: the article sits in a pane, and scrolling
+// the document instead would move nothing the reader can see.
+TEST(ScriptEngineTest, ScrollIntoViewMovesTheNearestScrollContainer) {
+    ScrollScriptFixture fixture;
+    // Trailing content matters: without something BELOW the target there is not
+    // enough travel to bring it to the top, and the pane would stop at its
+    // maximum instead — which is the separate case pinned below.
+    fixture.build("<div id='pane'><div id='spacer'></div><div id='target'>here</div><div id='tail'></div></div>",
+                  "#pane { width: 200px; height: 100px; overflow: auto; }"
+                  "#spacer { height: 400px; }"
+                  "#target { height: 20px; }"
+                  "#tail { height: 300px; }");
+
+    auto* pane = fixture.host.get_element_by_id("pane");
+    ASSERT_NE(pane, nullptr);
+    ASSERT_FLOAT_EQ(fixture.host.scroll_metrics(pane).scroll_top, 0.0f);
+
+    const auto result = fixture.engine->eval("document.getElementById('target').scrollIntoView();", "inline");
+    ASSERT_TRUE(result.ok) << result.error;
+
+    // The target starts 400px down, so the pane scrolls exactly that far to put
+    // it at the start edge — `block: "start"`, scrollIntoView's default.
+    EXPECT_FLOAT_EQ(fixture.host.scroll_metrics(pane).scroll_top, 400.0f);
+}
+
+// A target near the END cannot be aligned to the top: there is not enough
+// content below it to scroll that far. The container stops at its maximum and
+// the target is visible anyway, which is what a browser does — the alternative,
+// storing an offset past the end, would show blank space.
+TEST(ScriptEngineTest, ScrollIntoViewClampsWhenTheTargetCannotReachTheTop) {
+    ScrollScriptFixture fixture;
+    fixture.build("<div id='pane'><div id='spacer'></div><div id='target'>here</div></div>",
+                  "#pane { width: 200px; height: 100px; overflow: auto; }"
+                  "#spacer { height: 400px; }"
+                  "#target { height: 20px; }");
+
+    const auto result = fixture.engine->eval("document.getElementById('target').scrollIntoView();", "inline");
+    ASSERT_TRUE(result.ok) << result.error;
+
+    auto* pane = fixture.host.get_element_by_id("pane");
+    ASSERT_NE(pane, nullptr);
+    const auto metrics = fixture.host.scroll_metrics(pane);
+    // 420 of content in 100 of viewport leaves 320 of travel, and that is where
+    // it lands.
+    EXPECT_FLOAT_EQ(metrics.scroll_top, metrics.scroll_height - metrics.client_height);
+    EXPECT_FLOAT_EQ(metrics.scroll_top, 320.0f);
+    // What actually matters: the target is inside the visible box afterwards.
+    const float target_top = 400.0f - metrics.scroll_top;
+    EXPECT_GE(target_top, 0.0f);
+    EXPECT_LE(target_top + 20.0f, metrics.client_height);
+}
+
+// An element already visible must not move anything: scrollIntoView aligns to
+// the start edge, and a target at the top is already there.
+TEST(ScriptEngineTest, ScrollIntoViewOnAVisibleElementIsANoOp) {
+    ScrollScriptFixture fixture;
+    fixture.build("<div id='pane'><div id='target'>here</div><div id='spacer'></div></div>",
+                  "#pane { width: 200px; height: 100px; overflow: auto; }"
+                  "#target { height: 20px; }"
+                  "#spacer { height: 400px; }");
+
+    const auto result = fixture.engine->eval("document.getElementById('target').scrollIntoView();", "inline");
+    ASSERT_TRUE(result.ok) << result.error;
+
+    auto* pane = fixture.host.get_element_by_id("pane");
+    ASSERT_NE(pane, nullptr);
+    EXPECT_FLOAT_EQ(fixture.host.scroll_metrics(pane).scroll_top, 0.0f);
+}
+
+TEST(ScriptEngineTest, ScrollingElementIsReadonlyAndUsesTheM10DocumentSelectionPolicy) {
+    // M10 has no parser document-mode state: all three use the live html root.
+    const std::string doctypes[]{"<!doctype html>", "", "<!DOCTYPE HTML PUBLIC '-//W3C//DTD HTML 3.2 Final//EN'>"};
+    for (const auto& doctype : doctypes) {
+        SCOPED_TRACE(doctype);
+        Hummingbird::Core::ArenaAllocator arena(16384, 4);
+        const std::string html = doctype + "<html id='selected'><body><p>content</p></body></html>";
+        Hummingbird::Html::Parser parser(arena, html);
+        auto parsed = parser.parse();
+        Hummingbird::Engine::DocumentScriptHost host;
+        host.reset(parsed.dom.get(), &arena);
+        auto engine = Hummingbird::create_script_engine();
+        engine->bind_host(&host);
+        auto result = engine->eval(R"JS(
+            var original = document.scrollingElement;
+            if (original !== document.documentElement || original !== document.getElementById('selected'))
+                throw new Error('root wrapper identity');
+            document.scrollingElement = document.body;
+            if (document.scrollingElement !== original) throw new Error('writable alias');
+            var descriptor = Object.getOwnPropertyDescriptor(document, 'scrollingElement');
+            if (typeof descriptor.get !== 'function' || descriptor.set !== undefined)
+                throw new Error('getter descriptor');
+        )JS",
+                                   "inline");
+        EXPECT_TRUE(result.ok) << result.error;
+        EXPECT_FALSE(engine->eval("'use strict'; document.scrollingElement = null;", "inline").ok);
+    }
+    auto engine = Hummingbird::create_script_engine();
+    // Document is installed by the first non-null host bind, not construction.
+    Hummingbird::Engine::DocumentScriptHost empty_host;
+    engine->bind_host(&empty_host);
+    EXPECT_TRUE(
+        engine->eval("if (document.scrollingElement !== null) throw new Error('missing document');", "inline").ok);
+    engine->bind_host(nullptr);
+    EXPECT_TRUE(engine->eval("if (document.scrollingElement !== null) throw new Error('missing host');", "inline").ok);
+}
+
+TEST(ScriptEngineTest, ScrollingElementRetiresRemovedRootsAndDoesNotAliasOtherHtmlOrBodyBoxes) {
+    ScrollScriptFixture fixture;
+    fixture.build("<div id='pane'></div>", "body { width:1400px; height:1000px; }");
+    auto* root = fixture.render_tree.get();
+    root->set_visible_size_override(300.0f, 200.0f);
+    int viewport_writes = 0;
+    fixture.host.set_viewport_scroll_sink([&](Hummingbird::Layout::Point point) {
+        ++viewport_writes;
+        root->set_scroll_offset(point);
+    });
+    auto* selected = fixture.host.document_part(Hummingbird::IScriptHost::DocumentPart::ScrollingElement);
+    ASSERT_NE(selected, nullptr);
+    ASSERT_TRUE(
+        fixture.engine->eval("var savedRoot = document.scrollingElement; savedRoot.scrollTo(120,80);", "inline").ok);
+    ASSERT_EQ(viewport_writes, 1) << "the viewport route must be live before isolation checks";
+    EXPECT_EQ(fixture.eval_to_string("document.scrollingElement.scrollLeft === window.scrollX && "
+                                     "document.scrollingElement.scrollTop === window.scrollY && "
+                                     "document.scrollingElement.clientWidth === 300 && "
+                                     "document.scrollingElement.clientHeight === 200 && "
+                                     "document.scrollingElement.scrollWidth === 1400 && "
+                                     "document.scrollingElement.scrollHeight === 1000"),
+              "true");
+    auto* body = fixture.host.document_part(Hummingbird::IScriptHost::DocumentPart::Body);
+    ASSERT_NE(body, nullptr);
+    auto* nested_html = fixture.host.create_element("html");
+    ASSERT_EQ(fixture.host.append_child(body, nested_html), nested_html);
+    EXPECT_FALSE(fixture.host.scroll_metrics(nested_html).laid_out);
+    EXPECT_FLOAT_EQ(fixture.host.scroll_metrics(body).client_width, 1400.0f);
+    fixture.host.set_scroll_position(body, 20.0f, 30.0f);
+    fixture.host.set_scroll_position(nested_html, 20.0f, 30.0f);
+    EXPECT_EQ(viewport_writes, 1);
+    EXPECT_FLOAT_EQ(root->scroll_offset().x, 120.0f);
+    EXPECT_FLOAT_EQ(root->scroll_offset().y, 80.0f);
+
+    auto* parent = fixture.host.parent_node(selected);
+    ASSERT_EQ(fixture.host.remove_child(parent, selected), selected);
+    EXPECT_TRUE(
+        fixture.engine->eval("if (document.scrollingElement !== null) throw new Error('removed root');", "inline").ok);
+    // The old render tree can still exist until the mutation pass; its html
+    // box must already have ordinary metrics instead of the viewport override.
+    EXPECT_NE(fixture.host.scroll_metrics(selected).client_width, 300.0f);
+    EXPECT_TRUE(fixture.engine->eval("savedRoot.scrollTo(50,60);", "inline").ok);
+    EXPECT_EQ(viewport_writes, 1);
+
+    auto* replacement = fixture.host.create_element("html");
+    ASSERT_EQ(fixture.host.append_child(parent, replacement), replacement);
+    EXPECT_TRUE(fixture.engine
+                    ->eval("if (document.scrollingElement !== document.documentElement || "
+                           "document.scrollingElement === savedRoot) throw new Error('replacement root');",
+                           "inline")
+                    .ok);
+    fixture.host.set_scroll_position(replacement, 160.0f, 90.0f);
+    EXPECT_EQ(viewport_writes, 2);
+    EXPECT_FLOAT_EQ(root->scroll_offset().x, 160.0f);
+    EXPECT_FLOAT_EQ(root->scroll_offset().y, 90.0f);
+    fixture.host.set_render_tree(nullptr);
+    EXPECT_FALSE(fixture.host.scroll_metrics(selected).laid_out);
+}
+
+// A fetch body is data. Both directions went through NUL-terminated string
+// calls, so a body carrying a NUL byte was cut short at it — silently, with a
+// plausible-looking prefix delivered in its place.
+TEST(ScriptEngineTest, FetchBodiesKeepEmbeddedNulBytesInBothDirections) {
+    Hummingbird::Core::ArenaAllocator arena(1024, 1);
+    auto root = Hummingbird::DOM::Element::create(arena, "div");
+    auto out = Hummingbird::DOM::Element::create(arena, "div");
+    out->set_attribute("id", "out");
+    root->append_child(std::move(out));
+
+    Hummingbird::Engine::DocumentScriptHost host;
+    host.reset(root.get(), &arena);
+    std::vector<Hummingbird::ScriptFetchRequest> requests;
+    host.set_url_resolver([](std::string_view relative) { return "https://example.test" + std::string(relative); });
+    host.set_fetch_sink([&](const Hummingbird::ScriptFetchRequest& request) -> std::uint64_t {
+        requests.push_back(request);
+        return requests.size();
+    });
+
+    auto engine = Hummingbird::create_script_engine();
+    ASSERT_NE(engine, nullptr);
+    engine->bind_host(&host);
+
+    auto result = engine->eval(
+        "fetch('/upload', {method: 'POST', body: 'a\\u0000b'}).then(function (r) { return r.text(); })"
+        ".then(function (t) {"
+        "  document.getElementById('out').setAttribute('data-len', String(t.length));"
+        "  document.getElementById('out').setAttribute('data-last', t.charAt(t.length - 1));"
+        "});",
+        "inline");
+    ASSERT_TRUE(result.ok) << result.error;
+
+    ASSERT_EQ(requests.size(), 1u);
+    EXPECT_EQ(requests[0].body, std::string("a\0b", 3)) << "the request body was cut at its NUL";
+
+    Hummingbird::ScriptFetchResponse response;
+    response.id = 1;
+    response.status = 200;
+    response.url = "https://example.test/upload";
+    response.body = std::string("x\0yz", 4);
+    ASSERT_TRUE(engine->settle_fetch(response));
+
+    auto* found = host.get_element_by_id("out");
+    ASSERT_NE(found, nullptr);
+    EXPECT_EQ(host.get_attribute(found, "data-len"), "4") << "the response body was cut at its NUL";
+    EXPECT_EQ(host.get_attribute(found, "data-last"), "z");
 }

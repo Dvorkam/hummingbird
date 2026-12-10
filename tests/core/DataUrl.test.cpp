@@ -61,6 +61,20 @@ TEST(DataUrlTest, ToleratesWhitespaceAndMissingBase64Padding) {
     EXPECT_EQ(url_alphabet->data.size(), 3u);
 }
 
+// Fetch's data: URL processor percent-decodes the body before base64-decoding
+// it. Pages that URL-escape their base64 ('+' as %2B, '/' as %2F, '=' as %3D)
+// were rejected as "not base64" and the image never rendered.
+TEST(DataUrlTest, PercentEscapesInABase64BodyAreDecodedFirst) {
+    // "Pz8/" is base64 for "???"; "%2F" is its escaped '/'.
+    const auto parsed = parse_data_url("data:application/octet-stream;base64,Pz8%2F");
+    ASSERT_TRUE(parsed.has_value());
+    EXPECT_EQ(parsed->data, "???");
+
+    const auto padded = parse_data_url("data:text/plain;base64,SGVsbG8sIHdvcmxkIQ%3D%3D");
+    ASSERT_TRUE(padded.has_value());
+    EXPECT_EQ(padded->data, "Hello, world!");
+}
+
 // Only the FIRST comma is the separator. An SVG path is nothing but commas, so
 // splitting on the last one — or on all of them — would truncate every icon.
 TEST(DataUrlTest, OnlyTheFirstCommaSeparatesMetadataFromPayload) {

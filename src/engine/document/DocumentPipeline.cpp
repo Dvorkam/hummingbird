@@ -12,6 +12,7 @@
 #include "core/platform_api/IGraphicsContext.h"
 #include "core/platform_api/InputEvent.h"
 #include "core/utils/Log.h"
+#include "core/utils/Url.h"
 #include "engine/document/DocumentInputUtils.h"
 #include "engine/document/DocumentInteraction.h"
 #include "engine/document/DocumentModel.h"
@@ -20,6 +21,7 @@
 #include "engine/document/DocumentScripting.h"
 #include "engine/document/DocumentStyleCoordinator.h"
 #include "engine/resources/ResourceStore.h"
+#include "layout/RenderObject.h"
 
 namespace Hummingbird::Engine {
 
@@ -92,6 +94,10 @@ KeyFields key_fields(const InputEvent& event) {
             return {"Home", "Home"};
         case Key::End:
             return {"End", "End"};
+        case Key::PageUp:
+            return {"PageUp", "PageUp"};
+        case Key::PageDown:
+            return {"PageDown", "PageDown"};
         case Key::Left:
             return {"ArrowLeft", "ArrowLeft"};
         case Key::Right:
@@ -167,6 +173,102 @@ DocumentPipeline::~DocumentPipeline() {
     model_->flush_compatibility_warnings(current_document_url_);
 }
 
+void DocumentPipeline::sync_viewport_scroll(const Layout::Rect& viewport, const Layout::Point& offset) {
+    auto* root = model_->render_tree();
+    if (!root) {
+        return;
+    }
+    root->set_visible_size_override(viewport.width, viewport.height);
+    root->set_scroll_offset(offset);
+}
+
+Layout::Rect DocumentPipeline::viewport_scroll_extent(const Layout::Rect& viewport) {
+    auto* root = model_->render_tree();
+    if (!root) return {};
+    root->set_visible_size_override(viewport.width, viewport.height);
+    const auto range = root->scroll_range();
+    return {0.0f, 0.0f, viewport.width + range.x, viewport.height + range.y};
+}
+
+void DocumentPipeline::set_viewport_scroll_offset(const Layout::Point& offset) {
+    if (auto* root = model_->render_tree()) {
+        root->set_scroll_offset(offset);
+    }
+}
+
+// T-SCROLL-REBUILD-RESET-1. Story 10.2.1 moved scroll offsets ONTO the render
+// objects, and the render tree is rebuilt wholesale on every DOM mutation, so a
+// fresh tree starts unscrolled. The viewport was re-synced from the Tab
+// afterwards (see sync_viewport_scroll); nothing did the same for panes, so any
+// script that touched the DOM sent every scroll container back to the top.
+//
+// The failure is worse than a lost position: a scroll handler that updates
+// something mutates the DOM, which resets the pane, which is another scroll,
+// which fires the handler again — so it presents as jitter and an endlessly
+// climbing event count rather than as a single jump.
+//
+// Keyed by DOM node because render objects do not survive the rebuild; the nodes
+// they were built from do.
+void DocumentPipeline::capture_scroll_offsets() {
+    auto* root = model_->render_tree();
+    if (!root) return;
+    preserved_scroll_offsets_.clear();
+    std::function<void(const Layout::RenderObject*)> visit = [&](const Layout::RenderObject* box) {
+        if (!box) return;
+        // The root is the viewport, whose position the Tab owns and re-applies.
+        if (box != root && box->is_scroll_container()) {
+            if (const auto* node = box->get_dom_node()) {
+                const Layout::Point offset = box->scroll_offset();
+                if (offset.x != 0.0f || offset.y != 0.0f) {
+                    preserved_scroll_offsets_[node] = offset;
+                }
+            }
+        }
+        for (const auto& child : box->get_children()) {
+            visit(child.get());
+        }
+    };
+    visit(root);
+}
+
+void DocumentPipeline::restore_scroll_offsets() {
+    if (preserved_scroll_offsets_.empty()) return;
+    auto* root = model_->render_tree();
+    if (!root) return;
+    std::function<void(Layout::RenderObject*)> visit = [&](Layout::RenderObject* box) {
+        if (!box) return;
+        if (box != root && box->is_scroll_container()) {
+            if (const auto* node = box->get_dom_node()) {
+                if (const auto it = preserved_scroll_offsets_.find(node); it != preserved_scroll_offsets_.end()) {
+                    // set_scroll_offset clamps, so a pane whose content SHRANK
+                    // lands at its new maximum rather than past the end.
+                    box->set_scroll_offset(it->second);
+                }
+            }
+        }
+        for (const auto& child : box->get_children()) {
+            visit(child.get());
+        }
+    };
+    visit(root);
+}
+
+void DocumentPipeline::invalidate_display_list() {
+    renderer_->invalidate_display_list();
+}
+
+void DocumentPipeline::set_scroll_indicators_visible(bool visible) {
+    renderer_->set_scroll_indicators_visible(visible);
+}
+
+bool DocumentPipeline::scroll_indicators_visible() const {
+    return renderer_->scroll_indicators_visible();
+}
+
+Layout::RenderObject* DocumentPipeline::render_tree_for_scroll() {
+    return model_->render_tree();
+}
+
 void DocumentPipeline::reset() {
     // Before scripting_->reset(), which clears the engine's per-document list.
     flush_missing_api_telemetry();
@@ -178,10 +280,16 @@ void DocumentPipeline::reset() {
     scripting_->reset();
     interaction_->reset();
     model_->reset();
+    preserved_scroll_offsets_.clear();
     renderer_->reset();
 }
 
 bool DocumentPipeline::parse_html(std::string_view html) {
+    // A NEW document starts at the top. Scroll positions belong to the document
+    // that was scrolled, not to the pipeline — carrying them into the next parse
+    // would restore a previous page's offsets onto whatever happened to reuse
+    // the same node addresses (T-SCROLL-REBUILD-RESET-1).
+    preserved_scroll_offsets_.clear();
     auto result = model_->parse_html(html);
     if (!result.ok && result.arena_failed) {
         reset();
@@ -206,6 +314,10 @@ std::vector<std::string> DocumentPipeline::external_script_srcs() const {
 void DocumentPipeline::set_cookie_accessors(std::function<std::string()> reader,
                                             std::function<void(std::string_view)> writer) {
     scripting_->set_cookie_accessors(std::move(reader), std::move(writer));
+}
+
+void DocumentPipeline::set_viewport_scroll_sink(std::function<void(Layout::Point)> sink) {
+    scripting_->set_viewport_scroll_sink(std::move(sink));
 }
 
 void DocumentPipeline::set_storage_accessor(std::function<Core::StorageArea*()> accessor) {
@@ -245,6 +357,9 @@ void DocumentPipeline::apply_styles_and_layout(IGraphicsContext& graphics, const
     // Flag anchors whose target has been visited before styling, so `:visited`
     // and the vlink color resolve during this apply (T-HIST-1).
     model_->mark_visited_links(visited_urls_, base_url);
+    // Before the tree is replaced: the boxes holding these offsets are about to
+    // be destroyed (T-SCROLL-REBUILD-RESET-1).
+    capture_scroll_offsets();
     if (!style_coordinator_->apply_styles_and_build(base_url, media)) {
         return;
     }
@@ -254,6 +369,14 @@ void DocumentPipeline::apply_styles_and_layout(IGraphicsContext& graphics, const
     // makes N DOM mutations produces exactly one pass, not N (7.4.1).
     ++style_layout_passes_;
     relayout(graphics, viewport);
+    // AFTER layout, so each pane's offset is clamped against the range its NEW
+    // content actually has — restoring before layout would clamp against the
+    // old one (T-SCROLL-REBUILD-RESET-1).
+    restore_scroll_offsets();
+    // AFTER layout, not after the render tree is built: the scroll-geometry
+    // bindings read rects and scroll ranges, which are only meaningful once the
+    // boxes have been sized and positioned (10.2.2).
+    scripting_->set_render_tree(model_->render_tree());
 }
 
 bool DocumentPipeline::rebuild_and_layout(IGraphicsContext& graphics, const Layout::Rect& viewport,
@@ -267,28 +390,47 @@ bool DocumentPipeline::update_image_resources(std::string_view base_url) {
     return style_coordinator_->update_image_resources(base_url);
 }
 
+bool DocumentPipeline::replaced_content_resize_pending(IGraphicsContext& graphics) const {
+    const auto* root = model_->render_tree();
+    if (!root) {
+        // No tree to compare against: assume yes rather than skip a build.
+        return true;
+    }
+    const auto visit = [&graphics](const Layout::RenderObject& box, auto&& self) -> bool {
+        if (box.intrinsic_size_changed(graphics)) {
+            return true;
+        }
+        for (const auto& child : box.get_children()) {
+            if (child && self(*child, self)) {
+                return true;
+            }
+        }
+        return false;
+    };
+    return visit(*root, visit);
+}
+
 bool DocumentPipeline::needs_restyle_for_viewport(const Layout::Rect& viewport) const {
-    return model_->media_conditions_change({viewport.width, viewport.height});
+    return model_->viewport_change_needs_restyle({viewport.width, viewport.height});
 }
 
 void DocumentPipeline::relayout(IGraphicsContext& graphics, const Layout::Rect& viewport) {
     bind_resource_resolver(graphics);
     renderer_->relayout(graphics, viewport);
     if (relayout_debug_enabled()) {
-        HB_LOG_WARN("[layout-debug] relayout content_h=" << renderer_->content_height());
+        HB_LOG_INFO("[layout-debug] relayout content_h=" << renderer_->content_height());
     }
 }
 
 void DocumentPipeline::paint(IGraphicsContext& graphics, const PaintContext& context) {
     bind_resource_resolver(graphics);
-    renderer_->paint(graphics, {context.viewport, context.debug_outlines, context.scroll_y});
+    renderer_->paint(graphics, context);
 }
 
 void DocumentPipeline::paint_controls(IGraphicsContext& graphics, const PaintContext& context,
                                       bool repaint_background) {
     bind_resource_resolver(graphics);
-    renderer_->paint_controls(graphics, {context.viewport, context.debug_outlines, context.scroll_y},
-                              repaint_background);
+    renderer_->paint_controls(graphics, context, repaint_background);
 }
 
 std::optional<std::string> DocumentPipeline::hit_test_link(const HitTestContext& context) const {
@@ -414,7 +556,10 @@ DocumentPipeline::InputEditResult DocumentPipeline::handle_key_down(const InputE
         // An editing key (backspace/delete) changed the value: fire `input`.
         mutated |= dispatch_element_event(const_cast<DOM::Element*>(focused), "input", true, false).mutated;
     }
-    return {result.handled || mutated, result.needs_repaint || mutated, mutated, std::move(result.submitted_form)};
+    // A listener that changed the DOM has not CLAIMED the key — only
+    // `preventDefault()` does that (returned above). A page that mirrors every
+    // keystroke into a status line must not thereby stop PageDown scrolling.
+    return {result.handled, result.needs_repaint || mutated, mutated, std::move(result.submitted_form)};
 }
 
 DocumentPipeline::InputEditResult DocumentPipeline::handle_key_up(const InputEvent& event) {
@@ -429,6 +574,25 @@ void DocumentPipeline::set_location(std::string_view url) {
 DocumentPipeline::FragmentNavResult DocumentPipeline::navigate_fragment(std::string_view url) {
     auto result = scripting_->navigate_fragment(*model_, url);
     return {result.handled, result.mutated};
+}
+
+DocumentPipeline::ScriptDispatchResult DocumentPipeline::dispatch_scroll_events() {
+    auto result = scripting_->dispatch_scroll_events(*model_, model_->render_tree());
+    return {result.handled, result.mutated, result.default_prevented};
+}
+
+bool DocumentPipeline::has_unflushed_scroll() const {
+    return scripting_->has_unflushed_scroll(model_->render_tree());
+}
+
+bool DocumentPipeline::scroll_to_fragment(std::string_view url) {
+    // Story 10.2.2. `#anchor` scrolls the target's NEAREST scroll container, not
+    // unconditionally the page — which is the whole reason this goes through
+    // scroll_into_view rather than computing a document offset. On a page whose
+    // article sits in its own pane, scrolling the document does nothing visible.
+    // url_fragment retains '#' for location.hash; an element id does not.
+    const auto fragment = Core::url_fragment(url);
+    return scripting_->scroll_fragment_into_view(*model_, fragment.empty() ? fragment : fragment.substr(1));
 }
 
 DocumentPipeline::TimerRunResult DocumentPipeline::run_timers(double now_ms) {

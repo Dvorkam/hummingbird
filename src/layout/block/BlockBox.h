@@ -5,8 +5,10 @@
 #include <memory>
 
 #include "layout/RenderObject.h"
+#include "layout/flow/inline/AtomicInlineBox.h"
 #include "layout/flow/inline/IInlineParticipant.h"
 #include "layout/geometry/Geometry.h"
+#include "layout/geometry/metrics/LayoutMetricsUtils.h"
 
 namespace Hummingbird {
 namespace DOM {
@@ -22,39 +24,58 @@ public:
         return std::unique_ptr<BlockBox>(new BlockBox(dom_node));
     }
 
-    void layout(IGraphicsContext& context, const Rect& bounds) override;
+    void layout_impl(IGraphicsContext& context, const LayoutInput& input) override;
 
 protected:
     explicit BlockBox(const DOM::Node* dom_node) : RenderObject(dom_node) {}
+
+    // How this box's OWN `width`/`min-width`/`max-width` take part in its
+    // layout. A table cell overrides this to `Ignore`, because the column
+    // algorithm has already consumed those as sizing hints and the column width
+    // it produced is now the cell's width — re-applying them here would resolve
+    // the same declaration a second time, against a bound the declaration
+    // itself created (T-LAYOUT-TABLE-CELL-DOUBLE-WIDTH-1).
+    virtual Metrics::BoxWidthPolicy box_width_policy() const { return Metrics::BoxWidthPolicy::WidthAndMax; }
 };
 
-class InlineBlockBox : public BlockBox, public IInlineParticipant {
+// An inline-level block container. Everything about taking part in a line comes
+// from `AtomicInlineBox`, which `InlineFlexBox` shares; the only thing left here
+// is the height resolution an inline-block does on top of `BlockBox::layout_impl`.
+class InlineBlockBox : public AtomicInlineBox<BlockBox> {
 public:
     static std::unique_ptr<InlineBlockBox> create(const DOM::Node* dom_node) {
         return std::unique_ptr<InlineBlockBox>(new InlineBlockBox(dom_node));
     }
 
-    void layout(IGraphicsContext& context, const Rect& bounds) override;
-    IInlineParticipant* as_inline_participant() override { return this; }
-    const IInlineParticipant* as_inline_participant() const override { return this; }
-
-protected:
-    void reset_inline_layout() override;
-    void measure_inline(IGraphicsContext& context) override;
-    void collect_inline_runs(IGraphicsContext& context, std::vector<InlineRun>& runs) override;
-    void apply_inline_fragment(size_t index, const InlineFragment& fragment, const InlineRun& run) override;
-    void finalize_inline_layout() override;
-    void offset_inline_layout(float dx, float dy) override {
-        m_rect.x += dx;
-        m_rect.y += dy;
-    }
+    void layout_impl(IGraphicsContext& context, const LayoutInput& input) override;
 
 private:
-    explicit InlineBlockBox(const DOM::Node* dom_node) : BlockBox(dom_node) {}
+    explicit InlineBlockBox(const DOM::Node* dom_node) : AtomicInlineBox<BlockBox>(dom_node) {}
+};
 
-    bool m_inline_atomic = false;
-    float m_inline_measured_width = 0.0f;
-    float m_inline_measured_height = 0.0f;
+// A BLOCK-LEVEL block container whose auto width is SHRINK-TO-FIT rather than
+// the width of its containing block: CSS 2.1 §10.3.5's
+// min(max(min-content, available), max-content), clamped by min/max-width.
+//
+// It is the box `display: table` gets today (T-CSS-DISPLAY-TABLE-VALUE-1):
+// what CSS 2.1 §17.2.1's table wrapper box amounts to for a table whose only
+// content is one anonymous cell -- block-level, a new block formatting context,
+// as wide as its content and no wider than the space unless the content cannot
+// fit. Floats it contains stay inside it and lengthen it, as they do in every
+// `BlockBox` (each lays its floats out in its own list). When the table layout
+// serves the display values (T-LAYOUT-DISPLAY-TABLE-FAMILY-1), `display: table`
+// moves to `RenderTable`; the sizing here is the general shrink-to-fit rule and
+// is not table-specific.
+class ShrinkToFitBlockBox : public BlockBox {
+public:
+    static std::unique_ptr<ShrinkToFitBlockBox> create(const DOM::Node* dom_node) {
+        return std::unique_ptr<ShrinkToFitBlockBox>(new ShrinkToFitBlockBox(dom_node));
+    }
+
+    void layout_impl(IGraphicsContext& context, const LayoutInput& input) override;
+
+private:
+    explicit ShrinkToFitBlockBox(const DOM::Node* dom_node) : BlockBox(dom_node) {}
 };
 
 }  // namespace Hummingbird::Layout

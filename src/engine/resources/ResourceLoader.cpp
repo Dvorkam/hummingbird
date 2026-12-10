@@ -25,11 +25,14 @@ namespace {
 // the stub network. Routing them straight there keeps startup deterministic
 // and avoids a doomed DNS lookup (and its scary warning) per demo navigation.
 bool is_builtin_demo_url(std::string_view url) {
+    // The demo site itself is one shared predicate, because it also decides
+    // which documents may read bundled assets (T-SEC-LOCAL-ASSET-PROBE-1):
+    // "internal" and "served by the stub" must never disagree.
+    if (Core::is_builtin_demo_site_url(url)) return true;
     // `ads.example.net` is the demo site's THIRD-PARTY origin (story 9.4.2). It
     // has to be routed here too, or the ad-block demo's tracker requests leave
     // for real DNS and fail — which would look like blocking and prove nothing.
-    for (std::string_view prefix :
-         {"http://example.dev", "https://example.dev", "http://ads.example.net", "https://ads.example.net"}) {
+    for (std::string_view prefix : {"http://ads.example.net", "https://ads.example.net"}) {
         if (url.rfind(prefix, 0) != 0) continue;
         if (url.size() == prefix.size()) return true;
         const char next = url[prefix.size()];
@@ -150,16 +153,40 @@ void ResourceLoader::fetch_for_script(const ScriptFetchRequest& request, std::st
     // Only http(s) is fetchable. Anything else — file:, data:, a relative URL the
     // host could not resolve — is rejected here rather than handed to a transport
     // that refuses schemes silently.
+    // A URL carrying credentials is a TypeError in Fetch (the Request
+    // constructor rejects it), and every browser refuses it; a navigation to
+    // one instead loads with them stripped (send_request).
     auto target = Core::parse_absolute_url(request.url);
-    if (!target || (target->scheme != "http" && target->scheme != "https")) {
+    if (!target || (target->scheme != "http" && target->scheme != "https") || Core::url_has_credentials(request.url)) {
         failure.failure = ScriptFetchFailure::BadUrl;
         failure.url = request.url;
         if (callback) callback(std::move(failure));
         return;
     }
 
+    // What the page may put on the wire at all, checked before anything else
+    // looks at the request. The transport writes the method and every header as
+    // raw request lines, so a CR/LF in either is a header (or a whole request)
+    // the CORS checks below never saw. Fetch rejects these with a TypeError,
+    // which is what NetworkError surfaces as.
+    if (!Core::Cors::is_http_token(request.method) || Core::Cors::is_forbidden_method(request.method)) {
+        HB_LOG_WARN("[fetch] refusing request with an invalid or forbidden method");
+        failure.failure = ScriptFetchFailure::NetworkError;
+        if (callback) callback(std::move(failure));
+        return;
+    }
     NetworkRequestOptions options;
-    options.headers = request.headers;
+    for (const auto& field : request.headers.fields()) {
+        if (!Core::Cors::is_http_token(field.name) || !Core::Cors::is_valid_header_value(field.value)) {
+            HB_LOG_WARN("[fetch] refusing request with a malformed header");
+            failure.failure = ScriptFetchFailure::NetworkError;
+            if (callback) callback(std::move(failure));
+            return;
+        }
+        // Forbidden names are the engine's to set; Fetch drops them silently.
+        if (Core::Cors::is_forbidden_request_header(field.name, field.value)) continue;
+        options.headers.add(field.name, field.value);
+    }
     options.allow_insecure = is_insecure_allowed_for_url(request.url);
     if (request.has_body) {
         // The page picked its own Content-Type if it cared; otherwise fall back
@@ -362,10 +389,17 @@ bool ResourceLoader::apply_deadline(RedirectChain& chain, NetworkRequestOptions&
     return true;
 }
 
-void ResourceLoader::send_request(INetwork& network, const std::string& url, NetworkRequestOptions options,
+void ResourceLoader::send_request(INetwork& network, const std::string& requested_url, NetworkRequestOptions options,
                                   std::function<void(NetworkResponse)> callback,
                                   const Core::CookieRequestContext& context, std::optional<std::string> request_body,
                                   RedirectChain chain) {
+    // Credentials embedded in the URL are ignored (T-URL-CREDENTIALS-1): the
+    // page at `https://user:pass@host/` loads, and the credentials go nowhere.
+    // Stripped first, at the one place every request and every redirect hop
+    // passes, because libcurl turns userinfo in the URL it is handed into Basic
+    // auth, and because the filter, cookie, cache and Referer code below must
+    // all see the URL that is actually requested.
+    const std::string url = Core::strip_url_credentials(requested_url);
     if (chain.visited.empty()) {
         chain.filter_initiator_host = context.initiator_host;
     }
@@ -673,11 +707,23 @@ void ResourceLoader::send_request(INetwork& network, const std::string& url, Net
         // the cache holds nothing for.
         next.headers.remove("If-None-Match");
         next.headers.remove("If-Modified-Since");
+        // Fetch §4.4 (HTTP-redirect fetch): a hop to another origin drops
+        // Authorization. The page aimed its credential at the server it named;
+        // the server it is redirected to is a party the page never chose, and
+        // the cookie jar already recomputes per hop for the same reason.
+        if (!Core::Cors::is_same_origin(decision->url, url)) {
+            next.headers.remove("Authorization");
+        }
         std::optional<std::string> next_body;
         if (decision->method == chain.method) {
             next_body = request_body;
         } else {
+            // ...and a rewrite that drops the body drops the headers that
+            // describe it (Fetch's request-body-header names).
             next.content_type.clear();
+            for (const char* name : {"Content-Type", "Content-Encoding", "Content-Language", "Content-Location"}) {
+                next.headers.remove(name);
+            }
         }
 
         // Recompute the SameSite context for the next hop (story 8.1.3). The hop
@@ -1069,48 +1115,35 @@ void ResourceLoader::request_resources(const std::vector<std::string>& links, st
                                       << " base=" << base_url);
         }
 
-        if (resource_provider_) {
-            // Only probe the local asset provider with paths that can plausibly be
-            // asset-relative; root-relative ("/x"), protocol-relative ("//host/x"),
-            // UNC ("\\host\x"), and absolute-URL links belong to the document's
-            // origin, not our bundled assets, and must never reach the filesystem
-            // (T-SEC-URL-1). The same guard applies to the resolved URL, since a
-            // protocol-relative link survives resolution unchanged when the base
-            // does not parse as absolute.
-            auto is_asset_candidate = [](std::string_view candidate) {
-                return !candidate.empty() && candidate.front() != '/' && candidate.front() != '\\' &&
-                       candidate.find("://") == std::string_view::npos;
-            };
-            const bool raw_is_asset_candidate = is_asset_candidate(raw_url);
-            const bool resolved_is_asset_candidate =
-                is_asset_candidate(resolved.resolved) && resolved.resolved != raw_url;
-            std::optional<std::string> data;
-            if (options.use_binary) {
-                if (raw_is_asset_candidate) {
-                    data = resource_provider_->load_bytes(raw_url);
+        // Bundled assets answer a subresource only for the demo site's own
+        // pages, and only for a reference into a public asset subtree
+        // (T-SEC-LOCAL-ASSET-PROBE-1). Everything else, including every
+        // relative path on a remote page, goes to the document's origin like
+        // in any other browser. The RAW reference is what is checked and what
+        // is looked up: the resolved URL of a demo page is always absolute, so
+        // it never names a local file.
+        if (resource_provider_ && ResourceRequestPlanning::may_read_local_assets(base_url)) {
+            if (Core::is_public_asset_reference(raw_url)) {
+                std::optional<std::string> data = options.use_binary ? resource_provider_->load_bytes(raw_url)
+                                                                     : resource_provider_->load_text(raw_url);
+                if (data) {
+                    if (options.log_asset_load) {
+                        HB_LOG_DEBUG("[resource] " << options.type_label << " loaded from assets: " << url
+                                                   << " bytes=" << data->size());
+                    }
+                    if (options.mark_ready_on_asset) {
+                        resource_store_.mark_ready(url, options.type, std::move(*data));
+                    } else {
+                        enqueue_resource_update(options.type, url, std::move(*data), true);
+                    }
+                    continue;
                 }
-                if (!data && resolved_is_asset_candidate) {
-                    data = resource_provider_->load_bytes(resolved.resolved);
-                }
-            } else {
-                if (raw_is_asset_candidate) {
-                    data = resource_provider_->load_text(raw_url);
-                }
-                if (!data && resolved_is_asset_candidate) {
-                    data = resource_provider_->load_text(resolved.resolved);
-                }
-            }
-            if (data) {
-                if (options.log_asset_load) {
-                    HB_LOG_DEBUG("[resource] " << options.type_label << " loaded from assets: " << url
-                                               << " bytes=" << data->size());
-                }
-                if (options.mark_ready_on_asset) {
-                    resource_store_.mark_ready(url, options.type, std::move(*data));
-                } else {
-                    enqueue_resource_update(options.type, url, std::move(*data), true);
-                }
-                continue;
+            } else if (raw_url.rfind("assets", 0) == 0) {
+                // One of our own pages naming a bundled file the grammar
+                // refuses: either a demo page bug or injected markup. Either
+                // way it is not served locally, and it should be visible.
+                HB_LOG_WARN("[resource] demo page " << options.type_label
+                                                    << " reference refused as a local asset: " << raw_url);
             }
         }
 
@@ -1147,9 +1180,17 @@ void ResourceLoader::request_resources(const std::vector<std::string>& links, st
         chain.destination = filter_destination_for(options.type);
         send_request(
             *fetcher, url, request_options,
-            [this, nav_id, url, type = options.type, type_label](NetworkResponse response) {
+            [this, nav_id, url, options, type = options.type, type_label](NetworkResponse response) {
                 if (nav_id != active_nav_.load(std::memory_order_acquire)) return;
-                bool success = !response.body.empty();
+                const bool success = ResourceRequestPlanning::is_successful_response(
+                    options, response.status, response.error, response.body.empty());
+                if (!success && !response.body.empty()) {
+                    // The server answered, with an error status: what came back
+                    // is its error page, not the resource. Dropped so a 404's
+                    // HTML is never parsed as CSS, run as script or cached as a
+                    // font (T-NET-SUBRESOURCE-HTTP-STATUS-1).
+                    response.body.clear();
+                }
                 // A filtered request produces no body, but it is not a failure
                 // and must not be logged as one (story 9.4.1). `[filter]
                 // blocked` has already reported it, with the rule that decided
@@ -1158,7 +1199,8 @@ void ResourceLoader::request_resources(const std::vector<std::string>& links, st
                 // the requests it was installed to prevent is how real warnings
                 // stop being read.
                 if (!success && response.error != NetworkError::BlockedByFilter) {
-                    HB_LOG_WARN("[resource] " << type_label << " fetch failed: " << url);
+                    HB_LOG_WARN("[resource] " << type_label << " fetch failed: " << url
+                                              << " status=" << response.status);
                 }
                 enqueue_resource_update(type, url, std::move(response.body), success, {}, response.error);
             },

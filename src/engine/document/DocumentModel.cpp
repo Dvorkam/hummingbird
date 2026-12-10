@@ -78,7 +78,14 @@ void DocumentModel::reset() {
     applied_media_ = {};
 }
 
-bool DocumentModel::media_conditions_change(const Css::MediaContext& media) const {
+bool DocumentModel::viewport_change_needs_restyle(const Css::MediaContext& media) const {
+    // vw/vh/vmin/vmax resolve to px in the cascade (T-CSS-VIEWPORT-UNITS-1), so
+    // a page whose last style pass used one is stale at ANY other size, not just
+    // across a breakpoint. A page that used none keeps the cheap relayout path.
+    if (style_engine_.viewport_dependent() && (media.viewport_width != applied_media_.viewport_width ||
+                                               media.viewport_height != applied_media_.viewport_height)) {
+        return true;
+    }
     for (const auto& condition : media_conditions_) {
         if (media_condition_matches(condition, applied_media_) != media_condition_matches(condition, media)) {
             return true;
@@ -179,7 +186,7 @@ void DocumentModel::mark_visited_links(const std::unordered_set<std::string>& vi
 }
 
 void DocumentModel::apply_styles(const std::string& css, const Css::MediaContext& media,
-                                 const IFontFaceResolver* font_resolver) {
+                                 const IFontFaceResolver* font_resolver, std::string_view document_url) {
     const auto css_parse_start = Core::Clock::now();
     Css::Parser css_parser(css);
     auto stylesheet = css_parser.parse();
@@ -204,14 +211,28 @@ void DocumentModel::apply_styles(const std::string& css, const Css::MediaContext
     Css::FontFaceRegistry font_registry;
     font_requests_.clear();
     if (font_resolver && !stylesheet.font_faces.empty()) {
-        font_registry = font_resolver->resolve_font_faces(stylesheet.font_faces, font_requests_);
+        font_registry = font_resolver->resolve_font_faces(document_url, stylesheet.font_faces, font_requests_);
     }
 
     const auto style_start = Core::Clock::now();
     style_engine_.apply(stylesheet, dom_tree_.get(), media, &font_registry);
     const auto style_end = Core::Clock::now();
     HB_LOG_INFO("[pipeline] applied stylesheet rules: " << stylesheet.rules.size());
-    HB_LOG_INFO("[perf] style apply ms=" << Core::duration_ms(style_start, style_end));
+    // The split, not just the total. `ms=` says a restyle is slow; it does not
+    // say whether the time is in selector matching or in building the computed
+    // styles, and those have different fixes. `cand_per_el` against `universal`
+    // says whether the rule index is earning its keep: every element walks the
+    // whole universal bucket, so a large one turns a bucketed index back into
+    // the nested loop it replaced (T-PERF-STYLE-APPLY-COST-1).
+    const auto& style_stats = Css::StyleEngine::last_apply_stats();
+    HB_LOG_INFO("[perf] style apply ms="
+                << Core::duration_ms(style_start, style_end) << " nodes=" << style_stats.nodes
+                << " elements=" << style_stats.elements << " match_ms=" << style_stats.match_ms << " gather_ms="
+                << style_stats.gather_ms << " sort_ms=" << style_stats.sort_ms << " test_ms=" << style_stats.test_ms
+                << " merge_ms=" << style_stats.merge_ms << " candidates=" << style_stats.candidates << " cand_per_el="
+                << (style_stats.elements ? static_cast<double>(style_stats.candidates) / style_stats.elements : 0.0)
+                << " universal=" << style_stats.universal_candidates << " matched=" << style_stats.selector_matches
+                << " custom_prop_copies=" << style_stats.custom_property_copies);
 
     background_image_links_ = collect_background_image_links_from_dom(dom_tree_.get());
 }

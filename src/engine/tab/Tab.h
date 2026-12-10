@@ -105,7 +105,10 @@ public:
 
     // Processes pending navigation results and keeps layout in sync with the viewport.
     // Returns true if the document changed in a way that needs repainting.
-    bool tick(IGraphicsContext& graphics, const Layout::Rect& viewport);
+    // `now` drives the JS timer/animation-frame clock; tests pass a fixed time
+    // to make scheduling deterministic.
+    bool tick(IGraphicsContext& graphics, const Layout::Rect& viewport,
+              Core::Clock::time_point now = Core::Clock::now());
 
     // Paints the current document into the given viewport using the current scroll offset.
     void paint(IGraphicsContext& graphics, const Layout::Rect& viewport, bool debug_outlines);
@@ -142,9 +145,52 @@ public:
     std::optional<std::string> consume_url_bar_update();
     bool insert_extension_css(std::string_view css_text);
 
+    // Routes a wheel gesture to the innermost scrollable box under `point`,
+    // chaining the remainder outward and finally to the document.
+    void scroll_at(const Layout::Point& point, float delta_px, const Layout::Rect& viewport);
     void scroll_by(float delta_px, float viewport_height);
+    // Whether the USER may scroll the document: `overflow: hidden` on `html` or
+    // `body` pins the viewport (story 10.2.1.5), which is how a modal or a
+    // fullscreen app keeps the page from moving behind it. Script scrolls are
+    // not subject to it, so `scroll_by` above stays unguarded.
+    bool page_may_scroll() const;
+    // The keyboard's page scrolls, relative and absolute. Both refuse a pinned
+    // page exactly as the wheel does and report whether they moved. End asks
+    // for a position past the bottom and the clamp lands it on the last screen.
+    bool scroll_page_by(float delta_px, float viewport_height);
+    bool scroll_page_to(float y, float viewport_height);
 
-    float scroll_y() const { return layout_state_.scroll_y; }
+    // Where the current navigation stands, for a caller that has to decide when
+    // a page is finished (the headless screenshot). Only facts the tab already
+    // tracks; how long to wait and what counts as "settled" is the caller's
+    // policy, because a page with a repeating timer is never idle.
+    struct LoadProgress {
+        // A response was parsed and a render tree built for it.
+        bool document_ready = false;
+        // The document request failed. Either at the transport (DNS, TLS,
+        // timeout...), and what is showing is the engine's error page; or before
+        // any request (a scheme the engine refuses, such as `data:`), and there
+        // is no document at all, so `document_ready` never becomes true. An HTTP
+        // 404 is NOT a failure: the server answered and its page is the page.
+        bool document_failed = false;
+        // `load` has been dispatched, so every document-order script has run.
+        bool load_event_dispatched = false;
+        // Document and subresources still Requested or Loading.
+        size_t resources_in_flight = 0;
+        // fetch() calls whose response has not been settled into the page yet.
+        size_t script_fetches_in_flight = 0;
+
+        bool idle() const {
+            return document_ready && load_event_dispatched && resources_in_flight == 0 && script_fetches_in_flight == 0;
+        }
+    };
+    LoadProgress load_progress() const;
+    // Whether overlay scroll thumbs are painted (default true); kept across
+    // navigations. Headless `--hide-scrollbars` turns it off.
+    void set_scroll_indicators_visible(bool visible);
+
+    float scroll_x() const { return layout_state_.scroll_offset.x; }
+    float scroll_y() const { return layout_state_.scroll_offset.y; }
     float content_height() const { return layout_state_.content_height; }
     // Completed style+layout passes (7.4.1 invalidation budget instrumentation).
     size_t style_layout_pass_count() const;
@@ -182,7 +228,8 @@ private:
     void process_animation_updates();
     // Fires due JS timers (7.3.1) + requestAnimationFrame callbacks (7.3.3) once
     // per frame on the shared document-relative clock; rebuilds on DOM mutation.
-    void process_scheduled_scripts(IGraphicsContext& graphics, const Layout::Rect& viewport);
+    void process_scheduled_scripts(IGraphicsContext& graphics, const Layout::Rect& viewport,
+                                   Core::Clock::time_point now);
     // Picks up a script-initiated location.hash change (7.7.3): syncs the tab's
     // requested URL and queues a URL-bar update for the app.
     void process_script_url_change();
@@ -233,6 +280,9 @@ private:
     std::vector<ScriptFetchResponse> settled_fetches_;
     std::uint64_t next_fetch_id_ = 0;
     std::uint64_t fetch_generation_ = 0;
+    // Issued minus settled for the current document; main thread only (the
+    // sink and the settle loop both run there). Reset with the generation.
+    size_t script_fetches_in_flight_ = 0;
     std::unique_ptr<DocumentPipeline> document_pipeline_;
     std::vector<std::string> extension_style_blocks_;
     std::unordered_set<std::string> extension_style_block_keys_;
@@ -240,7 +290,15 @@ private:
     // True while external <script src> fetches block script execution and the
     // load event (cleared by maybe_run_deferred_scripts or navigation reset).
     bool scripts_pending_ = false;
+    // Load-progress facts for load_progress(); both reset per navigation.
+    bool load_event_dispatched_ = false;
+    bool document_failed_ = false;
     NavigationLifecycle navigation_lifecycle_{};
+    // Scroll latching (10.2.1.4): a wheel gesture stays with the box it started
+    // on until the user pauses. Time-based rather than a held pointer — a
+    // render-tree rebuild between ticks would dangle one.
+    Core::Clock::time_point last_wheel_time_{};
+    bool latched_to_pane_ = false;
     NavigationHistory history_{};
     // True while navigating via back/forward, so those navigations don't push a
     // new history entry (7.6.1).
@@ -250,6 +308,11 @@ private:
     // while it holds a value are same-document with respect to that value.
     uint64_t document_generation_ = 0;
     TabLayoutState layout_state_{};
+    // Relayout accounting for T-PERF-RELAYOUT-ON-LOAD-1, only written when
+    // HB_DEBUG_LAYOUT_STATE is set.
+    uint64_t last_geometry_digest_ = 0;
+    int relayout_count_ = 0;
+    int relayout_no_op_count_ = 0;
     TabAnimationTicker animation_ticker_{};
 
     // Document-relative clock (ms) for JS timers (7.3.1). Advanced by the

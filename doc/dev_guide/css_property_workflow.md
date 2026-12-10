@@ -25,7 +25,12 @@ Only if no current parser hook matches:
 1. Add a new `ParserHook` value in `src/style/registry/CssPropertyList.h`.
 2. Implement handling in `src/style/parser/CssParser.cpp`.
 3. Reference the new hook in the property entry in `src/style/registry/CssPropertyList.inl`.
-4. Add parser tests.
+4. If the hook is a shorthand expander that emits properties other than the one
+   declared, list them in `substitution_targets` (`CssParser.cpp`): a declaration
+   holding `var()` is emitted under exactly those keys and expanded only after
+   substitution. `CSSParserTest.EveryExpansionLandsOnASubstitutionTarget` fails
+   when the two disagree. An expander never sees a `var()` itself.
+5. Add parser tests.
 
 ## 3) Add a new apply behavior
 

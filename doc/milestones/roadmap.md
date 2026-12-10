@@ -208,7 +208,7 @@ Detailed doc: [milestone8.md](milestone8.md) · Archive: [milestone8_done.md](..
 
 ---
 
-## Milestone 9: The Fetcher (Fetch + CORS + Cache) — Complete
+## Milestone 9: The Fetcher (Fetch + CORS + Cache) — Done (v0.9.0, 2026-08-02)
 
 Detailed doc: [milestone9.md](milestone9.md) *(scope revalidated at kickoff 2026-07-26)*
 
@@ -225,18 +225,22 @@ Detailed doc: [milestone9.md](milestone9.md) *(scope revalidated at kickoff 2026
 
 ---
 
-## Milestone 10: The Layouter II (Fixed/Sticky + Scroll Containers + Stacking) — Planned
+## Milestone 10: The Layouter II (Fixed/Sticky + Scroll Containers + Stacking) — Active
 
-Detailed doc: [milestone10.md](milestone10.md) *(created 2026-07-26 from the backlog; revalidate at kickoff)*
+**Release cut accepted 2026-09-24.** [Current release triage](m10_public_release.md) supersedes the blanket Phase 3 commitment: finish positioning/scrolling/stacking correctness, known stability and sizing blockers, and basic usability. Prove Wikipedia desktop and old.reddit reading/navigation and preserve DDG HTML search and Hacker News interactions. Full flex/grid completion moves to M11; broader selectors/generated content to M12 unless a captured gate failure promotes a bounded fix. News/MDN sites remain previews. Automated implementation can land before the still-required live signoff.
+
+Detailed doc: [milestone10.md](milestone10.md) *(created 2026-07-26 from the backlog; scope revalidated at kickoff 2026-08-02 — read that doc's "What the 2026-08-02 revalidation changed" section before starting)*
 
 **Theme:** *Layout Features Deferred From M6*
 **Goal:** The positioning/scrolling primitives that desktop-class pages assume.
 
-* **Positioning:** `position: fixed` (non-negotiable), `sticky`, `absolute` correctness improvements.
-* **Overflow + Scrolling v2:** real scroll containers (not just document scroll), clip/scroll offsets, hit-testing through scroll transforms.
-* **Stacking Context v1:** z-index basics so headers/menus layer sanely.
+* **Positioning:** `position: fixed` (non-negotiable), `sticky`, `absolute` correctness improvements. *(Fixed/sticky shipped during M10; absolute static-position correctness remains.)*
+* **Overflow + Scrolling v2:** real scroll containers (not just document scroll), clip/scroll offsets, hit-testing through scroll transforms, and the script surface pages drive them with (`scrollTop`, `scrollIntoView`, `scroll` events) — shipped during M10, with remaining correctness findings tracked in the release triage.
+* **Stacking Context v1:** a real stacking-context model replacing the current sibling-only z-index sort, so headers/menus layer sanely.
+* **Cascade and document foundations:** unsupported selectors must invalidate their rule (they currently over-match), every document gets an `html`/`head`/`body` skeleton, and the named-entity table goes from 32 references to ~2231.
 * **History baseline:** back/forward/reload with a stable document lifecycle (no leaks, no dangling `string_view`) — needed before SPA navigation in M12.
-* **Proof target:** **Wikipedia desktop and old.reddit** render with sticky/fixed headers, scrollable panes, and correct layering, and back/forward works through a browse session.
+* **Responsiveness:** a large stylesheet currently freezes the window for over a second; a page that locks the UI while loading does not count as rendering.
+* **Proof target:** **Wikipedia desktop and old.reddit** render with sticky/fixed headers, scrollable panes, and correct layering, and back/forward works through a browse session. A wider sweep set (MDN, lemonde.fr, novinky.cz, seznam.cz) validates but does not gate.
 
 ---
 

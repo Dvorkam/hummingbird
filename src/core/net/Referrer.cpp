@@ -25,8 +25,9 @@ std::optional<std::string> compute_referrer_header(std::string_view source_url, 
     }
 
     if (*source_origin == *target_origin) {
-        // Same origin: the full URL, minus the fragment (never sent in Referer).
-        return std::string(url_without_fragment(source_url));
+        // Same origin: the full URL, minus the fragment and any credentials
+        // (Referrer Policy: "strip url for use as a referrer").
+        return strip_url_credentials(url_without_fragment(source_url));
     }
 
     // Cross origin: the origin only. serialize() already omits a default port.

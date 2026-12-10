@@ -1,6 +1,7 @@
 #pragma once
 
 #include <string>
+#include <string_view>
 
 // Dependency-free graphics value types shared across the codebase. These used to
 // live in core/platform_api/IGraphicsContext.h, which meant every consumer of a
@@ -27,6 +28,11 @@ struct TextMetrics {
     float underline_position = 0.0f;
     float underline_thickness = 0.0f;
 };
+
+// The bundled default faces, as asset ids (core/utils/AssetPath.h). Text whose
+// own font cannot be loaded is drawn in one of these rather than not at all.
+inline constexpr std::string_view kDefaultSansFont = "assets/fonts/Roboto-Regular.ttf";
+inline constexpr std::string_view kDefaultMonospaceFont = "assets/fonts/RobotoMono-Regular.ttf";
 
 struct TextStyle {
     std::string font_path;

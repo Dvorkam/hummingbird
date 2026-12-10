@@ -113,7 +113,7 @@ bool low_contrast(Color foreground, Color background) {
 std::optional<InputPaintData> build_input_paint_data(const DOM::Element& element, const Layout::RenderObject& node,
                                                      const Layout::Rect& absolute, IGraphicsContext& graphics) {
     const auto* style = node.get_computed_style();
-    Layout::Metrics::Insets insets = Layout::Metrics::compute_insets(style);
+    Layout::Metrics::Insets insets = Layout::Metrics::compute_insets(node);
     Layout::Rect content = {absolute.x + insets.left, absolute.y + insets.top,
                             absolute.width - insets.left - insets.right, absolute.height - insets.top - insets.bottom};
     if (content.width <= 0.0f || content.height <= 0.0f) {
@@ -213,7 +213,7 @@ void paint_input_caret(const InputPaintData& data, IGraphicsContext& graphics, s
 // own control chrome; a synthetic focus ring on top of it fights their design.
 bool wants_synthetic_focus_ring(const Css::ComputedStyle* style) {
     if (!style) return true;
-    if (style->border_style == Css::ComputedStyle::BorderStyle::None) return false;
+    if (!style->border_style.any_paints()) return false;
     const auto& width = style->border_width;
     return width.top > 0.0f || width.right > 0.0f || width.bottom > 0.0f || width.left > 0.0f;
 }

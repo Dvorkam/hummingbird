@@ -1,10 +1,10 @@
 #include "core/net/IdentityPolicyStore.h"
 
-#include <cstdlib>
 #include <fstream>
 
-#include "core/utils/AssetPath.h"
 #include "core/utils/Log.h"
+#include "core/utils/PathEncoding.h"
+#include "core/utils/ProfilePath.h"
 
 namespace Hummingbird::Core {
 
@@ -33,10 +33,7 @@ IdentityMode IdentityPolicyStore::toggle(const Origin& origin) {
 }
 
 std::filesystem::path IdentityPolicyStore::default_path() {
-    if (const char* configured = std::getenv("HB_IDENTITY_FILE"); configured && configured[0]) {
-        return std::filesystem::path(configured);
-    }
-    return Utils::resolve_asset_path("assets/config/identity.tsv");
+    return Utils::profile_path("identity.tsv", "HB_IDENTITY_FILE");
 }
 
 size_t IdentityPolicyStore::save_to(const std::filesystem::path& path) const {
@@ -44,7 +41,7 @@ size_t IdentityPolicyStore::save_to(const std::filesystem::path& path) const {
     std::filesystem::create_directories(path.parent_path(), ec);
     std::ofstream file(path, std::ios::binary | std::ios::trunc);
     if (!file) {
-        HB_LOG_WARN("[identity] could not write " << path.string());
+        HB_LOG_WARN("[identity] could not write " << Utils::path_to_utf8(path));
         return 0;
     }
     file << kFileHeader << '\n';
@@ -67,7 +64,7 @@ size_t IdentityPolicyStore::load_from(const std::filesystem::path& path) {
     }
     if (!line.empty() && line.back() == '\r') line.pop_back();
     if (line != kFileHeader) {
-        HB_LOG_WARN("[identity] unrecognized file format, starting empty: " << path.string());
+        HB_LOG_WARN("[identity] unrecognized file format, starting empty: " << Utils::path_to_utf8(path));
         return 0;
     }
 

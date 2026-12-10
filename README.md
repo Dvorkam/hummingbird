@@ -138,6 +138,12 @@ The long-term roadmap ends with YouTube playback and a scrolling TikTok feed. Th
 are **aspirational endgame targets**, not current capabilities. See the
 [roadmap](doc/milestones/roadmap.md) for the compatibility ladder and its non-goals.
 
+### Behaviour notes
+
+- Credentials embedded in a URL (`https://user:pass@host/`) are ignored: the page
+  loads, the credentials are removed from the address and never sent, and there is
+  no HTTP-auth prompt. A `fetch()` of such a URL fails, as in other browsers.
+
 ## Try a prerelease
 
 Prebuilt artifacts are published on [GitHub Releases](https://github.com/Dvorkam/hummingbird/releases):
@@ -168,6 +174,17 @@ HB_ASSET_ROOT="$PWD/usr/share/hummingbird" ./usr/bin/hummingbird
 ```
 
 Reports from native Linux desktops are especially welcome.
+
+### Your data
+
+Cookies, bookmarks, site storage and per-site identity choices are kept in a
+per-user folder: `%LOCALAPPDATA%\Hummingbird` on Windows, `$XDG_DATA_HOME/hummingbird`
+(default `~/.local/share/hummingbird`) on Linux. `HB_PROFILE_DIR` overrides the
+folder, for example for a portable copy; `HB_COOKIES_FILE`, `HB_BOOKMARKS_FILE`,
+`HB_IDENTITY_FILE` and `HB_STORAGE_DIR` override single stores. The browser logs
+`[profile] <folder>` at startup. If no folder can be found, nothing is saved for
+that session and a warning says so. Settings (`assets/config/browser.ini`) are a
+shipped default and stay next to the program.
 
 ## Controls
 
@@ -287,7 +304,52 @@ ctest --preset ninja-multi-vcpkg -C Release --output-on-failure
 ```
 
 Set `HB_RUN_SMOKE_TEST=1` when running `ctest` to include the window-opening smoke
-test. Add `HB_HEADLESS=1` for a headless CI-style run.
+test. Add `HB_HEADLESS=1` for a headless CI-style run. (`HB_HEADLESS` hides the
+window and uses the stub network for that smoke test; it is not the screenshot
+mode below.)
+
+### Headless screenshots and reference diffs
+
+`--headless` turns Hummingbird into a one-shot screenshot tool. It loads the URL
+with no window at all, waits for the page to settle, and writes the content
+viewport (no URL bar or tab strip) as a PNG. The flags are Chrome's, so one
+argument list drives both browsers:
+
+```powershell
+.\build\Release\Hummingbird.exe --headless --screenshot=page.png --window-size=1280,800 https://example.com
+```
+
+| Flag | Meaning |
+| --- | --- |
+| `--screenshot[=FILE]` | Output PNG (default `screenshot.png`, as in Chrome). |
+| `--window-size=W,H` | Viewport in CSS pixels (default 800,600, as in Chrome). |
+| `--timeout=MS` | Give up waiting after MS milliseconds (default 30000) and capture anyway. |
+| `--full-page` | Capture the whole document height (Hummingbird only). The viewport grows to the document, so `100vh` boxes grow with it, unlike Chrome. |
+| `--hide-scrollbars` | Leave out the overlay scroll thumbs, as Chrome leaves out its scrollbars. |
+| `--disable-gpu`, `--force-device-scale-factor=1` | Accepted and ignored, so Chrome's argument list works unchanged. |
+
+"Settled" means: document parsed and built, `load` dispatched, no document,
+stylesheet, image, font or script still on the wire, no `fetch()` waiting for
+its answer, and no layout change for 200 ms. Timers and animation frames that
+never stop (a carousel) do not hold the capture. Each run starts from an empty
+profile and writes nothing back to yours.
+
+Exit codes: `0` settled, `1` failure (no PNG), `2` bad arguments, `3` timed out
+(PNG still written), `4` navigation failed (PNG of the error page written, or a
+blank one at once for a URL Hummingbird does not open, such as `data:`).
+Unknown flags are an error, so a misspelt flag cannot silently produce no file.
+
+`scripts\ref_diff.ps1` screenshots the same page in Hummingbird and Chrome (or
+Edge with `-Reference edge`) and writes both PNGs, a diff image and a mismatch
+summary to `runs\refdiff\<timestamp>-<slug>\`:
+
+```powershell
+scripts\ref_diff.ps1 https://example.com
+scripts\ref_diff.ps1 m10 -Size 1024,768      # an example.dev demo page
+scripts\ref_diff.ps1 path\to\page.html -FullPage
+```
+
+See [doc/dev_guide/reference_diff.md](doc/dev_guide/reference_diff.md) for how to read the result.
 
 ## Quality gates
 

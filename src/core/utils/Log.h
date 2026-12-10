@@ -8,6 +8,14 @@ namespace Hummingbird::Core::Log {
 // Writes one already-formatted line to every active sink. `level` is the
 // bracketed tag ("[warn] ").
 //
+// The two sinks are deliberately not identical. The console gets
+// `[level] [tag] message`; the file gets a monotonic timestamp in front of it,
+// `[   12.483s] [level] [tag] message`, so any two lines in a session log can be
+// subtracted to get a duration. A console is read live and its reader already
+// knows when a line arrived; a log file read afterwards has no other time axis.
+// The absolute time the offsets are relative to is written once, by
+// start_file_logging.
+//
 // The whole line is emitted under one lock, which is why the macros below build
 // it into a string first rather than streaming straight at the sink: the
 // network thread pool logs from its own threads, and a chain of `<<` calls
@@ -28,6 +36,21 @@ std::string start_file_logging();
 
 // Closes the file sink. Console output continues.
 void stop_file_logging();
+
+// The path `start_file_logging` opened, or empty if it did not. Survives
+// `stop_file_logging`, because the moment it is most worth knowing is after the
+// session has ended.
+const std::string& file_path();
+
+// Names the log on the console as the LAST thing the process says.
+//
+// The path is announced at startup too, but that line is the first casualty of
+// a long session's scrollback — and a long session is exactly the one worth
+// reading back. Written straight to the console rather than through `emit`, so
+// it cannot be compiled out with the log level and cannot land in the file it
+// is naming after that file has closed. Safe to call when no file was opened;
+// it says nothing.
+void announce_file_on_exit();
 
 }  // namespace Hummingbird::Core::Log
 

@@ -21,11 +21,14 @@ enum class ParserHook : std::uint8_t {
     parse_font_shorthand,
     parse_length_number,
     parse_margin_shorthand,
+    parse_inset_shorthand,
+    parse_overflow_shorthand,
     parse_length_auto,
     parse_padding_shorthand,
     parse_length,
     parse_transform,
     parse_border_shorthand,
+    parse_flex_flow_shorthand,
     parse_border_radius,
     parse_color,
     parse_number_auto,
@@ -47,6 +50,8 @@ enum class ParserHook : std::uint8_t {
     parse_grid_placement,
     parse_gap,
     parse_passthrough,
+    parse_border_style_shorthand,
+    parse_content,
     Count,  // Sentinel: number of parser hooks. Keep last.
 };
 
@@ -133,6 +138,7 @@ enum class ApplyHook : std::uint8_t {
     apply_grid,
     apply_object_fit,
     apply_noop,
+    apply_content,
     Count,  // Sentinel: number of applier hooks. Keep last.
 };
 

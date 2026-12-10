@@ -3,9 +3,11 @@
 #include <stddef.h>
 
 #include <algorithm>
+#include <iterator>
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
@@ -14,13 +16,16 @@
 #include "core/dom/Element.h"
 #include "core/dom/Node.h"
 #include "core/utils/StringUtils.h"
+#include "core/utils/Timing.h"
 #include "html/HtmlAttributeNames.h"
+#include "html/HtmlTagMetadata.h"
 #include "html/HtmlTagNames.h"
 #include "style/compute/StyleDefaults.h"
 #include "style/compute/StyleValueUtils.h"
 #include "style/compute/Stylesheet.h"
 #include "style/compute/apply/ApplyColorUtils.h"
 #include "style/compute/apply/PropertyApplier.h"
+#include "style/parser/CssParser.h"
 #include "style/registry/CssPropertyRegistry.h"
 #include "style/selector/SelectorMatcher.h"
 #include "style/types/ComputedStyle.h"
@@ -76,19 +81,63 @@ struct RuleIndex {
     std::unordered_map<std::string, std::vector<RuleCandidate>> by_id;
     std::unordered_map<std::string, std::vector<RuleCandidate>> by_class;
     std::unordered_map<std::string, std::vector<RuleCandidate>> by_tag;
+    // Keyed by attribute NAME, for a key compound with no id, class or tag
+    // (`[hidden]`, `[type=checkbox]:checked`). Without it every such rule sat in
+    // `universal` and was tested against every element, and attribute
+    // selectors are common on modern pages (`[data-*]`, `[aria-*]`).
+    std::unordered_map<std::string, std::vector<RuleCandidate>> by_attribute;
     std::vector<RuleCandidate> universal;
+    // No rule at all. Most pages have no `::after` rules, and an element then
+    // skips its pseudo-element cascade without gathering a single bucket.
+    bool empty = true;
 };
 
-RuleIndex build_rule_index(const Stylesheet& sheet, const MediaContext& media) {
+// Reset at the top of every `apply`. A file-local object rather than a
+// parameter threaded through four functions: they are all in this anonymous
+// namespace, `apply` is not reentrant, and an instrument should not reshape the
+// code it measures (AGENTS.md's interface-tax check).
+StyleEngine::Stats& stats() {
+    static StyleEngine::Stats instance;
+    return instance;
+}
+
+// Charges its lifetime to `match_ms`. RAII because the function it times has
+// several exits, and a timer that misses one under-reports exactly the case
+// worth seeing.
+struct MatchTimer {
+    Core::Clock::time_point start = Core::Clock::now();
+    ~MatchTimer() { stats().match_ms += Core::duration_ms(start, Core::Clock::now()); }
+};
+
+// One index per pseudo-element: `which == None` holds the rules that style
+// elements, `Before` / `After` the rules that style those pseudo-elements. A
+// selector lands in exactly one, so an element's own cascade never sees a
+// `::before` rule and vice versa. `sequence` is still the rule's place in the
+// whole sheet, which keeps cascade order meaningful inside each index.
+//
+// `content_only` keeps just the rules that declare `content`. Without one of
+// those a pseudo-element has no box, so the per-element test runs on that small
+// index first and the full cascade only for the few elements it matches. The
+// rest are mostly universal resets (`*, :before, :after { box-sizing: ... }`),
+// which would otherwise be tested twice more against every element in the
+// document: about 20ms of a 60ms style pass on seznam.cz.
+bool declares_content(const Rule& rule) {
+    return std::any_of(rule.declarations.begin(), rule.declarations.end(),
+                       [](const Declaration& declaration) { return declaration.property == Property::Content; });
+}
+
+RuleIndex build_rule_index(const Stylesheet& sheet, const MediaContext& media, PseudoElement which,
+                           bool content_only = false) {
     RuleIndex index;
     size_t sequence = 0;
     for (const auto& rule : sheet.rules) {
         if (rule.media && !media_condition_matches(*rule.media, media)) {
             continue;
         }
+        const bool skip_rule = content_only && !declares_content(rule);
         for (const auto& selector : rule.selectors) {
             RuleCandidate candidate{&rule, &selector, sequence++};
-            if (selector.parts.empty()) {
+            if (skip_rule || selector.parts.empty() || selector.pseudo_element != which) {
                 continue;
             }
             const SelectorPart& key = selector.parts.back();
@@ -98,22 +147,78 @@ RuleIndex build_rule_index(const Stylesheet& sheet, const MediaContext& media) {
                 index.by_class[key.classes.front()].push_back(candidate);
             } else if (!key.tag.empty() && key.tag != "*") {
                 index.by_tag[key.tag].push_back(candidate);
+            } else if (!key.attributes.empty()) {
+                index.by_attribute[key.attributes.front().name].push_back(candidate);
             } else {
                 index.universal.push_back(candidate);
             }
         }
     }
+    index.empty = index.by_id.empty() && index.by_class.empty() && index.by_tag.empty() && index.by_attribute.empty() &&
+                  index.universal.empty();
     return index;
 }
 
-MatchedDeclarations collect_matched_properties(const RuleIndex& index, const DOM::Node* node) {
+struct RuleIndexes {
+    RuleIndex element;
+    RuleIndex before;
+    RuleIndex after;
+    RuleIndex before_content;
+    RuleIndex after_content;
+};
+
+// Above anything a selector can reach: id=100, class=10, tag=1, so no realistic
+// selector chain approaches this.
+constexpr int kInlineStyleSpecificity = 1000000;
+
+// Folds one source of declarations into the cascade. Shared between selector
+// matches and the `style` attribute so the two cannot resolve conflicts by
+// different rules — `order` keeps counting across both, which is what makes a
+// later declaration win a tie.
+void merge_declarations(const std::vector<Declaration>& declarations, int specificity, MatchedDeclarations& matched,
+                        size_t& order) {
+    for (const auto& decl : declarations) {
+        if (decl.property == Property::Custom) {
+            if (decl.custom_property.empty()) {
+                ++order;
+                continue;
+            }
+            auto it = matched.custom_properties.find(decl.custom_property);
+            if (it == matched.custom_properties.end() ||
+                declaration_wins(decl.important, specificity, order, it->second)) {
+                matched.custom_properties[decl.custom_property] = {specificity, order, decl.value, decl.important};
+            }
+            ++order;
+            continue;
+        }
+        auto it = matched.properties.find(decl.property);
+        if (it == matched.properties.end() || declaration_wins(decl.important, specificity, order, it->second)) {
+            matched.properties[decl.property] = {specificity, order, decl.value, decl.important};
+        }
+        ++order;
+    }
+}
+
+// `pseudo` selects the cascade: an element's own (`None`), or that of its
+// `::before` / `::after`, which matches the same selectors against the same
+// element but never takes the `style` attribute (it styles the element only).
+MatchedDeclarations collect_matched_properties(const RuleIndex& index, const DOM::Node* node,
+                                               PseudoElement pseudo = PseudoElement::None) {
     MatchedDeclarations matched;
 
     const auto* element = dynamic_cast<const DOM::Element*>(node);
     if (!element) return matched;
 
+    if (pseudo == PseudoElement::None) {
+        ++stats().elements;
+    } else {
+        ++stats().pseudo_elements;
+    }
+    const MatchTimer timer;
+
     // Gather the candidate selectors whose key part could match this element:
-    // its id bucket, one bucket per class, its tag bucket, and the universal set.
+    // its id bucket, one bucket per class, its tag bucket, one bucket per
+    // attribute it carries, and the universal set.
     std::vector<const RuleCandidate*> candidates;
     auto append_bucket = [&](const std::unordered_map<std::string, std::vector<RuleCandidate>>& buckets,
                              const std::string& key) {
@@ -134,48 +239,130 @@ MatchedDeclarations collect_matched_properties(const RuleIndex& index, const DOM
         }
     }
     append_bucket(index.by_tag, std::string(element->get_tag_name()));
+    if (!index.by_attribute.empty()) {
+        for (const auto& attribute : element->get_attributes()) {
+            append_bucket(index.by_attribute, attribute.first);
+        }
+    }
     for (const auto& candidate : index.universal) {
         candidates.push_back(&candidate);
     }
+    stats().candidates += candidates.size();
+    stats().universal_candidates += index.universal.size();
+    const auto gathered = Core::Clock::now();
+    stats().gather_ms += Core::duration_ms(timer.start, gathered);
 
     // Restore cascade (document) order across the mixed buckets before applying.
     std::sort(candidates.begin(), candidates.end(),
               [](const RuleCandidate* a, const RuleCandidate* b) { return a->sequence < b->sequence; });
+    const auto sorted = Core::Clock::now();
+    stats().sort_ms += Core::duration_ms(gathered, sorted);
 
+    // Folding a matched rule's declarations into the cascade is charged to
+    // `merge_ms`, not to `test_ms`. It runs only for candidates that MATCHED -
+    // 21194 of 232988 on lemonde.fr - so leaving it inside the loop's total
+    // would report work that is not selector testing as though it were, and the
+    // whole point of this split is to say which of the four to attack.
     size_t order = 0;
+    double merge_ms = 0.0;
     for (const auto* candidate : candidates) {
-        if (!matches_selector(node, *candidate->selector)) continue;
-        int spec = candidate->selector->specificity();
-        for (const auto& decl : candidate->rule->declarations) {
-            if (decl.property == Property::Custom) {
-                if (decl.custom_property.empty()) {
-                    ++order;
-                    continue;
-                }
-                auto it = matched.custom_properties.find(decl.custom_property);
-                if (it == matched.custom_properties.end() ||
-                    declaration_wins(decl.important, spec, order, it->second)) {
-                    matched.custom_properties[decl.custom_property] = {spec, order, decl.value, decl.important};
-                }
-                ++order;
-                continue;
-            }
-            auto it = matched.properties.find(decl.property);
-            if (it == matched.properties.end() || declaration_wins(decl.important, spec, order, it->second)) {
-                matched.properties[decl.property] = {spec, order, decl.value, decl.important};
-            }
-            ++order;
-        }
+        if (!matches_originating_element(node, *candidate->selector)) continue;
+        ++stats().selector_matches;
+        const auto merge_start = Core::Clock::now();
+        merge_declarations(candidate->rule->declarations, candidate->selector->specificity(), matched, order);
+        merge_ms += Core::duration_ms(merge_start, Core::Clock::now());
     }
+    stats().test_ms += Core::duration_ms(sorted, Core::Clock::now()) - merge_ms;
+
+    // The `style` attribute, last and loudest. CSS puts it in its own cascade
+    // layer above every author selector, which a specificity beyond anything a
+    // selector can reach models exactly — and because `declaration_wins` tests
+    // `!important` FIRST, an `!important` in a stylesheet still beats a plain
+    // inline declaration, which is the one case where the attribute does not win.
+    const auto inline_start = Core::Clock::now();
+    if (const auto* inline_css = element->find_attribute(Hummingbird::Html::AttributeNames::Style);
+        pseudo == PseudoElement::None && inline_css && !inline_css->empty()) {
+        Parser parser(*inline_css);
+        merge_declarations(parser.parse_declaration_block(), kInlineStyleSpecificity, matched, order);
+    }
+    // The inline `style` attribute is parsed and merged here, after the loop.
+    // Charged to `merge_ms` as well, so that gather + sort + test + merge adds
+    // up to `match_ms` rather than leaving an unexplained remainder.
+    merge_ms += Core::duration_ms(inline_start, Core::Clock::now());
+    stats().merge_ms += merge_ms;
 
     return matched;
 }
 
+// One declaration's value after `var()` substitution, parsed again as
+// `<property>: <text>`. A shorthand's longhands all carry the same text, so
+// the work is done once per declaration rather than once per longhand.
+struct SubstitutedDeclaration {
+    Property source = Property::Unknown;
+    const std::string* text = nullptr;
+    // Empty when the value is invalid at computed-value time.
+    std::vector<Declaration> expanded;
+};
+
+const std::vector<Declaration>& substituted_declarations(const Value& value,
+                                                         std::vector<SubstitutedDeclaration>& substitutions,
+                                                         const ComputedStyle& style,
+                                                         const ComputedStyle* parent_style) {
+    for (const auto& done : substitutions) {
+        if (done.source == value.substitution_source && *done.text == value.ident) {
+            return done.expanded;
+        }
+    }
+    SubstitutedDeclaration result{value.substitution_source, &value.ident, {}};
+    if (auto text = Apply::substitute_var_references(style, parent_style, value.ident)) {
+        Parser reparse(std::string(PropertyRegistry::canonical_property_name(value.substitution_source)) + ":" + *text);
+        result.expanded = reparse.parse_declaration_block();
+        // The text no longer holds a `var()`, so nothing can come back
+        // pending; dropping it anyway keeps a bug here from recursing.
+        std::erase_if(result.expanded,
+                      [](const Declaration& decl) { return decl.value.type == Value::Type::PendingSubstitution; });
+    }
+    substitutions.push_back(std::move(result));
+    return substitutions.back().expanded;
+}
+
+// Applies a pending-substitution value (a declaration that held `var()`) to
+// one of the properties it was declared for.
+//
+// When substitution fails, or its result does not parse, the declaration is
+// INVALID AT COMPUTED-VALUE TIME (css-variables-1 §3.1): it still won the
+// cascade, so no earlier declaration of the property comes back; the property
+// behaves as `unset`. Doing nothing gives exactly that for an inherited
+// property, whose override flag stays clear so `inherit_from_parent` copies the
+// parent. A non-inherited property keeps the value it had before author
+// declarations, which is its initial value except where `StyleDefaults` gives
+// the element a UA default (the gap `T-CSS-INHERIT-OVER-UA-DEFAULT-1` also
+// meets; this engine has no `initial`/`unset` keywords to apply instead).
+void apply_pending_substitution(Property property, const Value& value,
+                                std::vector<SubstitutedDeclaration>& substitutions, ComputedStyle& style,
+                                StyleDefaults::StyleOverrides& overrides, Apply::Context& context) {
+    const auto& expanded = substituted_declarations(value, substitutions, style, context.parent_style);
+    for (const auto& decl : expanded) {
+        // A shorthand's result may not mention this longhand (`border: 1px
+        // solid` sets no colour); then the longhand is left alone, exactly as
+        // when the same text is written without a `var()`.
+        if (decl.property != property) {
+            continue;
+        }
+        if (decl.value.type == Value::Type::Identifier && decl.value.ident == "inherit") {
+            continue;
+        }
+        Apply::apply_property(property, decl.value, style, overrides, context);
+    }
+}
+
 void apply_properties_to_style(const PropertyMap& properties, ComputedStyle& style,
                                StyleDefaults::StyleOverrides& overrides, bool& display_set, float parent_font_size,
-                               float root_font_size, const ComputedStyle* parent_style) {
-    Apply::Context context{parent_font_size, root_font_size, parent_style, &display_set};
+                               const StyleValueUtils::LengthBasis& basis, const ComputedStyle* parent_style,
+                               const DOM::Element* element) {
+    Apply::Context context{parent_font_size, basis, parent_style, &display_set, element};
     display_set = false;
+    std::vector<SubstitutedDeclaration> substitutions;
     for (const auto& entry : PropertyRegistry::entries()) {
         auto it = properties.find(entry.property);
         if (it == properties.end()) {
@@ -190,20 +377,8 @@ void apply_properties_to_style(const PropertyMap& properties, ComputedStyle& sty
         if (value.type == Value::Type::Identifier && value.ident == "inherit") {
             continue;
         }
-        // var() substitution for any property (T-CSS-VAR-3): resolve the
-        // custom property to its raw text and re-type it (length/color/
-        // number) before the apply hook runs. An unresolvable var leaves the
-        // property at its initial/inherited value, per spec.
-        if (value.type == Value::Type::Identifier && value.ident.starts_with("var(")) {
-            auto text = Apply::resolve_var_text(style, parent_style, value.ident);
-            if (!text) {
-                continue;
-            }
-            Value substituted = StyleValueUtils::parse_substituted_value(*text);
-            if (substituted.type == Value::Type::Identifier && substituted.ident == "inherit") {
-                continue;
-            }
-            Apply::apply_property(entry.property, substituted, style, overrides, context);
+        if (value.type == Value::Type::PendingSubstitution) {
+            apply_pending_substitution(entry.property, value, substitutions, style, overrides, context);
             continue;
         }
         Apply::apply_property(entry.property, value, style, overrides, context);
@@ -217,7 +392,7 @@ void apply_custom_properties(const CustomPropertyMap& properties, ComputedStyle&
         if (property.value.ident == "inherit") {
             continue;
         }
-        style.custom_properties[name] = property.value.ident;
+        style.custom_properties.set(name, property.value.ident);
     }
 }
 
@@ -258,15 +433,24 @@ void inherit_from_parent(ComputedStyle& style, const ComputedStyle& parent,
 }
 
 // Returns a computed style based on matching rules and parent style (for inheritance in the future).
-StyleResult build_style_for(const RuleIndex& index, const DOM::Node* node, const ComputedStyle* parent_style,
-                            float root_font_size) {
+// For a pseudo-element, `node` is the ORIGINATING element and `parent_style`
+// its computed style, which is what a `::before` inherits from. It has no UA
+// defaults (none of the element's apply to it) and starts from `display`'s
+// initial value, `inline`. `matched` comes in from the caller, because the
+// pseudo-element case has to know whether anything matched at all before it
+// is worth building a style.
+StyleResult build_style_from(const MatchedDeclarations& matched, const DOM::Node* node,
+                             const ComputedStyle* parent_style, const StyleValueUtils::LengthBasis& basis,
+                             PseudoElement pseudo) {
     StyleResult result{default_computed_style(), {}};
     ComputedStyle& style = result.style;
-    MatchedDeclarations matched = collect_matched_properties(index, node);
     bool display_set = matched.properties.find(Property::Display) != matched.properties.end();
 
-    // Minimal UA defaults for basic HTML readability.
-    if (const auto* element = dynamic_cast<const DOM::Element*>(node)) {
+    const auto* element = dynamic_cast<const DOM::Element*>(node);
+    if (pseudo != PseudoElement::None) {
+        style.display = ComputedStyle::Display::Inline;
+    } else if (element) {
+        // Minimal UA defaults for basic HTML readability.
         StyleDefaults::apply_user_agent_defaults(*element, style, result.overrides, display_set, parent_style);
         StyleDefaults::apply_legacy_attributes(*element, style, result.overrides);
     }
@@ -281,10 +465,31 @@ StyleResult build_style_for(const RuleIndex& index, const DOM::Node* node, const
     apply_custom_properties(matched.custom_properties, style);
 
     float parent_font_size = parent_style ? parent_style->font_size : style.font_size;
-    apply_properties_to_style(matched.properties, style, result.overrides, display_set, parent_font_size,
-                              root_font_size, parent_style);
+    apply_properties_to_style(matched.properties, style, result.overrides, display_set, parent_font_size, basis,
+                              parent_style, element);
+
+    // `visible` cannot sit opposite a non-visible value: it computes to `auto`
+    // (css-overflow-3 §3). A box cannot let content spill on one axis while
+    // clipping the other, so the spilling axis has to become scrollable instead.
+    //
+    // This is what makes the commonest overflow declaration on the web behave.
+    // `overflow-x: hidden` means "no sideways scrollbar"; without this rule the
+    // y axis stays `visible`, the box is a scroll container that clips both
+    // ways, and on `body` that propagates to the viewport and the page stops
+    // scrolling entirely — which is how the DuckDuckGo results page presented.
+    using Overflow = ComputedStyle::Overflow;
+    if (style.overflow_x == Overflow::Visible && style.overflow_y != Overflow::Visible) {
+        style.overflow_x = Overflow::Auto;
+    } else if (style.overflow_y == Overflow::Visible && style.overflow_x != Overflow::Visible) {
+        style.overflow_y = Overflow::Auto;
+    }
 
     return result;
+}
+
+StyleResult build_style_for(const RuleIndex& index, const DOM::Node* node, const ComputedStyle* parent_style,
+                            const StyleValueUtils::LengthBasis& basis) {
+    return build_style_from(collect_matched_properties(index, node), node, parent_style, basis, PseudoElement::None);
 }
 
 // The document's root element establishes the `rem` reference. The tree handed to
@@ -300,11 +505,115 @@ bool establishes_root_font_size(const DOM::Node* node) {
     return element && element->get_tag_name() != Hummingbird::Html::TagNames::Root;
 }
 
-void compute_node(const RuleIndex& index, DOM::Node* node, const ComputedStyle* parent_style,
-                  const FontFaceRegistry* fonts, Core::Utils::CompatibilityWarnings* compatibility_warnings,
-                  std::optional<float> root_font_size) {
-    const float effective_root_font_size = root_font_size.value_or(default_computed_style().font_size);
-    StyleResult own = build_style_for(index, node, parent_style, effective_root_font_size);
+// CSS Display §2.7: a flex or grid ITEM is blockified — its `display` computes
+// to the block-level equivalent, so `inline` and `inline-block` become `block`
+// and `inline-flex` becomes `flex`.
+//
+// This is not a formality. An item that keeps its inline display goes down the
+// engine's inline path, and the difference is invisible while the item is wide
+// enough for its text and appears the moment one is not: an `<a>` flex item
+// crushed to 70.9px around a 104px word laid out 48px tall — three lines —
+// where the same item declared `display: block` was 16px. Every crushed nav
+// link on a real page has that shape (T-LAYOUT-FLEX-BLOCKIFY-ITEMS-1).
+ComputedStyle::Display blockify(ComputedStyle::Display display) {
+    switch (display) {
+        case ComputedStyle::Display::Inline:
+        case ComputedStyle::Display::InlineBlock:
+            return ComputedStyle::Display::Block;
+        case ComputedStyle::Display::InlineFlex:
+            return ComputedStyle::Display::Flex;
+        case ComputedStyle::Display::InlineTable:
+            return ComputedStyle::Display::Table;
+        // A table-INTERNAL box (and a caption) loses its table role entirely:
+        // CSS 2.1 §9.7's table lists each of them as computing to `block`, and
+        // CSS Display §2.7 says the same thing as "its inner display type
+        // converts to flow". A floated `table-cell` is a block, not a cell
+        // looking for a row.
+        case ComputedStyle::Display::TableRowGroup:
+        case ComputedStyle::Display::TableHeaderGroup:
+        case ComputedStyle::Display::TableFooterGroup:
+        case ComputedStyle::Display::TableRow:
+        case ComputedStyle::Display::TableCell:
+        case ComputedStyle::Display::TableColumnGroup:
+        case ComputedStyle::Display::TableColumn:
+        case ComputedStyle::Display::TableCaption:
+            return ComputedStyle::Display::Block;
+        // Already block-level, so their own equivalent; `none` generates no
+        // box to blockify. Listed rather than defaulted, so a display added
+        // later has to be placed here on purpose.
+        case ComputedStyle::Display::Block:
+        case ComputedStyle::Display::ListItem:
+        case ComputedStyle::Display::Flex:
+        case ComputedStyle::Display::Grid:
+        case ComputedStyle::Display::Table:
+        case ComputedStyle::Display::None:
+            return display;
+    }
+    return display;
+}
+
+// FLEX only, though the spec blockifies grid items by exactly the same rule.
+//
+// Grid was measured and left out rather than reasoned about. `GridBox` has no
+// intrinsic sizing of its own, and today a shrink-to-fit grid reaches the right
+// answer only because its items are often inline-level and
+// `intrinsic_content_right` trusts an inline child's laid-out x. Blockify them
+// and that route closes: a fixed `100px 200px` grid measures 200 — the widest
+// child, which is a block's rule — instead of 300. Correcting one rule to break
+// another is not a fix, so grid keeps its inline items until it can size itself
+// (T-LAYOUT-GRID-INTRINSIC-WIDTH-1 carries both numbers).
+bool establishes_flex_items(const ComputedStyle* style) {
+    if (!style) {
+        return false;
+    }
+    return style->display == ComputedStyle::Display::Flex || style->display == ComputedStyle::Display::InlineFlex;
+}
+
+// CSS 2.1 §9.7, the relationship between `display`, `position` and `float`,
+// for an element whose `display` is not `none`:
+//
+//   1. `position: absolute` or `fixed`: `float` computes to `none` and
+//      `display` is blockified;
+//   2. otherwise, a float other than `none`: `display` is blockified.
+//
+// Both are COMPUTED-value rules, for the reason the flex-item rule beside them
+// is: the render tree picks a box class from `display`, and an `inline` it is
+// handed builds an `InlineBox`, which has no width and no height to honour. A
+// floated `<a class="thumb">` with `width: 32.9%; height: 40px` therefore
+// painted nothing at all on seznam.cz, and so did every absolutely positioned
+// `<span>` (T-STYLE-BLOCKIFY-FLOAT-ABSPOS-1).
+//
+// Dropping the float of an absolute box is the same rule's other half. Layout
+// already gets that right on its own (`resolve_float_type` is told to ignore an
+// out-of-flow box, and the flows record a static position before they ask), but
+// the computed value is what script reads back, and a consumer that asks
+// `float_type` should not have to remember to ask `position` first.
+//
+// The root element is blockified by the same section and is not handled here:
+// `<html>` already defaults to block and nothing has asked for
+// `html { display: inline }`.
+void apply_display_position_float(ComputedStyle& style) {
+    if (style.display == ComputedStyle::Display::None) {
+        return;
+    }
+    const bool absolutely_positioned =
+        style.position == ComputedStyle::Position::Absolute || style.position == ComputedStyle::Position::Fixed;
+    if (absolutely_positioned) {
+        style.float_type = ComputedStyle::Float::None;
+    }
+    if (absolutely_positioned || style.float_type != ComputedStyle::Float::None) {
+        style.display = blockify(style.display);
+    }
+}
+
+// Everything that turns a cascaded style into a computed one, shared by an
+// element and its pseudo-elements so the two cannot drift apart: inheritance,
+// the web-font key, and the computed-value rules (border width, blockification).
+// `is_element` is false for a text node only; a pseudo-element is a box like an
+// element's and gets every rule.
+ComputedStyle finish_computed_style(StyleResult own, bool is_element, const ComputedStyle* parent_style,
+                                    const FontFaceRegistry* fonts,
+                                    Core::Utils::CompatibilityWarnings* compatibility_warnings) {
     // Start from the element's own computed style: every non-inherited (box)
     // property is already correct by construction, so no per-field copy list is
     // needed. Only inherited properties fall back to the parent. (Text nodes
@@ -314,9 +623,9 @@ void compute_node(const RuleIndex& index, DOM::Node* node, const ComputedStyle* 
     if (parent_style) {
         inherit_from_parent(style, *parent_style, own.overrides);
         // Custom properties inherit; the element's own values take precedence.
-        for (const auto& [name, value] : parent_style->custom_properties) {
-            style.custom_properties.emplace(name, value);
-        }
+        // An element that declares none — nearly all of them — takes a pointer
+        // to its parent's table instead of copying it entry by entry.
+        stats().custom_property_copies += style.custom_properties.inherit_from(parent_style->custom_properties);
     }
 
     // font-family is final here (cascade + inheritance done); resolve any
@@ -326,6 +635,135 @@ void compute_node(const RuleIndex& index, DOM::Node* node, const ComputedStyle* 
     }
     style.compatibility_warnings = compatibility_warnings;
 
+    // CSS 2.1 border-width: the computed value is 0 when border-style is `none`
+    // or `hidden`. This is a COMPUTED-value rule, not a paint-time one, so it
+    // belongs here rather than in the painter: a `border: 2px hidden` box must
+    // be 2px NARROWER than it would otherwise be, and layout reads the widths
+    // long before anything paints. Doing it at the end of the cascade is what
+    // makes it order-independent — `border-width: 2px; border-style: hidden`
+    // and the reverse order must agree.
+    // Per side: `border-right: none` zeroes the right width only.
+    if (!ComputedStyle::border_style_paints(style.border_style.top)) style.border_width.top = 0.0f;
+    if (!ComputedStyle::border_style_paints(style.border_style.right)) style.border_width.right = 0.0f;
+    if (!ComputedStyle::border_style_paints(style.border_style.bottom)) style.border_width.bottom = 0.0f;
+    if (!ComputedStyle::border_style_paints(style.border_style.left)) style.border_width.left = 0.0f;
+
+    // Blockification, for the same reason and in the same place as the rule
+    // above: it is a COMPUTED-value rule, so everything downstream — the render
+    // tree's choice of box class most of all — has to see the blockified value
+    // rather than rediscover it. Elements only; a text node generates an inline
+    // box by its nature, and the anonymous flex item wrapping it is the render
+    // tree's business rather than the cascade's.
+    if (is_element) {
+        const ComputedStyle::Display cascaded = style.display;
+        apply_display_position_float(style);
+        if (establishes_flex_items(parent_style)) {
+            style.display = blockify(style.display);
+        }
+        if (style.display != cascaded) {
+            style.blockified_from = cascaded;
+        }
+    }
+    return style;
+}
+
+// Elements whose `::before` / `::after` generate nothing in a browser: the
+// void elements, which have no content to put a generated box beside, and the
+// replaced elements, whose content is not the element's children. Layout
+// builds these from the tag (`TagRenderMap`) and would have nowhere to put a
+// generated child anyway.
+bool generates_pseudo_element_boxes(const DOM::Element& element) {
+    const std::string_view tag = element.get_tag_name();
+    if (Hummingbird::Html::TagMetadata::is_void_tag(tag)) {
+        return false;
+    }
+    static constexpr std::string_view kReplaced[] = {"textarea", "select", "svg",    "iframe", "video",
+                                                     "audio",    "canvas", "object", "embed"};
+    return std::find(std::begin(kReplaced), std::end(kReplaced), tag) == std::end(kReplaced);
+}
+
+// The computed style of the element's `::before` or `::after`, or null when it
+// generates no box (see `ComputedStyle::before_style` for the contract).
+std::shared_ptr<const ComputedStyle> compute_pseudo_element(const RuleIndex& index, const RuleIndex& content_index,
+                                                            const DOM::Element& element,
+                                                            const ComputedStyle& element_style, PseudoElement pseudo,
+                                                            const FontFaceRegistry* fonts,
+                                                            Core::Utils::CompatibilityWarnings* compatibility_warnings,
+                                                            const StyleValueUtils::LengthBasis& basis) {
+    // `content` defaults to `normal`, which generates nothing here, so a
+    // pseudo-element no rule gave a `content` cannot have a box: ask the small
+    // content-only index first (see `build_rule_index`).
+    if (content_index.empty ||
+        collect_matched_properties(content_index, &element, pseudo).properties.count(Property::Content) == 0) {
+        return nullptr;
+    }
+    MatchedDeclarations matched = collect_matched_properties(index, &element, pseudo);
+    ComputedStyle style = finish_computed_style(build_style_from(matched, &element, &element_style, basis, pseudo),
+                                                /*is_element=*/true, &element_style, fonts, compatibility_warnings);
+    // A string of nothing but collapsible white space (`content: " "`, the
+    // clearfix) in a box that is not `display: inline`: the box's own line
+    // holds only that white space, which CSS 2.1 §16.6.1 removes, so the box
+    // is as empty as `content: ""`. In an inline box the space joins the
+    // parent's line between two words and shows, so there it stays text.
+    //
+    // Space, tab, LF and CR: the set layout's `collapse_whitespace` collapses,
+    // so "empty" means the same thing on both sides. A form feed is not in it
+    // (CSS Text 3 §4.1 collapses spaces, tabs and segment breaks only), and
+    // `content: "\C"` is one character of text.
+    if (style.content == ComputedStyle::Content::String && style.display != ComputedStyle::Display::Inline &&
+        style.whitespace != ComputedStyle::WhiteSpace::Preserve &&
+        style.content_text.find_first_not_of(" \t\n\r") == std::string::npos) {
+        style.content = ComputedStyle::Content::EmptyString;
+        style.content_text.clear();
+    }
+    const bool has_text = style.content == ComputedStyle::Content::String;
+    if ((!has_text && style.content != ComputedStyle::Content::EmptyString) ||
+        style.display == ComputedStyle::Display::None) {
+        return nullptr;
+    }
+    if (has_text) {
+        // The style of the text inside the box: what a DOM text node there
+        // would get, which is the pseudo-element's inherited properties and
+        // no box properties of its own.
+        style.content_text_style = std::make_shared<const ComputedStyle>(
+            finish_computed_style(build_style_from({}, nullptr, &style, basis, PseudoElement::None),
+                                  /*is_element=*/false, &style, fonts, compatibility_warnings));
+    }
+    ++stats().pseudo_element_boxes;
+    return std::make_shared<const ComputedStyle>(std::move(style));
+}
+
+// What every node of one `apply` shares: the rule indexes, the fonts, and the
+// viewport the viewport units resolve against, with the flag that records
+// whether any of them did.
+struct ComputeEnvironment {
+    const RuleIndexes& indexes;
+    const FontFaceRegistry* fonts = nullptr;
+    Core::Utils::CompatibilityWarnings* compatibility_warnings = nullptr;
+    MediaContext viewport;
+    bool* viewport_used = nullptr;
+};
+
+void compute_node(const ComputeEnvironment& env, DOM::Node* node, const ComputedStyle* parent_style,
+                  std::optional<float> root_font_size) {
+    ++stats().nodes;
+    const StyleValueUtils::LengthBasis basis{root_font_size.value_or(default_computed_style().font_size), env.viewport,
+                                             env.viewport_used};
+    ComputedStyle style =
+        finish_computed_style(build_style_for(env.indexes.element, node, parent_style, basis), node->is_element(),
+                              parent_style, env.fonts, env.compatibility_warnings);
+
+    // Generated content, from the element's FINAL style: a pseudo-element
+    // inherits from it, and is a flex item if the element is a flex container.
+    const auto* element = dynamic_cast<const DOM::Element*>(node);
+    if (element && style.display != ComputedStyle::Display::None && generates_pseudo_element_boxes(*element)) {
+        style.before_style =
+            compute_pseudo_element(env.indexes.before, env.indexes.before_content, *element, style,
+                                   PseudoElement::Before, env.fonts, env.compatibility_warnings, basis);
+        style.after_style = compute_pseudo_element(env.indexes.after, env.indexes.after_content, *element, style,
+                                                   PseudoElement::After, env.fonts, env.compatibility_warnings, basis);
+    }
+
     node->set_computed_style(std::make_shared<ComputedStyle>(std::move(style)));
 
     std::optional<float> descendant_root_font_size = root_font_size;
@@ -333,8 +771,7 @@ void compute_node(const RuleIndex& index, DOM::Node* node, const ComputedStyle* 
         descendant_root_font_size = node->get_computed_style()->font_size;
     }
     for (const auto& child : node->get_children()) {
-        compute_node(index, child.get(), node->get_computed_style().get(), fonts, compatibility_warnings,
-                     descendant_root_font_size);
+        compute_node(env, child.get(), node->get_computed_style().get(), descendant_root_font_size);
     }
 }
 
@@ -345,8 +782,22 @@ void StyleEngine::apply(const Stylesheet& sheet, DOM::Node* root, const MediaCon
     if (!root) return;
     // Index the sheet once per apply (bucketed by key selector), then walk the
     // tree testing only candidate rules per element instead of the whole sheet.
-    const RuleIndex index = build_rule_index(sheet, media);
-    compute_node(index, root, nullptr, fonts, compatibility_warnings_, std::nullopt);
+    stats() = Stats{};
+    const RuleIndexes indexes{build_rule_index(sheet, media, PseudoElement::None),
+                              build_rule_index(sheet, media, PseudoElement::Before),
+                              build_rule_index(sheet, media, PseudoElement::After),
+                              build_rule_index(sheet, media, PseudoElement::Before, /*content_only=*/true),
+                              build_rule_index(sheet, media, PseudoElement::After, /*content_only=*/true)};
+    // Whether any length on the page was written in a viewport unit: then the
+    // computed styles depend on the viewport's SIZE, and a resize has to
+    // restyle, not just relayout (T-CSS-VIEWPORT-UNITS-1).
+    viewport_dependent_ = false;
+    const ComputeEnvironment env{indexes, fonts, compatibility_warnings_, media, &viewport_dependent_};
+    compute_node(env, root, nullptr, std::nullopt);
+}
+
+const StyleEngine::Stats& StyleEngine::last_apply_stats() {
+    return stats();
 }
 
 }  // namespace Hummingbird::Css

@@ -18,6 +18,11 @@ namespace Hummingbird::Engine {
 class NetworkErrorPage {
 public:
     static std::string build(std::string_view url, NetworkError error);
+
+    // Escapes text for both element content and a quoted attribute. Every
+    // engine-built error page renders AS the failed URL's document, so a URL
+    // pasted in unescaped is script running in that URL's origin.
+    static std::string escape_html(std::string_view text);
 };
 
 }  // namespace Hummingbird::Engine

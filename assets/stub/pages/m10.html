@@ -1,0 +1,2012 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <title>Hummingbird M10 &mdash; Layers</title>
+    <style>
+      body { background-color: #f4f6fb; color: #1d2433; font-family: roboto, sans-serif; margin: 0; }
+      .page { max-width: 760px; margin: 0 auto; padding: 28px 24px 48px 24px; }
+      .eyebrow { color: #b25e00; font-size: 13px; font-weight: bold; letter-spacing: 1px; }
+      h1 { color: #14213d; margin: 6px 0 10px 0; }
+      h2 { color: #14213d; font-size: 19px; margin: 0 0 6px 0; }
+      .intro { color: #3c4658; margin-bottom: 22px; }
+      .card { background-color: #ffffff; border: 1px solid #cfd8ea; border-radius: 8px; padding: 18px;
+              margin-bottom: 18px; }
+      .card-lead { color: #3c4658; margin: 0 0 14px 0; }
+      .note { color: #566174; font-size: 14px; line-height: 1.5; margin-top: 14px; }
+      code { background-color: #e8ecf4; border-radius: 3px; padding: 1px 4px; }
+      a { color: #1b5fbf; }
+
+      /* Every demo below uses the same 3 overlapping squares, so the ONLY thing
+         that differs between them is the stacking rule under test. */
+      .stage { background-color: #eef1f8; border: 1px solid #cfd8ea; border-radius: 6px;
+               height: 150px; position: relative; }
+      .sq { position: absolute; height: 90px; width: 90px; color: #ffffff; font-weight: bold;
+            padding: 6px 8px; }
+      .red { background-color: #c1121f; left: 20px; top: 20px; }
+      .green { background-color: #2a9d3f; left: 60px; top: 40px; }
+      .blue { background-color: #1b5fbf; left: 100px; top: 20px; }
+
+      /* 10.2.2 — the scroll script surface. */
+      .script-pane { background-color: #ffffff; border: 1px solid #cfd8ea; border-radius: 6px;
+                     height: 120px; overflow: auto; }
+      .pane-row { border-bottom: 1px solid #eef1f8; padding: 8px 10px; }
+      .readout { background-color: #14213d; border-radius: 4px; color: #ffffff; font-family: monospace;
+                 font-size: 13px; padding: 6px 10px; }
+
+      /* T-SCROLL-VISUAL-OVERFLOW-1 — the pane fits its wrapper; the wrapper does
+         not fit what is inside it, which is the whole point of the card. */
+      .overflow-pane { background-color: #eef1f8; border: 1px solid #cfd8ea; border-radius: 6px;
+                       height: 120px; overflow: auto; padding: 8px; }
+      .overflow-wrap { height: 40px; }
+      .overflow-tall { background-color: #ffffff; border: 1px solid #cfd8ea; border-radius: 4px;
+                       padding: 8px; }
+
+      /* 10.1.1 — fixed, sticky, and the inset shorthand. */
+      .fixed-badge { background-color: #14213d; border-radius: 6px; bottom: 16px; color: #ffffff;
+                     font-size: 13px; font-weight: bold; padding: 8px 12px; position: fixed; right: 16px; }
+      .sticky-section { background-color: #eef1f8; border: 1px solid #cfd8ea; border-radius: 6px;
+                        padding: 8px; }
+      .sticky-bar { background-color: #14213d; border-radius: 4px; color: #ffffff; font-weight: bold;
+                    padding: 8px 10px; position: sticky; top: 8px; }
+      .sticky-filler { height: 700px; }
+      .inset-stage { background-color: #eef1f8; border: 1px solid #cfd8ea; border-radius: 6px;
+                     height: 120px; position: relative; }
+      .inset-box { background-color: #1b5fbf; border-radius: 4px; color: #ffffff; font-weight: bold;
+                   inset: 12px; padding: 6px 8px; position: absolute; }
+      /* T-CSS-ABS-STATIC-1. Not one of these boxes names a `top` or a `left`:
+         every position below is the STATIC one, so a box that anchored to the
+         containing block instead would pile up in the stage's top-left corner
+         and the labels would stop describing what is on screen. */
+      .sp-stage { background-color: #eef1f8; border: 1px solid #cfd8ea; border-radius: 6px;
+                  margin: 10px 0; padding: 10px; position: relative; }
+      .sp-flow { background-color: #ffffff; border: 1px solid #cfd8ea; border-bottom: 2px solid #1b5fbf;
+                 height: 54px; padding: 6px 8px; }
+      .sp-abs { background-color: #1b5fbf; border-radius: 4px; color: #ffffff; font-weight: bold;
+                padding: 6px 8px; position: absolute; }
+      .sp-after { color: #566; padding: 6px 8px; }
+      .sp-pull { background-color: #b4315f; margin-top: -14px; }
+      .sp-line { font-size: 17px; line-height: 1.5; }
+      .sp-badge { background-color: #1b5fbf; border-radius: 4px; color: #ffffff; font-size: 13px;
+                  padding: 1px 5px; position: absolute; }
+      /* T-CSS-PERCENT-PADDING-1. `padding-top: 56.25%` is 9/16 of the WIDTH, so
+         the frame is a 16:9 box that holds nothing at all -- if the percentage
+         resolved against the height, or were dropped, the frame would collapse
+         and the poster would paint over the text below it. */
+      .pp-column { border: 1px dashed #cfd8ea; padding: 8px; width: 320px; }
+      .pp-frame { background-color: #eef1f8; padding-top: 56.25%; position: relative; }
+      .pp-poster { align-items: center; background-color: #1b5fbf; color: #ffffff; display: flex;
+                   font-weight: bold; height: 100%; justify-content: center; left: 0; position: absolute;
+                   top: 0; width: 100%; }
+      .pp-after { color: #566; padding-top: 6px; }
+      .pp-sides { background-color: #eef1f8; padding: 10% 25% 5% 50%; }
+      .pp-sides span { background-color: #b4315f; color: #ffffff; display: block; padding: 2px 4px; }
+      /* T-CSS-PERCENT-MARGIN-1 — the same rule, the other property. */
+      .pm-box { background-color: #1b5fbf; color: #ffffff; margin: 10% 0 5% 25%; padding: 4px 6px; }
+
+      /* T-CSS-PERCENT-HEIGHT-PROPAGATE-1. The other axis, and the harder one: a
+         percentage WIDTH always resolves because the containing block's width is
+         the space the box is laid out into, while its HEIGHT is known only when
+         an ancestor stated one. Every box in this block states a height so its
+         children's percentages have something real to be a fraction of. */
+      .ph-frame { border: 1px dashed #cfd8ea; height: 200px; padding: 8px; width: 320px; }
+      .ph-half { background-color: #1b5fbf; color: #ffffff; height: 50%; }
+      .ph-quarter { background-color: #b4315f; box-sizing: border-box; color: #ffffff; height: 50%;
+                    padding: 2px 4px; }
+      .ph-auto { border: 1px dashed #cfd8ea; padding: 8px; width: 320px; }
+      .ph-auto-child { background-color: #566174; color: #ffffff; height: 50%; padding: 2px 4px; }
+      .ph-slot { border: 1px solid #cfd8ea; height: 44px; width: 44px; }
+      .ph-icon { display: block; height: 100%; width: 100%; }
+      .ph-row { display: flex; width: 320px; }
+      .ph-tall { background-color: #eef1f8; box-sizing: border-box; height: 90px; padding: 2px 4px;
+                 width: 150px; }
+      .ph-short { width: 150px; }
+      .ph-fill { background-color: #1b5fbf; box-sizing: border-box; color: #ffffff; height: 100%;
+                 padding: 2px 4px; }
+
+      /* T-LAYOUT-PERCENT-WIDTH-BASIS-1. A percentage width is a fraction of the
+         containing block, not of whatever space is left after margins or a
+         flex algorithm. Each pink box shows through only where its content was
+         laid out narrower than the box itself. */
+      .pw-frame { border: 1px dashed #cfd8ea; padding: 8px; width: 320px; }
+      .pw-bar { background-color: #1b5fbf; color: #ffffff; font-size: 13px; height: 22px; margin: 4px 0;
+                width: 50%; }
+      .pw-shifted { margin-left: 25%; }
+      .pw-row { display: flex; margin: 6px 0; width: 320px; }
+      .pw-item { background-color: #b4315f; width: 50%; }
+      .pw-grown { background-color: #b4315f; flex-grow: 1; width: 100px; }
+      .pw-fill { background-color: #1b5fbf; color: #ffffff; font-size: 13px; padding: 3px 4px; }
+      /* T-LAYOUT-INPUT-PERCENT-SIZE-1. Form controls sized in percentages of a
+         dashed 320px slot; each must span the slot edge to edge. */
+      .pw-slot { border: 1px dashed #b4315f; margin: 6px 0; width: 320px; }
+      .pw-control { box-sizing: border-box; width: 100%; }
+      .pw-search { background-color: #eef1f8; height: 40px; width: 320px; }
+      .pw-search input { box-sizing: border-box; height: 100%; padding: 0 12px; width: 100%; }
+
+      /* T-CSS-STRUCTURAL-PSEUDO-1 — every rule in this block is a structural
+         pseudo-class, so if they stop matching the whole card goes flat grey
+         rather than degrading quietly. */
+      .rows { border: 1px solid #cfd8ea; border-radius: 6px; margin: 0; padding: 0; }
+      .rows div { padding: 6px 10px; }
+      .rows div:nth-child(odd) { background-color: #e8ecf4; }
+      .rows div:nth-child(even) { background-color: #ffffff; }
+      .rows div:first-child { color: #b25e00; font-weight: bold; }
+      .rows div:last-child { color: #1b5fbf; font-weight: bold; }
+      .rows div:nth-child(-n+3) { border-left: 4px solid #2a9d3f; }
+      .mixed p:nth-of-type(2) { background-color: #c1121f; color: #ffffff; }
+      .mixed span:first-of-type { font-weight: bold; }
+      .flags span { padding: 4px 8px; }
+      .flags span:not(.muted) { background-color: #2a9d3f; color: #ffffff; }
+      .flags span:only-child { background-color: #14213d; color: #ffffff; }
+
+      /* T-CSS-IDENT-ESCAPES-1 — class names written the way utility frameworks
+         write them. Every selector here contains an escape, so if escapes stop
+         being decoded the whole row goes unstyled. */
+      .escapes span { margin-right: 6px; padding: 4px 8px; }
+      .hover\:bg-black { background-color: #14213d; color: #ffffff; }
+      .md\:text-orange { color: #b25e00; font-weight: bold; }
+      .w-\[96px\] { background-color: #2a9d3f; color: #ffffff; }
+      .\32 xl\:rounded { background-color: #1b5fbf; border-radius: 8px; color: #ffffff; }
+      .caf\e9 { background-color: #c1121f; color: #ffffff; }
+
+      .fit-columns { margin-top: 12px; }
+      .fit-column { display: inline-block; vertical-align: top; margin-right: 18px;
+                    border: 1px solid #cbd5e1; padding: 6px 10px; }
+      .fit-column ul { margin: 0; padding-left: 18px; }
+      .fit-column li { background: #eef2ff; padding: 2px 4px; margin-bottom: 2px; }
+      .stretch-host { position: relative; height: 210px; margin-top: 12px;
+                      border: 1px solid #cbd5e1; background: #f8fafc; }
+      .stretch-banner { position: absolute; left: 100px; right: 100px; top: 12px;
+                        border: 2px solid #6366f1; padding: 8px; background: #fff; }
+      .stretch-banner p { margin: 0 0 8px 0; }
+      .stretch-half { width: 50%; background: #bfdbfe; padding: 4px; }
+
+      .bs-row { margin-top: 12px; }
+      .bs { display: inline-block; margin: 0 8px 8px 0; padding: 6px 10px; border-width: 3px;
+            border-color: #6366f1; font-size: 13px; }
+      .bs-solid { border-style: solid; }
+      .bs-dashed { border-style: dashed; }
+      .bs-dotted { border-style: dotted; }
+      .bs-double { border-style: double; }
+      .bs-groove { border-style: groove; }
+      .bs-ridge { border-style: ridge; }
+      .bs-inset { border-style: inset; }
+      .bs-outset { border-style: outset; }
+      .bs-hidden { border-style: hidden; }
+      .bs-none { border-style: none; }
+      .ff-demo { margin-top: 12px; }
+      .ff-col, .ff-wrap { display: flex; border: 1px solid #cbd5e1; padding: 6px;
+                          margin-bottom: 10px; background: #f8fafc; }
+      .ff-col { flex-flow: column; width: 120px; }
+      .ff-wrap { flex-flow: row wrap; width: 220px; }
+      .ff-col span, .ff-wrap span { background: #bfdbfe; padding: 4px 8px; margin: 2px; font-size: 13px; }
+      .shrink-row { display: flex; width: 150px; border: 1px solid #14213d; }
+      .shrink-fixed, .shrink-rest { width: 100px; height: 24px; }
+      .shrink-fixed { min-width: 100px; background-color: #1b5fbf; }
+      .shrink-rest { background-color: #2a9d3f; }
+      .tr-row { margin-top: 12px; }
+      .tr-chip { display: inline-block; margin: 0 10px 10px 0; padding: 6px 12px; font-size: 13px;
+                 background: #eef2ff; border: 3px solid transparent; }
+      .tr-chip-shown { border-color: #6366f1; }
+      .tr-out { display: inline-block; margin: 0 10px 10px 0; padding: 6px 12px; font-size: 13px;
+                background: #eef2ff; outline: 3px solid transparent; }
+      .tr-text { color: transparent; background: #fde68a; }
+      .img-frame { width: 220px; border: 1px solid #cbd5e1; padding: 6px; margin: 12px 0;
+                   background: #f8fafc; }
+      .img-frame img { max-width: 100%; height: auto; }
+      .img-frame-block img { display: block; }
+      .ifx-demo { margin-top: 12px; border: 1px solid #cbd5e1; padding: 8px; background: #f8fafc; }
+      .disclosure { border: 1px solid #cbd5e1; padding: 8px; width: 320px; margin: 8px 0; }
+      .disclosure .panel { display: none; padding-top: 6px; color: #1d2433; }
+      .disclosure:has(> input:checked) .panel { display: block; }
+      .disclosure:has(> input:checked) .shut { display: none; }
+      .disclosure .open-label { display: none; }
+      .disclosure:has(> input:checked) .open-label { display: inline; }
+      .rel-demo p { border: 1px solid #cbd5e1; padding: 4px; margin: 4px 0; }
+      .rel-demo p:has(.tag) { background: #e0e7ff; }
+      .attr-demo span { display: inline-block; border: 1px solid #cbd5e1; padding: 2px 6px;
+                        margin: 2px; color: #64748b; }
+      .attr-demo [data-flag] { background: #dcfce7; color: #14532d; }
+      .attr-demo [data-state=on] { background: #dbeafe; color: #1e3a8a; }
+      .attr-demo [data-state="off" i] { background: #fce7f3; color: #831843; }
+      .attr-demo [data-tags~=new] { font-weight: bold; }
+      .attr-demo [lang|=en] { border-color: #f59e0b; }
+      .attr-demo [href^="https:"] { background: #fef3c7; }
+      .attr-demo [href$=".pdf"] { color: #b91c1c; }
+      .attr-demo [href*=example] { background: #ede9fe; color: #4c1d95; }
+      .feed-card { border: 1px solid #cbd5e1; padding: 6px; width: 320px; margin: 8px 0; }
+      .feed-card .feed-body { max-height: 0; overflow: hidden; opacity: 0; }
+      .feed-card:has(>input[type=checkbox]:checked) .feed-body { max-height: none; opacity: 1; }
+      .amin-row, .amin-crush, .gap-row, .gap-none { display: flex; width: 260px;
+        border: 1px solid #cbd5e1; margin: 8px 0; }
+      .amin-row a, .amin-crush a, .gap-row span, .gap-none span { background: #e0e7ff;
+        border: 1px solid #6366f1; padding: 2px 4px; }
+      .amin-crush a { overflow: hidden; }
+      .gap-row { gap: 16px; }
+      .ifx-badge { display: inline-flex; background: #e0e7ff; border: 1px solid #6366f1;
+                   border-radius: 3px; padding: 1px 6px; font-size: 12px; }
+      .ifx-badge span { padding: 0 3px; }
+      .aim-row { border: 1px solid #cbd5e1; padding: 8px; margin-top: 8px; background: #f8fafc;
+                 width: 300px; }
+      .aim-chip { display: inline-block; background: #e0e7ff; border: 1px solid #6366f1; padding: 0 6px; }
+      .aim-gap { margin-right: 12px; }
+      .aim-tall { margin-top: 10px; margin-bottom: 14px; background: #fde68a; border-color: #f59e0b; }
+      .aim-img { width: 16px; height: 16px; margin: 0 12px; }
+      .aim-pad { padding: 0 6px; margin: 0 12px; background: #dcfce7; }
+      .ifx-block { display: block; background: #bfdbfe; padding: 1px 6px; font-size: 12px; }
+      .res-row { margin-top: 12px; }
+      .res-slot { display: inline-block; vertical-align: top; width: 200px; margin-right: 16px; }
+      .res-slot img { width: 100%; height: auto; }
+      .res-caption { color: #566174; font-size: 12px; }
+      .bii-demo { margin-top: 12px; border: 1px solid #cbd5e1; padding: 8px; background: #f8fafc; }
+      .bii-link { color: #1b5fbf; background: #e0e7ff; }
+      .bii-block { display: block; background: #bfdbfe; padding: 4px 6px; margin: 4px 0; }
+      .bii-icon { display: block; width: 48px; }
+      .bii-icon img { max-width: 100%; height: auto; }
+      .img-clamp { min-width: 200px; max-width: 100px; height: 40px; }
+      .img-ruler { width: 200px; height: 6px; background: #94a3b8; }
+</style>
+    <style>
+      .mq-row span { display: none; border: 1px solid #6366f1; background: #e0e7ff;
+                     padding: 2px 6px; margin-right: 6px; }
+      @media (min-width: 48.0625rem) { .mq-row .mq-wide { display: inline-block; } }
+      @media (max-width: 48rem) { .mq-row .mq-narrow { display: inline-block; } }
+      @media (min-width: 30em) and (max-width: 1200px) { .mq-row .mq-mid { display: inline-block; } }
+      .bf-row { position: relative; overflow: hidden; border: 1px solid #cbd5e1; padding: 8px;
+                margin-top: 8px; background: #f8fafc; }
+      .bf-thumb { float: left; width: 30%; height: 48px; margin-right: 12px; background: #6366f1; }
+      .bf-pin { position: absolute; right: 8px; top: 8px; width: 60px; height: 20px; background: #16a34a; }
+      .gc-thumb { float: left; position: relative; width: 30%; margin-right: 12px; background: #e2e8f0; }
+      .gc-thumb::before { display: block; padding-top: 56.25%; content: ""; }
+      .gc-pic { position: absolute; top: 0; left: 0; width: 100%; height: 100%; background: #6366f1; }
+      .gc-icon::before { display: inline-block; width: 14px; height: 14px; background: #f59e0b; content: ""; }
+      .gc-fix { border: 1px solid #cbd5e1; padding: 8px; margin-top: 8px; background: #f8fafc; }
+      .gc-fix::after { display: block; clear: both; height: 10px; background: #f59e0b; content: ""; }
+      .gc-float { float: left; width: 60px; height: 48px; margin-right: 12px; background: #16a34a; }
+      .gt-crumb { border: 1px solid #cbd5e1; padding: 8px; background: #f8fafc; white-space: nowrap; }
+      .gt-crumb a:not(:last-child)::after { content: "\00BB"; display: inline-block; padding: 0 4px;
+                                            color: #64748b; }
+      .gt-tags span:not(:last-child)::after { content: " | "; color: #64748b; }
+      .gt-new::before { content: "new "; text-transform: uppercase; letter-spacing: 2px; color: #b45309;
+                        font-weight: bold; }
+      .gt-quote::before { content: "\201E"; }
+      .gt-quote::after { content: "\201C"; }
+      .gt-narrow { width: 220px; border: 1px solid #cbd5e1; padding: 8px; margin-top: 8px; background: #f8fafc; }
+      .gt-narrow span::after { content: " and these five words are generated"; color: #b45309; }
+      .gt-no-counter::before { content: counter(item); }
+      .gt-no-attr::before { content: attr(title); }
+      .gt-no-url::before { content: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12'%3E%3Crect width='12' height='12' fill='red'/%3E%3C/svg%3E"); }
+      .gt-no-quote::before { content: open-quote; }
+      .gt-no-mixed::before { content: "(" attr(title) ")"; }
+      .dt-row { border: 1px solid #cbd5e1; padding: 8px; margin-top: 8px; background: #f8fafc; }
+      .dt-table { display: table; border: 2px solid #6366f1; padding: 6px; background: #eef2ff; }
+      .dt-float { float: left; width: 40px; height: 72px; margin-right: 8px; background: #16a34a; }
+      .dt-center { display: table; margin: 0 auto; border: 2px solid #f59e0b; padding: 4px 8px;
+                   background: #fffbeb; }
+      .dt-inline { display: inline-table; border: 2px solid #6366f1; padding: 0 4px; background: #eef2ff; }
+      .dt-cell { display: table-cell; border: 2px solid #94a3b8; padding: 4px; }
+    </style>
+  </head>
+  <body>
+    <div class="page">
+      <p class="eyebrow">M10 &mdash; LAYERS</p>
+      <h1>What is on top of what</h1>
+      <p class="intro">Before milestone 10 this browser decided paint order one parent at a time: each box sorted
+      its own children by <code>z-index</code> and that was the whole model. It is now the real CSS 2.1 Appendix E
+      order, built as one list for the whole document &mdash; which is also the list hit-testing walks backwards, so
+      what you click is always what you see.</p>
+      <p class="note">Every card below states its layering with a <code>style</code> attribute rather than a class,
+      which is also a demo: until this page was first looked at, the engine ignored the <code>style</code> attribute
+      entirely. It now takes part in the cascade, outranking any selector.</p>
+      <p class="note">Added in M10: repeatable flex shrinking across layout passes; the blue and green
+      bars below demonstrate the existing minimum-width rule.</p>
+
+      <div class="card">
+        <h2>z-index sorts the layers</h2>
+        <p class="card-lead">Blue names the largest <code>z-index</code>, so it is on top even though red comes
+        after it in the document. Click the overlap: the browser reports the same box your eye picks.</p>
+        <div class="stage">
+          <div class="sq blue" style="z-index: 3">blue z:3</div>
+          <div class="sq green" style="z-index: 2">green z:2</div>
+          <div class="sq red" style="z-index: 1">red z:1</div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>Same z-index &rarr; document order wins</h2>
+        <p class="card-lead">All three name <code>z-index: 1</code>. Nothing separates them but the order they are
+        written in, so the last one written is on top. This is what a stack of same-z overlays relies on.</p>
+        <div class="stage">
+          <div class="sq red" style="z-index: 1">red, first</div>
+          <div class="sq green" style="z-index: 1">green, second</div>
+          <div class="sq blue" style="z-index: 1">blue, third</div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>A negative z-index goes behind its parent</h2>
+        <p class="card-lead">The white panel below is a plain, unpositioned box &mdash; it establishes no stacking
+        context. So the <code>z-index: -1</code> square inside it is not sorted against its siblings at all: it
+        hoists out to the nearest real context and paints <em>behind the panel&rsquo;s own background</em>. The old
+        sibling sort could not express this, because a parent could only reorder its children among themselves.</p>
+        <div class="stage">
+          <div style="background-color: #ffffff; border: 1px solid #9aa7bd; height: 110px; margin: 20px;">
+            <div class="sq red" style="z-index: -1; left: 60px; top: 40px;">hidden behind</div>
+            <p style="margin: 8px 10px;">This panel&rsquo;s background covers the red square.</p>
+          </div>
+        </div>
+        <p class="note">Give the panel a <code>position</code> and a <code>z-index</code> and the red square
+        reappears in front of the page background but behind the panel&rsquo;s text &mdash; because the panel would
+        then be a stacking context, and the square could no longer escape it.</p>
+      </div>
+
+      <div class="card">
+        <h2><code>z-index: auto</code> is not <code>z-index: 0</code></h2>
+        <p class="card-lead">The green square below names <code>z-index: 9</code> but sits inside a
+        <code>position: relative</code> box with no z-index of its own. That box is <em>not</em> a stacking context,
+        so the green square competes directly with the blue square outside it &mdash; and 9 beats 2, so green wins.</p>
+        <div class="stage">
+          <div style="position: relative;">
+            <div class="sq green" style="z-index: 9">green z:9, nested</div>
+          </div>
+          <div class="sq blue" style="z-index: 2">blue z:2</div>
+        </div>
+        <p class="card-lead" style="margin-top: 14px;">Now the same markup with <code>z-index: 0</code> added to the
+        wrapper. That single declaration makes it a stacking context, sealing the green square inside: its 9 is only
+        compared with its siblings, and the whole wrapper sorts as one unit at 0 &mdash; below blue&rsquo;s 2.</p>
+        <div class="stage">
+          <div style="position: relative; z-index: 0;">
+            <div class="sq green" style="z-index: 9">green z:9, sealed</div>
+          </div>
+          <div class="sq blue" style="z-index: 2">blue z:2</div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>Positioned content paints above every in-flow box</h2>
+        <p class="card-lead">No z-index anywhere here. The tinted box is merely <code>position: relative</code>,
+        which is enough to lift it above <em>all</em> unpositioned content in its context &mdash; including the grey
+        box written after it. This is why &ldquo;add position: relative to bring it forward&rdquo; works.</p>
+        <div style="height: 90px; position: relative;">
+          <div style="background-color: #fca311; height: 60px; left: 30px; position: relative; top: 20px;
+                      width: 200px;">position: relative</div>
+          <div style="background-color: #9aa7bd; height: 60px; margin-top: -50px; margin-left: 120px;
+                      width: 200px;">plain block, written later</div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>Text is never buried by a later background</h2>
+        <p class="card-lead">Appendix E paints every block background first, then floats, then inline content. The
+        grey box below overlaps the paragraph above it &mdash; but the paragraph&rsquo;s text still reads, because
+        text belongs to a later pass than any block background in the same stacking context.</p>
+        <p style="margin: 0;">This sentence is overlapped by the box below it and must stay legible.</p>
+        <div style="background-color: #d8dfec; height: 40px; margin-top: -18px; width: 320px;"></div>
+      </div>
+
+      <div class="card">
+        <h2><code>position: fixed</code> &mdash; anchored to the window</h2>
+        <p class="card-lead">The dark badge in the bottom-right corner is fixed. Scroll this page: it does not move,
+        because its containing block is the viewport rather than anything that contains it in the document. It also
+        takes no space in the flow &mdash; nothing here shifted to make room &mdash; and it is clickable where it is
+        drawn, not where it would have been.</p>
+        <p class="note">It needs no <code>z-index</code> to sit on top: <code>fixed</code> always establishes a
+        stacking context, so it lands in the last pass regardless.</p>
+      </div>
+
+      <div class="card">
+        <h2><code>position: sticky</code> &mdash; three states</h2>
+        <p class="card-lead">The bar below is <code>position: sticky; top: 8px</code> inside the tinted section.
+        Scroll slowly and watch it do three different things: sit still in the flow until you reach it, hold the
+        top edge while the section slides past behind it, then <em>release</em> and leave with the end of the
+        section instead of following you down the page.</p>
+        <div class="sticky-section">
+          <div class="sticky-bar">sticky: top 8px &mdash; scroll me</div>
+          <p class="note">Section content. The bar above holds the top edge while this scrolls past, and stops
+          holding it the moment this section's bottom edge arrives &mdash; that release is what keeps stacked
+          section headers from piling up.</p>
+          <div class="sticky-filler"></div>
+          <p class="note">End of the section. The bar leaves with this edge.</p>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>The <code>inset</code> shorthand</h2>
+        <p class="card-lead">The blue frame below is an absolutely-positioned box with nothing but
+        <code>inset: 12px</code> on it, which expands to all four offsets and stretches it to its container.
+        Previously the declaration was dropped as unsupported and the box collapsed into the top-left corner.</p>
+        <div class="inset-stage">
+          <div class="inset-box">inset: 12px</div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>A box that reserves space for content it does not contain</h2>
+        <p class="card-lead">A percentage padding is a fraction of the containing block&rsquo;s
+          <strong>width</strong> &mdash; on <em>every</em> side, <code>padding-top</code> and
+          <code>padding-bottom</code> included. That looks like a quirk and is actually the whole
+          mechanism behind the aspect-ratio box: <code>padding-top: 56.25%</code> is 9/16, so a
+          container with no content at all becomes a 16:9 hole for a video or an embed to fill.
+          The engine dropped percentage padding entirely, so the container reserved nothing and a
+          novinky.cz article had its video poster painted straight over three paragraphs.</p>
+        <div class="pp-column">
+          <div class="pp-frame"><div class="pp-poster">16:9, and empty</div></div>
+          <p class="pp-after">This line sits below the frame, not under it.</p>
+        </div>
+        <p class="note">The column&rsquo;s content box is 320px wide, so the blue box should be
+          <strong>180px tall</strong> &mdash; 9/16 of the width, never of the height &mdash; and the
+          sentence below it must be clear of it. A collapsed frame would put that sentence behind
+          the blue box, which is the reported bug.</p>
+        <div class="pp-column">
+          <div class="pp-sides"><span>padding: 10% 25% 5% 50%</span></div>
+        </div>
+        <p class="note">All four sides measure against that same 320px width: 32px above the pink
+          strip, 160px to its left, 80px to its right, 16px below. If the top and bottom resolved
+          against the height instead they would collapse towards nothing, and the strip would sit
+          against the top of its grey box rather than below a band of space.</p>
+
+        <p class="card-lead">Margins follow the same rule, and were dropped the same way:
+          <code>margin: 10% 0 5% 25%</code> on the blue box below.</p>
+        <div class="pp-column">
+          <div class="pm-box">margin: 10% 0 5% 25%</div>
+        </div>
+        <p class="note">Against the same 320px: 32px of space above the blue box, 80px to its left,
+          16px below. The right margin is <code>0</code>, and the 9px still showing on that side is
+          the dashed container&rsquo;s own <code>padding: 8px</code> and 1px border &mdash; a margin
+          is measured from the container&rsquo;s <em>content</em> box, so zero can never reach as far
+          as the dashes. The same 9px is on the left too; it is simply buried under the 80px.</p>
+        <p class="note">A margin also has an <code>auto</code> state that padding does not, and a
+          percentage is a real value, so it wins &mdash; a box like this one is offset by its
+          percentage rather than centred by any <code>auto</code> underneath it.</p>
+      </div>
+
+      <div class="card">
+        <h2>A percentage height needs a height to be a percentage of</h2>
+        <p class="card-lead">A percentage <em>width</em> always resolves, because the containing
+          block&rsquo;s width is the space a box is handed. Its <em>height</em> is not: a block is
+          normally as tall as whatever is inside it, and a fraction of that would grow with its own
+          content. So <code>height: 50%</code> resolves only when an ancestor actually stated a
+          height, and this engine never carried that number down &mdash; every block child was laid
+          out against a containing-block height of zero.</p>
+        <div class="ph-frame">
+          <div class="ph-half">height: 50% of the 200px frame
+            <div class="ph-quarter">and 50% of that</div>
+          </div>
+        </div>
+        <p class="note">The dashed frame is <strong>200px</strong> tall inside its padding, so the
+          blue box is <strong>100px</strong> and the pink box inside it is <strong>50px</strong>.
+          The second step is the interesting one: a percentage height that resolved is itself
+          definite, which is what makes the usual <code>html, body, #app { height: 100% }</code>
+          ladder work at all.</p>
+        <p class="note">That ladder starts one rung above anything this page can show. Its first
+          percentage is against the <em>viewport</em>, and the box that has to say so is the
+          document container the parser puts around <code>&lt;html&gt;</code> &mdash; not a CSS box,
+          so it states no height and establishes no containing block of its own. It answered
+          &ldquo;no height&rdquo; instead of passing the viewport on, so the chain never started and
+          every rung came out <strong>zero</strong>: a blank page rather than a mis-sized one.
+          Demonstrating it here would mean making this document exactly one screen tall, so it is
+          pinned by a fixture (<code>TheFullHeightLadderResolvesFromTheViewportDown</code>) instead
+          of by a card.</p>
+
+        <div class="ph-auto">
+          <div class="ph-auto-child">height: 50% of nothing in particular</div>
+        </div>
+        <p class="note">The same declaration against a container with <em>no</em> stated height. The
+          grey box must stay exactly as tall as its own line of text: a height that came from content
+          is not something a percentage may be taken of, and taking it anyway is how a box ends up
+          scaling with the page &mdash; the shape that put Wikipedia&rsquo;s page container 11,994px
+          above the top of the document.</p>
+
+        <div class="ph-slot"><img class="ph-icon" src="assets/icons/not-a-real-file.png" width="44" height="100"
+             alt="a 44&times;100 icon in a 44&times;44 slot"></div>
+        <p class="note">A 44&times;44 slot holding an image whose own shape is 44&times;100, asked to
+          be <code>width: 100%; height: 100%</code>. On a box an unresolved percentage height is
+          invisible &mdash; it falls back to the content height and there is no content &mdash; but
+          on an image <code>auto</code> means &ldquo;take the height from the width through the
+          intrinsic ratio&rdquo;, so this square used to render <strong>100px tall</strong> and shove
+          everything below it down. It is the report this work was filed from.</p>
+
+        <div class="ph-row">
+          <div class="ph-tall">90px tall, and nothing else is</div>
+          <div class="ph-short"><div class="ph-fill">height: 100%</div></div>
+        </div>
+        <p class="note">The right-hand item states no height at all: <code>align-items: stretch</code>
+          grows it to match its neighbour, which happens <em>after</em> its children were laid out.
+          The blue box asking for <code>height: 100%</code> has to be the full
+          <strong>90px</strong> &mdash; a stretched item is definite because the line supplied the
+          number, and the item is now laid out again knowing it rather than being quietly resized
+          around stale contents. Table cells stretched to their row and grid items stretched to their
+          track had the same gap, and are fixed the same way.</p>
+      </div>
+
+      <div class="card">
+        <h2>A percentage width is a fraction of the containing block</h2>
+        <p class="card-lead">Not of the space left once the box&rsquo;s own margins came out, and not of
+          the size a flex container already gave it. Each pink box below shows only where its
+          content was laid out narrower than the box itself, so a correct card has no pink in it.</p>
+        <div class="pw-frame">
+          <div class="pw-bar">width: 50%</div>
+          <div class="pw-bar pw-shifted">+ margin-left: 25%</div>
+        </div>
+        <p class="note">Both bars are <strong>160px</strong>: half of the 320px frame. The second one
+          used to be <strong>120px</strong>, half of the 240px its margin left over.</p>
+        <div class="pw-row"><div class="pw-item"><div class="pw-fill">a width: 50% flex item</div></div></div>
+        <div class="pw-row"><div class="pw-grown"><div class="pw-fill">width: 100px; flex-grow: 1</div></div></div>
+        <p class="note">A flex item is laid out at the size the flex algorithm chose. The first item
+          resolved its <code>50%</code> a second time against its own 160px and drew its content
+          <strong>80px</strong> wide, a quarter of the row; the second drew its content at its
+          100px base size inside a box grown to 320. On seznam.cz that put the whole left news
+          column in a strip half its width.</p>
+        <div class="pw-slot"><input class="pw-control" placeholder="input, width: 100%"></div>
+        <div class="pw-slot"><button class="pw-control">button, width: 100%</button></div>
+        <div class="pw-slot"><select style="margin-left: 160px; width: 40%"><option>select, 40%</option></select></div>
+        <div class="pw-search"><input placeholder="width: 100%; height: 100% of a 40px bar"></div>
+        <p class="note">Form controls are measured at their content width first and then laid out
+          again for real. A percentage <em>width</em> on its own never asked for that second pass,
+          so the input and the button stayed as wide as their text inside a 320px slot; both now
+          reach its right-hand edge. The select starts halfway along and is <code>40%</code> of
+          the slot, <strong>128px</strong> plus 18px of padding and border, so it stops 14px short
+          of the edge; it used to be 40% of the 160px its margin left over, and stopped near the
+          middle of the remaining half. The last box is seznam.cz&rsquo;s search field, a
+          <code>width: 100%; height: 100%</code> input in a 40px bar, which was a 54&times;6px stub
+          on the live page. There it also sits inside a <code>&lt;label&gt;</code>, which this
+          engine still lays out as a block, so on seznam.cz the height cannot pass through yet.</p>
+      </div>
+
+      <div class="card">
+        <h2>An absolute box with no offsets stays where it would have been</h2>
+        <p class="card-lead">An <code>auto</code> inset does not mean zero. It means &ldquo;the
+          <strong>static position</strong>&rdquo; &mdash; where the box would have sat had it never
+          been taken out of flow. The engine read <code>auto</code> as zero and pinned every such box
+          to its containing block&rsquo;s top-left corner, which is why DuckDuckGo&rsquo;s header logo
+          (<code>position: absolute; margin-top: -8px</code>, no <code>top</code>) rendered ~9px too
+          high, and it is one of the two causes behind the seznam.cz overlap class.</p>
+        <div class="sp-stage">
+          <div class="sp-flow">A 54px block in normal flow. The blue rule is its bottom edge.</div>
+          <div class="sp-abs">top: auto; left: auto</div>
+          <div class="sp-after">&hellip; and this in-flow block sits directly under the 54px one,
+            because the absolute box between them reserved no space at all.</div>
+        </div>
+        <p class="note">The blue box should sit <strong>flush against the blue rule</strong>, at the
+          stage&rsquo;s left padding &mdash; the corner where the next in-flow block begins. Pinned to
+          the top-left corner instead, it would cover the first line of text, which is the bug.</p>
+
+        <div class="sp-stage">
+          <div class="sp-flow">The same block, and the same absolute box &mdash; but pulled up by
+            <code>margin-top: -14px</code>.</div>
+          <div class="sp-abs sp-pull">margin-top: -14px</div>
+        </div>
+        <p class="note">A margin is measured <em>from</em> the static position, so this one should
+          straddle the rule: 14px above where the box above it sits. That is the DuckDuckGo logo,
+          and a box anchored to the corner has nothing to be pulled up from.</p>
+
+        <p class="sp-line">The anchor is a point in the line, not a corner of the box: this sentence
+          contains <span class="sp-badge">an absolute badge</span> and the words it now hides are
+          still in the line underneath it &mdash; an out-of-flow box paints over its neighbours
+          instead of pushing them along.</p>
+        <p class="note">So the badge belongs immediately after &ldquo;contains&rdquo;, where its
+          <code>&lt;span&gt;</code> actually sits, and the line must be no taller for it and must not
+          break around it &mdash; an out-of-flow box takes no room on the line it merely remembers.
+          (The sentence reading oddly is the point: those words are painted over, not dropped.)</p>
+      </div>
+
+      <div class="card">
+        <h2>A closed box stays closed when its rows hold positioned pieces</h2>
+        <p style="margin: 0 0 4px 0">Both grey frames hold a box that is 0px high with
+          <code>overflow: hidden</code> around three 24px rows, then a green bar. 1: each row is
+          <code>position: relative</code> and holds an absolutely positioned blue square, placed
+          against its row. Nothing of the rows may show: the green bar sits directly under the
+          top edge of the frame. Before the fix the rows and squares were painted over the green
+          bar (the "TV program" box on seznam.cz). 2: the orange square is positioned against the
+          grey FRAME, which is outside the closed box, so the closed box may not hide it: it shows
+          at the right, over the green bar, and here the rows show too.</p>
+        <div style="width: 300px; margin: 0 0 8px 0; border: 1px solid #94a3b8">
+          <div style="max-height: 0; overflow: hidden">
+            <div style="position: relative; height: 24px">1 hidden row<span style="position: absolute; right: 4px; top: 2px; width: 20px; height: 20px; background: #60a5fa"></span></div>
+            <div style="position: relative; height: 24px">1 hidden row<span style="position: absolute; right: 4px; top: 2px; width: 20px; height: 20px; background: #60a5fa"></span></div>
+            <div style="position: relative; height: 24px">1 hidden row<span style="position: absolute; right: 4px; top: 2px; width: 20px; height: 20px; background: #60a5fa"></span></div>
+          </div>
+          <div style="height: 30px; background: #bbf7d0">1 green bar</div>
+        </div>
+        <div style="position: relative; width: 300px; margin: 0 0 60px 0; border: 1px solid #94a3b8">
+          <div style="max-height: 0; overflow: hidden">
+            <div style="height: 24px">2 row<span style="position: absolute; right: 4px; top: 5px; width: 20px; height: 20px; background: #fb923c"></span></div>
+            <div style="height: 24px">2 row</div>
+            <div style="height: 24px">2 row</div>
+          </div>
+          <div style="height: 30px; background: #bbf7d0">2 green bar</div>
+        </div>
+        <p class="note">Added in M10: a box with <code>overflow: hidden</code> and no
+          <code>position</code> of its own stops clipping only when something absolutely positioned
+          inside it is placed against a box OUTSIDE it. Only half of that case is right: in frame 2
+          the three rows should still be hidden and only the orange square shown; the engine shows
+          both (T-PAINT-ABSOLUTE-ESCAPES-CLIP-1).</p>
+      </div>
+
+      <div class="card">
+        <h2>A <code>&lt;select&gt;</code> is a control, not a list</h2>
+        <p class="card-lead">Until this landed the engine had never heard of <code>&lt;select&gt;</code>, so a
+        drop-down was a plain block and every <code>&lt;option&gt;</code> was a plain block containing text.
+        DuckDuckGo&rsquo;s region picker laid out 2250px tall and pushed the search results off the bottom of it.
+        The two below carry 12 and 5 options respectively.</p>
+        <p><select name="kl">
+          <option value="">All Regions</option>
+          <option value="ar-es">Argentina</option>
+          <option value="au-en">Australia</option>
+          <option value="at-de">Austria</option>
+          <option value="be-fr">Belgium (fr)</option>
+          <option value="br-pt">Brazil</option>
+          <option value="cz-cs">Czech Republic</option>
+          <option value="de-de">Germany</option>
+          <option value="hk-tzh">Hong Kong</option>
+          <option value="us-en">US (English)</option>
+          <option value="uk-en">United Kingdom</option>
+          <option value="vn-en">Vietnam (en)</option>
+        </select>
+        <select name="df">
+          <option value="">Any Time</option>
+          <option value="d">Past Day</option>
+          <option value="w" selected="">Past Week</option>
+          <option value="m">Past Month</option>
+          <option value="y">Past Year</option>
+        </select></p>
+        <p class="note">The first shows its first option, the second shows the one marked
+        <code>selected</code>. Each sizes itself to its widest option rather than its current one, so picking a
+        different country would not resize the control. <strong>Neither opens yet</strong> &mdash; the popup list,
+        the change event, and including the value in a form submission are a separate story.</p>
+      </div>
+
+      <div class="card">
+        <h2>Selectors that count siblings</h2>
+        <p class="card-lead">Zebra stripes, a highlighted first and last row, and a green rule down the first three
+        &mdash; none of which is marked up. There is no class on any row below; every colour comes from
+        <code>:nth-child()</code>, <code>:first-child</code> and <code>:last-child</code> asking where the element
+        sits among its siblings.</p>
+        <div class="rows">
+          <div>first row &mdash; :first-child</div>
+          <div>second row</div>
+          <div>third row &mdash; last of :nth-child(-n+3)</div>
+          <div>fourth row</div>
+          <div>fifth row</div>
+          <div>sixth row &mdash; :last-child</div>
+        </div>
+        <p class="note">Until now these rules were <em>dropped</em>. Since story 10.5.1 a selector the engine cannot
+        evaluate correctly matches nothing at all &mdash; the right answer, but it meant a modern stylesheet lost
+        every rule hung off one of these, and a page like this rendered as six identical grey rows.</p>
+      </div>
+
+      <div class="card">
+        <h2><code>of-type</code> counts its own kind, <code>:not()</code> takes the complement</h2>
+        <p class="card-lead">In the run below the red paragraph is <code>p:nth-of-type(2)</code>. It is the
+        <em>fourth</em> child of its container but only the second <code>&lt;p&gt;</code>, so an implementation that
+        counted children rather than types would colour the wrong line.</p>
+        <div class="mixed">
+          <p>paragraph one</p>
+          <span>a span sits between them</span>
+          <p>paragraph two &mdash; second of its type</p>
+          <span>another span</span>
+          <p>paragraph three</p>
+        </div>
+        <p class="card-lead" style="margin-top: 14px;">The tags below are styled by <code>span:not(.muted)</code>
+        &mdash; the complement of a class, which is the case that used to come out exactly inverted: before story
+        10.5.1 the <code>:not()</code> was discarded and the rule styled precisely the elements the author had
+        excluded.</p>
+        <p class="flags"><span>shown</span> <span class="muted">muted</span> <span>shown</span></p>
+        <p class="flags"><span>an only child &mdash; :only-child wins over :not()</span></p>
+      </div>
+
+      <div class="card">
+        <h2>Class names with punctuation in them</h2>
+        <p class="card-lead">Every tag below is styled by a rule whose class name contains an escaped character
+        &mdash; a colon, brackets, a leading digit, an accent. That is how Tailwind and every utility framework
+        after it write variants: <code>hover:bg-black</code> is a single class name, and CSS spells the colon
+        inside it <code>\:</code>.</p>
+        <p class="escapes"><span class="hover:bg-black">hover:bg-black</span>
+        <span class="md:text-orange">md:text-orange</span>
+        <span class="w-[96px]">w-[96px]</span>
+        <span class="2xl:rounded">2xl:rounded</span>
+        <span class="café">café</span></p>
+        <p class="note">The tokenizer used to skip <code>\</code> as an unknown character, so
+        <code>.hover\:bg-black</code> read as the class <code>hover</code> followed by a pseudo-class called
+        <code>bg-black</code> &mdash; which it did not recognise, so the whole rule was dropped. One browsing
+        session logged 555 distinct &ldquo;unsupported selector&rdquo; names and about 500 of them were class
+        names of this shape, not selectors at all. The last tag needs no escape from the author, only from this
+        engine: <code>café</code> is a perfectly ordinary class name, and identifiers used to stop at the first
+        non-ASCII byte.</p>
+      </div>
+
+      <div class="card">
+        <h2>Named characters, all 2231 of them</h2>
+        <p class="card-lead">Every accented character below is written as a named reference in the source
+        &mdash; <code>&amp;eacute;</code>, <code>&amp;scaron;</code>, <code>&amp;uuml;</code> &mdash; not as a
+        literal character. Until this landed the engine knew 32 names out of HTML&rsquo;s 2231, and everything
+        outside that set rendered as its own source text.</p>
+        <p>French: caf&eacute;, cr&egrave;me br&ucirc;l&eacute;e, na&iuml;ve, &ccedil;a va, h&ocirc;tel</p>
+        <p>Czech: p&rcaron;&iacute;li&scaron; &zcaron;lu&tcaron;ou&ccaron;k&yacute; k&uring;&ncaron;</p>
+        <p>German: Gr&ouml;&szlig;e, sch&ouml;n, &uuml;ber, Stra&szlig;e</p>
+        <p>Spanish: ma&ntilde;ana, se&ntilde;or, &iexcl;hola!, &iquest;qu&eacute;?</p>
+        <p>Maths and marks: &alpha; &beta; &pi; &sum; &radic; &ne; &le; &ge; &infin; &dagger; &permil; &frac12;</p>
+        <p class="note">Two subtleties the table forces. <strong>106 names have no trailing semicolon</strong>
+        &mdash; <code>&amp;amp</code>, <code>&amp;copy</code>, <code>&amp;nbsp</code> &mdash; so decoding cannot
+        just read up to the next <code>;</code>; it matches the longest name it can, which is why
+        <code>&amp;notin;</code> is &notin; and not &not;<code>in;</code>. And <strong>93 names produce two
+        code points</strong> rather than one: <code>&amp;NotEqualTilde;</code> is &NotEqualTilde;, a character
+        plus a combining slash.</p>
+        <p class="note"><strong>Some of the characters above are boxes, and that is a different bug.</strong>
+        Decoding and drawing are separate capabilities: <code>&amp;notin;</code> and
+        <code>&amp;NotEqualTilde;</code> arrive perfectly correct and then find no glyph, because this browser
+        ships one font family and has no fallback chain yet (milestone 11.4.1). The accented Latin above renders
+        because Roboto covers it. A detail worth knowing for whoever builds that chain: the bundled
+        <em>weights</em> differ &mdash; <code>Roboto-Bold</code> has no <code>&amp;rarr;</code> while
+        <code>Roboto-Regular</code> does, so the same character can render in a paragraph and box in a heading.</p>
+
+        <p class="note">In an attribute the same text can mean something else. A link to
+        <code>?page=1&amp;copy=2</code> keeps its literal <code>&amp;copy</code>, because a semicolon-less name
+        followed by <code>=</code> is a query parameter, not a character. <a href="?page=1&copy=2">This link</a>
+        should still point at <code>?page=1&amp;copy=2</code> &mdash; if it points at
+        <code>?page=1&copy;=2</code> the rule is broken.</p>
+      </div>
+
+      <div class="card">
+        <h2>Scrolling reaches what it can actually see</h2>
+        <p class="card-lead">Scroll geometry used to measure only a container&rsquo;s <em>direct children</em>.
+        A child that fits was taken as proof that nothing overflowed &mdash; even when that child held a
+        grandchild spilling well past it. The pane below is 120px tall and its inner wrapper fits inside it;
+        the striped block inside <em>that</em> does not. <strong>It should scroll.</strong></p>
+        <div class="overflow-pane">
+          <div class="overflow-wrap">
+            <div class="overflow-tall">
+              <p>1 &mdash; the wrapper around me fits the pane exactly&hellip;</p>
+              <p>2 &mdash; &hellip;but I am far taller than it is,</p>
+              <p>3 &mdash; so the pane has to count me as reachable content.</p>
+              <p>4 &mdash; before this landed, the pane reported nothing to scroll</p>
+              <p>5 &mdash; and everything from here down was painted but unreachable.</p>
+              <p>6 &mdash; you have reached the bottom.</p>
+            </div>
+          </div>
+        </div>
+        <p class="note">The same missing model broke <strong>where a wheel turn goes</strong>. Routing pruned any
+        subtree whose ancestor box missed the pointer, but <code>overflow: visible</code> lets a descendant paint
+        outside its ancestor &mdash; so a pane plainly visible under the cursor could be skipped before it was
+        ever considered. Both now read one visual-overflow rect, which is why they cannot disagree.</p>
+        <p class="note">Two things deliberately do <em>not</em> extend a scroll range. Content inside an
+        <code>overflow: hidden</code> descendant is clipped away, so there is nothing to scroll to; and a
+        <code>position: fixed</code> box never moves when an ancestor scrolls, so counting it would add scroll
+        distance that can never be used up &mdash; the badge in the corner of this page is exactly that case.</p>
+      </div>
+
+      <div class="card">
+        <h2>Scripts can read and move the scroll position</h2>
+        <p class="card-lead">Until this landed, <code>scrollTop</code>, <code>scrollHeight</code>,
+        <code>scrollIntoView</code> and <code>window.scrollY</code> did not exist at all &mdash; reading one gave
+        <code>undefined</code>, and a page doing arithmetic on it got <code>NaN</code>. The buttons below drive
+        the pane; the readout under them is live and updates from the <code>scroll</code> event.</p>
+
+        <div id="scroll-pane" class="script-pane">
+          <div class="pane-row">row 1</div>
+          <div class="pane-row">row 2</div>
+          <div class="pane-row">row 3</div>
+          <div class="pane-row">row 4</div>
+          <div class="pane-row" id="scroll-target">row 5 &mdash; the scrollIntoView target</div>
+          <div class="pane-row">row 6</div>
+          <div class="pane-row">row 7</div>
+          <div class="pane-row">row 8</div>
+        </div>
+
+        <p>
+          <button id="scroll-down">scrollBy(+60)</button>
+          <button id="scroll-up">scrollBy(-60)</button>
+          <button id="scroll-top">scrollTo(0)</button>
+          <button id="scroll-bottom">scrollTop = 1e9</button>
+          <button id="scroll-into">row 5.scrollIntoView()</button>
+        </p>
+        <p>
+          <button id="scroll-timer">Timer: top after 250ms</button>
+          <button id="scroll-frame">Animation frame: bottom</button>
+        </p>
+        <p class="note">Added in M10: timer and <code>requestAnimationFrame</code> callbacks that only
+        scroll repaint in that same tick. The timer exposes row 1; the animation frame exposes row 8.
+        These callbacks change no text or styles. Their <code>scroll</code> event fires on the next frame,
+        as browsers order it, and the listener updates the readout, at most once per container per frame.</p>
+        <p class="readout" id="scroll-readout">scrollTop 0 &middot; scrollHeight 0 &middot; clientHeight 0</p>
+        <p class="readout" id="scroll-events">scroll events: 0 &middot; window.scrollY: 0</p>
+        <p class="readout" id="viewport-scroll-events">viewport scroll events: 0 &middot; scroll this page to see the event path</p>
+        <p class="note">Added in M10: viewport scroll targets <code>document</code>, then bubbles to
+        <code>window</code>. Scroll the page and the readout shows Window capture (phase 1), Document target
+        (phase 2), and Window bubble (phase 3), once each. Scrolling only the pane does not change that readout.</p>
+
+        <p class="note"><strong>Two of those buttons are the interesting ones.</strong>
+        <code>scrollTop = 1e9</code> must land at the bottom rather than storing an impossible offset &mdash;
+        that is how a chat or log pane scrolls to its end, and the readout should show
+        <code>scrollTop</code> equal to <code>scrollHeight &minus; clientHeight</code>, not a billion.</p>
+
+        <p class="note"><code>scrollIntoView()</code> moves <strong>every scroll container between the row and
+        the window</strong>, not just one. With no argument it means <code>block: "start"</code>, so it aligns
+        the row to the top of the pane <em>and</em> the pane to the top of the page &mdash; both will move, and
+        that is what a real browser does. The half that matters for Wikipedia is the pane: its article sits in
+        its own scroll container, so a version that only moved the document would leave the reader looking at
+        exactly the same text.</p>
+
+        <p class="note">The event count is throttled to <strong>one per frame per container</strong>, deliberately.
+        A single wheel gesture changes the offset many times, and firing a listener for each would run the page's
+        handler dozens of times per gesture &mdash; on an engine that relayouts the whole document that is a hang,
+        not a feature. Drag through the pane and watch the count climb slowly rather than exploding.</p>
+
+        <p class="note">The counter is driven by a real <code>scroll</code> listener on the pane, so if it moves
+        when you use the wheel directly, the event is reaching script from the input path as well as from these
+        buttons.</p>
+      </div>
+
+      <div class="card" id="viewport-axes">
+        <h2>The viewport scrolls horizontally too</h2>
+        <p class="card-lead">Expose the wide strip, then move the page 120 pixels to the right.
+        The strip and the page move together; the fixed badge stays in its corner.
+        The readout shows <code>scrollX</code>, <code>pageXOffset</code> and <code>scrollY</code>.</p>
+        <p>
+          <button id="viewport-right">Expose strip and scrollTo({left:120})</button>
+          <button id="viewport-down">scrollBy({top:40})</button>
+          <button id="viewport-root">scrollingElement.scrollLeft = 240</button>
+          <button id="viewport-reset">Return left and hide strip</button>
+        </p>
+        <p class="readout" id="viewport-offsets">X 0 &middot; pageXOffset 0 &middot; Y 0 &middot; root identity: pending</p>
+        <div id="viewport-strip" style="height:60px; background:#dbeafe; position:relative;">
+          <span style="position:absolute; left:0; top:10px;">start: 0px</span>
+          <a id="viewport-far" href="#viewport-axes" style="position:absolute; left:1400px; top:10px; display:none;">far marker: 1400px &mdash; click to return</a>
+        </div>
+        <p><button id="viewport-find">Far marker.scrollIntoView()</button></p>
+        <p class="note">Added in M10: two-axis viewport scrolling, with the same offset for
+        drawing and clicks. A vertical-only move preserves X, and updating this readout rebuilds
+        the render tree without losing either axis. The far marker and an in-page fragment
+        can also bring horizontal overflow into view. Resizing the window clamps the position
+        when the wide strip no longer extends beyond it.</p>
+        <p class="note">Added in M10: <code>document.scrollingElement</code> is the same object as
+        <code>document.documentElement</code>, and its scroll properties move this viewport.
+        Expose the strip first, then try the root write: X and root.scrollLeft should both read
+        240 while Y stays put. M10 selects the HTML root for all doctypes; quirks-mode Body
+        selection is deferred until document mode is implemented.</p>
+        <script>
+          (function () {
+            var strip = document.getElementById('viewport-strip');
+            var far = document.getElementById('viewport-far');
+            function report() {
+              var root = document.scrollingElement;
+              document.getElementById('viewport-offsets').textContent =
+                'X ' + window.scrollX + ' / pageXOffset ' + window.pageXOffset + ' / Y ' + window.scrollY +
+                ' / root identity: ' + (root === document.documentElement) + ' / root.scrollLeft ' + root.scrollLeft;
+            }
+            document.getElementById('viewport-right').addEventListener('click', function () {
+              strip.setAttribute('style', 'width:1800px;height:60px;background:#dbeafe;position:relative');
+              far.setAttribute('style', 'position:absolute;left:1400px;top:10px');
+              // Apply the new overflow after its mutation has been laid out.
+              requestAnimationFrame(function () { window.scrollTo({left:120}); report(); });
+            });
+            document.getElementById('viewport-down').addEventListener('click', function () {
+              window.scrollBy({top:40}); report();
+            });
+            document.getElementById('viewport-root').addEventListener('click', function () {
+              document.scrollingElement.scrollLeft = 240; report();
+            });
+            document.getElementById('viewport-reset').addEventListener('click', function () {
+              window.scrollTo({left:0});
+              strip.setAttribute('style', 'height:60px;background:#dbeafe;position:relative');
+              far.setAttribute('style', 'display:none');
+              report();
+            });
+            document.getElementById('viewport-find').addEventListener('click', function () {
+              far.scrollIntoView(); report();
+            });
+          })();
+        </script>
+      </div>
+
+      <script>
+        (function () {
+          var pane = document.getElementById('scroll-pane');
+          var readout = document.getElementById('scroll-readout');
+          var events = document.getElementById('scroll-events');
+          var count = 0;
+          var viewportEvents = document.getElementById('viewport-scroll-events');
+          var viewportCount = 0;
+          var viewportPath = [];
+          window.addEventListener('scroll', function (e) {
+            if (e.target === document) viewportPath = ['Window capture: ' + e.eventPhase];
+          }, true);
+          document.addEventListener('scroll', function (e) {
+            if (e.target === document) viewportPath.push('Document target: ' + e.eventPhase);
+          });
+          window.addEventListener('scroll', function (e) {
+            if (e.target === document) {
+              viewportPath.push('Window bubble: ' + e.eventPhase);
+              viewportCount += 1;
+              viewportEvents.textContent = 'viewport scroll events: ' + viewportCount + ' · ' + viewportPath.join(' → ');
+            }
+          });
+          function refresh() {
+            readout.textContent =
+              'scrollTop ' + Math.round(pane.scrollTop) +
+              ' · scrollHeight ' + Math.round(pane.scrollHeight) +
+              ' · clientHeight ' + Math.round(pane.clientHeight) +
+              ' · max ' + Math.round(pane.scrollHeight - pane.clientHeight);
+            events.textContent = 'scroll events: ' + count + ' · window.scrollY: ' + Math.round(window.scrollY);
+          }
+          pane.addEventListener('scroll', function () { count += 1; refresh(); });
+          document.getElementById('scroll-down').addEventListener('click', function () { pane.scrollBy({ top: 60 }); refresh(); });
+          document.getElementById('scroll-up').addEventListener('click', function () { pane.scrollBy({ top: -60 }); refresh(); });
+          document.getElementById('scroll-top').addEventListener('click', function () { pane.scrollTo({ top: 0 }); refresh(); });
+          document.getElementById('scroll-bottom').addEventListener('click', function () { pane.scrollTop = 1e9; refresh(); });
+          document.getElementById('scroll-timer').addEventListener('click', function () {
+            setTimeout(function () { pane.scrollTop = 0; }, 250);
+          });
+          document.getElementById('scroll-frame').addEventListener('click', function () {
+            requestAnimationFrame(function () { pane.scrollTop = pane.scrollHeight; });
+          });
+          document.getElementById('scroll-into').addEventListener('click', function () {
+            document.getElementById('scroll-target').scrollIntoView();
+            refresh();
+          });
+          refresh();
+        })();
+      </script>
+
+      <div class="card">
+        <h2>A shrink-to-fit box sizes what is inside it</h2>
+        <p class="card-lead">An <code>inline-block</code> is measured by laying it out at a huge
+          probe width and taking the width its content actually needed. That answer is the box&rsquo;s
+          real width &mdash; so everything inside has to be laid out again at it. Until M10 only the
+          box itself was corrected, and every descendant kept the probe: on old.reddit these
+          <code>&lt;li&gt;</code> rows came out <strong>99969px</strong> wide, which is the probe minus
+          the padding above them.</p>
+        <p class="card-lead">Each column below is an <code>inline-block</code> holding a list. The
+          columns should sit side by side, each only as wide as its longest entry, and the striped
+          background of every row should stop at its own column&rsquo;s edge &mdash; not run off to the
+          right of the page.</p>
+        <div class="fit-columns">
+          <div class="fit-column">
+            <ul>
+              <li>Alpha</li>
+              <li>A rather longer entry</li>
+              <li>Beta</li>
+            </ul>
+          </div>
+          <div class="fit-column">
+            <ul>
+              <li>Short</li>
+              <li>Also short</li>
+            </ul>
+          </div>
+          <div class="fit-column">
+            <ul>
+              <li>The widest entry in this whole column</li>
+              <li>Tiny</li>
+            </ul>
+          </div>
+        </div>
+        <p class="note">If the page scrolls a very long way to the right, or the stripes extend past
+          the columns, the probe leaked into the laid-out boxes again.</p>
+      </div>
+
+      <div class="card">
+        <h2>A stretched box re-wraps what is inside it</h2>
+        <p class="card-lead">An absolutely positioned box with <em>both</em> <code>left</code> and
+          <code>right</code> set and no <code>width</code> stretches to fill the gap. It is first laid
+          out at its containing block&rsquo;s full width, so the stretch <em>narrows</em> it &mdash; and
+          the contents have to be laid out again, or they keep the line breaks and percentage widths
+          they were given when the box was wider.</p>
+        <div class="stretch-host">
+          <div class="stretch-banner">
+            <p>This paragraph should wrap inside the outlined box, not run past its right edge. The
+              outlined box is inset 100px from each side of its container, so it is considerably
+              narrower than the width its contents were first measured at.</p>
+            <div class="stretch-half">I am <code>width: 50%</code> &mdash; half of the outlined box</div>
+          </div>
+        </div>
+        <p class="note">The blue bar should be exactly half the outlined box&rsquo;s width. If it is
+          wider, it resolved its percentage against the pre-stretch width.</p>
+      </div>
+
+      <div class="card">
+        <h2>An unrecognised border style must not make the border vanish</h2>
+        <p class="card-lead">A shorthand that meets a keyword it does not know used to drop it and
+          leave the longhand at its initial value. <code>border</code> knew five of the ten
+          <code>border-style</code> keywords, so <code>border: 3px dashed</code> applied the
+          <em>width</em> and left the style at <code>none</code> &mdash; and painting is gated on the
+          style. The declaration moved the box by 3px on every edge and drew nothing at all. That is
+          the bug this card is about; see the note below for what the renderer still cannot do.</p>
+        <div class="bs-row">
+          <span class="bs bs-solid">solid</span><span class="bs bs-dashed">dashed</span
+          ><span class="bs bs-dotted">dotted</span><span class="bs bs-double">double</span
+          ><span class="bs bs-groove">groove</span><span class="bs bs-ridge">ridge</span
+          ><span class="bs bs-inset">inset</span><span class="bs bs-outset">outset</span
+          ><span class="bs bs-hidden">hidden</span><span class="bs bs-none">none</span>
+        </div>
+        <p class="note"><strong>Yes, all eight look identical &mdash; that is the honest state of
+          things.</strong> The renderer has exactly two border treatments: a solid stroke, or
+          nothing. Nothing paints dashes, dots, a double line or a bevel, so every keyword that
+          draws at all draws solid. What this card demonstrates is the <em>parser</em> fix: the
+          declaration now survives with its width and colour instead of being dropped on the floor.
+          Making these eight look different is a renderer story
+          (<code>T-PAINT-BORDER-STYLE-RENDERING-1</code>), not a parser one.</p>
+        <p class="note"><code>hidden</code> and <code>none</code> draw nothing, correctly &mdash;
+          they are the only two that should. They stay distinct values because table border
+          conflict resolution treats them differently.</p>
+      </div>
+
+      <div class="card">
+        <h2>One item keeps its minimum; the other gives up the space</h2>
+        <p class="card-lead">Both bars request 100px in a 150px row. Blue keeps its 100px minimum,
+          leaving green 50px. Reloading or relaying out this row must keep those same sizes.</p>
+        <div class="shrink-row"><div class="shrink-fixed"></div><div class="shrink-rest"></div></div>
+        <p class="note">Blue: 100px. Green: 50px. Together they fill the outlined row.</p>
+      </div>
+
+      <div class="card">
+        <h2>A shorthand can reach a layout mode the longhands already had</h2>
+        <p class="card-lead">The engine could always stack a column and wrap a line &mdash;
+          <code>flex-direction</code> and <code>flex-wrap</code> both worked. What it could not do
+          was be <em>asked</em> through <code>flex-flow</code>, which was missing from the property
+          table entirely, so the whole declaration was dropped and the container stayed a
+          non-wrapping row. That is worse than an unimplemented feature: the capability exists and is
+          unreachable through the spelling most authors use.</p>
+        <p class="card-lead">Both boxes below are set only with <code>flex-flow</code>.</p>
+        <div class="ff-demo">
+          <div class="ff-col"><span>one</span><span>two</span><span>three</span></div>
+          <div class="ff-wrap"><span>1</span><span>2</span><span>3</span><span>4</span><span>5</span
+            ><span>6</span><span>7</span><span>8</span></div>
+        </div>
+        <p class="note">The left box is <code>flex-flow: column</code> and should stack. The right is
+          <code>flex-flow: row wrap</code> and should spill onto a second line rather than running
+          off the edge &mdash; the shape a portal&rsquo;s service grid uses.</p>
+      </div>
+
+      <div class="card">
+        <h2><code>transparent</code> means invisible, not black</h2>
+        <p class="card-lead"><code>transparent</code> was a name the engine knew and a colour it did
+          not: nothing mapped it to a value, so the declaration was dropped and the property kept its
+          initial <strong>opaque black</strong>. <code>border: 1px solid transparent</code> is how a
+          page reserves the space for a border it only shows on hover, so the resting state of every
+          such element grew a black outline &mdash; a <em>wrong</em> colour, which reads as
+          deliberate styling rather than as a bug.</p>
+        <div class="tr-row">
+          <span class="tr-chip">transparent border</span
+          ><span class="tr-chip tr-chip-shown">same chip, border shown</span
+          ><span class="tr-out">transparent outline</span
+          ><span class="tr-text">transparent text on yellow</span>
+        </div>
+        <p class="note">The first chip should show <strong>no border at all</strong>, and it should
+          be exactly the same size as the second &mdash; that is the point of the idiom: the space is
+          reserved, so revealing the border does not shift the layout. The third should have no ring.
+          The fourth should be a bare yellow block with <strong>no readable text</strong>; if you can
+          read the words, <code>color: transparent</code> is still being ignored.</p>
+        <p class="note">Three separate copies of the colour-name table existed &mdash; one in the CSS
+          parser, one for <code>outline</code>, one shared &mdash; and they disagreed. Only the shared
+          one knew <code>green</code>, which is why <code>color: green</code> computed to black. They
+          are now one table.</p>
+      </div>
+
+      <div class="card">
+        <h2>An image is the same size whether or not it is inline</h2>
+        <p class="card-lead"><code>img { max-width: 100% }</code> is the most common declaration on
+          the web. Measuring an <em>inline</em> image never passed it a containing block, so the
+          percentage had nothing to resolve against and was read as a bare number: an inline image
+          was clamped to a literal <strong>100px</strong>, while the same image as a block filled its
+          220px frame.</p>
+        <div class="img-frame">
+          <img src="assets/icons/hummingbird-256.png" alt="inline image">
+        </div>
+        <div class="img-frame img-frame-block">
+          <img src="assets/icons/hummingbird-256.png" alt="block image">
+        </div>
+        <p class="note">The two images should be <strong>identical in size</strong> and should fill
+          their frames. If the first is a small square and the second is not, the inline path is
+          measuring without a containing block again.</p>
+        <p class="card-lead">The same helper also applied <code>min-width</code> and
+          <code>max-width</code> in the wrong order, handing a conflict to <code>max</code>. CSS 2.1
+          &sect;10.4 gives it to <code>min</code>.</p>
+        <img class="img-clamp" src="assets/icons/hummingbird-256.png"
+             alt="min-width 200px, max-width 100px">
+        <div class="img-ruler"></div>
+        <p class="note">The image above carries <code>min-width: 200px; max-width: 100px</code> and
+          should be as wide as the grey ruler beneath it &mdash; <strong>200px</strong>, because the
+          minimum wins. At half the ruler&rsquo;s width, the maximum is still being applied last.
+          This card uses an <code>&lt;img&gt;</code> deliberately: ordinary blocks resolve their
+          min/max in a different function, which was already correct, so a <code>&lt;div&gt;</code>
+          here would have looked right the whole time and proved nothing.</p>
+      </div>
+
+      <div class="card">
+        <h2>A block inside a link is still a link</h2>
+        <p class="card-lead">CSS lets a block-level box sit inside an inline one, and every card on
+          every portal is marked up that way &mdash; an <code>&lt;a&gt;</code> wrapping a
+          <code>&lt;div&gt;</code> that holds an icon. This engine skipped those entirely. The inline
+          layout path walks its children asking each one whether it is inline; a block-level child
+          answered no and was <strong>never laid out at all</strong>, keeping the default 0&times;0.
+          The link then took its size from its children, so it was zero too, and the whole subtree
+          was invisible. On seznam.cz that came to <strong>193 images</strong>.</p>
+        <p class="card-lead">CSS 2.1 &sect;9.2.1.1 says what to do: the inline is <em>split</em>, and
+          the block is lifted out from between the halves. One <code>&lt;a&gt;</code> becomes three
+          boxes.</p>
+        <div class="bii-demo">
+          <a class="bii-link" href="https://example.dev/">before<div class="bii-block">a block-level
+            div, inside the link</div>after</a>
+        </div>
+        <p class="note">&ldquo;before&rdquo; and &ldquo;after&rdquo; should be on their own lines
+          above and below the blue block, all three sharing the link&rsquo;s colouring &mdash; the two
+          fragments are still the same element, so both are still the link. If instead they run
+          together on one line, the block was not lifted out.</p>
+        <div class="bii-demo">
+          <a class="bii-card" href="https://example.dev/"><div class="bii-icon"><img
+            src="assets/icons/hummingbird-256.png" alt="icon"></div></a>
+        </div>
+        <p class="note">This is the seznam shape exactly: a link, a block-level wrapper, an image.
+          The icon should be visible at 48px. Before the fix this card was blank &mdash; and note
+          that nothing about it looked broken in the logs, because the image had been fetched and
+          decoded perfectly well. It simply had nowhere to go.</p>
+      </div>
+
+      <div class="card">
+        <h2>An image takes up its space before it arrives</h2>
+        <p class="card-lead">This is the one everybody has felt: a page half-renders, you go to click
+          something, an image finishes loading at that exact moment, the layout grows and you click
+          the wrong thing. The cause is that an image with no pixels yet has no size, so the engine
+          guesses a 150px placeholder and then <em>changes its mind</em>. Measured here at
+          <strong>800&times;150 before decode and 800&times;450 after</strong> &mdash; a 300px shove,
+          per image, with everything below it moving.</p>
+        <p class="card-lead">The fix is the one browsers adopted in 2019: the <code>width</code> and
+          <code>height</code> <em>attributes</em> stop being a size and become a <strong>ratio</strong>.
+          The box is right from the first layout, and the arriving pixels change nothing. CSS
+          <code>height: auto</code> still overrides the attribute as a length &mdash; it is a ratio
+          now, not a height.</p>
+        <div class="res-row">
+          <div class="res-slot">
+            <img class="res-16x9" src="assets/icons/not-a-real-file.png" width="1600" height="900"
+                 alt="16:9">
+            <p class="res-caption"><code>width=1600 height=900</code> &rarr; 16:9</p>
+          </div><div class="res-slot">
+            <img class="res-2x3" src="assets/icons/not-a-real-file.png" width="400" height="600"
+                 alt="2:3">
+            <p class="res-caption"><code>width=400 height=600</code> &rarr; 2:3</p>
+          </div><div class="res-slot">
+            <img class="res-none" src="assets/icons/not-a-real-file.png" alt="no attributes">
+            <p class="res-caption">no attributes &rarr; nothing to reserve</p>
+          </div>
+        </div>
+        <p class="note">All three <code>src</code>s are deliberately broken, so none of them will
+          ever decode &mdash; what you are looking at is <em>only</em> the reserved space. Each slot
+          is 200px wide, so the first placeholder should be <strong>112px tall</strong>, the second
+          <strong>300px</strong>, and the third the <strong>150px</strong> default. Two different
+          shapes is the point: it proves the ratio is being read from the page rather than guessed.</p>
+        <p class="note">One attribute alone is not a ratio, and the engine will not invent one from a
+          single number &mdash; that would be making up a shape the page never described. The third
+          slot is what &ldquo;nothing to reserve&rdquo; honestly looks like.</p>
+      </div>
+
+      <div class="card">
+        <h2>A badge on the line, not below it</h2>
+        <p class="card-lead"><code>display: inline-flex</code> is a flex container <em>inside</em>
+          and an inline box <em>outside</em> &mdash; a badge that sits in a sentence while arranging
+          its own contents. The engine did not implement the value, and an unrecognised
+          <code>display</code> used to be discarded in silence, leaving the element at its tag
+          default. For a <code>&lt;div&gt;</code> that default is <code>block</code>, which is not a
+          near miss but the <em>opposite axis</em>: since the engine started splitting an inline
+          around a block child, every such badge broke the sentence containing it in two.</p>
+        <p class="card-lead">On seznam.cz that was one badge per news headline, each adding a line.
+          The first sentence below is the shape that failed; the second shows what a real block child
+          still correctly does.</p>
+        <div class="ifx-demo">
+          <p>A headline with <span class="ifx-badge"><span>Sum</span><span>mary</span></span> a badge
+            in the middle of it, and the sentence carries on afterwards.</p>
+          <p>A headline with <span class="ifx-block">a block</span> in the middle of it, and the
+            sentence carries on afterwards.</p>
+        </div>
+        <p class="note">The first paragraph should read straight through with the outlined badge
+          <strong>inline</strong>, and its two halves &mdash; &ldquo;Sum&rdquo; and
+          &ldquo;mary&rdquo; &mdash; side by side, which is what makes it a flex container rather
+          than an inline-block. The second paragraph should be <strong>three lines</strong>: the
+          block genuinely does break the sentence, and that is CSS 2.1 &sect;9.2.1.1 working, not
+          failing.</p>
+        <p class="note">The two are deliberately side by side. A fix that made everything inline
+          would look right here on the first paragraph and be just as wrong as the bug &mdash; the
+          second paragraph is what stops that passing.</p>
+      </div>
+
+      <div class="card">
+        <h2>A margin on an inline-block is a gap on the line</h2>
+        <p class="card-lead">An inline-block, an inline-flex box, an inline image and an inline with
+          padding each sit on a line as one piece, and their margins are part of the room they take.
+          The engine put only the border box on the line, so <code>margin-right</code> made no gap:
+          the tags under a novinky.cz article
+          (<code>display: inline-block; margin-right: .5rem</code>) ran into each other and into
+          their label.</p>
+        <div class="aim-row"><span class="aim-chip">no</span><span class="aim-chip">margin</span><span
+            class="aim-chip">touching</span></div>
+        <div class="aim-row"><span class="aim-chip aim-gap">margin-right</span><span
+            class="aim-chip aim-gap">12px</span><span class="aim-chip aim-gap">apart</span><span
+            class="aim-chip aim-gap">and</span><span class="aim-chip aim-gap">wrapping</span><span
+            class="aim-chip aim-gap">with</span><span class="aim-chip aim-gap">it</span></div>
+        <div class="aim-row"><span class="aim-chip">before</span><span
+            class="aim-chip aim-tall">10 above, 14 below</span><span class="aim-chip">after</span></div>
+        <div class="aim-row">text<img class="aim-img" src="assets/icons/hummingbird-256.png" alt="">text<span class="aim-pad">padded
+            inline</span>text</div>
+        <p class="note">Added in M10: margins of atomic inlines. Row 1: three chips with no margin,
+          touching. Row 2: the same chips with <code>margin-right: 12px</code>, 12px apart, on two
+          lines (the markup has no spaces between them). Row 3: the amber chip has <code>margin-top: 10px</code> and
+          <code>margin-bottom: 14px</code>; the three chips still share a baseline, and the frame
+          has 10px more room above them and 14px more below than the frame of row 1.
+          Row 4: an image and a padded inline, each 12px from the words on both sides. Not
+          covered: a plain inline with a margin but no padding or border still takes no extra
+          room.</p>
+      </div>
+
+      <div class="card">
+        <h2>A stretched flex item places its children in its new height</h2>
+        <p style="margin: 0 0 4px 0">Each bar is a flex row. The pale blue box is an item stretched to the
+          row's height; the label inside it is that item's own content, placed by the item's
+          alignment. Before the fix every label sat at the top left of its blue box, because the
+          box was only made taller after its content had been placed.</p>
+        <p style="margin: 0 0 4px 0">1 to 4: the row is as tall as the darker 64px block beside the item.
+          Labels: in the middle, at the bottom, in the middle (a column), and filling the whole
+          height (the default, stretch).</p>
+        <div style="display: flex; width: 420px; margin: 0 0 6px 0; border: 1px solid #b8c4d8">
+          <div style="display: flex; align-items: center; width: 200px; background: #e6eefc"><span style="background: #f0d9a8">1 centre</span></div>
+          <div style="width: 40px; height: 64px; background: #c9d6ec"></div>
+        </div>
+        <div style="display: flex; width: 420px; margin: 0 0 6px 0; border: 1px solid #b8c4d8">
+          <div style="display: flex; align-items: flex-end; width: 200px; background: #e6eefc"><span style="background: #f0d9a8">2 bottom</span></div>
+          <div style="width: 40px; height: 64px; background: #c9d6ec"></div>
+        </div>
+        <div style="display: flex; width: 420px; margin: 0 0 6px 0; border: 1px solid #b8c4d8">
+          <div style="display: flex; flex-direction: column; justify-content: center; width: 200px; background: #e6eefc"><span style="background: #f0d9a8">3 column, centre</span></div>
+          <div style="width: 40px; height: 64px; background: #c9d6ec"></div>
+        </div>
+        <div style="display: flex; width: 420px; margin: 0 0 6px 0; border: 1px solid #b8c4d8">
+          <div style="display: flex; align-items: stretch; width: 200px; background: #e6eefc"><span style="background: #f0d9a8">4 stretch</span></div>
+          <div style="width: 40px; height: 64px; background: #c9d6ec"></div>
+        </div>
+        <p style="margin: 0 0 4px 0">5 and 6: the row states its own height (56px, like the header bar of
+          novinky.cz) and has no tall block. Labels: in the middle, at the bottom.</p>
+        <div style="display: flex; width: 420px; margin: 0 0 6px 0; border: 1px solid #b8c4d8; height: 56px">
+          <div style="display: flex; align-items: center; width: 200px; background: #e6eefc"><span style="background: #f0d9a8">5 centre</span></div>
+        </div>
+        <div style="display: flex; width: 420px; margin: 0 0 6px 0; border: 1px solid #b8c4d8; height: 56px">
+          <div style="display: flex; align-items: flex-end; width: 200px; background: #e6eefc"><span style="background: #f0d9a8">6 bottom</span></div>
+        </div>
+        <p style="margin: 0 0 4px 0">7 and 8: the same 56px row, and the item limits its own height. 7
+          says <code>max-height: 28px</code>: the blue box stops halfway down the row. 8 says
+          <code>min-height: 80px</code>: the blue box runs out of the bottom of the row. Each label
+          is in the middle of its own blue box.</p>
+        <div style="display: flex; width: 420px; margin: 0 0 6px 0; border: 1px solid #b8c4d8; height: 56px">
+          <div style="display: flex; align-items: center; width: 200px; max-height: 28px; background: #e6eefc"><span style="background: #f0d9a8">7 at most 28</span></div>
+        </div>
+        <div style="display: flex; width: 420px; margin: 0 0 30px 0; border: 1px solid #b8c4d8; height: 56px">
+          <div style="display: flex; align-items: center; width: 200px; min-height: 80px; background: #e6eefc"><span style="background: #f0d9a8">8 at least 80</span></div>
+        </div>
+        <p class="note">Added in M10: a flex item stretched to its line is laid out at its stretched
+          height, so its own <code>align-items</code> and <code>justify-content</code> place its
+          children in the height it ends up with. The stretched height stays inside the
+          item&rsquo;s own <code>min-height</code> and <code>max-height</code>.</p>
+      </div>
+
+      <div class="card">
+        <h2>A flex row runs out of room without breaking words</h2>
+        <p class="card-lead">CSS gives a flex item an automatic minimum size: shrinking stops at the
+          item&rsquo;s own longest unbreakable word, and the row overflows instead of crushing it
+          (Flexbox &sect;4.5). The engine had no floor at all &mdash; the shrink loop stopped at a
+          literal zero &mdash; so lemonde.fr&rsquo;s masthead read
+          <code>Interna/tional</code>, <code>Pla/n&egrave;t/e</code>, and its left rail came out one
+          character per line.</p>
+        <p class="card-lead">Both rows below are 260px wide and hold the same four labels, which do
+          not fit.</p>
+        <div class="amin-row">
+          <a href="#">International</a><a href="#">Politique</a><a href="#">&Eacute;conomie</a><a href="#">Culture</a>
+        </div>
+        <div class="amin-crush">
+          <a href="#">International</a><a href="#">Politique</a><a href="#">&Eacute;conomie</a><a href="#">Culture</a>
+        </div>
+        <p class="note">The first row must keep every label <strong>readable as a word</strong> and
+          spill past its right border. The second sets <code>overflow: hidden</code> on each item,
+          which is the opt-out the spec gives an author who <em>wants</em> a crushable item &mdash;
+          it should squeeze narrower than the first and may break words.</p>
+        <p class="note">The pair is the point. A fix that floors everything would make both rows
+          identical and would be just as wrong as the bug: the second row is what stops that
+          passing. <code>min-width: 0</code> is the other opt-out and behaves like the second row.</p>
+        <p class="note">Both rows should be <strong>one line tall</strong>. They were not when this card
+          was written: the second came out twice the height of the first, because a flex item was not
+          being blockified &mdash; <code>display: inline</code> on one computes to <code>block</code>
+          &mdash; so an <code>&lt;a&gt;</code> narrower than its own word grew extra lines that the same
+          item declared <code>display: block</code> did not. The card found that, which is what a demo
+          is for; fixed as <code>T-LAYOUT-FLEX-BLOCKIFY-ITEMS-1</code>.</p>
+      </div>
+
+      <div class="card">
+        <h2>A gap is space the items do not get</h2>
+        <p class="card-lead"><code>gap</code> has been parsed, resolved and stored since grid needed
+          it, and grid has used it all along &mdash; but flex never read either field, so every
+          gapped flex row on the web drew tighter than its author asked, silently and with no
+          warning to say so. It has to be subtracted before <code>flex-grow</code> and
+          <code>flex-shrink</code> divide what is left, and again before
+          <code>justify-content</code> distributes the remainder, or the gutters get handed out a
+          second time.</p>
+        <div class="gap-none"><span>one</span><span>two</span><span>three</span></div>
+        <div class="gap-row"><span>one</span><span>two</span><span>three</span></div>
+        <p class="note">The first row has no gap and its three boxes should touch. The second sets
+          <code>gap: 16px</code> and should show <strong>two even gutters</strong> &mdash; between
+          the first and second box, and between the second and third &mdash; with none before
+          &ldquo;one&rdquo; or after &ldquo;three&rdquo;.</p>
+      </div>
+
+      <div class="card">
+        <h2>Breakpoints written in rem</h2>
+        <p class="card-lead">A media query in <code>em</code> or <code>rem</code> was skipped
+          whole, so every rule inside it was lost. seznam.cz writes all 648 of its
+          <code>@media</code> blocks that way, so its desktop layout never applied. In a media
+          query both units are the <em>initial</em> font size, 16px, whatever the page sets.</p>
+        <p class="mq-row"><span class="mq-wide">wide: min-width 48.0625rem (769px)</span><span
+            class="mq-narrow">narrow: max-width 48rem (768px)</span><span
+            class="mq-mid">mid: 30em to 1200px</span></p>
+        <p class="note">Added in M10: em and rem in <code>@media</code>. In a window wider than
+          768px the &ldquo;wide&rdquo; badge shows and &ldquo;narrow&rdquo; does not; make the
+          window narrower and they swap. &ldquo;mid&rdquo; shows between 480px and 1200px.
+          A comma list (<code>@media a, b</code>) is still skipped whole.</p>
+      </div>
+
+      <div class="card">
+        <h2>A <code>var()</code> inside a shorthand</h2>
+        <p class="card-lead">A custom property used to work only as a whole value. Written
+          <em>inside</em> a shorthand, as in <code>border: 1px solid var(--line)</code>, the
+          declaration lost every part but the first: seznam.cz has 367 of them, among them its
+          dividers and the frame of its search field. The value is now kept as text and read
+          again once the custom properties are known, the way the specification describes it.</p>
+        <div style="--accent: #0f766e; --gap: 32px; --tint: #fde68a; --size: 20px;">
+          <p style="border: 3px solid var(--accent); padding: 6px;">A teal frame:
+            <code>border: 3px solid var(--accent)</code></p>
+          <p style="border-bottom: 4px solid var(--bordeaux, #990000); padding-bottom: 2px;">A dark red
+            underline, from the fallback: <code>border-bottom: 4px solid var(--bordeaux, #990000)</code></p>
+          <p style="margin: 0 var(--gap); background: var(--tint); padding: 6px;">Indented 32px on both sides,
+            on an amber tint: <code>margin: 0 var(--gap); background: var(--tint)</code></p>
+          <p style="font: bold var(--size)/1.4 sans-serif;">Bold and 20px:
+            <code>font: bold var(--size)/1.4 sans-serif</code></p>
+          <p style="border: 6px dashed #dc2626; border: 3px solid var(--missing); padding: 6px;">No frame at
+            all, although a red dashed one is declared first: <code>var(--missing)</code> has no value and
+            no fallback, so the border is reset rather than left as it was.</p>
+        </div>
+        <p class="note">Added in M10: <code>var()</code> anywhere in a value, including the
+          <code>border</code>, <code>margin</code>, <code>padding</code>, <code>background</code>,
+          <code>font</code> and <code>flex-flow</code> shorthands and inside <code>calc()</code>.</p>
+      </div>
+
+      <div class="card">
+        <h2>Each side of a border has its own style</h2>
+        <p class="card-lead">The engine kept one border style for all four sides, so
+          <code>border-right: none</code> took the <em>whole</em> border away, and
+          <code>border-top: 4px solid red</code> turned every side red. The seznam.cz search
+          field is drawn exactly that way, and lost its frame.</p>
+        <p style="border: 3px solid #0f766e; border-right: none; padding: 6px;">Teal on three sides,
+          open on the right: <code>border: 3px solid; border-right: none</code></p>
+        <p style="border-width: 4px; border-color: #7c3aed; border-style: solid none; padding: 6px;">Purple
+          above and below only: <code>border-style: solid none</code> (one value per side, like
+          <code>margin</code>)</p>
+        <p style="border: 2px solid #2563eb; border-top: 6px solid #dc2626; padding: 6px;">A thick red top
+          on an otherwise blue frame: <code>border-top</code> sets the top side only</p>
+        <p class="note">Added in M10: per-side border styles, the <code>border-*-style</code>
+          longhands, and a 1 to 4 value <code>border-style</code>. <code>dashed</code>,
+          <code>dotted</code> and <code>double</code> still paint solid.</p>
+      </div>
+
+      <div class="card">
+        <h2>A disclosure that opens without JavaScript</h2>
+        <p class="card-lead">CSS gained a way to ask about an element&rsquo;s <em>contents</em>:
+          <code>:has()</code> matches a box by what is inside it. That is what makes a checkbox
+          drive the styling of its own container, and it is now the ordinary way to build a
+          disclosure with no script at all &mdash;
+          <code>.disclosure:has(&gt; input:checked) .panel { display: block }</code>.</p>
+        <p class="card-lead">The engine dropped every rule containing <code>:has()</code>, and
+          <code>:checked</code> was not in the property registry either. A toggle built this way was
+          therefore stuck in whichever state its base rules described, permanently &mdash; no amount
+          of clicking could change it. That is why seznam.cz&rsquo;s services panel could not be
+          expanded, and it is the reported bug this card demonstrates.</p>
+        <label class="disclosure">
+          <input type="checkbox">
+          <strong class="shut">Show the details</strong><strong class="open-label">Hide the details</strong>
+          <span class="panel">Here are the details. This paragraph is <code>display: none</code>
+            until the checkbox above is ticked, and nothing but CSS makes it appear.</span>
+        </label>
+        <p class="note">Click the box. The label should swap from &ldquo;Show&rdquo; to
+          &ldquo;Hide&rdquo; and this panel should appear, with no script running. Both halves are
+          needed and neither is any use alone: <code>:has()</code> without <code>:checked</code>
+          cannot see the state, and <code>:checked</code> without <code>:has()</code> cannot reach
+          the ancestor that has to change.</p>
+
+        <p class="card-lead">The relationship is the point, so here it is on its own. Only the
+          paragraph that <em>contains</em> a tag is highlighted &mdash;
+          <code>p:has(.tag)</code>.</p>
+        <div class="rel-demo">
+          <p>A paragraph with <span class="tag">a tag</span> inside it.</p>
+          <p>A paragraph with nothing inside it.</p>
+        </div>
+        <p class="note">The first paragraph should have a tinted background and the second should
+          not. A selector that highlighted both would be matching the tag&rsquo;s ANCESTORS
+          generally rather than answering the containment question, and the second paragraph is what
+          stops that passing.</p>
+      </div>
+
+      <div class="card">
+        <h2>Attribute selectors</h2>
+        <p class="card-lead">Every rule with a <code>[&hellip;]</code> in its selector used to be
+          dropped. That is how seznam.cz&rsquo;s whole news feed painted as empty frames: each card
+          is closed by a base rule and opened by
+          <code>.atm-collapsible:has(&gt;input[type=checkbox]:checked)</code>, and the opening rule
+          never arrived.</p>
+        <div class="feed-card"><input type="checkbox" checked style="display:none">
+          <div class="feed-body">A feed card, opened by a <code>[type=checkbox]</code> rule.</div></div>
+        <p class="note">The framed line above should show its text. An empty frame means the
+          opening rule was dropped.</p>
+        <p class="card-lead">The <code>hidden</code> attribute hides an element at user-agent level,
+          so any author <code>display</code> still wins. seznam.cz&rsquo;s feed toggles are
+          <code>&lt;input type=checkbox hidden checked&gt;</code>, and all 55 of them used to paint.</p>
+        <p>[<span hidden>A hidden span: this text must not appear.</span><input type="checkbox" hidden checked>]
+          [<span hidden style="display:inline">A hidden span with an author display: visible.</span>]</p>
+        <p class="note">Added in M10: the first brackets should be empty (no text, no checkbox);
+          the second should hold a sentence, because author CSS overrides the UA rule.
+          <code>hidden="until-found"</code> is not hidden yet: it needs
+          <code>content-visibility</code>.</p>
+        <p class="card-lead">Each swatch below is styled by one operator and nothing else, so each
+          one looks different from the plain grey one at the start.</p>
+        <div class="attr-demo">
+          <span>no attribute (plain)</span>
+          <span data-flag>[data-flag]: green</span>
+          <span data-state="on">[data-state=on]: blue</span>
+          <span data-state="OFF">[data-state="off" i]: pink</span>
+          <span data-tags="hot new">[data-tags~=new]: bold</span>
+          <span lang="en-GB">[lang|=en]: amber border</span>
+        </div>
+        <div class="attr-demo">
+          <span href="https://a.test/">[href^="https:"]: yellow</span>
+          <span href="/doc.pdf">[href$=".pdf"]: red text</span>
+          <span href="/example/page">[href*=example]: violet</span>
+        </div>
+        <p class="note">Added in M10: attribute selectors &mdash; presence, <code>=</code>,
+          <code>~=</code>, <code>|=</code>, <code>^=</code>, <code>$=</code>, <code>*=</code> and the
+          <code>i</code>/<code>s</code> flags &mdash; including inside <code>:has()</code> and
+          <code>:not()</code>. Values compare case-sensitively unless <code>i</code> is given; the
+          attributes HTML matches case-insensitively without a flag (<code>type</code> and friends)
+          are not special-cased yet. A namespace prefix (<code>[xlink|href]</code>) still drops its
+          rule.</p>
+      </div>
+
+      <div class="card">
+        <h2>A floated link keeps its size</h2>
+        <p class="card-lead">A float, and an absolutely positioned box, is always block-level: CSS
+          turns its <code>display</code> into the block equivalent (CSS 2.1 &sect;9.7), so a floated
+          <code>&lt;a&gt;</code> takes the width and height it is given. The engine only did this
+          for flex items, so a floated link stayed an inline box, which has no width or height at
+          all, and painted nothing. Every article thumbnail on seznam.cz is a floated link sized
+          this way.</p>
+        <div class="bf-row"><a class="bf-thumb"></a>The indigo box on the left is an empty
+          <code>&lt;a&gt;</code> with <code>float: left; width: 30%; height: 48px</code>, and this
+          text wraps beside it.</div>
+        <div class="bf-row" style="height: 36px">The green box at the top right is an empty
+          <code>&lt;span&gt;</code> with <code>position: absolute; width: 60px; height: 20px</code>.<span
+            class="bf-pin"></span></div>
+        <p class="note">Added in M10: floats and absolutely positioned boxes are blockified. Both
+          boxes should show; before, neither did. The seznam.cz thumbnails also need a
+          <code>::before</code> box for their height, which is a separate change.</p>
+      </div>
+
+      <div class="card">
+        <h2>Text in a flex box inside a flex box keeps its width</h2>
+        <p class="card-lead">A flex container nested in a flex item gave its own items their
+          <em>narrowest</em> possible width whenever the outer row had measured how far that item
+          could shrink: the weather sentence on search.seznam.cz was one character wide and 2060px
+          tall, the podcast titles on seznam.cz and the &ldquo;Chcete-li článek poslouchat&rdquo; box
+          on novinky.cz were one word wide. Each blue box below is a flex container inside a flex
+          item, and its text should fill it.</p>
+        <p style="margin: 0 0 4px 0">1. A row that is too full (icon, label, sentence): the sentence takes
+          what is left and wraps to three or four lines.</p>
+        <div style="display: flex; align-items: center; width: 520px; border: 1px solid #b8c4d8; margin: 0 0 10px 0">
+          <div style="display: flex; width: 120px; min-width: 80px; height: 60px; background: #f0d9a8"></div>
+          <div style="display: flex; flex-direction: column; min-width: 80px; max-width: 80px; margin: 0 12px">
+            <span>Aktuální teplota</span>
+          </div>
+          <div style="display: flex; background: #e6eefc">
+            <span>Skoro zataženo, silný déšť, denní teploty v rozmezí 4 až 5 °C. Od jihozápadu bude foukat dosti čerstvý vítr. Bio předpověď hlásí stupeň 1 - mírnou zátěž.</span>
+          </div>
+        </div>
+        <p style="margin: 0 0 4px 0">2. A column with a width of its own (half of the row) holding a list
+          whose items are flex rows: each title is as wide as the column and wraps inside it.</p>
+        <div style="display: flex; width: 520px; border: 1px solid #b8c4d8; margin: 0 0 10px 0">
+          <div style="display: flex; flex-direction: column; width: 50%">
+            <div style="display: flex; margin: 0 0 4px 0">
+              <div style="display: flex; flex-direction: column; background: #e6eefc">
+                <div>Zákulisí národního týmu a jaký odkaz zanechali noví členové Síně slávy?</div>
+              </div>
+            </div>
+            <div style="display: flex">
+              <div style="display: flex; flex-direction: column; background: #e6eefc">
+                <div>Robert Schuster: V Německu mají prvního premiéra v dějinách</div>
+              </div>
+            </div>
+          </div>
+          <div style="width: 50%; background: #f4f4f4">the other half</div>
+        </div>
+        <p style="margin: 0 0 4px 0">3. The same column, its items not stretched
+          (<code>align-items: flex-start</code>): the short title is as wide as its text, and the long
+          one's background reaches &ldquo;the other half&rdquo; (it stopped a few pixels short, at the
+          end of its longest wrapped line).</p>
+        <div style="display: flex; width: 520px; border: 1px solid #b8c4d8; margin: 0 0 10px 0">
+          <div style="display: flex; flex-direction: column; align-items: flex-start; width: 50%">
+            <div style="background: #e6eefc; margin: 0 0 4px 0">Krátký titulek</div>
+            <div style="background: #e6eefc">Jana Ferenc Perníčková: Myslím, že táta by byl pyšný, jak všechno zvládáme</div>
+          </div>
+          <div style="width: 50%; background: #f4f4f4">the other half</div>
+        </div>
+        <p style="margin: 0 0 4px 0">4. A byline three flex boxes deep, in a column that does not stretch
+          it: both squares, then the two names on one line beside them. Before the fix the squares
+          were stacked and the names stood one word per line (on novinky.cz, on top of the second
+          avatar).</p>
+        <div style="display: flex; width: 520px; border: 1px solid #b8c4d8; margin: 0 0 10px 0">
+          <div style="width: 100%">
+            <div style="display: flex; flex-direction: column; align-items: flex-start">
+              <div style="display: flex; align-items: center">
+                <div>
+                  <div style="display: flex; gap: 4px">
+                    <div style="height: 32px; padding-right: 8px"><span style="display: inline-block; width: 32px; height: 32px; background: #f0d9a8"></span><span style="display: inline-block; width: 32px; height: 32px; background: #d9c0f0"></span></div>
+                    <div style="display: flex; flex-direction: column; justify-content: center; background: #e6eefc">
+                      <div><span><a href="#">Jaroslav Soukup</a><span>, </span></span><span><a href="#">Jan Šponar</a></span></div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <p class="note">Added in M10: a flex item's base size is its max-content width as measured, not
+          as read back from whatever layout last touched the item.</p>
+      </div>
+
+      <div class="card">
+        <h2><code>word-wrap: break-word</code> splits only a word that fits no line</h2>
+        <p style="margin: 0 0 4px 0">1. The weather sentence from search.seznam.cz in a 300px flex row:
+          every line ends at a space. Before the fix a line ended wherever it filled
+          (&ldquo;předp / ověď&rdquo;).</p>
+        <div style="display: flex; width: 300px; border: 1px solid #b8c4d8; margin: 0 0 10px 0">
+          <span style="word-wrap: break-word; background: #e6eefc">Skoro zataženo, silný déšť, denní teploty v rozmezí 4 až 5 °C. Bio předpověď hlásí stupeň 1.</span>
+        </div>
+        <p style="margin: 0 0 4px 0">2. A 160px box, with the property (blue) and without (grey). In the
+          blue box &ldquo;aa&rdquo; has the first line to itself, the long word starts on the second,
+          is cut at the box's right edge and continues below, and &ldquo;bb&rdquo; follows its last
+          piece on the same line. In the grey box the long word is whole and runs out of the box.</p>
+        <div style="width: 160px; word-wrap: break-word; background: #e6eefc; border: 1px solid #b8c4d8; margin: 0 0 6px 0">aa Supercalifragilisticexpialidocious bb</div>
+        <div style="width: 160px; background: #f4f4f4; border: 1px solid #b8c4d8; margin: 0 0 10px 0">aa Supercalifragilisticexpialidocious bb</div>
+        <p style="margin: 0 0 4px 0">3. The narrowest such a text can be is its longest word, not one
+          character: in this 30px flex row the blue item is as wide as &ldquo;nejdelší&rdquo; and
+          sticks out of the row's border, with one whole word per line. Before the fix it was 30px
+          wide and its words were cut.</p>
+        <div style="display: flex; width: 30px; border: 1px solid #b8c4d8; margin: 0 0 10px 0">
+          <div style="word-wrap: break-word; background: #e6eefc">tři nejdelší slova</div>
+        </div>
+        <p style="margin: 0 0 4px 0">4. The same 30px flex row with the property's standard name and
+          its other value, <code>overflow-wrap: anywhere</code> (green). This is the one place the two
+          values differ: here the narrowest the item can be IS one character, so it stays inside the
+          row's border and its words are cut into pieces that fit 30px.</p>
+        <div style="display: flex; width: 30px; border: 1px solid #b8c4d8; margin: 0 0 10px 0">
+          <div style="overflow-wrap: anywhere; background: #e3f4e3">tři nejdelší slova</div>
+        </div>
+        <p style="margin: 0 0 4px 0">5. The 160px box of row 2 written as
+          <code>overflow-wrap: anywhere</code>: it must look exactly like the blue box there.</p>
+        <div style="width: 160px; overflow-wrap: anywhere; background: #e3f4e3; border: 1px solid #b8c4d8; margin: 0 0 10px 0">aa Supercalifragilisticexpialidocious bb</div>
+        <p class="note">Added in M10: <code>word-wrap: break-word</code> breaks inside a word only when
+          the word is wider than a whole line, and does not make the box's minimum width one
+          character. The standard name <code>overflow-wrap</code> is the same property, and its value
+          <code>anywhere</code> breaks the same way but does count for the minimum width (row 4).
+          Not yet: <code>word-break</code> is not parsed.</p>
+      </div>
+
+      <div class="card">
+        <h2>Elements the browser does not list are inline</h2>
+        <p class="card-lead">CSS gives <code>display</code> the initial value <code>inline</code>, so
+          an element the browser&rsquo;s own stylesheet does not mention flows inside its line. The
+          engine had it the other way round: block unless one of ten tags. A
+          <code>&lt;time&gt;</code>, <code>&lt;small&gt;</code> or <code>&lt;label&gt;</code> broke the
+          line around itself, so novinky.cz&rsquo;s &ldquo;Dnes 17:32&rdquo; sat on a line of its own,
+          and seznam.cz&rsquo;s search field had no height.</p>
+        <p>Published <time>Dnes 17:32</time> by <small>the desk</small>, filed under
+          <label>news</label>, with <abbr>CSS</abbr>, <mark>a highlight</mark>, <kbd>Ctrl</kbd>,
+          x<sup>2</sup> and H<sub>2</sub>O.</p>
+        <div>A custom element, <my-badge>my-badge</my-badge>, stays in its sentence too.</div>
+        <p class="note">Added in M10: unlisted elements default to inline. The paragraph above should
+          be one flowing sentence, wrapping only where the card is too narrow. <code>&lt;source&gt;</code>,
+          <code>&lt;template&gt;</code> and their kind make no box at all; <code>&lt;noscript&gt;</code>
+          is still rendered, on purpose, until scripts can write their own stylesheets in.</p>
+      </div>
+
+      <div class="card">
+        <h2>An SVG takes its shape from its <code>viewBox</code></h2>
+        <p style="margin: 0 0 4px 0">Every picture below is the same three bars, <code>viewBox="0 0 14 12"</code>,
+          on a blue background that shows the box it was given.</p>
+        <p style="margin: 0 0 4px 0">1. The menu button of novinky.cz: a 32px grey square with the three bars
+          in its middle. The icon has <code>height: 12px</code> and no width; before the fix it was 0px
+          wide and the square was empty.</p>
+        <div style="display: flex; align-items: center; margin: 0 0 10px 0">
+          <button type="button" style="display: flex; box-sizing: content-box; margin: 0; border: 0; padding: 8px; width: 16px; height: 16px; justify-content: center; align-items: center; background: #dddddd; color: #404040"><svg version="1.1" viewBox="0 0 14 12" xmlns="http://www.w3.org/2000/svg" style="height: 12px"><path fill="currentColor" fill-rule="evenodd" d="M1 12h12a1 1 0 100-2H1a1 1 0 100 2m0-5h12a1 1 0 100-2H1a1 1 0 100 2m0-7h12a1 1 0 110 2H1a1 1 0 110-2"></path></svg></button>
+        </div>
+        <p style="margin: 0 0 4px 0">2. Height only (<code>height: 24px</code>): 28 by 24. Width only
+          (<code>width: 56px</code>): 56 by 48. Both (<code>70px</code> by <code>24px</code>): the box is
+          as asked, wider than the picture's shape.</p>
+        <p style="margin: 0 0 10px 0">
+          <svg viewBox="0 0 14 12" xmlns="http://www.w3.org/2000/svg" style="height: 24px; background: #e6eefc"><path fill="currentColor" fill-rule="evenodd" d="M1 12h12a1 1 0 100-2H1a1 1 0 100 2m0-5h12a1 1 0 100-2H1a1 1 0 100 2m0-7h12a1 1 0 110 2H1a1 1 0 110-2"></path></svg>
+          <svg viewBox="0 0 14 12" xmlns="http://www.w3.org/2000/svg" style="width: 56px; background: #e6eefc"><path fill="currentColor" fill-rule="evenodd" d="M1 12h12a1 1 0 100-2H1a1 1 0 100 2m0-5h12a1 1 0 100-2H1a1 1 0 100 2m0-7h12a1 1 0 110 2H1a1 1 0 110-2"></path></svg>
+          <svg viewBox="0 0 14 12" xmlns="http://www.w3.org/2000/svg" style="width: 70px; height: 24px; background: #e6eefc"><path fill="currentColor" fill-rule="evenodd" d="M1 12h12a1 1 0 100-2H1a1 1 0 100 2m0-5h12a1 1 0 100-2H1a1 1 0 100 2m0-7h12a1 1 0 110 2H1a1 1 0 110-2"></path></svg>
+        </p>
+        <p style="margin: 0 0 4px 0">3. No width and no height, in a 140px box: the picture fills the box's
+          width and is 120px high.</p>
+        <div style="width: 140px; border: 1px solid #b8c4d8; margin: 0 0 10px 0"><svg viewBox="0 0 14 12" xmlns="http://www.w3.org/2000/svg" style="display: block; background: #e6eefc"><path fill="currentColor" fill-rule="evenodd" d="M1 12h12a1 1 0 100-2H1a1 1 0 100 2m0-5h12a1 1 0 100-2H1a1 1 0 100 2m0-7h12a1 1 0 110 2H1a1 1 0 110-2"></path></svg></div>
+        <p style="margin: 0 0 4px 0">4. No <code>viewBox</code> and no size: the 300 by 150 default, here with a
+          <code>height: 30px</code> beside it (300 by 30).</p>
+        <div style="margin: 0 0 10px 0"><svg xmlns="http://www.w3.org/2000/svg" style="display: block; height: 30px; background: #e6eefc"><rect x="0" y="0" width="14" height="12" fill="#404040"></rect></svg></div>
+        <p class="note">Added in M10: an <code>&lt;svg&gt;</code> with one dimension gets the other from its
+          <code>viewBox</code>, with neither it fills its containing block, and as a flex item it is
+          measured as a picture and not as its child elements. Not yet, and not sizing: the picture
+          is drawn 14 by 12 pixels and stretched to its box, so it is blurred where the box is larger
+          (rows 2 and 3), distorted where the shapes differ (row 2, third picture), and in row 4 it
+          fills the whole 300 by 30 box where it should be a small dark rectangle at the left.</p>
+      </div>
+
+      <div class="card">
+        <h2><code>letter-spacing</code> widens the gap between words too</h2>
+        <p class="card-lead">Letter spacing follows every character: the last letter of a word and the
+          space after it as well. It used to be added only between the letters inside one word, so the
+          more a line was spaced out, the more its words ran together; seznamzpravy.cz's author
+          lines read &ldquo;RADEKKEDROŇ&rdquo;. Below, the same name at four spacings. The gap between
+          the two words should grow with the spacing and always stay clearly wider than the gap
+          between two letters.</p>
+        <p style="margin: 0 0 6px 0; font-size: 12px; font-weight: 600; text-transform: uppercase"><span style="background: #e6eefc">Radek Kedroň</span> &mdash; 0</p>
+        <p style="margin: 0 0 6px 0; font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: 1.8px"><span style="background: #e6eefc">Radek Kedroň</span> &mdash; 1.8px, the page's own value</p>
+        <p style="margin: 0 0 6px 0; font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: 5px"><span style="background: #e6eefc">Radek Kedroň</span> &mdash; 5px</p>
+        <p style="margin: 0; font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: 10px"><span style="background: #e6eefc">Radek Kedroň</span> &mdash; 10px</p>
+        <p class="note">Added in M10: letter spacing after the last character of a word and after a
+          space. The tinted box ends one spacing past the last letter, as it does in Chrome.</p>
+      </div>
+
+      <div class="card">
+        <h2><code>text-transform</code> in Czech and German</h2>
+        <p class="card-lead">Case changes used to work one byte at a time, so only plain ASCII letters
+          changed: seznam.cz showed &ldquo;SVěT&rdquo;, &ldquo;MAGAZíN&rdquo; and &ldquo;NeděLe&rdquo;.
+          Each line below states its source text and transform, and shows the result.</p>
+        <p><code>uppercase</code> of &ldquo;svět, magazín, šťastný&rdquo;:
+          <strong style="text-transform: uppercase">svět, magazín, šťastný</strong></p>
+        <p><code>uppercase</code> of &ldquo;Straße&rdquo; (ß becomes two letters):
+          <strong style="text-transform: uppercase">Straße</strong></p>
+        <p><code>lowercase</code> of &ldquo;ČTVRTEK ΑΒΓ&rdquo;:
+          <strong style="text-transform: lowercase">ČTVRTEK ΑΒΓ</strong></p>
+        <p><code>capitalize</code> of &ldquo;neděle, šťastný čtvrtek&rdquo;:
+          <strong style="text-transform: capitalize">neděle, šťastný čtvrtek</strong></p>
+        <p><code>capitalize</code> of &ldquo;iPhone, don&rsquo;t, 3d tisk&rdquo; (only the first letter
+          of a word changes, nothing is lowercased):
+          <strong style="text-transform: capitalize">iPhone, don't, 3d tisk</strong></p>
+        <p class="note">Added in M10: full Unicode case mapping for <code>text-transform</code>.
+          Not yet: the word-final Greek sigma (&Sigma; always lowercases to &sigma;), Turkish and
+          Lithuanian rules, and a word split across two elements (<code>&lt;b&gt;wor&lt;/b&gt;ld</code>
+          capitalizes both halves).</p>
+      </div>
+
+      <div class="card">
+        <h2>Wrapped lines start at the edge</h2>
+        <p class="card-lead">When a word ended less than a space's width from the edge, the space after
+          it moved to the next line and pushed that line's first word right: novinky.cz showed
+          &ldquo;&nbsp;na kritiku&rdquo; and &ldquo;&nbsp;19:59&rdquo;. Below, the same paragraph in
+          columns of five widths, aligned left and then right. Every line of the left-aligned columns
+          should start at the left border, and every line of the right-aligned ones should end at the
+          right border; before the fix, each wrapped right-aligned line stopped a space short of it.</p>
+        <div style="display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-start">
+          <p style="width: 150px; margin: 0; border-left: 1px solid #c03030">Nedělní demonstrace na podporu veřejnoprávních médií má ohlasy v&nbsp;zahraničí. S&nbsp;odkazem na organizátory píší o&nbsp;statisících účastníků a&nbsp;poukazují na kritiku změny financování.</p>
+          <p style="width: 163px; margin: 0; border-left: 1px solid #c03030">Nedělní demonstrace na podporu veřejnoprávních médií má ohlasy v&nbsp;zahraničí. S&nbsp;odkazem na organizátory píší o&nbsp;statisících účastníků a&nbsp;poukazují na kritiku změny financování.</p>
+          <p style="width: 177px; margin: 0; border-left: 1px solid #c03030">Nedělní demonstrace na podporu veřejnoprávních médií má ohlasy v&nbsp;zahraničí. S&nbsp;odkazem na organizátory píší o&nbsp;statisících účastníků a&nbsp;poukazují na kritiku změny financování.</p>
+          <p style="width: 190px; margin: 0; border-left: 1px solid #c03030">Nedělní demonstrace na podporu veřejnoprávních médií má ohlasy v&nbsp;zahraničí. S&nbsp;odkazem na organizátory píší o&nbsp;statisících účastníků a&nbsp;poukazují na kritiku změny financování.</p>
+          <p style="width: 204px; margin: 0; border-left: 1px solid #c03030">Nedělní demonstrace na podporu veřejnoprávních médií má ohlasy v&nbsp;zahraničí. S&nbsp;odkazem na organizátory píší o&nbsp;statisících účastníků a&nbsp;poukazují na kritiku změny financování.</p>
+        </div>
+        <div style="display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-start; margin-top: 12px">
+          <p style="width: 150px; margin: 0; text-align: right; border-right: 1px solid #c03030">Nedělní demonstrace na podporu veřejnoprávních médií má ohlasy v&nbsp;zahraničí. S&nbsp;odkazem na organizátory píší o&nbsp;statisících účastníků.</p>
+          <p style="width: 163px; margin: 0; text-align: right; border-right: 1px solid #c03030">Nedělní demonstrace na podporu veřejnoprávních médií má ohlasy v&nbsp;zahraničí. S&nbsp;odkazem na organizátory píší o&nbsp;statisících účastníků.</p>
+          <p style="width: 177px; margin: 0; text-align: right; border-right: 1px solid #c03030">Nedělní demonstrace na podporu veřejnoprávních médií má ohlasy v&nbsp;zahraničí. S&nbsp;odkazem na organizátory píší o&nbsp;statisících účastníků.</p>
+          <p style="width: 190px; margin: 0; text-align: right; border-right: 1px solid #c03030">Nedělní demonstrace na podporu veřejnoprávních médií má ohlasy v&nbsp;zahraničí. S&nbsp;odkazem na organizátory píší o&nbsp;statisících účastníků.</p>
+          <p style="width: 204px; margin: 0; text-align: right; border-right: 1px solid #c03030">Nedělní demonstrace na podporu veřejnoprávních médií má ohlasy v&nbsp;zahraničí. S&nbsp;odkazem na organizátory píší o&nbsp;statisících účastníků.</p>
+        </div>
+        <p class="note">Added in M10: a space that does not fit hangs at the end of its line, and the
+          spaces at either end of a wrapped line take no room (CSS Text 3 &sect;4.1.3).</p>
+      </div>
+
+      <div class="card">
+        <h2>The space between two elements is a space</h2>
+        <p class="card-lead">Whitespace between two inline elements used to vanish, because a text node
+          holding nothing but whitespace made no box at all: search.seznam.cz printed its result titles
+          as &ldquo;Předpověď počasíPraha po minutě&rdquo;. Such a node is one word space when both of
+          its neighbours sit on a line, and still nothing between blocks or between flex items.</p>
+        <p style="margin: 0 0 6px 0">1. <span>Předpověď <b class=sec>počasí</b> <b class=sec>Praha</b> po minutě</span> &mdash; two bold words, one space between them.</p>
+        <p style="margin: 0 0 6px 0">2. A: <span>One <b class=sec>two</b> <b class=sec>three</b> four</span> &mdash; reads &ldquo;A: One two three four&rdquo;.</p>
+        <p style="margin: 0 0 6px 0">3. <b>one </b> <i> two</i> <!-- a comment --> <u>three</u> &mdash; several spaces in the source, one on the page each time.</p>
+        <p style="margin: 0 0 6px 0">4. <span style="display: inline-block; background: #e6eefc; padding: 2px 8px">apart</span> <span style="display: inline-block; background: #e6eefc; padding: 2px 8px">apart</span> &mdash; inline-blocks with whitespace between them: a gap.</p>
+        <p style="margin: 0 0 6px 0">5. <span style="display: inline-block; background: #e6eefc; padding: 2px 8px">tight</span><span style="display: inline-block; background: #e6eefc; padding: 2px 8px">tight</span> &mdash; the same without whitespace: no gap.</p>
+        <div style="display: flex; margin: 0 0 6px 0">
+          <span style="display: inline-block; background: #e6eefc; padding: 2px 8px">flex</span>
+          <span style="display: inline-block; background: #e6eefc; padding: 2px 8px">items</span>
+          <span style="padding: 2px 8px">&mdash; 6. whitespace between flex items is not rendered: no gap between the two chips.</span>
+        </div>
+        <p style="margin: 0">7. <a href="#">still</a><span> <b>joined</b></span> &mdash; not fixed yet: a
+          whitespace node at the <em>edge</em> of an inline element is still dropped, so this reads
+          &ldquo;stilljoined&rdquo; where Chrome has &ldquo;still joined&rdquo;.</p>
+        <p class="note">Added in M10: whitespace-only text between inline-level siblings collapses to one
+          space (CSS Text 3 &sect;4.1.1), also across a float, an absolutely positioned box or a comment.
+          Lines 1 to 5 each look different from their neighbours; line 7 shows the part that has not
+          landed.</p>
+      </div>
+
+      <div class="card">
+        <h2>An empty ::before can hold a box open</h2>
+        <p class="card-lead">A <code>::before</code> or <code>::after</code> with <code>content: ""</code>
+          is a real box with no text in it, and pages use it for geometry: a 16:9 thumbnail frame is
+          an empty <code>::before</code> with <code>padding-top: 56.25%</code>, and the picture inside is
+          stretched over it. Those rules were dropped, so every article thumbnail on seznam.cz had no
+          height and painted nothing.</p>
+        <div class="bf-row"><span class="gc-thumb"><span class="gc-pic"></span></span>The indigo
+          picture on the left is absolutely positioned at 100% of a frame whose only content is an
+          empty <code>::before</code> with <code>padding-top: 56.25%</code>, so it is 16:9.</div>
+        <p><span class="gc-icon">This line</span> starts with an amber square: an empty inline-block
+          <code>::before</code> on the first words, sitting in the line like an icon.</p>
+        <div class="gc-fix"><div class="gc-float"></div>The amber bar under the green float is the frame's
+          <code>::after</code>: an empty 10px block with <code>clear: both</code>, so it starts below the
+          float instead of beside it. (The frame would enclose the float even without it; this block
+          already grows around floats.)</div>
+        <p class="note">Added in M10: empty <code>::before</code> / <code>::after</code> boxes. A
+          <code>display: table</code> clearfix gets a box too (the <code>display: table</code> card), and
+          a string in <code>content</code> is drawn (next card).</p>
+      </div>
+
+      <div class="card">
+        <h2>Text in ::before and ::after</h2>
+        <p class="card-lead">A <code>::before</code> or <code>::after</code> whose <code>content</code> is
+          a string draws that string. novinky.cz and seznamzpravy.cz write their breadcrumb separators
+          this way (<code>a:not(:last-child)::after { content: "\00BB" }</code>), so the breadcrumb read
+          &ldquo;Novinky.czHistorieTank svobody&hellip;&rdquo; with nothing between the links.</p>
+        <div class="gt-crumb"><a href="#">Home</a><a href="#">History</a><a href="#">The tank that came
+          back</a></div>
+        <p>Above: three links and no text between them in the markup. The two &raquo; marks are each
+          link's <code>::after</code>, an inline-block with 4px of padding either side; the last link has
+          none.</p>
+        <p class="gt-tags"><span>Tags</span><span>separated</span><span>by</span><span>bars</span></p>
+        <p><span class="gt-new">in capitals and spaced out before this sentence is generated too:</span>
+          the string is <code>"new "</code>, and <code>text-transform</code> and
+          <code>letter-spacing</code> apply to it as to any text.
+          <span class="gt-quote">Quotation marks written as strings</span> work as well.</p>
+        <div class="gt-narrow"><span>These five words are typed</span></div>
+        <p>The amber half of the box above is one <code>::after</code> string; it wraps with the line it
+          is on.</p>
+        <p>Not supported, and each of the five words below must have NOTHING in front of it:
+          <span class="gt-no-counter">counter</span>,
+          <span class="gt-no-attr" title="TITLE">attr</span>,
+          <span class="gt-no-url">url</span>,
+          <span class="gt-no-quote">open-quote</span>,
+          <span class="gt-no-mixed" title="TITLE">mixed</span>.
+          Their <code>::before</code> asks for <code>counter(item)</code>, <code>attr(title)</code>, an
+          image, <code>open-quote</code> and <code>"(" attr(title) ")"</code>. None of those is rendered,
+          so the pseudo-element makes no box at all (and the log names the value) instead of drawing half
+          of it.</p>
+        <p class="note">Added in M10: string <code>content</code> in <code>::before</code> /
+          <code>::after</code>, with escapes (<code>"\00BB"</code>) and adjacent strings joined. Counters,
+          <code>attr()</code>, images (<code>url()</code>) and <code>open-quote</code> /
+          <code>close-quote</code> are not rendered.</p>
+      </div>
+
+      <div class="card">
+        <h2>Lengths in <code>vw</code>, <code>vh</code>, <code>vmin</code>, <code>vmax</code></h2>
+        <p class="card-lead">Viewport units were unknown, and a declaration with an unknown unit still won
+          over the one before it, so <code>width:100%; width:100vw</code> left seznam.cz's fixed header with
+          no width at all. Each bar states what it asks for; compare it with the window.</p>
+        <div style="width:25vw;height:14px;background:#6366f1;margin:6px 0"></div>
+        <p class="note" style="margin-top:0">Indigo: <code>width: 25vw</code>, a quarter of the window's width.</p>
+        <div style="width:calc(25vw + 60px);height:14px;background:#16a34a;margin:6px 0"></div>
+        <p class="note" style="margin-top:0">Green: <code>width: calc(25vw + 60px)</code>, 60px longer than
+          the indigo bar.</p>
+        <div style="width:10vmin;height:10vmin;background:#f59e0b;margin:6px 0"></div>
+        <p class="note" style="margin-top:0">Amber: a square of <code>10vmin</code>, a tenth of the window's
+          shorter side.</p>
+        <div style="width:40%;width:10qq;height:14px;background:#dc2626;margin:6px 0"></div>
+        <p class="note" style="margin-top:0">Red: <code>width: 40%; width: 10qq</code>. The unit
+          <code>qq</code> does not exist, so that declaration is dropped and the bar is 40% of the card.</p>
+        <p class="note">Added in M10: <code>vw</code>, <code>vh</code>, <code>vmin</code> and <code>vmax</code>
+          (and their <code>dvh</code>/<code>svh</code>/<code>lvh</code> forms, the same on a desktop window),
+          the physical units <code>in</code>, <code>cm</code>, <code>mm</code>, <code>pt</code>,
+          <code>pc</code>, <code>q</code>, and all of them inside <code>calc()</code> next to <code>em</code>
+          and <code>rem</code>; a declaration with an unknown or unsupported length unit is dropped. Not yet:
+          resizing the window does not re-resolve them until the page is restyled (the pipeline half), and
+          <code>ex</code>/<code>ch</code> are dropped rather than resolved.</p>
+      </div>
+
+      <div class="card">
+        <h2>Colour names, and hex colours with alpha</h2>
+        <p class="card-lead">The engine knew five colour names, so <code>color: gray</code> set nothing and
+          novinky.cz's breadcrumb painted in the link colour. All 148 CSS names are known now, in any
+          letter case, and <code>#rgba</code> / <code>#rrggbbaa</code> are colours.</p>
+        <p style="margin: 0 0 6px 0">1.
+          <span style="display: inline-block; width: 70px; padding: 2px 6px; color: white; background-color: gray">gray</span>
+          <span style="display: inline-block; width: 70px; padding: 2px 6px; background-color: silver">silver</span>
+          <span style="display: inline-block; width: 70px; padding: 2px 6px; color: white; background-color: navy">navy</span>
+          <span style="display: inline-block; width: 70px; padding: 2px 6px; background-color: tomato">tomato</span>
+          <span style="display: inline-block; width: 70px; padding: 2px 6px; background-color: gold">gold</span>
+          <span style="display: inline-block; width: 110px; padding: 2px 6px; color: white; background-color: RebeccaPurple">RebeccaPurple</span>
+          &mdash; six names, six different colours.</p>
+        <p style="margin: 0 0 6px 0">2. <span style="color: gray">This sentence is <code>color: gray</code></span>,
+          <span style="color: teal">this one teal</span>, <span style="color: crimson">this one crimson</span>.</p>
+        <p style="margin: 0 0 6px 0; background-color: white">3.
+          <span style="display: inline-block; width: 90px; padding: 2px 6px; color: white; background-color: #cc0000">#cc0000</span>
+          <span style="display: inline-block; width: 90px; padding: 2px 6px; color: white; background-color: #cc0000a3">#cc0000a3</span>
+          <span style="display: inline-block; width: 90px; padding: 2px 6px; background-color: #cc00005c">#cc00005c</span>
+          <span style="display: inline-block; width: 90px; padding: 2px 6px; background-color: #c002">#c002</span>
+          &mdash; the same red, each paler than the one before.</p>
+        <p style="margin: 0 0 6px 0">4. <span style="color: #c00; color: grayy">This stays red</span>: the second
+          declaration, <code>color: grayy</code>, is not a colour, is dropped, and the log names it
+          (<code>Unsupported CSS colour value, declaration dropped: color: grayy</code>).</p>
+        <p style="margin: 0">5. <span style="color: teal; border: 2px solid; border-color: currentcolor; padding: 0 6px">not yet</span>
+          &mdash; <code>border-color: currentcolor</code> should give this teal text a teal border. It is not
+          resolved yet, so the border is not teal, and the log says so.</p>
+        <p class="note">Added in M10: the full CSS named-colour table and four- and eight-digit hex colours.
+          Lines 1 to 4 are what landed; line 5 shows the part that has not.</p>
+      </div>
+
+      <div class="card">
+        <h2><code>display: table</code> wraps its content</h2>
+        <p class="card-lead">Outside a real <code>&lt;table&gt;</code>, <code>display: table</code> used to
+          be an unknown value, so the box fell back to a full-width block and the
+          <code>::after { display: table; clear: both }</code> clearfix that seznam.cz puts on every
+          article made no box at all. A table is as wide as its content and holds its floats.</p>
+        <div class="dt-row"><div class="dt-table"><div class="dt-float"></div>The indigo frame is a
+          <code>display: table</code> div:<br>it ends at its longest line, not at the card's edge,
+          and it grows to hold the green float inside it.</div></div>
+        <div class="dt-row"><div class="dt-center">Centred with <code>margin: 0 auto</code></div></div>
+        <div class="dt-row">Text before <span class="dt-inline">an inline-table</span> and text after,
+          all on one line.</div>
+        <div class="dt-row"><div class="dt-cell">This grey box says <code>display: table-cell</code>
+          but still fills the row like a block: table rows and cells outside a real table are the half
+          that has not landed.</div></div>
+        <p class="note">Added in M10: <code>display: table</code> and <code>inline-table</code> get a
+          shrink-wrapping box that contains its floats. The table-internal values
+          (<code>table-row</code>, <code>table-cell</code>, &hellip;) still lay out as plain blocks and
+          say so in the log; real table layout for them is planned for M11.</p>
+      </div>
+
+      <div class="card">
+        <h2>Gaps and grid tracks in rem; auto-fill grids</h2>
+        <p class="card-lead">A <code>gap</code> or a grid track written in any unit but <code>px</code> or
+          <code>em</code> was read as that many pixels, so <code>gap: 1.5rem</code> was a 1.5px gap. And
+          <code>repeat(auto-fill, &hellip;)</code> lost the whole column list without a word, which left
+          seznam.cz's services panel as one long column.</p>
+        <p style="margin: 0 0 4px 0">1. Two flex rows, <code>gap: 24px</code> and <code>gap: 1.5rem</code>:
+          the boxes line up exactly.</p>
+        <div style="display: flex; gap: 24px; margin: 0 0 4px 0">
+          <div style="width: 60px; height: 20px; background: #e6eefc"></div>
+          <div style="width: 60px; height: 20px; background: #e6eefc"></div>
+          <div style="width: 60px; height: 20px; background: #e6eefc"></div>
+        </div>
+        <div style="display: flex; gap: 1.5rem; margin: 0 0 10px 0">
+          <div style="width: 60px; height: 20px; background: #f0d9a8"></div>
+          <div style="width: 60px; height: 20px; background: #f0d9a8"></div>
+          <div style="width: 60px; height: 20px; background: #f0d9a8"></div>
+        </div>
+        <p style="margin: 0 0 4px 0">2. Two grids, <code>grid-template-columns: 80px 160px</code> and
+          <code>5rem 10rem</code>: the same two columns.</p>
+        <div style="display: grid; grid-template-columns: 80px 160px; margin: 0 0 4px 0">
+          <div style="height: 20px; background: #e6eefc">80px</div>
+          <div style="height: 20px; background: #cfdcf5">160px</div>
+        </div>
+        <div style="display: grid; grid-template-columns: 5rem 10rem; margin: 0 0 10px 0">
+          <div style="height: 20px; background: #f0d9a8">5rem</div>
+          <div style="height: 20px; background: #e5c98c">10rem</div>
+        </div>
+        <p style="margin: 0 0 4px 0">3. <code>grid-template-columns: repeat(auto-fill, 4.375rem)</code>, the
+          rule of seznam.cz's services panel, in a 480px box: as many 70px columns as fit, which is six,
+          so boxes 1 to 6 are side by side and 7 and 8 start a second row. Before, all eight were stacked
+          in one column.</p>
+        <div style="display: grid; grid-template-columns: repeat(auto-fill, 4.375rem); width: 480px; border: 1px solid #b8c4d8; margin: 0 0 10px 0">
+          <div style="height: 20px; background: #e6eefc">1</div>
+          <div style="height: 20px; background: #cfdcf5">2</div>
+          <div style="height: 20px; background: #e6eefc">3</div>
+          <div style="height: 20px; background: #cfdcf5">4</div>
+          <div style="height: 20px; background: #e6eefc">5</div>
+          <div style="height: 20px; background: #cfdcf5">6</div>
+          <div style="height: 20px; background: #e6eefc">7</div>
+          <div style="height: 20px; background: #cfdcf5">8</div>
+        </div>
+        <p style="margin: 0 0 4px 0">4. The same grid with a 10px gap in a 310px box: four columns need
+          310px with their three gaps, so exactly four fit and box 5 wraps.</p>
+        <div style="display: grid; grid-template-columns: repeat(auto-fill, 4.375rem); gap: 10px; width: 310px; border: 1px solid #b8c4d8; margin: 0 0 10px 0">
+          <div style="height: 20px; background: #e6eefc">1</div>
+          <div style="height: 20px; background: #cfdcf5">2</div>
+          <div style="height: 20px; background: #e6eefc">3</div>
+          <div style="height: 20px; background: #cfdcf5">4</div>
+          <div style="height: 20px; background: #e6eefc">5</div>
+        </div>
+        <p style="margin: 0 0 4px 0">5. <code>repeat(auto-fill, minmax(100px, 1fr))</code> (blue) and
+          <code>repeat(auto-fit, minmax(100px, 1fr))</code> (yellow), two items in a 400px box. Four
+          columns fit either way. <code>auto-fill</code> keeps the two empty ones, so the blue items are
+          100px each and half the box stays empty; <code>auto-fit</code> collapses them, so the yellow
+          items share the whole box, 200px each.</p>
+        <div style="display: grid; grid-template-columns: repeat(auto-fill, minmax(100px, 1fr)); width: 400px; border: 1px solid #b8c4d8; margin: 0 0 4px 0">
+          <div style="height: 20px; background: #e6eefc">fill 1</div>
+          <div style="height: 20px; background: #cfdcf5">fill 2</div>
+        </div>
+        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(100px, 1fr)); width: 400px; border: 1px solid #b8c4d8; margin: 0 0 10px 0">
+          <div style="height: 20px; background: #f0d9a8">fit 1</div>
+          <div style="height: 20px; background: #e5c98c">fit 2</div>
+        </div>
+        <p class="note">Added in M10: gaps and grid tracks keep their length unit (<code>rem</code>,
+          <code>vw</code>, <code>in</code>, &hellip;), and a track list the engine cannot represent is
+          dropped and named in the log. <code>repeat(auto-fill | auto-fit, &hellip;)</code> repeats its
+          tracks as often as the box's width allows (gaps counted, at least once), and
+          <code>auto-fit</code> drops the repetitions left empty. Not yet: a grid's
+          <code>justify-content</code> (seznam.cz spreads its columns with <code>space-evenly</code>;
+          here they start at the left).</p>
+      </div>
+
+      <div class="card">
+        <h2>Home, End, PageUp and PageDown</h2>
+        <p class="card-lead">The wheel was the only way to move a long page, and this one is long
+          on purpose. <kbd>End</kbd> should land on this card, <kbd>Home</kbd> on the title,
+          and <kbd>PageDown</kbd> / <kbd>PageUp</kbd> should move one screen less a strip, so
+          the last line you read is still in view.</p>
+        <p class="note">Click into the URL bar first and <kbd>Home</kbd> / <kbd>End</kbd> must move
+          the <strong>caret</strong> instead &mdash; the page must not jump while something is
+          editing. The same holds for a field on the page:
+          <input id="kbd-field" type="text" value="click here, then press Home" size="28">
+          &mdash; with the caret in there, <kbd>Home</kbd> goes to the start of the text and
+          the page stays where it is. (<kbd>PageUp</kbd> / <kbd>PageDown</kbd> belong to no caret
+          and scroll the page either way, as they do in every browser.)</p>
+        <p class="note">This page also listens to every keydown and writes the key here:
+          <strong id="kbd-last">none yet</strong>. A listener that changes the page has not
+          <em>claimed</em> the key &mdash; only <code>preventDefault()</code> does &mdash; so the
+          readout must update <em>and</em> the page must still scroll. The window is also
+          resizable now, so a comparison against another browser can be made at the same width,
+          which is where three earlier &ldquo;bugs&rdquo; turned out to be two layout modes
+          side by side.</p>
+        <script>
+          document.addEventListener('keydown', function (e) {
+            document.getElementById('kbd-last').textContent = e.key;
+          });
+        </script>
+      </div>
+
+      <div class="card">
+        <h2>Deep DOM stays usable</h2>
+        <p class="card-lead">A generated page can nest hundreds of elements. Try the limit:
+          the engine should reject the extra child and keep that same node usable elsewhere.</p>
+        <button id="depth-try">Try deep nesting</button>
+        <p class="readout" id="depth-result">Ready</p>
+        <p class="note">Added in M10: parsed markup and script-created trees share a depth bound.
+          The readout reports the accepted depth and whether the rejected node was preserved.</p>
+        <script>
+          document.getElementById('depth-try').addEventListener('click', function () {
+            var root = document.createElement('div');
+            var parent = root;
+            var accepted = 1;
+            var rejected = false;
+            for (var i = 0; i < 200; i++) {
+              var child = document.createElement('div');
+              if (parent.appendChild(child) === null) {
+                rejected = true;
+                var spare = document.createElement('div');
+                var preserved = spare.appendChild(child) === child;
+                document.getElementById('depth-result').textContent =
+                  'Stopped at ' + accepted + ' nodes; rejected node preserved: ' + preserved;
+                break;
+              }
+              parent = child;
+              accepted++;
+            }
+            if (!rejected) document.getElementById('depth-result').textContent = 'No limit reached';
+          });
+        </script>
+      </div>
+
+      <p class="note"><a href="https://example.dev/">&laquo; Back to the stub web</a></p>
+      <div class="fixed-badge">fixed &mdash; I do not scroll</div>
+    </div>
+  </body>
+</html>

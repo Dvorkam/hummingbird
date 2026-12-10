@@ -1,7 +1,8 @@
 #include "style/compute/apply/ApplyText.h"
 
+#include <optional>
+
 #include "style/compute/StyleValueUtils.h"
-#include "style/compute/apply/ApplyColorUtils.h"
 #include "style/registry/CssValueNames.h"
 
 namespace Hummingbird::Css::Apply {
@@ -35,16 +36,10 @@ void apply_list_style_token(std::string_view token, ComputedStyle& style, StyleD
     }
 }
 
-void apply_color_value(const Value& value, ComputedStyle& style, StyleDefaults::StyleOverrides& overrides,
-                       const ComputedStyle* parent_style) {
+void apply_color_value(const Value& value, ComputedStyle& style, StyleDefaults::StyleOverrides& overrides) {
     if (value.type == Value::Type::Color) {
         style.color = value.color;
         overrides.color = true;
-    } else if (value.type == Value::Type::Identifier) {
-        if (auto resolved = resolve_var_color(style, parent_style, value.ident)) {
-            style.color = *resolved;
-            overrides.color = true;
-        }
     }
 }
 
@@ -52,31 +47,36 @@ void apply_color_value(const Value& value, ComputedStyle& style, StyleDefaults::
 
 bool apply_text_property(Property property, const Value& value, ComputedStyle& style,
                          StyleDefaults::StyleOverrides& overrides, Context& context) {
-    const StyleValueUtils::LengthResolutionContext length_context{style.font_size, context.root_font_size};
+    const StyleValueUtils::LengthResolutionContext length_context = Apply::length_context(style, context);
     switch (property) {
         case Property::FontSize:
             if (value.type == Value::Type::Length) {
-                if (value.length.unit == Unit::Px) {
-                    style.font_size = value.length.value;
+                // `em` on font-size is the PARENT's size (CSS Fonts 4 §2.5), so
+                // the resolution context is the parent's, not the element's.
+                const StyleValueUtils::LengthResolutionContext parent_context{context.parent_font_size, context.basis};
+                if (value.length.unit == Unit::Percent) {
+                    // A fraction of the PARENT's size, exactly like `em`. This
+                    // branch was missing, so `html { font-size: 62.5% }` -- the
+                    // idiom that makes 1rem mean 10px -- was dropped silently.
+                    style.font_size = value.length.value / 100.0f * context.parent_font_size;
                     overrides.font_size = true;
-                } else if (value.length.unit == Unit::Em) {
-                    style.font_size = value.length.value * context.parent_font_size;
-                    overrides.font_size = true;
-                } else if (value.length.unit == Unit::Rem) {
-                    style.font_size = value.length.value * context.root_font_size;
+                } else if (const auto px = StyleValueUtils::length_to_px(value.length, parent_context)) {
+                    style.font_size = *px;
                     overrides.font_size = true;
                 }
             }
             return true;
         case Property::LineHeight:
-            if (value.type == Value::Type::Length && value.length.unit == Unit::Px) {
-                style.line_height = value.length.value;
+            if (value.type == Value::Type::Identifier && value.ident == ValueNames::Normal) {
+                style.line_height = 0.0f;  // 0 = from the font's metrics (see ComputedStyle)
                 overrides.line_height = true;
-            } else if (value.type == Value::Type::Length && value.length.unit == Unit::Em) {
-                style.line_height = value.length.value * style.font_size;
+            } else if (value.type == Value::Type::Length && value.length.unit == Unit::Percent) {
+                style.line_height = value.length.value / 100.0f * style.font_size;
                 overrides.line_height = true;
-            } else if (value.type == Value::Type::Length && value.length.unit == Unit::Rem) {
-                style.line_height = value.length.value * context.root_font_size;
+            } else if (const auto px = value.type == Value::Type::Length
+                                           ? StyleValueUtils::length_to_px(value.length, length_context)
+                                           : std::nullopt) {
+                style.line_height = *px;
                 overrides.line_height = true;
             } else if (value.type == Value::Type::Number) {
                 style.line_height = value.number * style.font_size;
@@ -85,13 +85,16 @@ bool apply_text_property(Property property, const Value& value, ComputedStyle& s
             return true;
         case Property::TextAlign:
             if (value.type == Value::Type::Identifier) {
-                if (value.ident == ValueNames::Left) {
+                // `start`/`end` ARE left/right in this left-to-right engine.
+                // Unmapped, they kept the inherited alignment, so a child
+                // asking for `start` stayed centred under a centred parent.
+                if (value.ident == ValueNames::Left || value.ident == ValueNames::Start) {
                     style.text_align = ComputedStyle::TextAlign::Left;
                     overrides.text_align = true;
                 } else if (value.ident == ValueNames::Center) {
                     style.text_align = ComputedStyle::TextAlign::Center;
                     overrides.text_align = true;
-                } else if (value.ident == ValueNames::Right) {
+                } else if (value.ident == ValueNames::Right || value.ident == ValueNames::End) {
                     style.text_align = ComputedStyle::TextAlign::Right;
                     overrides.text_align = true;
                 }
@@ -193,10 +196,17 @@ bool apply_text_property(Property property, const Value& value, ComputedStyle& s
             return true;
         case Property::WordWrap:
             if (value.type == Value::Type::Identifier) {
+                // A keyword that is none of the three is not a value of this
+                // property and sets nothing; it used to set `normal`, which
+                // also switched off an inherited `break-word`.
                 if (value.ident == ValueNames::BreakWord) {
                     style.word_wrap = ComputedStyle::WordWrap::BreakWord;
-                } else {
+                } else if (value.ident == ValueNames::Anywhere) {
+                    style.word_wrap = ComputedStyle::WordWrap::Anywhere;
+                } else if (value.ident == ValueNames::Normal) {
                     style.word_wrap = ComputedStyle::WordWrap::Normal;
+                } else {
+                    return true;
                 }
                 overrides.word_wrap = true;
             }
@@ -235,6 +245,12 @@ bool apply_text_property(Property property, const Value& value, ComputedStyle& s
                     overrides.whitespace = true;
                 } else if (value.ident == ValueNames::NoWrap) {
                     style.whitespace = ComputedStyle::WhiteSpace::NoWrap;
+                    overrides.whitespace = true;
+                } else if (value.ident == ValueNames::Pre) {
+                    // The mode the UA sheet gives <pre>; only CSS could not ask
+                    // for it. (`pre-wrap`/`pre-line` need a mode that both
+                    // preserves and wraps, which the computed style lacks.)
+                    style.whitespace = ComputedStyle::WhiteSpace::Preserve;
                     overrides.whitespace = true;
                 }
             }
@@ -314,7 +330,7 @@ bool apply_text_property(Property property, const Value& value, ComputedStyle& s
             }
             return true;
         case Property::Color:
-            apply_color_value(value, style, overrides, context.parent_style);
+            apply_color_value(value, style, overrides);
             return true;
         default:
             return false;

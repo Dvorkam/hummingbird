@@ -36,6 +36,37 @@ if(HB_ENABLE_FUZZING)
     add_link_options(-fsanitize=address)
 endif()
 
+# AddressSanitizer (T-CI-ASAN-LEG-1). Separate from HB_ENABLE_FUZZING, which
+# turns ASan on as a side effect of instrumenting the parsers for libFuzzer and
+# is Clang-only; this one runs the ordinary test suite under ASan on whatever
+# compiler is to hand, which on Windows is MSVC.
+#
+# **Why this exists at all.** The DOM lives in an arena, and an arena reset only
+# rewinds an offset — freed storage stays mapped and reads back plausible data.
+# So a use-after-free here is silently benign in a normal build and becomes a
+# real fault only under a different allocator, a different platform, or memory
+# pressure. The motivating case: `DocumentPipeline::reset` must tear down
+# scripting BEFORE the DOM arena, and reversing those two lines was verified to
+# make **no test fail out of 1121**. That is the worst shape a bug can have.
+option(HB_ENABLE_ASAN "Build and run the test suite under AddressSanitizer" OFF)
+if(HB_ENABLE_ASAN)
+    if(HB_ENABLE_FUZZING)
+        message(FATAL_ERROR "HB_ENABLE_ASAN and HB_ENABLE_FUZZING both add -fsanitize=address; enable one.")
+    endif()
+    if(MSVC)
+        # /Zi so a report carries symbols rather than raw addresses. MSVC's ASan
+        # cannot coexist with incremental linking or with Debug's /RTC checks.
+        add_compile_options(/fsanitize=address /Zi)
+        add_link_options(/INCREMENTAL:NO /DEBUG)
+        string(REPLACE "/RTC1" "" CMAKE_CXX_FLAGS_DEBUG "${CMAKE_CXX_FLAGS_DEBUG}")
+    else()
+        # UBSan rides along on the compilers that have it: it is nearly free once
+        # a sanitized build exists, and it catches a different class entirely.
+        add_compile_options(-fsanitize=address,undefined -fno-omit-frame-pointer -g)
+        add_link_options(-fsanitize=address,undefined)
+    endif()
+endif()
+
 string(TOUPPER "${HB_LOG_LEVEL}" HB_LOG_LEVEL_UPPER)
 set(HB_LOG_LEVEL_NUM 1)
 if(HB_LOG_LEVEL_UPPER STREQUAL "OFF")
@@ -66,6 +97,7 @@ add_library(Style STATIC
     src/style/parser/CssParser.cpp
     src/style/parser/CssValueUtils.cpp
     src/style/registry/CssPropertyRegistry.cpp
+    src/style/selector/NthPattern.cpp
     src/style/selector/SelectorMatcher.cpp
     src/style/compute/StyleDefaults.cpp
     src/style/compute/StyleEngine.cpp
@@ -106,7 +138,10 @@ add_library(Core STATIC
     src/core/utils/AssetPath.cpp
     src/core/utils/DataUrl.cpp
     src/core/utils/Log.cpp
+    src/core/utils/PathEncoding.cpp
+    src/core/utils/ProfilePath.cpp
     src/core/utils/TextEditBuffer.cpp
+    src/core/utils/UnicodeCase.cpp
     src/core/utils/Url.cpp
 )
 target_include_directories(Core
@@ -120,6 +155,7 @@ target_include_directories(Core
 add_library(Platform STATIC
     src/platform/graphics/SDLWindow.cpp
     src/platform/graphics/SDLGraphicsContext.cpp
+    src/platform/graphics/SDLOffscreenGraphicsContext.cpp
     src/platform/graphics/Blend2DFontCache.cpp
     src/platform/graphics/SDLInputTranslation.cpp
     src/platform/net/CurlNetwork.cpp
@@ -162,7 +198,9 @@ target_link_libraries(Html PUBLIC Core)
 # --- Layout Library ---
 add_library(Layout STATIC
     src/layout/RenderObject.cpp
+    src/layout/debug/LayoutInvariants.cpp
     src/layout/geometry/PositioningUtils.cpp
+    src/layout/paint/StackingContext.cpp
     src/layout/RenderFactory.cpp
     src/layout/TreeBuilder.cpp
     src/layout/block/BlockBox.cpp
@@ -177,9 +215,11 @@ add_library(Layout STATIC
     src/layout/flow/InlineLineBuilder.cpp
     src/layout/flow/FlowLayoutUtils.cpp
     src/layout/flow/inline/InlineLayoutUtils.cpp
+    src/layout/geometry/metrics/IntrinsicProbe.cpp
     src/layout/formatting/RenderListItem.cpp
     src/layout/controls/RenderBreak.cpp
     src/layout/controls/RenderRule.cpp
+    src/layout/controls/RenderSelect.cpp
     src/layout/replaced/RenderImage.cpp
     src/layout/replaced/RenderSvg.cpp
     src/layout/replaced/ReplacedSizingUtils.cpp
@@ -204,6 +244,7 @@ target_include_directories(Renderer
     PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/src
 )
+target_link_libraries(Renderer PUBLIC Layout)
 
 # --- Engine Library ---
 # This library owns document lifecycle and orchestration (parsing/style/layout/paint) without platform headers.
@@ -252,6 +293,7 @@ target_link_libraries(Engine PUBLIC Core Html Layout Renderer Style)
 # --- App Library ---
 add_library(App
     src/app/BrowserApp.cpp
+    src/app/CrashHandler.cpp
     src/app/BrowserApp.h
     src/app/BrowserChrome.cpp
     src/app/BrowserChrome.h
@@ -263,6 +305,10 @@ add_library(App
     src/app/DocumentEventRouter.h
     src/app/ExtensionBootstrap.cpp
     src/app/ExtensionBootstrap.h
+    src/app/HeadlessOptions.cpp
+    src/app/HeadlessOptions.h
+    src/app/HeadlessScreenshot.cpp
+    src/app/HeadlessScreenshot.h
     src/app/RenderCoordinator.cpp
     src/app/RenderCoordinator.h
     src/app/TabController.cpp
@@ -276,6 +322,12 @@ target_include_directories(App PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/src
 )
 target_link_libraries(App PUBLIC Platform Engine)
+if(WIN32)
+    # dbghelp symbolises the crash handler's stack trace. A fault address alone
+    # was enough to find one bug (a var() cycle, by its STACK_OVERFLOW type);
+    # a fault inside teardown needs the frames to be locatable at all.
+    target_link_libraries(App PRIVATE dbghelp)
+endif()
 
 # --- App Executable ---
 # This is the main application that brings everything together.

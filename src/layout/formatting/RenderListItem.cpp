@@ -113,12 +113,16 @@ const Rect& RenderListItem::marker_rect() const {
     return m_marker ? m_marker->get_rect() : m_rect;
 }
 
-void RenderListItem::layout(IGraphicsContext& context, const Rect& bounds) {
+void RenderListItem::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
+    const SizeConstraint constraint = input.constraint;
     const auto* style = get_computed_style();
     MarkerLayout marker = compute_marker_layout(context, get_dom_node(), style);
     float marker_offset = marker.show ? (marker.width + kListMarkerGapPx) : 0.0f;
     Metrics::BoxMetrics metrics =
-        Metrics::compute_box_metrics(style, bounds, m_rect, Metrics::BoxWidthPolicy::WidthOnly, marker_offset);
+        Metrics::compute_box_metrics(*this, input, m_rect, Metrics::BoxWidthPolicy::WidthAndMax, marker_offset);
+    // Same rule as BlockBox: what this box offers its children as a
+    // containing-block height, decided before any of them are laid out.
+    const std::optional<float> child_height_basis = Metrics::offered_content_height(*this, input, metrics.insets);
     FlowLayout::LineCursor cursor{metrics.insets.left + marker_offset, metrics.insets.top, 0.0f};
     float marker_y = metrics.insets.top;
     bool marker_y_set = false;
@@ -129,55 +133,34 @@ void RenderListItem::layout(IGraphicsContext& context, const Rect& bounds) {
     while (i < m_children.size()) {
         auto& child = m_children[i];
         const auto* child_style = child->get_computed_style();
-        FlowLayout::ChildMargins margins = FlowLayout::compute_child_margins(child_style, false);
+        if (FlowLayout::record_static_position(*child, {metrics.insets.left + marker_offset, cursor.y})) {
+            ++i;
+            continue;
+        }
+        FlowLayout::ChildMargins margins =
+            FlowLayout::compute_child_margins(child_style, false, metrics.content_width, constraint);
 
         Css::ComputedStyle::Float float_type = FlowLayout::resolve_float_type(*child, false);
         if (float_type != Css::ComputedStyle::Float::None) {
             FlowLayout::layout_float_child(context, *child, margins, cursor, float_type, floats, max_float_bottom,
                                            metrics.insets.left + marker_offset,
-                                           metrics.insets.left + marker_offset + metrics.content_width);
+                                           metrics.insets.left + marker_offset + metrics.content_width, constraint,
+                                           child_height_basis);
             update_marker_for_block(marker_y_set, marker_y, metrics.insets.top);
             ++i;
             continue;
         }
 
         if (!child->Inline()) {
-            float content_left = metrics.insets.left + marker_offset;
-            float content_width = metrics.content_width;
-            if (!floats.empty()) {
-                float line_height_hint = FloatLayout::kFloatLineHeightFallback;
-                if (child_style) {
-                    if (child_style->line_height > 0.0f) {
-                        line_height_hint = child_style->line_height;
-                    } else {
-                        line_height_hint = child_style->font_size;
-                    }
-                }
-                if (line_height_hint <= 0.0f) {
-                    line_height_hint = FloatLayout::kFloatLineHeightFallback;
-                }
-                float margin_top = margins.top > 0.0f ? margins.top : 0.0f;
-                float band_y = cursor.y + margin_top;
-                FloatLayout::FloatBand band = FloatLayout::compute_float_band(
-                    floats, band_y, line_height_hint, metrics.insets.left + marker_offset,
-                    metrics.insets.left + marker_offset + metrics.content_width);
-                if (band.has_overlap && (band.right - band.left) <= 0.0f && band.clear_y > band_y) {
-                    cursor.y = band.clear_y;
-                    band_y = cursor.y + margin_top;
-                    band = FloatLayout::compute_float_band(floats, band_y, line_height_hint,
-                                                           metrics.insets.left + marker_offset,
-                                                           metrics.insets.left + marker_offset + metrics.content_width);
-                }
-                content_left = band.left;
-                content_width = band.right - band.left;
-            }
-            FlowLayout::layout_block_child(context, *child, margins, cursor, content_left, content_width);
+            FlowLayout::layout_block_child(context, *child, margins, cursor, floats,
+                                           metrics.insets.left + marker_offset, metrics.content_width, constraint,
+                                           child_height_basis);
             update_marker_for_block(marker_y_set, marker_y, metrics.insets.top);
             ++i;
             continue;
         }
 
-        auto align = style ? style->text_align : Css::ComputedStyle::TextAlign::Left;
+        const auto align = FlowLayout::resolve_text_align(style, constraint);
         float line_height_hint =
             std::max(cursor.line_height, style ? style->font_size : FloatLayout::kFloatLineHeightFallback);
         if (line_height_hint <= 0.0f) {
@@ -192,14 +175,16 @@ void RenderListItem::layout(IGraphicsContext& context, const Rect& bounds) {
                 FloatLayout::compute_float_band(floats, cursor.y, line_height_hint, metrics.insets.left + marker_offset,
                                                 metrics.insets.left + marker_offset + metrics.content_width);
         }
-        float wrap_width =
-            (style && style->whitespace == Css::ComputedStyle::WhiteSpace::NoWrap) ? 0.0f : (band.right - band.left);
+        float wrap_width = FlowLayout::resolve_wrap_width(style, band.right - band.left, constraint);
         bool no_wrap = style && style->whitespace == Css::ComputedStyle::WhiteSpace::NoWrap;
         bool text_overflow_ellipsis = style && style->text_overflow == Css::ComputedStyle::TextOverflow::Ellipsis;
         cursor.x = std::max(cursor.x, band.left);
+        // Same basis rule as BlockBox — this loop is the list item's copy of it.
+        const InlineMeasureContext measure =
+            FlowLayout::make_inline_measure_context(metrics.content_width, constraint, child_height_basis);
         InlineLayout::InlineLayoutResult inline_layout =
             FlowLayout::layout_inline_group(context, m_children, i, cursor, band.left, band.right - band.left, align,
-                                            wrap_width, no_wrap, text_overflow_ellipsis, true);
+                                            wrap_width, no_wrap, text_overflow_ellipsis, true, measure);
         update_marker_for_inline(inline_layout, marker_y_set, marker_y, metrics.insets.top, marker.height);
     }
 
@@ -233,7 +218,8 @@ void RenderListItem::paint_self(IGraphicsContext& context, const Point& offset) 
     RenderObject::paint_self(context, offset);
 }
 
-void RenderMarker::layout(IGraphicsContext& /*context*/, const Rect& bounds) {
+void RenderMarker::layout_impl(IGraphicsContext& /*context*/, const LayoutInput& input) {
+    const Rect& bounds = input.bounds;
     m_rect = bounds;
     if (m_kind == Kind::Disc) {
         m_rect.width = m_size;

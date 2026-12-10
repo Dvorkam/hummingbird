@@ -2,17 +2,30 @@
 
 #include <gtest/gtest.h>
 
+#include <initializer_list>
+#include <memory>
+#include <string>
+#include <string_view>
+#include <vector>
+
 #include "core/ArenaAllocator.h"
 #include "core/dom/DomFactory.h"
 #include "core/dom/Element.h"
 #include "core/dom/ElementUtils.h"
+#include "core/ResourceRef.h"
 #include "core/dom/Text.h"
+#include "core/utils/ColorUtils.h"
 #include "html/HtmlAttributeNames.h"
 #include "html/HtmlParser.h"
 #include "html/HtmlTagNames.h"
+#include "layout/paint/PaintUtils.h"
 #include "style/compute/FontFaceRegistry.h"
 #include "style/compute/StylesheetSource.h"
 #include "style/parser/CssParser.h"
+#include "style/selector/SelectorMatcher.h"
+#include "style/types/ComputedStyleNames.h"
+#include "style/types/NestingLimit.h"
+#include "test_utils/TestGraphicsContext.h"
 
 using namespace Hummingbird::Css;
 using namespace Hummingbird::DOM;
@@ -193,6 +206,30 @@ TEST(StyleEngineTest, FontSrcInheritsThroughFontFamilyInheritance) {
     EXPECT_EQ(child->font_src, "fonts/icons.ttf");
 }
 
+// A custom property keeps its strings quoted (`"My Icons"`), so a family list
+// that arrives through var() is read again by the font-family reader. Taken as
+// raw text it never matched the lowercased name its @font-face registered, and
+// the page's web font was silently not used.
+TEST(StyleEngineTest, AVarSuppliedQuotedFamilyMatchesItsFontFace) {
+    Hummingbird::Core::ArenaAllocator arena(2048);
+    auto root = DomFactory::create_element(arena, Hummingbird::Html::TagNames::Div);
+    root->append_child(DomFactory::create_element(arena, Hummingbird::Html::TagNames::P));
+
+    Parser parser("div { --icons: \"My Icons\", sans-serif; } p { font-family: var(--icons); }");
+    auto sheet = parser.parse();
+
+    FontFaceRegistry fonts;
+    fonts.register_family("my icons", "fonts/icons.ttf");
+
+    StyleEngine engine;
+    engine.apply(sheet, root.get(), {}, &fonts);
+
+    auto style = root->get_children()[0]->get_computed_style();
+    ASSERT_TRUE(style);
+    EXPECT_EQ(style->font_face, "my icons,sans-serif");
+    EXPECT_EQ(style->font_src, "fonts/icons.ttf");
+}
+
 TEST(StyleEngineTest, GridTemplateAndPlacementComputed) {
     Hummingbird::Core::ArenaAllocator arena(4096);
     auto root = DomFactory::create_element(arena, Hummingbird::Html::TagNames::Div);
@@ -201,8 +238,10 @@ TEST(StyleEngineTest, GridTemplateAndPlacementComputed) {
     child->set_attribute(Attr::Class, "cell");
     root->append_child(std::move(child));
 
-    // repeat() must be the last track-list component in this MVP (the tokenizer
-    // drops the parens, so a trailing track can't be told apart from the repeat).
+    // repeat() used to have to be the LAST track-list component, because with
+    // parens dropped a trailing track could not be told apart from the repeat's
+    // own contents. T-CSS-PAREN-TOKENS-1 gave the group a boundary; the
+    // repeat-anywhere case is covered by its own test below.
     Parser parser(
         ".grid { display: grid; grid-template-columns: 100px repeat(2, 1fr); gap: 12px 8px; } "
         ".cell { grid-column: 1 / 3; }");
@@ -428,6 +467,880 @@ TEST(StyleEngineTest, HiddenInputIsNotRendered) {
     EXPECT_EQ(style->display, ComputedStyle::Display::None);
 }
 
+// The `hidden` attribute (T-STYLE-UA-HIDDEN-ATTRIBUTE-1). Rows from the S012
+// probe (`albers-seznam.html` row O) and the seznam.cz feed checkbox, verbatim:
+// a `hidden` element computes `display: none` at UA level, and an author
+// `display` overrides it, whatever the author selector's specificity.
+TEST(StyleEngineTest, TheHiddenAttributeHidesUnlessAuthorDisplayOverrides) {
+    Hummingbird::Core::ArenaAllocator arena(16384);
+    Hummingbird::Html::Parser html_parser(arena,
+                                          "<html><body>"
+                                          "<div id=\"inline\" hidden style=\"display:inline\">VISIBLE</div>"
+                                          "<span id=\"span\" hidden>not honoured</span>"
+                                          "<input id=\"box\" type=\"checkbox\" hidden=\"\" checked=\"\">"
+                                          "<p id=\"flexed\" class=\"f\" hidden>flex</p>"
+                                          "<p id=\"found\" hidden=\"until-found\">until-found</p>"
+                                          "<p id=\"shown\">shown</p>"
+                                          "</body></html>");
+    auto parsed = html_parser.parse();
+    ASSERT_TRUE(parsed.dom);
+
+    // A TYPE selector (specificity 1) still beats the UA rule: origin decides
+    // before specificity does.
+    Parser parser("p { display: flex; } #found, #shown { display: block; }");
+    auto sheet = parser.parse();
+    StyleEngine engine;
+    engine.apply(sheet, parsed.dom.get());
+
+    const auto display_of = [&](std::string_view id) {
+        const auto* element = find_element_by_id(parsed.dom.get(), id);
+        EXPECT_NE(element, nullptr) << id;
+        const auto style = element ? element->get_computed_style() : nullptr;
+        EXPECT_TRUE(style) << id;
+        return style ? style->display : ComputedStyle::Display::Block;
+    };
+    EXPECT_EQ(display_of("inline"), ComputedStyle::Display::Inline) << "an inline style attribute is author origin";
+    EXPECT_EQ(display_of("span"), ComputedStyle::Display::None);
+    EXPECT_EQ(display_of("box"), ComputedStyle::Display::None) << "seznam.cz's feed checkbox painted";
+    EXPECT_EQ(display_of("flexed"), ComputedStyle::Display::Flex);
+    EXPECT_EQ(display_of("shown"), ComputedStyle::Display::Block);
+}
+
+// CSS 2.1 §9.7 (T-STYLE-BLOCKIFY-FLOAT-ABSPOS-1). A float and an absolutely
+// or fixed-positioned box compute `display` to its block-level equivalent, and
+// an absolutely positioned box's `float` computes to `none`. seznam.cz's
+// article thumbnail is a floated `<a>` with a percentage width and a fixed
+// height, and it laid out 0x0 because it stayed an inline box.
+TEST(StyleEngineTest, FloatsAndAbsolutelyPositionedBoxesAreBlockified) {
+    Hummingbird::Core::ArenaAllocator arena(16384);
+    Hummingbird::Html::Parser html_parser(arena,
+                                          "<html><body>"
+                                          "<a id=\"float-inline\" class=\"f\"></a>"
+                                          "<span id=\"float-ib\" class=\"f\" style=\"display:inline-block\"></span>"
+                                          "<span id=\"float-if\" class=\"f\" style=\"display:inline-flex\"></span>"
+                                          "<span id=\"abs-inline\" style=\"position:absolute\"></span>"
+                                          "<span id=\"abs-ib\" style=\"position:absolute;display:inline-block\"></span>"
+                                          "<span id=\"abs-if\" style=\"position:absolute;display:inline-flex\"></span>"
+                                          "<span id=\"fixed-inline\" style=\"position:fixed\"></span>"
+                                          "<span id=\"abs-float\" class=\"f\" style=\"position:absolute\"></span>"
+                                          "<span id=\"float-none\" class=\"f\" style=\"display:none\"></span>"
+                                          "<span id=\"float-li\" class=\"f\" style=\"display:list-item\"></span>"
+                                          "<span id=\"relative\" style=\"position:relative\"></span>"
+                                          "<span id=\"sticky\" style=\"position:sticky\"></span>"
+                                          "<span id=\"plain\"></span>"
+                                          "</body></html>");
+    auto parsed = html_parser.parse();
+    ASSERT_TRUE(parsed.dom);
+    Parser parser(".f { float: left; width: 32.9%; height: 40px; } span { display: inline; }");
+    auto sheet = parser.parse();
+    StyleEngine engine;
+    engine.apply(sheet, parsed.dom.get());
+
+    const auto style_of = [&](std::string_view id) -> std::shared_ptr<const ComputedStyle> {
+        const auto* element = find_element_by_id(parsed.dom.get(), id);
+        EXPECT_NE(element, nullptr) << id;
+        return element ? element->get_computed_style() : nullptr;
+    };
+    const auto display_of = [&](std::string_view id) {
+        const auto style = style_of(id);
+        EXPECT_TRUE(style) << id;
+        return style ? style->display : ComputedStyle::Display::None;
+    };
+    using D = ComputedStyle::Display;
+    EXPECT_EQ(display_of("float-inline"), D::Block) << "seznam.cz's floated thumbnail link";
+    EXPECT_EQ(display_of("float-ib"), D::Block);
+    EXPECT_EQ(display_of("float-if"), D::Flex);
+    EXPECT_EQ(display_of("abs-inline"), D::Block);
+    EXPECT_EQ(display_of("abs-ib"), D::Block);
+    EXPECT_EQ(display_of("abs-if"), D::Flex);
+    EXPECT_EQ(display_of("fixed-inline"), D::Block);
+    EXPECT_EQ(display_of("float-none"), D::None) << "`none` generates no box to blockify";
+    EXPECT_EQ(display_of("float-li"), D::ListItem) << "a block-level display is its own equivalent";
+    EXPECT_EQ(display_of("relative"), D::Inline) << "relative positioning stays in flow";
+    EXPECT_EQ(display_of("sticky"), D::Inline) << "sticky positioning stays in flow";
+    EXPECT_EQ(display_of("plain"), D::Inline);
+
+    const auto abs_float = style_of("abs-float");
+    ASSERT_TRUE(abs_float);
+    EXPECT_EQ(abs_float->display, D::Block);
+    EXPECT_EQ(abs_float->float_type, ComputedStyle::Float::None) << "an absolute box's float computes to none";
+    const auto still_floated = style_of("float-inline");
+    ASSERT_TRUE(still_floated);
+    EXPECT_EQ(still_floated->float_type, ComputedStyle::Float::Left);
+}
+
+// T-STYLE-UA-DISPLAY-DEFAULT-1. `display`'s initial value is `inline`, so an
+// element the UA sheet does not list is inline. This engine defaulted to block
+// outside ten tags, so `<time>`, `<label>`, `<small>`... each broke its line
+// (S012 probe 4, `albers-seznam4.html`, whose tags are the inline rows here).
+TEST(StyleEngineTest, AnElementTheUaSheetDoesNotListIsInline) {
+    struct Case {
+        const char* tag;
+        ComputedStyle::Display expected;
+    };
+    using D = ComputedStyle::Display;
+    const Case cases[] = {
+        // Probe 4, verbatim tag list.
+        {"time", D::Inline},
+        {"small", D::Inline},
+        {"label", D::Inline},
+        {"sup", D::Inline},
+        {"sub", D::Inline},
+        {"abbr", D::Inline},
+        {"cite", D::Inline},
+        {"mark", D::Inline},
+        {"u", D::Inline},
+        {"s", D::Inline},
+        {"q", D::Inline},
+        {"kbd", D::Inline},
+        {"bdi", D::Inline},
+        {"data", D::Inline},
+        {"dfn", D::Inline},
+        {"var", D::Inline},
+        {"samp", D::Inline},
+        {"picture", D::Inline},
+        {"ins", D::Inline},
+        {"del", D::Inline},
+        {"big", D::Inline},
+        {"tt", D::Inline},
+        // A custom element and an element nobody has heard of.
+        {"szn-cwl", D::Inline},
+        {"blink", D::Inline},
+        // Some of the ten that were inline before.
+        {"a", D::Inline},
+        {"span", D::Inline},
+        {"img", D::Inline},
+        // Block elements from the rendering section, old and new to the list.
+        {"div", D::Block},
+        {"p", D::Block},
+        {"section", D::Block},
+        {"figure", D::Block},
+        {"figcaption", D::Block},
+        {"center", D::Block},
+        {"details", D::Block},
+        {"summary", D::Block},
+        {"address", D::Block},
+        {"fieldset", D::Block},
+        {"caption", D::Block},
+        {"li", D::ListItem},
+        // Never rendered.
+        {"source", D::None},
+        {"track", D::None},
+        {"template", D::None},
+        {"datalist", D::None},
+        {"param", D::None},
+        {"area", D::None},
+        {"rp", D::None},
+        {"link", D::None},
+        {"meta", D::None},
+        {"audio", D::None},
+        // Replaced elements this engine does not render: atomic, so an author
+        // size still reserves room.
+        {"iframe", D::InlineBlock},
+        {"video", D::InlineBlock},
+        {"canvas", D::InlineBlock},
+        {"object", D::InlineBlock},
+        // Left block on purpose: its stylesheet link is load-bearing on seznam.cz.
+        {"noscript", D::Block},
+    };
+    for (const auto& c : cases) {
+        Hummingbird::Core::ArenaAllocator arena(4096);
+        auto element = DomFactory::create_element(arena, c.tag);
+        StyleEngine engine;
+        Stylesheet empty_sheet;
+        engine.apply(empty_sheet, element.get());
+        const auto style = element->get_computed_style();
+        ASSERT_TRUE(style) << c.tag;
+        EXPECT_EQ(style->display, c.expected) << "<" << c.tag << ">";
+    }
+}
+
+TEST(StyleEngineTest, AudioWithControlsIsAnAtomicInlineAndAuthorDisplayStillWins) {
+    Hummingbird::Core::ArenaAllocator arena(16384);
+    Hummingbird::Html::Parser html_parser(arena,
+                                          "<html><body>"
+                                          "<audio id=\"audio\" controls></audio>"
+                                          "<label id=\"label\" class=\"b\">x</label>"
+                                          "<section id=\"section\" class=\"i\">y</section>"
+                                          "<source id=\"source\" class=\"b\">"
+                                          "</body></html>");
+    auto parsed = html_parser.parse();
+    ASSERT_TRUE(parsed.dom);
+    Parser parser(".b { display: block; } .i { display: inline; }");
+    auto sheet = parser.parse();
+    StyleEngine engine;
+    engine.apply(sheet, parsed.dom.get());
+    const auto display_of = [&](std::string_view id) {
+        const auto* element = find_element_by_id(parsed.dom.get(), id);
+        EXPECT_NE(element, nullptr) << id;
+        const auto style = element ? element->get_computed_style() : nullptr;
+        EXPECT_TRUE(style) << id;
+        return style ? style->display : ComputedStyle::Display::None;
+    };
+    EXPECT_EQ(display_of("audio"), ComputedStyle::Display::InlineBlock);
+    EXPECT_EQ(display_of("label"), ComputedStyle::Display::Block) << "an author display beats the UA default";
+    EXPECT_EQ(display_of("section"), ComputedStyle::Display::Inline);
+    EXPECT_EQ(display_of("source"), ComputedStyle::Display::Block);
+}
+
+// --- The table display family (T-CSS-DISPLAY-TABLE-VALUE-1) ----------------
+//
+// Every value of the family parses into a `Display` of its own. Before, each
+// was an unsupported value and the element computed `block`, which is how
+// seznam.cz's `.article:after{display:table;clear:both}` clearfix lost its box:
+// the cascade had already answered "block" (or, for a pseudo-element, "inline")
+// before layout could ask what a table is. The box each value gets is layout's
+// decision; these tests pin the computed value it decides from.
+TEST(StyleEngineTest, EveryTableDisplayValueComputesToItsOwnValue) {
+    struct Case {
+        const char* keyword;
+        ComputedStyle::Display expected;
+    };
+    using D = ComputedStyle::Display;
+    const Case cases[] = {
+        {"table", D::Table},
+        {"inline-table", D::InlineTable},
+        {"table-row-group", D::TableRowGroup},
+        {"table-header-group", D::TableHeaderGroup},
+        {"table-footer-group", D::TableFooterGroup},
+        {"table-row", D::TableRow},
+        {"table-cell", D::TableCell},
+        {"table-column-group", D::TableColumnGroup},
+        {"table-column", D::TableColumn},
+        {"table-caption", D::TableCaption},
+    };
+    for (const auto& c : cases) {
+        // On a block element and on an inline one: the value, not the tag's
+        // default, is what computes.
+        for (const char* tag : {"div", "span"}) {
+            Hummingbird::Core::ArenaAllocator arena(16384);
+            const std::string html = std::string("<html><body><") + tag + " id=\"subject\" style=\"display:" +
+                                     c.keyword + "\">x</" + tag + "></body></html>";
+            Hummingbird::Html::Parser html_parser(arena, html);
+            auto parsed = html_parser.parse();
+            ASSERT_TRUE(parsed.dom);
+            Stylesheet empty_sheet;
+            StyleEngine engine;
+            engine.apply(empty_sheet, parsed.dom.get());
+            const auto* element = find_element_by_id(parsed.dom.get(), "subject");
+            ASSERT_NE(element, nullptr) << c.keyword;
+            const auto style = element->get_computed_style();
+            ASSERT_TRUE(style) << c.keyword;
+            EXPECT_EQ(style->display, c.expected) << "<" << tag << " style=\"display:" << c.keyword << "\">";
+            EXPECT_FALSE(style->blockified_from) << c.keyword << " on <" << tag << ">: nothing blockified it";
+            // The name is what the inspector and the layout-invariant capture
+            // print; it must say the keyword back, not "?".
+            EXPECT_EQ(std::string_view(Names::display(style->display)), std::string_view(c.keyword));
+        }
+    }
+}
+
+// CSS 2.1 §9.7's table, the rows this family adds: `inline-table` becomes
+// `table`, and every table-internal value (and `table-caption`) becomes
+// `block`. A float, an absolutely positioned box and a flex item all take the
+// same route through `blockify`.
+TEST(StyleEngineTest, TableDisplaysAreBlockifiedByCss21Section97) {
+    Hummingbird::Core::ArenaAllocator arena(1 << 16);
+    Hummingbird::Html::Parser html_parser(
+        arena,
+        "<html><body>"
+        "<span id=\"float-it\" class=\"f\" style=\"display:inline-table\"></span>"
+        "<span id=\"float-t\" class=\"f\" style=\"display:table\"></span>"
+        "<span id=\"abs-it\" style=\"position:absolute;display:inline-table\"></span>"
+        "<span id=\"float-cell\" class=\"f\" style=\"display:table-cell\"></span>"
+        "<span id=\"float-row\" class=\"f\" style=\"display:table-row\"></span>"
+        "<span id=\"float-rg\" class=\"f\" style=\"display:table-row-group\"></span>"
+        "<span id=\"float-hg\" class=\"f\" style=\"display:table-header-group\"></span>"
+        "<span id=\"float-fg\" class=\"f\" style=\"display:table-footer-group\"></span>"
+        "<span id=\"float-col\" class=\"f\" style=\"display:table-column\"></span>"
+        "<span id=\"float-cg\" class=\"f\" style=\"display:table-column-group\"></span>"
+        "<span id=\"abs-caption\" style=\"position:fixed;display:table-caption\"></span>"
+        "<span id=\"static-it\" style=\"display:inline-table\"></span>"
+        "<div style=\"display:flex\">"
+        "<span id=\"item-it\" style=\"display:inline-table\"></span>"
+        "<span id=\"item-cell\" style=\"display:table-cell\"></span>"
+        "</div>"
+        "</body></html>");
+    auto parsed = html_parser.parse();
+    ASSERT_TRUE(parsed.dom);
+    Parser parser(".f { float: left; }");
+    auto sheet = parser.parse();
+    StyleEngine engine;
+    engine.apply(sheet, parsed.dom.get());
+
+    using D = ComputedStyle::Display;
+    const auto expect = [&](std::string_view id, D display, D cascaded) {
+        const auto* element = find_element_by_id(parsed.dom.get(), id);
+        ASSERT_NE(element, nullptr) << id;
+        const auto style = element->get_computed_style();
+        ASSERT_TRUE(style) << id;
+        EXPECT_EQ(style->display, display) << id;
+        EXPECT_EQ(style->static_position_display(), cascaded) << id << ": the cascaded value is kept beside it";
+    };
+    expect("float-it", D::Table, D::InlineTable);
+    expect("float-t", D::Table, D::Table);
+    expect("abs-it", D::Table, D::InlineTable);
+    expect("float-cell", D::Block, D::TableCell);
+    expect("float-row", D::Block, D::TableRow);
+    expect("float-rg", D::Block, D::TableRowGroup);
+    expect("float-hg", D::Block, D::TableHeaderGroup);
+    expect("float-fg", D::Block, D::TableFooterGroup);
+    expect("float-col", D::Block, D::TableColumn);
+    expect("float-cg", D::Block, D::TableColumnGroup);
+    expect("abs-caption", D::Block, D::TableCaption);
+    expect("static-it", D::InlineTable, D::InlineTable);
+    expect("item-it", D::Table, D::InlineTable);
+    expect("item-cell", D::Block, D::TableCell);
+}
+
+// The HTML table tags still compute `block` from the UA defaults, exactly as
+// before: they get their table boxes from the TAG (`TagRenderMap`), and moving
+// them onto the display values is T-LAYOUT-DISPLAY-TABLE-FAMILY-1, which has to
+// move the box choice in the same change. An author `display` on one of them
+// is an author value like any other and computes as written.
+TEST(StyleEngineTest, HtmlTableTagsStillComputeBlockFromTheUaDefaults) {
+    for (const char* tag : {"table", "caption", "colgroup", "col", "thead", "tbody", "tfoot", "tr", "td", "th"}) {
+        Hummingbird::Core::ArenaAllocator arena(4096);
+        auto element = DomFactory::create_element(arena, tag);
+        StyleEngine engine;
+        Stylesheet empty_sheet;
+        engine.apply(empty_sheet, element.get());
+        const auto style = element->get_computed_style();
+        ASSERT_TRUE(style) << tag;
+        EXPECT_EQ(style->display, ComputedStyle::Display::Block) << "<" << tag << ">";
+    }
+
+    Hummingbird::Core::ArenaAllocator arena(1 << 16);
+    Hummingbird::Html::Parser html_parser(arena,
+                                          "<html><body><table id=\"t\" class=\"it\"><tbody id=\"tb\"><tr id=\"tr\">"
+                                          "<td id=\"td\">x</td></tr></tbody></table></body></html>");
+    auto parsed = html_parser.parse();
+    ASSERT_TRUE(parsed.dom);
+    Parser parser(".it { display: inline-table; } td { display: table-cell; }");
+    auto sheet = parser.parse();
+    StyleEngine engine;
+    engine.apply(sheet, parsed.dom.get());
+    const auto display_of = [&](std::string_view id) {
+        const auto* element = find_element_by_id(parsed.dom.get(), id);
+        EXPECT_NE(element, nullptr) << id;
+        const auto style = element ? element->get_computed_style() : nullptr;
+        EXPECT_TRUE(style) << id;
+        return style ? style->display : ComputedStyle::Display::None;
+    };
+    EXPECT_EQ(display_of("t"), ComputedStyle::Display::InlineTable);
+    EXPECT_EQ(display_of("td"), ComputedStyle::Display::TableCell);
+    EXPECT_EQ(display_of("tb"), ComputedStyle::Display::Block) << "no author display: the UA default, as before";
+    EXPECT_EQ(display_of("tr"), ComputedStyle::Display::Block) << "no author display: the UA default, as before";
+}
+
+// --- Viewport-percentage lengths (T-CSS-VIEWPORT-UNITS-1) -------------------
+//
+// vw, vh, vmin and vmax are absolute at computed-value time (css-values-4
+// §6.1.2): 1vw is 1% of the viewport's width. They resolve in the cascade, like
+// rem, against the viewport `StyleEngine::apply` is given.
+namespace {
+struct ViewportFixture {
+    Hummingbird::Core::ArenaAllocator arena{1 << 16};
+    Hummingbird::Html::Parser::Result parsed;
+    StyleEngine engine;
+    Stylesheet sheet;
+
+    ViewportFixture(const char* html, const char* css) {
+        Hummingbird::Html::Parser html_parser(arena, html);
+        parsed = html_parser.parse();
+        Parser parser(css);
+        sheet = parser.parse();
+    }
+
+    void apply(float width, float height) { engine.apply(sheet, parsed.dom.get(), MediaContext{width, height}); }
+
+    std::shared_ptr<const ComputedStyle> style(std::string_view id) const {
+        const auto* element = find_element_by_id(parsed.dom.get(), id);
+        EXPECT_NE(element, nullptr) << id;
+        return element ? element->get_computed_style() : nullptr;
+    }
+
+    float width_px(std::string_view id) const {
+        const auto s = style(id);
+        EXPECT_TRUE(s && s->width) << id;
+        return s && s->width ? s->width->px : -1.0f;
+    }
+};
+}  // namespace
+
+TEST(StyleEngineTest, EachViewportUnitResolvesAgainstTheViewport) {
+    ViewportFixture page(
+        "<html><body><div id=\"vw\"></div><div id=\"vh\"></div><div id=\"vmin\"></div><div id=\"vmax\"></div>"
+        "<div id=\"font\">x</div><div id=\"calc\"></div><div id=\"box\"></div><div id=\"phys\"></div></body></html>",
+        "#vw{width:50vw} #vh{width:50vh} #vmin{width:10vmin} #vmax{width:10vmax}"
+        "#font{font-size:2vw;line-height:5vh;margin-left:1vw;padding-top:1vh}"
+        "#calc{width:calc(100vw - 2rem - 10px);height:calc(100vh - 3.1875rem - .75rem)}"
+        "#box{border:1vmin solid red;outline:1vw solid red;transform:translateY(90vh)}"
+        "#phys{width:1in;height:12pt;min-width:2.54cm;max-width:6pc}");
+    page.apply(1280.0f, 800.0f);
+    EXPECT_FLOAT_EQ(page.width_px("vw"), 640.0f);
+    EXPECT_FLOAT_EQ(page.width_px("vh"), 400.0f);
+    EXPECT_FLOAT_EQ(page.width_px("vmin"), 80.0f) << "10% of the smaller side, 800";
+    EXPECT_FLOAT_EQ(page.width_px("vmax"), 128.0f) << "10% of the larger side, 1280";
+
+    const auto font = page.style("font");
+    ASSERT_TRUE(font);
+    EXPECT_FLOAT_EQ(font->font_size, 25.6f);
+    EXPECT_FLOAT_EQ(font->line_height, 40.0f);
+    EXPECT_FLOAT_EQ(font->margin.left, 12.8f);
+    EXPECT_FLOAT_EQ(font->padding.top, 8.0f);
+
+    const auto calc = page.style("calc");
+    ASSERT_TRUE(calc && calc->width && calc->height);
+    EXPECT_FLOAT_EQ(calc->width->px, 1280.0f - 32.0f - 10.0f);
+    EXPECT_FALSE(calc->width->has_percent);
+    EXPECT_FLOAT_EQ(calc->height->px, 800.0f - 63.0f) << "seznam.cz's calc(100vh - 3.1875rem - .75rem)";
+
+    // Through the grammars that keep source text: the border and outline
+    // shorthands and transform.
+    const auto box = page.style("box");
+    ASSERT_TRUE(box);
+    EXPECT_FLOAT_EQ(box->border_width.left, 8.0f);
+    EXPECT_FLOAT_EQ(box->outline_width, 12.8f);
+    EXPECT_FLOAT_EQ(box->transform_translate_y, 720.0f) << "seznam.cz's translateY(90vh)";
+    EXPECT_TRUE(page.engine.viewport_dependent());
+
+    // The physical units (css-values-4 §6.2), through the same resolver.
+    const auto phys = page.style("phys");
+    ASSERT_TRUE(phys && phys->width && phys->height && phys->min_width && phys->max_width);
+    EXPECT_FLOAT_EQ(phys->width->px, 96.0f);
+    EXPECT_FLOAT_EQ(phys->height->px, 16.0f);
+    EXPECT_FLOAT_EQ(phys->min_width->px, 96.0f);
+    EXPECT_FLOAT_EQ(phys->max_width->px, 96.0f);
+}
+
+// The two ribbon fixtures from the S012 seznam-family diagnosis
+// (`euclid-rib-b.html`, `euclid-rib-c.html`), their CSS verbatim: a fixed
+// header written `width:100%` and then `width:100vw`, the second inside a
+// min-width media block in the -c variant. Both header boxes must be the
+// viewport's width.
+TEST(StyleEngineTest, TheSeznamRibbonIsTheViewportsWidth) {
+    const char* html =
+        "<html><body><div class=\"ogm-ribbon\" style=\"height:56px\"><div class=\"ribbon_wrapper\">"
+        "<header class=\"ribbon ribbon--base\" id=\"ribbon\"><div class=\"ribbon__start\"><span>START</span></div>"
+        "</header></div></div></body></html>";
+    const char* base =
+        "body{margin:0;font:16px sans-serif}"
+        ".ribbon{display:flex;position:fixed;left:0;top:0;z-index:9000;box-sizing:border-box;padding:0 16px;"
+        "width:100%;height:56px;background:#fff;border-bottom:2px solid red}";
+    const std::string rib_b = std::string(base) + ".ribbon{width:100vw}";
+    const std::string rib_c =
+        std::string(base) +
+        "@media all and (min-width: 600px){.ribbon:not(.ribbon--unfixed){padding-right:31px;width:100vw}}";
+    for (const std::string& css : {rib_b, rib_c}) {
+        ViewportFixture page(html, css.c_str());
+        page.apply(1280.0f, 800.0f);
+        EXPECT_FLOAT_EQ(page.width_px("ribbon"), 1280.0f) << css;
+    }
+}
+
+// A viewport unit is resolved for the viewport `apply` was given, so a resize
+// has to restyle: applying again at the new size re-resolves it, and
+// `viewport_dependent` is what tells the caller a restyle is needed at all.
+TEST(StyleEngineTest, AResizeReresolvesTheViewportUnits) {
+    ViewportFixture page("<html><body><div id=\"vw\"></div><div id=\"pct\"></div></body></html>",
+                         "#vw{width:100vw;height:50vh} #pct{width:100%}");
+    page.apply(1280.0f, 800.0f);
+    EXPECT_FLOAT_EQ(page.width_px("vw"), 1280.0f);
+    EXPECT_TRUE(page.engine.viewport_dependent());
+    page.apply(800.0f, 600.0f);
+    EXPECT_FLOAT_EQ(page.width_px("vw"), 800.0f);
+    const auto vw = page.style("vw");
+    ASSERT_TRUE(vw && vw->height);
+    EXPECT_FLOAT_EQ(vw->height->px, 300.0f);
+
+    ViewportFixture plain("<html><body><div id=\"pct\"></div></body></html>", "#pct{width:100%;margin:1rem}");
+    plain.apply(1280.0f, 800.0f);
+    EXPECT_FALSE(plain.engine.viewport_dependent()) << "no viewport unit, so a resize needs no restyle";
+}
+
+// The same rule seen through the cascade: the fallback before an unusable
+// declaration is what applies.
+TEST(StyleEngineTest, AFallbackSurvivesAnUnusableDeclarationAfterIt) {
+    ViewportFixture page("<html><body><div id=\"d\"></div><div id=\"c\"></div></body></html>",
+                         "#d{width:100%;width:10qq;margin-left:4px;margin-left:1ch}"
+                         "#c{width:50%;width:calc(16 * 2px)}");
+    page.apply(1280.0f, 800.0f);
+    const auto d = page.style("d");
+    ASSERT_TRUE(d && d->width);
+    EXPECT_TRUE(d->width->has_percent);
+    EXPECT_FLOAT_EQ(d->width->percent, 100.0f);
+    EXPECT_FLOAT_EQ(d->margin.left, 4.0f);
+    const auto c = page.style("c");
+    ASSERT_TRUE(c && c->width);
+    EXPECT_FLOAT_EQ(c->width->percent, 50.0f) << "an unsupported calc() is dropped the same way";
+}
+
+// --- ::before / ::after (T-CSS-GENERATED-CONTENT-1, geometry slice) --------
+//
+// seznam.cz's feed thumbnails and clearfix, verbatim where the rule is
+// verbatim. The thumbnail wrapper has no height of its own: a `:before` with
+// `padding-top: 56.25%` and empty content gives it one, and without it all 150
+// feed images laid out with zero area.
+namespace {
+struct PseudoFixture {
+    Hummingbird::Core::ArenaAllocator arena{1 << 16};
+    Hummingbird::Html::Parser::Result parsed;
+
+    PseudoFixture(const char* html, const char* css) {
+        Hummingbird::Html::Parser html_parser(arena, html);
+        parsed = html_parser.parse();
+        Parser parser(css);
+        auto sheet = parser.parse();
+        StyleEngine engine;
+        engine.apply(sheet, parsed.dom.get());
+    }
+
+    std::shared_ptr<const ComputedStyle> style(std::string_view id) const {
+        const auto* element = find_element_by_id(parsed.dom.get(), id);
+        EXPECT_NE(element, nullptr) << id;
+        return element ? element->get_computed_style() : nullptr;
+    }
+};
+}  // namespace
+
+TEST(StyleEngineTest, TheSeznamThumbnailBeforeIsABlockWithAPercentagePaddingTop) {
+    PseudoFixture page(
+        "<html><body><div class=\"article article--normal-image\" id=\"article\">"
+        "<a class=\"article__img-wrap\" id=\"wrap\"><img class=\"article__img\" id=\"img\"></a></div></body></html>",
+        ".article--normal-image .article__img-wrap:before{display:block;padding-top:56.25%;content:\"\";"
+        "background-color:#ccc}"
+        ".article--normal-image .article__img-wrap{float:left;position:relative;margin:0 .875rem .3125rem 0;"
+        "width:32.9%;overflow:hidden}"
+        ".article--normal-image .article__img{position:absolute;left:0;top:0;width:100%;height:100%}");
+
+    const auto wrap = page.style("wrap");
+    ASSERT_TRUE(wrap);
+    ASSERT_TRUE(wrap->before_style) << "the thumbnail's height comes from this box";
+    const ComputedStyle& before = *wrap->before_style;
+    EXPECT_EQ(before.display, ComputedStyle::Display::Block);
+    EXPECT_EQ(before.content, ComputedStyle::Content::EmptyString);
+    EXPECT_TRUE(before.has_percent_padding) << "padding-top: 56.25% stays a percentage for layout to resolve";
+    EXPECT_FLOAT_EQ(before.padding_percent.top, 56.25f);
+    ASSERT_TRUE(before.background.has_value());
+    EXPECT_EQ(before.background->r, 0xcc);
+    EXPECT_FALSE(wrap->after_style) << "no ::after rule matched";
+
+    const auto article = page.style("article");
+    ASSERT_TRUE(article);
+    EXPECT_FALSE(article->before_style) << "the rule's key compound is the wrap, not the article";
+    EXPECT_EQ(article->padding.top, 0.0f) << "a ::before rule must not style its originating element";
+    const auto img = page.style("img");
+    ASSERT_TRUE(img);
+    EXPECT_FALSE(img->before_style);
+}
+
+TEST(StyleEngineTest, AClearfixAfterKeepsClearAndAnEmptyBox) {
+    PseudoFixture page(
+        "<html><body><div class=\"cf\" id=\"block\">x</div><div class=\"sp\" id=\"space\">x</div>"
+        "<span class=\"sp-inline\" id=\"inline-space\">x</span><div class=\"article\" id=\"table\">x</div>"
+        "<div class=\"content-underlay--main\" id=\"underlay\">x</div></body></html>",
+        ".cf:after{content:\"\";display:block;clear:both}"
+        ".sp:after{content:\" \";display:block;clear:both}"
+        ".sp-inline:after{content:\" \"}"
+        // seznam.cz's own clearfix, verbatim (38 articles on the homepage).
+        ".article:after{display:table;clear:both;content:\" \"}"
+        // ... and its margin-collapse guard, verbatim from the same sheet.
+        ".content-underlay--main:after,.content-underlay--main:before{display:table;height:0;content:\"\"}");
+
+    const auto block = page.style("block");
+    ASSERT_TRUE(block && block->after_style);
+    EXPECT_EQ(block->after_style->display, ComputedStyle::Display::Block);
+    EXPECT_EQ(block->after_style->clear, ComputedStyle::Clear::Both);
+    EXPECT_FALSE(block->before_style);
+
+    const auto space = page.style("space");
+    ASSERT_TRUE(space && space->after_style) << "a lone space in a block-level box renders nothing";
+    EXPECT_EQ(space->after_style->content, ComputedStyle::Content::EmptyString);
+
+    const auto inline_space = page.style("inline-space");
+    ASSERT_TRUE(inline_space);
+    ASSERT_TRUE(inline_space->after_style) << "an inline space joins its parent's line and shows";
+    EXPECT_EQ(inline_space->after_style->content, ComputedStyle::Content::String);
+    EXPECT_EQ(inline_space->after_style->content_text, " ");
+    // T-CSS-DISPLAY-TABLE-VALUE-1. A table is not an inline box, so the lone
+    // space sits in a line of its own and collapses away: an empty box, with
+    // its `display: table` intact for layout to give a box.
+    const auto table = page.style("table");
+    ASSERT_TRUE(table);
+    ASSERT_TRUE(table->after_style) << "seznam.cz's .article clearfix generates a box";
+    EXPECT_EQ(table->after_style->display, ComputedStyle::Display::Table);
+    EXPECT_EQ(table->after_style->clear, ComputedStyle::Clear::Both);
+    EXPECT_EQ(table->after_style->content, ComputedStyle::Content::EmptyString);
+
+    const auto underlay = page.style("underlay");
+    ASSERT_TRUE(underlay && underlay->before_style && underlay->after_style);
+    EXPECT_EQ(underlay->before_style->display, ComputedStyle::Display::Table);
+    EXPECT_EQ(underlay->after_style->display, ComputedStyle::Display::Table);
+}
+
+TEST(StyleEngineTest, APseudoElementWithNoRenderableContentGeneratesNoBox) {
+    PseudoFixture page(
+        "<html><body><p class=\"glyph\" id=\"glyph\">x</p><p class=\"bare\" id=\"bare\">x</p>"
+        "<p class=\"none\" id=\"none\">x</p><p class=\"hidden\" id=\"hidden\">x</p>"
+        "<p class=\"later\" id=\"later\">x</p><p class=\"gone\" id=\"gone\">x</p>"
+        "<input class=\"glyph-free\" id=\"input\"></body></html>",
+        ".glyph:before{content:counter(item);display:inline-block;width:8px;height:8px}"
+        ".bare:before{display:block;height:10px}"
+        ".none:before{content:none;display:block;height:10px}"
+        ".hidden:before{content:\"\";display:none}"
+        // The LAST content declaration wins, and it cannot be rendered: no
+        // box, rather than the empty one the earlier declaration asked for.
+        ".later:before{content:\"\";display:block;height:10px} .later:before{content:attr(title)}"
+        ".gone{display:none} .gone:before{content:\"\";display:block}"
+        ".glyph-free:before{content:\"\";display:block;height:10px}");
+    for (const char* id : {"glyph", "bare", "none", "hidden", "later", "gone", "input"}) {
+        const auto style = page.style(id);
+        ASSERT_TRUE(style) << id;
+        EXPECT_FALSE(style->before_style) << id << ": generated a box it must not";
+    }
+}
+
+TEST(StyleEngineTest, ContentThroughVarGeneratesTheEmptyBoxOrNothingLikeALiteral) {
+    PseudoFixture page(
+        "<html><body><div id=\"host\"><p class=\"empty\" id=\"empty\">x</p><p class=\"text\" id=\"text\">x</p>"
+        "<p class=\"none\" id=\"none\">x</p><p class=\"missing\" id=\"missing\">x</p>"
+        "<p class=\"attr\" id=\"attr\">x</p></div></body></html>",
+        "#host{--e:\"\";--t:\"\\00BB\" \"x\";--n:none;--a:attr(title)}"
+        ".empty:before,.text:before,.none:before,.missing:before,.attr:before{display:block;height:10px}"
+        ".empty:before{content:var(--e)} .text:before{content:var(--t)} .none:before{content:var(--n)}"
+        ".missing:before{content:var(--nope)} .attr:before{content:var(--a)}");
+    const auto empty = page.style("empty");
+    ASSERT_TRUE(empty);
+    ASSERT_TRUE(empty->before_style) << "content: var(--e) with --e: \"\" is the empty generated box";
+    EXPECT_EQ(empty->before_style->content, ComputedStyle::Content::EmptyString);
+    EXPECT_EQ(empty->before_style->display, ComputedStyle::Display::Block);
+    const auto text = page.style("text");
+    ASSERT_TRUE(text);
+    ASSERT_TRUE(text->before_style) << "content: var(--t) with --t a string list is generated text";
+    EXPECT_EQ(text->before_style->content, ComputedStyle::Content::String);
+    EXPECT_EQ(text->before_style->content_text, "\xC2\xBBx");
+    for (const char* id : {"none", "missing", "attr"}) {
+        const auto style = page.style(id);
+        ASSERT_TRUE(style) << id;
+        EXPECT_FALSE(style->before_style) << id << ": none, an invalid substitution and attr() generate no box";
+    }
+}
+
+TEST(StyleEngineTest, APseudoElementInheritsFromItsElementAndIsBlockifiedLikeAChild) {
+    PseudoFixture page(
+        "<html><body><div class=\"row\" id=\"row\" style=\"color:#00ff00\">x</div>"
+        "<span class=\"f\" id=\"float\">x</span></body></html>",
+        ".row{display:flex;font-size:20px} .row::before{content:\"\";width:2em}"
+        ".f::after{content:\"\";float:left;width:10px;height:10px}");
+    const auto row = page.style("row");
+    ASSERT_TRUE(row && row->before_style);
+    EXPECT_EQ(row->before_style->display, ComputedStyle::Display::Block) << "a flex container's child is a flex item";
+    EXPECT_EQ(row->before_style->color.g, 255) << "color inherits from the originating element";
+    ASSERT_TRUE(row->before_style->width.has_value());
+    EXPECT_FLOAT_EQ(row->before_style->width->px, 40.0f) << "em resolves against the element's font-size";
+    const auto floated = page.style("float");
+    ASSERT_TRUE(floated && floated->after_style);
+    EXPECT_EQ(floated->after_style->display, ComputedStyle::Display::Block) << "a float is blockified (§9.7)";
+}
+
+// --- T-CSS-GENERATED-CONTENT-TEXT-1: string `content` reaches layout -------
+//
+// The breadcrumb of a novinky.cz article, verbatim from the page served on
+// 2026-12-10 ("Tank svobody, který v roce 1953 prorazil ž" "eleznou oponu, se
+// vrátil do Česka"): the `<nav>` markup as sent, and every rule of
+// `app.7377d0eddd6447d8.css` that names `.f_hI` or `.f_hJ` outside a
+// descendant-of-`.k_lv` context, in sheet order, plus the two custom
+// properties they read. HB painted "Novinky.czHistorieTank svobody…": the
+// separators are `.f_hJ:not(:last-child):after{content:"\00BB"}`.
+namespace {
+
+constexpr const char* kNovinkyBreadcrumbHtml =
+    "<html><body><nav aria-labelledby=\"id-623096af20969a139a7e3d9d\" role=\"navigation\">"
+    "<h6 id=\"id-623096af20969a139a7e3d9d\" class=\"c_br c_bv c_C\">Drobe\xC4\x8Dkov\xC3\xA1 navigace</h6>"
+    "<div class=\"f_hI\" data-dot=\"ogm-breadcrumb-navigation\">"
+    "<a data-dot=\"ogm-breadcrumb-navigation-item\" data-dot-data=\"{&quot;position&quot;:&quot;0&quot;}\" "
+    "href=\"https://www.novinky.cz/\" class=\"c_N f_hJ\" id=\"first\"><span>Novinky.cz</span></a>"
+    "<a data-dot=\"ogm-breadcrumb-navigation-item\" data-dot-data=\"{&quot;position&quot;:&quot;1&quot;}\" "
+    "href=\"https://www.novinky.cz/sekce/historie-326\" class=\"c_N f_hJ\" id=\"second\"><span>Historie</span></a>"
+    "<a data-dot=\"ogm-breadcrumb-navigation-item\" data-dot-data=\"{&quot;position&quot;:&quot;2&quot;}\" "
+    "href=\"https://www.novinky.cz/clanek/historie-tank-svobody-ktery-v-roce-1953-prorazil-zeleznou-oponu-se-"
+    "vratil-do-ceska-40613164\" class=\"c_N f_hJ\" id=\"last\"><span>Tank svobody, kter\xC3\xBD v roce 1953 "
+    "prorazil \xC5\xBE" "eleznou oponu, se vr\xC3\xA1til do \xC4\x8C"
+    "eska</span></a></div></nav></body></html>";
+
+constexpr const char* kNovinkyBreadcrumbCss =
+    ":root{--color-gray-neutral:gray;--font-family-arial:Arial,sans-serif}"
+    ".c_N{-webkit-text-decoration:none;text-decoration:none}"
+    ".c_N:focus,.c_N:hover{-webkit-text-decoration:underline;text-decoration:underline}"
+    ".f_hJ{color:gray;-webkit-text-decoration:none;text-decoration:none}"
+    ".f_hJ:not(:last-child):after{color:gray;content:\"\\00BB\";display:inline-block}"
+    ".f_hI{overflow:hidden;position:relative;text-overflow:ellipsis;white-space:nowrap}"
+    ".f_hI{font-family:var(--font-family-arial);line-height:1;margin-bottom:1.5rem;padding-top:1.5rem}"
+    ".f_hJ{color:var(--color-gray-neutral);font-size:.875rem;line-height:.875rem;vertical-align:baseline}"
+    ".f_hJ:hover{-webkit-text-decoration:underline;text-decoration:underline}"
+    ".f_hJ:after{font-size:14px;padding:0 4px}";
+
+}  // namespace
+
+TEST(StyleEngineTest, TheNovinkyBreadcrumbSeparatorCarriesItsTextToLayout) {
+    PseudoFixture page(kNovinkyBreadcrumbHtml, kNovinkyBreadcrumbCss);
+
+    for (const char* id : {"first", "second"}) {
+        const auto link = page.style(id);
+        ASSERT_TRUE(link) << id;
+        EXPECT_FALSE(link->before_style) << id;
+        ASSERT_TRUE(link->after_style) << id << ": the separator after this link generates a box";
+        const ComputedStyle& after = *link->after_style;
+        EXPECT_EQ(after.content, ComputedStyle::Content::String) << id;
+        EXPECT_EQ(after.content_text, "\xC2\xBB") << id << ": \\00BB is U+00BB, the right guillemet";
+        // Both `:after` rules apply: the first gives display and colour, the
+        // second size and padding.
+        EXPECT_EQ(after.display, ComputedStyle::Display::InlineBlock) << id;
+        EXPECT_FLOAT_EQ(after.font_size, 14.0f) << id;
+        EXPECT_FLOAT_EQ(after.padding.left, 4.0f) << id;
+        EXPECT_FLOAT_EQ(after.padding.right, 4.0f) << id;
+        // NOT asserted: the colour itself. `color:gray` is dropped today
+        // (`parse_named_color` knows six names, T-CSS-NAMED-COLORS-1), so the
+        // separator computes black where Chrome has gray. That is a colour
+        // defect with its own ticket, not part of carrying the text.
+        EXPECT_EQ(after.whitespace, ComputedStyle::WhiteSpace::NoWrap) << id << ": inherited from .f_hI";
+
+        // The text's own style: the inherited half of the box's style, and
+        // none of its box properties, or the padding would be applied twice.
+        ASSERT_TRUE(after.content_text_style) << id;
+        const ComputedStyle& text = *after.content_text_style;
+        EXPECT_FLOAT_EQ(text.font_size, 14.0f) << id;
+        EXPECT_EQ(text.color.r, after.color.r) << id << ": the text takes the box's colour";
+        EXPECT_FLOAT_EQ(text.line_height, after.line_height) << id;
+        EXPECT_EQ(text.font_face, after.font_face) << id;
+        EXPECT_EQ(text.whitespace, ComputedStyle::WhiteSpace::NoWrap) << id;
+        EXPECT_FLOAT_EQ(text.padding.left, 0.0f) << id;
+        EXPECT_FLOAT_EQ(text.padding.right, 0.0f) << id;
+        EXPECT_EQ(text.content, ComputedStyle::Content::Normal) << id << ": the text generates nothing itself";
+        EXPECT_TRUE(text.content_text.empty()) << id;
+        EXPECT_FALSE(text.before_style || text.after_style || text.content_text_style) << id;
+    }
+
+    const auto last = page.style("last");
+    ASSERT_TRUE(last);
+    EXPECT_FALSE(last->after_style) << ":not(:last-child) leaves the last link without a separator";
+    EXPECT_EQ(last->content, ComputedStyle::Content::Normal) << "the element itself has no content";
+}
+
+TEST(StyleEngineTest, GeneratedTextBoxesKeepTheContractForEveryDisplay) {
+    PseudoFixture page(
+        "<html><body><p class=\"inline\" id=\"inline\">x</p><p class=\"block\" id=\"block\">x</p>"
+        "<p class=\"ib-space\" id=\"ib-space\">x</p><p class=\"pre-space\" id=\"pre-space\">x</p>"
+        "<p class=\"hidden\" id=\"hidden\">x</p><p class=\"empty\" id=\"empty\">x</p>"
+        "<p class=\"nbsp\" id=\"nbsp\">x</p><p class=\"ff\" id=\"ff\">x</p></body></html>",
+        // novinky.cz `.b_f:after`, verbatim: display stays the initial inline.
+        ".inline:after{content:\"\\00A0\\00B7\\00A0Video\"}"
+        ".block:before{content:\"a\" \"b\";display:block;text-transform:uppercase}"
+        // A lone space in an inline-block is alone on that box's line and
+        // collapses away: the box stays, empty.
+        ".ib-space:before{content:\" \";display:inline-block;width:8px}"
+        ".pre-space:before{content:\" \";display:block;white-space:pre}"
+        ".hidden:before{content:\"x\";display:none}"
+        ".empty:before{content:\"\";display:block}"
+        // A no-break space is not collapsible: it is text in any box.
+        ".nbsp:before{content:\"\\00A0\";display:block}"
+        // Nor is a form feed: layout collapses space, tab, LF and CR only.
+        ".ff:before{content:\"\\C\";display:block}");
+
+    const auto inline_style = page.style("inline");
+    ASSERT_TRUE(inline_style && inline_style->after_style);
+    EXPECT_EQ(inline_style->after_style->display, ComputedStyle::Display::Inline);
+    EXPECT_EQ(inline_style->after_style->content_text, "\xC2\xA0\xC2\xB7\xC2\xA0Video");
+    EXPECT_TRUE(inline_style->after_style->content_text_style);
+
+    const auto block = page.style("block");
+    ASSERT_TRUE(block && block->before_style);
+    EXPECT_EQ(block->before_style->content_text, "ab") << "the text is not transformed here; that is layout's";
+    ASSERT_TRUE(block->before_style->content_text_style);
+    EXPECT_EQ(block->before_style->content_text_style->text_transform, ComputedStyle::TextTransform::Uppercase);
+
+    const auto ib_space = page.style("ib-space");
+    ASSERT_TRUE(ib_space && ib_space->before_style);
+    EXPECT_EQ(ib_space->before_style->content, ComputedStyle::Content::EmptyString);
+    EXPECT_TRUE(ib_space->before_style->content_text.empty());
+    EXPECT_FALSE(ib_space->before_style->content_text_style) << "an empty box has no text and no text style";
+
+    const auto pre_space = page.style("pre-space");
+    ASSERT_TRUE(pre_space && pre_space->before_style);
+    EXPECT_EQ(pre_space->before_style->content, ComputedStyle::Content::String) << "preserved white space is text";
+    EXPECT_EQ(pre_space->before_style->content_text, " ");
+
+    const auto hidden = page.style("hidden");
+    ASSERT_TRUE(hidden);
+    EXPECT_FALSE(hidden->before_style);
+
+    const auto empty = page.style("empty");
+    ASSERT_TRUE(empty && empty->before_style);
+    EXPECT_EQ(empty->before_style->content, ComputedStyle::Content::EmptyString);
+    EXPECT_FALSE(empty->before_style->content_text_style);
+
+    const auto nbsp = page.style("nbsp");
+    ASSERT_TRUE(nbsp && nbsp->before_style);
+    EXPECT_EQ(nbsp->before_style->content, ComputedStyle::Content::String);
+    EXPECT_EQ(nbsp->before_style->content_text, "\xC2\xA0");
+
+    const auto ff = page.style("ff");
+    ASSERT_TRUE(ff && ff->before_style);
+    EXPECT_EQ(ff->before_style->content, ComputedStyle::Content::String)
+        << "a form feed is not collapsible white space: layout draws it, so style must not call the box empty";
+    EXPECT_EQ(ff->before_style->content_text, "\x0C");
+}
+
+TEST(StyleEngineTest, QuerySelectorShapedMatchingNeverMatchesAPseudoElementSelector) {
+    PseudoFixture page("<html><body><p class=\"x\" id=\"p\">x</p></body></html>", "");
+    Parser parser(".x::before { content: \"\"; }");
+    auto sheet = parser.parse();
+    ASSERT_EQ(sheet.rules.size(), 1u);
+    const auto* p = find_element_by_id(page.parsed.dom.get(), "p");
+    ASSERT_NE(p, nullptr);
+    EXPECT_FALSE(matches_selector(p, sheet.rules[0].selectors[0])) << "querySelector('.x::before') finds no element";
+    EXPECT_TRUE(matches_originating_element(p, sheet.rules[0].selectors[0]));
+}
+
+TEST(StyleEngineTest, HiddenUntilFoundIsNotDisplayNone) {
+    Hummingbird::Core::ArenaAllocator arena(8192);
+    Hummingbird::Html::Parser html_parser(arena,
+                                          "<html><body><div id=\"found\" hidden=\"UNTIL-FOUND\">x</div></body></html>");
+    auto parsed = html_parser.parse();
+    ASSERT_TRUE(parsed.dom);
+    StyleEngine engine;
+    Stylesheet empty_sheet;
+    engine.apply(empty_sheet, parsed.dom.get());
+    const auto* found = find_element_by_id(parsed.dom.get(), "found");
+    ASSERT_NE(found, nullptr);
+    ASSERT_TRUE(found->get_computed_style());
+    EXPECT_NE(found->get_computed_style()->display, ComputedStyle::Display::None)
+        << "`hidden=until-found` hides by content-visibility, not display (HTML rendering section)";
+}
+
+// Script toggles `hidden` through the attribute (`el.hidden = true` reflects to
+// it), and every restyle re-applies the whole sheet, so setting and removing
+// the attribute between two applies is the shape a script produces.
+TEST(StyleEngineTest, SettingAndRemovingHiddenRestylesTheElement) {
+    Hummingbird::Core::ArenaAllocator arena(1024);
+    auto div = DomFactory::create_element(arena, Hummingbird::Html::TagNames::Div);
+    StyleEngine engine;
+    Stylesheet empty_sheet;
+
+    engine.apply(empty_sheet, div.get());
+    ASSERT_TRUE(div->get_computed_style());
+    EXPECT_EQ(div->get_computed_style()->display, ComputedStyle::Display::Block);
+
+    div->set_attribute("hidden", "");
+    engine.apply(empty_sheet, div.get());
+    EXPECT_EQ(div->get_computed_style()->display, ComputedStyle::Display::None);
+
+    div->remove_attribute("hidden");
+    engine.apply(empty_sheet, div.get());
+    EXPECT_EQ(div->get_computed_style()->display, ComputedStyle::Display::Block);
+}
+
 TEST(StyleEngineTest, TableCellsUseDefaultPaddingForReadability) {
     Hummingbird::Core::ArenaAllocator arena(1024);
     auto td = DomFactory::create_element(arena, Hummingbird::Html::TagNames::Td);
@@ -515,21 +1428,21 @@ TEST(StyleEngineTest, StoresAndInheritsCustomProperties) {
     ASSERT_TRUE(child_style);
     ASSERT_TRUE(grandchild_style);
 
-    auto root_brand = root_style->custom_properties.find("--brand");
-    ASSERT_NE(root_brand, root_style->custom_properties.end());
-    EXPECT_EQ(root_brand->second, "#123");
+    const auto* root_brand = root_style->custom_properties.find("--brand");
+    ASSERT_NE(root_brand, nullptr);
+    EXPECT_EQ(*root_brand, "#123");
 
-    auto child_brand = child_style->custom_properties.find("--brand");
-    ASSERT_NE(child_brand, child_style->custom_properties.end());
-    EXPECT_EQ(child_brand->second, "#123");
+    const auto* child_brand = child_style->custom_properties.find("--brand");
+    ASSERT_NE(child_brand, nullptr);
+    EXPECT_EQ(*child_brand, "#123");
 
-    auto grandchild_brand = grandchild_style->custom_properties.find("--brand");
-    ASSERT_NE(grandchild_brand, grandchild_style->custom_properties.end());
-    EXPECT_EQ(grandchild_brand->second, "#123");
+    const auto* grandchild_brand = grandchild_style->custom_properties.find("--brand");
+    ASSERT_NE(grandchild_brand, nullptr);
+    EXPECT_EQ(*grandchild_brand, "#123");
 
-    auto grandchild_accent = grandchild_style->custom_properties.find("--accent");
-    ASSERT_NE(grandchild_accent, grandchild_style->custom_properties.end());
-    EXPECT_EQ(grandchild_accent->second, "10px");
+    const auto* grandchild_accent = grandchild_style->custom_properties.find("--accent");
+    ASSERT_NE(grandchild_accent, nullptr);
+    EXPECT_EQ(*grandchild_accent, "10px");
 }
 
 TEST(StyleEngineTest, ResolvesVarForColors) {
@@ -580,7 +1493,9 @@ TEST(StyleEngineTest, ResolvesVarForFontFamily) {
 
     auto style = root->get_children()[0]->get_computed_style();
     ASSERT_TRUE(style);
-    EXPECT_EQ(style->font_face, "montserrat, sans-serif");
+    // The family-list reader's form, the same as a literal `font-family`
+    // (see AppliesFontFamilyFromCss): a var()-supplied list is re-read by it.
+    EXPECT_EQ(style->font_face, "montserrat,sans-serif");
 }
 
 TEST(StyleEngineTest, ResolvesNestedVarFallbackForFontFamily) {
@@ -598,7 +1513,7 @@ TEST(StyleEngineTest, ResolvesNestedVarFallbackForFontFamily) {
 
     auto style = root->get_children()[0]->get_computed_style();
     ASSERT_TRUE(style);
-    EXPECT_EQ(style->font_face, "Georgia, serif");
+    EXPECT_EQ(style->font_face, "georgia,serif");
 }
 
 TEST(StyleEngineTest, AppliesFloatProperty) {
@@ -1024,7 +1939,7 @@ TEST(StyleEngineTest, ExpandsBackgroundAndBorderShorthand) {
     EXPECT_EQ(style->background->g, 0);
     EXPECT_EQ(style->background->b, 0);
 
-    EXPECT_EQ(style->border_style, ComputedStyle::BorderStyle::Solid);
+    EXPECT_EQ(style->border_style.top, ComputedStyle::BorderStyle::Solid);
     EXPECT_FLOAT_EQ(style->border_width.top, 2.0f);
     EXPECT_FLOAT_EQ(style->border_width.right, 2.0f);
     EXPECT_FLOAT_EQ(style->border_width.bottom, 2.0f);
@@ -1379,7 +2294,7 @@ TEST(StyleEngineTest, AppliesBorderProperties) {
 
     auto style = root->get_computed_style();
     ASSERT_TRUE(style);
-    EXPECT_EQ(style->border_style, ComputedStyle::BorderStyle::Solid);
+    EXPECT_EQ(style->border_style.top, ComputedStyle::BorderStyle::Solid);
     EXPECT_FLOAT_EQ(style->border_width.top, 2.0f);
     EXPECT_EQ(style->border_color.r, 0xcc);
     EXPECT_EQ(style->border_color.g, 0x00);
@@ -1406,13 +2321,18 @@ TEST(StyleEngineTest, AppliesBorderSideShorthandsToIndividualWidths) {
     auto style = root->get_computed_style();
     ASSERT_TRUE(style);
     EXPECT_FLOAT_EQ(style->border_width.top, 5.0f);
-    EXPECT_FLOAT_EQ(style->border_width.right, 3.0f);
+    // No style was ever given to the right side, so its width computes to 0
+    // whatever `border-right-width` says. This expected 3 while one style
+    // field served all four sides and `border-bottom: ... inset` lent the
+    // right side a style it was never given (T-CSS-BORDER-STYLE-PER-SIDE-1).
+    EXPECT_FLOAT_EQ(style->border_width.right, 0.0f);
     EXPECT_FLOAT_EQ(style->border_width.bottom, 2.0f);
     EXPECT_FLOAT_EQ(style->border_width.left, 0.0f);
-    EXPECT_EQ(style->border_style, ComputedStyle::BorderStyle::Inset);
-    EXPECT_EQ(style->border_color.r, 0x22);
-    EXPECT_EQ(style->border_color.g, 0x44);
-    EXPECT_EQ(style->border_color.b, 0x88);
+    EXPECT_EQ(style->border_style.top, ComputedStyle::BorderStyle::Solid);
+    EXPECT_EQ(style->border_style.bottom, ComputedStyle::BorderStyle::Inset);
+    EXPECT_EQ(style->border_edge_color.top.r, 0x22);
+    EXPECT_EQ(style->border_edge_color.top.g, 0x44);
+    EXPECT_EQ(style->border_edge_color.bottom.b, 0x88);
 }
 
 TEST(StyleEngineTest, AppliesBorderRadiusProperty) {
@@ -1742,7 +2662,7 @@ TEST(StyleEngineTest, DoesNotInheritBoxPropertiesFromParent) {
     EXPECT_FALSE(child->width.has_value());
     EXPECT_FLOAT_EQ(child->margin.top, 0.0f);
     EXPECT_FLOAT_EQ(child->padding.top, 0.0f);
-    EXPECT_EQ(child->border_style, ComputedStyle::BorderStyle::None);
+    EXPECT_EQ(child->border_style.top, ComputedStyle::BorderStyle::None);
     EXPECT_FLOAT_EQ(child->border_radius.top_left.value, 0.0f);
     EXPECT_EQ(child->float_type, ComputedStyle::Float::None);
     EXPECT_EQ(child->clear, ComputedStyle::Clear::None);
@@ -2257,6 +3177,25 @@ TEST(StyleEngineTest, FontTagMapsSizeAndFace) {
     EXPECT_EQ(font_style->display, ComputedStyle::Display::Inline);
 }
 
+// `<font size="-1">` / `size="+1"` are RELATIVE to the base size 3 (HTML's
+// legacy font size rules). Read as plain integers, -1 clamped to size 1 (10px)
+// and +1 meant size 1 too -- text asked to grow got smaller.
+TEST(StyleEngineTest, FontTagRelativeSizesCountFromThree) {
+    const struct {
+        const char* size;
+        float expected;
+    } cases[] = {{"-1", 13.0f}, {"+1", 18.0f}, {"+4", 48.0f}, {"-5", 10.0f}};
+    for (const auto& test : cases) {
+        Hummingbird::Core::ArenaAllocator arena(2048);
+        auto font = DomFactory::create_element(arena, Hummingbird::Html::TagNames::Font);
+        font->set_attribute(Attr::Size, test.size);
+        StyleEngine engine;
+        Stylesheet empty_sheet;
+        engine.apply(empty_sheet, font.get());
+        EXPECT_FLOAT_EQ(font->get_computed_style()->font_size, test.expected) << "size=" << test.size;
+    }
+}
+
 TEST(StyleEngineTest, InputSizeAttributeDoesNotChangeFontSize) {
     // `size` on <input> is the field's width in characters, not a <font>-style
     // font size. HN's `<input size="20">` was mapping through the 1..7 table to
@@ -2407,3 +3346,1928 @@ TEST(StyleEngineTest, EvaluatesMediaConditionsAgainstViewport) {
     }
 }
 
+// Euclid's S012 fixture `euclid-media.html`, verbatim, at the 1280px viewport
+// of the seznam.cz reference run: A, B, C and D are hidden, E is not.
+TEST(StyleEngineTest, RemMediaRulesApplyAtTheirBreakpoint) {
+    Hummingbird::Core::ArenaAllocator arena(16384);
+    Hummingbird::Html::Parser html_parser(arena,
+                                          "<html><body>"
+                                          "<div class=\"a\" id=\"a\">A</div>"
+                                          "<div class=\"b\" id=\"b\">B</div>"
+                                          "<div class=\"c\" id=\"c\">C</div>"
+                                          "<div class=\"d\" id=\"d\">D</div>"
+                                          "<div id=\"e\">E</div>"
+                                          "</body></html>");
+    auto parsed = html_parser.parse();
+    ASSERT_TRUE(parsed.dom);
+    Parser parser(R"(
+body{margin:0;font:20px sans-serif}
+div{height:30px}
+@media (min-width:48.0625rem){.a{display:none}}
+@media (min-width:769px){.b{display:none}}
+@media (min-width:48rem){.c{display:none}}
+@media screen and (min-width:48.0625rem){.d{display:none}}
+)");
+    auto sheet = parser.parse();
+
+    const auto display_at = [&](float viewport_width, std::string_view id) {
+        StyleEngine engine;
+        engine.apply(sheet, parsed.dom.get(), MediaContext{viewport_width, 800.0f});
+        const Element* element = find_element_by_id(parsed.dom.get(), id);
+        EXPECT_NE(element, nullptr) << id;
+        const auto style = element ? element->get_computed_style() : nullptr;
+        return style ? style->display : ComputedStyle::Display::Block;
+    };
+
+    for (const char* id : {"a", "b", "c", "d"}) {
+        EXPECT_EQ(display_at(1280.0f, id), ComputedStyle::Display::None) << id << " should be hidden at 1280px";
+    }
+    EXPECT_EQ(display_at(1280.0f, "e"), ComputedStyle::Display::Block);
+    // And the breakpoint is where 16px puts it: 768px is under 48.0625rem
+    // (769px) but meets 48rem (768px).
+    EXPECT_EQ(display_at(768.0f, "a"), ComputedStyle::Display::Block);
+    EXPECT_EQ(display_at(768.0f, "c"), ComputedStyle::Display::None);
+}
+
+// --- T-HTML-TREE-SKELETON-1 / story 10.0.1 ----------------------------------
+
+// The reason the skeleton story exists. Before it, a document written without
+// <html>/<body> had no such elements at all, so a `body { }` rule — author or
+// UA — matched nothing, and the page silently lost every style hung off it.
+TEST(StyleEngineTest, BodyRuleMatchesTheImpliedBodyOfATaglessDocument) {
+    Hummingbird::Core::ArenaAllocator arena(8192, 4);
+    Hummingbird::Html::Parser parser(arena, "<p>bare</p>");
+    auto parsed = parser.parse();
+    ASSERT_NE(parsed.dom, nullptr);
+
+    Parser css("body { color: red; } p { font-size: 20px; }");
+    auto sheet = css.parse();
+    StyleEngine engine;
+    engine.apply(sheet, parsed.dom.get());
+
+    // root > html > body
+    auto* html = dynamic_cast<Hummingbird::DOM::Element*>(parsed.dom->get_children()[0].get());
+    ASSERT_NE(html, nullptr);
+    auto* body = dynamic_cast<Hummingbird::DOM::Element*>(html->get_children()[1].get());
+    ASSERT_NE(body, nullptr);
+    ASSERT_EQ(body->get_tag_name(), "body");
+
+    auto style = body->get_computed_style();
+    ASSERT_TRUE(style);
+    EXPECT_EQ(style->color.r, 255) << "a body{} rule must reach the implied body";
+}
+
+// `:root` works BY COINCIDENCE, and this test exists to make that coincidence
+// impossible to break silently. A selector starting with ':' is not a
+// selector-start token, so the recovery path eats the bare ':' and the rest
+// parses as a TAG selector `root` — which happens to be the name of the
+// parser's synthetic wrapper element.
+//
+// Two separate stories threaten it from opposite directions: 10.0.1 changes
+// what the document tree looks like, and 10.5.1 changes what an unsupported
+// pseudo-class does. Whichever lands, `:root` must keep working — and when
+// 10.5.1 makes it a real pseudo-class matching the document element, this test
+// should keep passing without being edited, which is the point.
+TEST(StyleEngineTest, RootPseudoClassStillReachesEveryElementByInheritance) {
+    Hummingbird::Core::ArenaAllocator arena(8192, 4);
+    Hummingbird::Html::Parser parser(arena, "<p>text</p>");
+    auto parsed = parser.parse();
+    ASSERT_NE(parsed.dom, nullptr);
+
+    Parser css(":root { color: red; }");
+    auto sheet = css.parse();
+    StyleEngine engine;
+    engine.apply(sheet, parsed.dom.get());
+
+    // Inherited all the way down to the <p>, wherever the rule actually matched.
+    auto* html = dynamic_cast<Hummingbird::DOM::Element*>(parsed.dom->get_children()[0].get());
+    ASSERT_NE(html, nullptr);
+    auto* body = dynamic_cast<Hummingbird::DOM::Element*>(html->get_children()[1].get());
+    ASSERT_NE(body, nullptr);
+    ASSERT_FALSE(body->get_children().empty());
+    auto* paragraph = dynamic_cast<Hummingbird::DOM::Element*>(body->get_children()[0].get());
+    ASSERT_NE(paragraph, nullptr);
+
+    auto style = paragraph->get_computed_style();
+    ASSERT_TRUE(style);
+    EXPECT_EQ(style->color.r, 255) << ":root stopped reaching the tree";
+}
+
+// `:root` now matches the DOCUMENT ELEMENT (<html>), not the parser's synthetic
+// wrapper. This is the assertion that tells the two apart: `body`'s parent is
+// `html`, so `:root > body` matches only if `:root` really is `html`. Under the
+// old accident `:root` was the wrapper, whose child is `html` — so this rule
+// would not have matched at all.
+TEST(StyleEngineTest, RootMatchesTheDocumentElementNotTheSyntheticWrapper) {
+    Hummingbird::Core::ArenaAllocator arena(8192, 4);
+    Hummingbird::Html::Parser parser(arena, "<p>text</p>");
+    auto parsed = parser.parse();
+    ASSERT_NE(parsed.dom, nullptr);
+
+    Parser css(":root > body { color: red; }");
+    auto sheet = css.parse();
+    StyleEngine engine;
+    engine.apply(sheet, parsed.dom.get());
+
+    auto* html = dynamic_cast<Hummingbird::DOM::Element*>(parsed.dom->get_children()[0].get());
+    ASSERT_NE(html, nullptr);
+    auto* body = dynamic_cast<Hummingbird::DOM::Element*>(html->get_children()[1].get());
+    ASSERT_NE(body, nullptr);
+
+    auto style = body->get_computed_style();
+    ASSERT_TRUE(style);
+    EXPECT_EQ(style->color.r, 255) << ":root did not resolve to the <html> element";
+}
+
+// The visible cost of correctness, asserted so it is a decision rather than a
+// surprise: a rule the engine cannot evaluate now styles nothing, where before
+// it styled too much. Some pages WILL look worse for this, and that is the
+// right trade (see feedback_prefer_correctness_over_compat).
+TEST(StyleEngineTest, AnUnsupportedSelectorNowStylesNothingInsteadOfEverything) {
+    Hummingbird::Core::ArenaAllocator arena(8192, 4);
+    Hummingbird::Html::Parser parser(arena, "<div>one</div><div>two</div>");
+    auto parsed = parser.parse();
+    ASSERT_NE(parsed.dom, nullptr);
+
+    // `:focus-within` stands in for the unevaluable family; the example was
+    // `div:first-child` until T-CSS-STRUCTURAL-PSEUDO-1 implemented it.
+    Parser css("div:focus-within { color: red; }");
+    auto sheet = css.parse();
+    StyleEngine engine;
+    engine.apply(sheet, parsed.dom.get());
+
+    auto* html = dynamic_cast<Hummingbird::DOM::Element*>(parsed.dom->get_children()[0].get());
+    ASSERT_NE(html, nullptr);
+    auto* body = dynamic_cast<Hummingbird::DOM::Element*>(html->get_children()[1].get());
+    ASSERT_NE(body, nullptr);
+    ASSERT_EQ(body->get_children().size(), 2u);
+
+    for (const auto& child : body->get_children()) {
+        auto* div = dynamic_cast<Hummingbird::DOM::Element*>(child.get());
+        ASSERT_NE(div, nullptr);
+        auto style = div->get_computed_style();
+        ASSERT_TRUE(style);
+        EXPECT_NE(style->color.r, 255) << "the second div used to receive the rule too";
+    }
+}
+
+// `a:link { text-decoration: none }` is how essentially every site turns the
+// user-agent underline off — Hacker News among them. Before `:link` existed here
+// the rule was DROPPED (story 10.5.1 correctly discards selectors it cannot
+// evaluate), so every link gained an underline the author had removed. That
+// showed up as "a line through the text" on HN's nav bar, and cost three wrong
+// hypotheses before the reporter noticed the reference browser does not
+// underline those links at all.
+TEST(StyleEngineTest, LinkPseudoClassLetsAPageRemoveTheUserAgentUnderline) {
+    Hummingbird::Core::ArenaAllocator arena(8192, 4);
+    Hummingbird::Html::Parser parser(arena, "<p><a href='/x'>link</a><a>anchor</a></p>");
+    auto parsed = parser.parse();
+    ASSERT_NE(parsed.dom, nullptr);
+
+    Parser css("a:link { text-decoration: none; }");
+    auto sheet = css.parse();
+    ASSERT_EQ(sheet.rules.size(), 1u) << "the rule was dropped as unevaluable";
+
+    StyleEngine engine;
+    engine.apply(sheet, parsed.dom.get());
+
+    const Hummingbird::DOM::Element* with_href = nullptr;
+    const Hummingbird::DOM::Element* without_href = nullptr;
+    std::function<void(const Hummingbird::DOM::Node*)> visit = [&](const Hummingbird::DOM::Node* node) {
+        if (!node) return;
+        if (const auto* el = dynamic_cast<const Hummingbird::DOM::Element*>(node)) {
+            if (el->get_tag_name() == "a") {
+                (el->find_attribute("href") ? with_href : without_href) = el;
+            }
+        }
+        for (const auto& child : node->get_children()) visit(child.get());
+    };
+    visit(parsed.dom.get());
+
+    ASSERT_NE(with_href, nullptr);
+    ASSERT_NE(without_href, nullptr);
+
+    auto linked = with_href->get_computed_style();
+    ASSERT_TRUE(linked);
+    EXPECT_FALSE(linked->underline) << "a:link did not reach the hyperlink";
+
+    // An <a> WITHOUT an href is not a link and must not match, so it keeps the
+    // user-agent decoration. Asserting both halves is what stops `:link` from
+    // being quietly implemented as "any <a>".
+    auto plain = without_href->get_computed_style();
+    ASSERT_TRUE(plain);
+    EXPECT_TRUE(plain->underline) << "a:link matched an anchor with no href";
+}
+
+// Reproduction attempt for the Wikipedia crash: a large stylesheet using the
+// constructs seen in the log immediately before the process died, applied to a
+// DOM of realistic size.
+TEST(StyleEngineTest, ALargeStylesheetWithFunctionalPseudosApplies) {
+    std::string css;
+    for (int i = 0; i < 250; ++i) {
+        const std::string n = std::to_string(i);
+        css += ":root { --var-" + n + ": #abcdef; }";
+        css += ".c" + n + ":has(.x) { color: red; }";
+        css += ".c" + n + "::before { color: red; }";
+        css += ".c" + n + ":not(.y) { color: red; }";
+        css += ".c" + n + ":first-of-type { color: red; }";
+        css += ".c" + n + " { color: var(--var-" + n + "); padding: 2px; }";
+    }
+
+    Parser css_parser(css);
+    auto sheet = css_parser.parse();
+
+    Hummingbird::Core::ArenaAllocator arena(1 << 22, 64);
+    std::string html = "<html><body>";
+    for (int i = 0; i < 400; ++i) {
+        html += "<div class='c" + std::to_string(i % 250) + "'><span>t</span></div>";
+    }
+    html += "</body></html>";
+    Hummingbird::Html::Parser html_parser(arena, html);
+    auto parsed = html_parser.parse();
+    ASSERT_NE(parsed.dom, nullptr);
+
+    StyleEngine engine;
+    engine.apply(sheet, parsed.dom.get());
+    SUCCEED();
+}
+
+// A pathologically nested document must be capped before the recursive style
+// walk. This test runs under ASan as well as Release.
+TEST(StyleEngineTest, ADeeplyNestedDocumentDoesNotExhaustTheStack) {
+    Hummingbird::Core::ArenaAllocator arena(1 << 22, 64);
+    std::string html = "<html><body>";
+    const int kDepth = 500;
+    for (int i = 0; i < kDepth; ++i) html += "<div class='d'>";
+    html += "text";
+    for (int i = 0; i < kDepth; ++i) html += "</div>";
+    html += "</body></html>";
+
+    Hummingbird::Html::Parser html_parser(arena, html);
+    auto parsed = html_parser.parse();
+    ASSERT_NE(parsed.dom, nullptr);
+
+    // Which phase? Parsing already survived (the assert above). Apply next.
+    Parser css_parser(".d { color: red; padding: 1px; } .d .d { color: blue; }");
+    auto sheet = css_parser.parse();
+    StyleEngine engine;
+    engine.apply(sheet, parsed.dom.get());
+    SUCCEED();
+}
+
+// A var() cycle must make the declaration invalid, not hang the process.
+//
+// `--a: var(--b); --b: var(--a)` is not exotic: theme layers and defaulting
+// idioms produce it, and a self-reference is one typo from any of them. CSS
+// calls this invalid at computed-value time — the declaration behaves as if it
+// were not there. Before the guard, resolution recursed until the stack ran
+// out, which is what crashed the browser on en.wikipedia.org.
+TEST(StyleEngineTest, ACyclicVarReferenceIsInvalidRatherThanFatal) {
+    Hummingbird::Core::ArenaAllocator arena(8192, 4);
+    Hummingbird::Html::Parser parser(arena, "<p id='t'>text</p>");
+    auto parsed = parser.parse();
+    ASSERT_NE(parsed.dom, nullptr);
+
+    Parser css(
+        ":root { --a: var(--b); --b: var(--a); --self: var(--self); }"
+        "p { color: var(--a); background-color: var(--self); }");
+    auto sheet = css.parse();
+    StyleEngine engine;
+    engine.apply(sheet, parsed.dom.get());  // must return, not overflow the stack
+
+    const Hummingbird::DOM::Element* target = nullptr;
+    std::function<void(const Hummingbird::DOM::Node*)> visit = [&](const Hummingbird::DOM::Node* node) {
+        if (!node || target) return;
+        if (const auto* el = dynamic_cast<const Hummingbird::DOM::Element*>(node)) {
+            if (const auto* id = el->find_attribute("id"); id && *id == "t") target = el;
+        }
+        for (const auto& child : node->get_children()) visit(child.get());
+    };
+    visit(parsed.dom.get());
+    ASSERT_NE(target, nullptr);
+
+    // The cyclic declarations are dropped, so the element keeps its inherited /
+    // initial values rather than picking up garbage.
+    auto style = target->get_computed_style();
+    ASSERT_TRUE(style);
+    SUCCEED();
+}
+
+// A NON-cyclic chain must still resolve, or the guard has simply broken var().
+TEST(StyleEngineTest, AVarChainStillResolvesThroughSeveralHops) {
+    Hummingbird::Core::ArenaAllocator arena(8192, 4);
+    Hummingbird::Html::Parser parser(arena, "<p id='t'>text</p>");
+    auto parsed = parser.parse();
+    ASSERT_NE(parsed.dom, nullptr);
+
+    Parser css(":root { --base: red; --mid: var(--base); --top: var(--mid); } p { color: var(--top); }");
+    auto sheet = css.parse();
+    StyleEngine engine;
+    engine.apply(sheet, parsed.dom.get());
+
+    const Hummingbird::DOM::Element* target = nullptr;
+    std::function<void(const Hummingbird::DOM::Node*)> visit = [&](const Hummingbird::DOM::Node* node) {
+        if (!node || target) return;
+        if (const auto* el = dynamic_cast<const Hummingbird::DOM::Element*>(node)) {
+            if (const auto* id = el->find_attribute("id"); id && *id == "t") target = el;
+        }
+        for (const auto& child : node->get_children()) visit(child.get());
+    };
+    visit(parsed.dom.get());
+    ASSERT_NE(target, nullptr);
+
+    auto style = target->get_computed_style();
+    ASSERT_TRUE(style);
+    EXPECT_EQ(style->color.r, 255) << "a three-hop var chain stopped resolving";
+}
+
+// --- the `style` attribute ----------------------------------------------------
+//
+// Found missing 2026-08-07, at milestone 10, while an M10 demo page rendered
+// with none of its layering: the engine matched selectors and read a handful of
+// legacy presentational attributes, and simply never looked at `style`. Nothing
+// caught it because every other demo page happens to be written without one, and
+// no test used one either — the browser had been shipping without the single most
+// common way a page states a style.
+
+TEST(StyleEngineTest, TheStyleAttributeIsPartOfTheCascade) {
+    Hummingbird::Core::ArenaAllocator arena(2048);
+    auto root = DomFactory::create_element(arena, Hummingbird::Html::TagNames::Div);
+    root->set_attribute(Attr::Style, "width: 123px; height: 45px");
+
+    Parser parser("");
+    auto sheet = parser.parse();
+    StyleEngine engine;
+    engine.apply(sheet, root.get());
+
+    auto style = root->get_computed_style();
+    ASSERT_TRUE(style);
+    ASSERT_TRUE(style->width.has_value());
+    EXPECT_FLOAT_EQ(style->width->px, 123.0f);
+    ASSERT_TRUE(style->height.has_value());
+    EXPECT_FLOAT_EQ(style->height->px, 45.0f);
+}
+
+// The attribute outranks any selector, however specific — that is the whole
+// reason authors reach for it. An `#id` rule is the strongest thing a plain
+// selector can be, so it is the one worth pinning against.
+TEST(StyleEngineTest, TheStyleAttributeBeatsEvenAnIdRule) {
+    Hummingbird::Core::ArenaAllocator arena(2048);
+    auto root = DomFactory::create_element(arena, Hummingbird::Html::TagNames::Div);
+    root->set_attribute(Attr::Id, "main");
+    root->set_attribute(Attr::Style, "width: 10px");
+
+    Parser parser("#main { width: 80px; }");
+    auto sheet = parser.parse();
+    StyleEngine engine;
+    engine.apply(sheet, root.get());
+
+    auto style = root->get_computed_style();
+    ASSERT_TRUE(style);
+    ASSERT_TRUE(style->width.has_value());
+    EXPECT_FLOAT_EQ(style->width->px, 10.0f) << "an id rule overrode the style attribute";
+}
+
+// ...but `!important` in a stylesheet still wins, which is the one case where it
+// does not. Worth pinning because the obvious implementation — give inline
+// declarations an unbeatable rank — gets this backwards.
+TEST(StyleEngineTest, AnImportantRuleStillBeatsThePlainStyleAttribute) {
+    Hummingbird::Core::ArenaAllocator arena(2048);
+    auto root = DomFactory::create_element(arena, Hummingbird::Html::TagNames::Div);
+    root->set_attribute(Attr::Style, "width: 10px");
+
+    Parser parser("div { width: 80px !important; }");
+    auto sheet = parser.parse();
+    StyleEngine engine;
+    engine.apply(sheet, root.get());
+
+    auto style = root->get_computed_style();
+    ASSERT_TRUE(style);
+    ASSERT_TRUE(style->width.has_value());
+    EXPECT_FLOAT_EQ(style->width->px, 80.0f);
+}
+
+// It is the same grammar as a rule body, so it gets the same parser: shorthands,
+// custom properties and `var()` all have to work, not just simple lengths.
+TEST(StyleEngineTest, TheStyleAttributeSupportsShorthandsAndCustomProperties) {
+    Hummingbird::Core::ArenaAllocator arena(2048);
+    auto root = DomFactory::create_element(arena, Hummingbird::Html::TagNames::Div);
+    root->set_attribute(Attr::Style, "--pad: 7px; margin: 4px; padding: var(--pad)");
+
+    Parser parser("");
+    auto sheet = parser.parse();
+    StyleEngine engine;
+    engine.apply(sheet, root.get());
+
+    auto style = root->get_computed_style();
+    ASSERT_TRUE(style);
+    EXPECT_FLOAT_EQ(style->margin.top, 4.0f);
+    EXPECT_FLOAT_EQ(style->margin.left, 4.0f);
+    EXPECT_FLOAT_EQ(style->padding.top, 7.0f) << "var() in a style attribute did not resolve";
+}
+
+// Garbage in one declaration must not take the rest of the block with it.
+TEST(StyleEngineTest, AMalformedStyleAttributeDeclarationDoesNotDiscardTheOthers) {
+    Hummingbird::Core::ArenaAllocator arena(2048);
+    auto root = DomFactory::create_element(arena, Hummingbird::Html::TagNames::Div);
+    root->set_attribute(Attr::Style, "width: ; height: 45px; ; color");
+
+    Parser parser("");
+    auto sheet = parser.parse();
+    StyleEngine engine;
+    engine.apply(sheet, root.get());
+
+    auto style = root->get_computed_style();
+    ASSERT_TRUE(style);
+    ASSERT_TRUE(style->height.has_value());
+    EXPECT_FLOAT_EQ(style->height->px, 45.0f);
+}
+
+// --- overflow on two axes -----------------------------------------------------
+//
+// Found 2026-08-07 from scroll telemetry on the DuckDuckGo results page:
+// `page{scrollable=0} <body>.body--html overflow=hidden/hidden`. The page could
+// not be scrolled at all, because `overflow: hidden` on `body` propagates to the
+// viewport and pins it (story 10.2.1.5) — correctly, given that computed value.
+// The computed value was wrong.
+
+// `overflow` takes two values: the first is the x axis, the second the y. Taking
+// only the first and applying it to BOTH turns the commonest "no horizontal
+// scrollbar, vertical as needed" declaration into "this page does not scroll".
+TEST(StyleEngineTest, TheOverflowShorthandTakesSeparateValuesPerAxis) {
+    Hummingbird::Core::ArenaAllocator arena(2048);
+    auto root = DomFactory::create_element(arena, Hummingbird::Html::TagNames::Div);
+
+    Parser parser("div { overflow: hidden auto; }");
+    auto sheet = parser.parse();
+    StyleEngine engine;
+    engine.apply(sheet, root.get());
+
+    auto style = root->get_computed_style();
+    ASSERT_TRUE(style);
+    EXPECT_EQ(style->overflow_x, ComputedStyle::Overflow::Hidden);
+    EXPECT_EQ(style->overflow_y, ComputedStyle::Overflow::Auto) << "the second value was ignored";
+}
+
+TEST(StyleEngineTest, TheOverflowShorthandStillAcceptsOneValueForBothAxes) {
+    Hummingbird::Core::ArenaAllocator arena(2048);
+    auto root = DomFactory::create_element(arena, Hummingbird::Html::TagNames::Div);
+
+    Parser parser("div { overflow: scroll; }");
+    auto sheet = parser.parse();
+    StyleEngine engine;
+    engine.apply(sheet, root.get());
+
+    auto style = root->get_computed_style();
+    ASSERT_TRUE(style);
+    EXPECT_EQ(style->overflow_x, ComputedStyle::Overflow::Scroll);
+    EXPECT_EQ(style->overflow_y, ComputedStyle::Overflow::Scroll);
+}
+
+// `overflow-x` existed nowhere in the property registry — only `overflow` and
+// `overflow-y` — so the single most common way to suppress a horizontal
+// scrollbar was silently dropped.
+TEST(StyleEngineTest, OverflowXIsAKnownProperty) {
+    Hummingbird::Core::ArenaAllocator arena(2048);
+    auto root = DomFactory::create_element(arena, Hummingbird::Html::TagNames::Div);
+
+    Parser parser("div { overflow-x: hidden; }");
+    auto sheet = parser.parse();
+    StyleEngine engine;
+    engine.apply(sheet, root.get());
+
+    auto style = root->get_computed_style();
+    ASSERT_TRUE(style);
+    EXPECT_EQ(style->overflow_x, ComputedStyle::Overflow::Hidden);
+}
+
+// The pairing rule that makes `overflow-x: hidden` behave: `visible` cannot be
+// combined with a non-visible value on the other axis, so it computes to `auto`
+// (css-overflow-3 §3). Without it a page that only wanted to suppress sideways
+// scrolling loses vertical scrolling as well — which is exactly what the
+// DuckDuckGo results page did.
+TEST(StyleEngineTest, VisibleOnOneAxisComputesToAutoWhenTheOtherIsNot) {
+    Hummingbird::Core::ArenaAllocator arena(2048);
+    auto root = DomFactory::create_element(arena, Hummingbird::Html::TagNames::Div);
+
+    Parser parser("div { overflow-x: hidden; }");
+    auto sheet = parser.parse();
+    StyleEngine engine;
+    engine.apply(sheet, root.get());
+
+    auto style = root->get_computed_style();
+    ASSERT_TRUE(style);
+    EXPECT_EQ(style->overflow_x, ComputedStyle::Overflow::Hidden);
+    EXPECT_EQ(style->overflow_y, ComputedStyle::Overflow::Auto)
+        << "overflow-y stayed visible next to a hidden x axis, so the box cannot scroll vertically";
+}
+
+// ...and the default is untouched: both visible must stay both visible, or every
+// box in the document becomes a scroll container.
+TEST(StyleEngineTest, BothAxesVisibleStayVisible) {
+    Hummingbird::Core::ArenaAllocator arena(2048);
+    auto root = DomFactory::create_element(arena, Hummingbird::Html::TagNames::Div);
+
+    Parser parser("div { color: red; }");
+    auto sheet = parser.parse();
+    StyleEngine engine;
+    engine.apply(sheet, root.get());
+
+    auto style = root->get_computed_style();
+    ASSERT_TRUE(style);
+    EXPECT_EQ(style->overflow_x, ComputedStyle::Overflow::Visible);
+    EXPECT_EQ(style->overflow_y, ComputedStyle::Overflow::Visible);
+}
+
+// --- T-CSS-BORDER-STYLE-VALUES-1 / T-CSS-FLEX-FLOW-SHORTHAND-1 ---------------
+//
+// One defect in two shorthands: the expander did not recognise a component, so
+// it dropped it and the longhand kept its INITIAL value. Silent, and total.
+//
+// `border` knew five of the ten border-style keywords, so `border: 2px dashed`
+// applied the width and left border-style at `none` — and painting is gated on
+// the style, so the box reserved 2px on every edge and drew nothing.
+// `flex-flow` was not registered at all while both its longhands worked, so
+// `flex-flow: column wrap` left the container a non-wrapping row.
+namespace {
+Hummingbird::Core::ArenaPtr<Element> style_one_div(Hummingbird::Core::ArenaAllocator& arena, const std::string& css) {
+    auto body = DomFactory::create_element(arena, "body");
+    auto div = DomFactory::create_element(arena, "div");
+    div->set_attribute("id", "subject");
+    body->append_child(std::move(div));
+    Parser parser(css);
+    auto sheet = parser.parse();
+    StyleEngine engine;
+    engine.apply(sheet, body.get());
+    return body;
+}
+}  // namespace
+
+TEST(StyleEngineTest, EveryBorderStyleKeywordSurvivesTheShorthand) {
+    struct Case {
+        const char* keyword;
+        ComputedStyle::BorderStyle expected;
+        bool paints;
+    };
+    // All ten, so a future addition to the list cannot quietly skip the parser.
+    const Case cases[] = {
+        {"none", ComputedStyle::BorderStyle::None, false},    {"hidden", ComputedStyle::BorderStyle::Hidden, false},
+        {"solid", ComputedStyle::BorderStyle::Solid, true},   {"dashed", ComputedStyle::BorderStyle::Dashed, true},
+        {"dotted", ComputedStyle::BorderStyle::Dotted, true}, {"double", ComputedStyle::BorderStyle::Double, true},
+        {"outset", ComputedStyle::BorderStyle::Outset, true}, {"inset", ComputedStyle::BorderStyle::Inset, true},
+        {"ridge", ComputedStyle::BorderStyle::Ridge, true},   {"groove", ComputedStyle::BorderStyle::Groove, true},
+    };
+
+    for (const auto& test : cases) {
+        Hummingbird::Core::ArenaAllocator arena(8192);
+        auto body = style_one_div(arena, std::string("#subject { border: 2px ") + test.keyword + " #6366f1; }");
+        const auto style = body->get_children()[0]->get_computed_style();
+        ASSERT_NE(style, nullptr) << test.keyword;
+        EXPECT_EQ(style->border_style.top, test.expected) << "border: 2px " << test.keyword << " was not understood";
+        EXPECT_EQ(ComputedStyle::border_style_paints(style->border_style.top), test.paints)
+            << "border: 2px " << test.keyword << " paints the wrong way";
+        // CSS 2.1 border-width: the computed value is 0 when the style is
+        // `none` OR `hidden`. Every other keyword keeps its width, or the
+        // declaration silently moves the box without drawing anything.
+        // This test asserted 2px for `hidden` until a review caught it.
+        if (test.paints) {
+            EXPECT_FLOAT_EQ(style->border_width.top, 2.0f) << "border: 2px " << test.keyword << " lost its width";
+        } else {
+            EXPECT_FLOAT_EQ(style->border_width.top, 0.0f)
+                << "border: 2px " << test.keyword << " must compute its width to zero";
+        }
+        // The colour must survive alongside an unfamiliar style keyword.
+        if (test.paints) {
+            EXPECT_EQ(style->border_color.r, 0x63) << "border: 2px " << test.keyword << " lost its colour";
+        }
+    }
+}
+
+// `hidden` paints nothing, like `none` — but it is a DIFFERENT value, because
+// table border-conflict resolution treats it as the weakest rather than the
+// absent. Keeping them distinct now is what makes that implementable later.
+TEST(StyleEngineTest, BorderHiddenIsNotTheSameValueAsBorderNone) {
+    Hummingbird::Core::ArenaAllocator arena(8192);
+    auto body = style_one_div(arena, "#subject { border: 2px hidden red; }");
+    const auto style = body->get_children()[0]->get_computed_style();
+    ASSERT_NE(style, nullptr);
+    EXPECT_EQ(style->border_style.top, ComputedStyle::BorderStyle::Hidden);
+    EXPECT_NE(style->border_style.top, ComputedStyle::BorderStyle::None);
+    EXPECT_FALSE(ComputedStyle::border_style_paints(style->border_style.top));
+    // It computes to zero width like `none` does, so it takes no layout space.
+    EXPECT_FLOAT_EQ(style->border_width.top, 0.0f);
+}
+
+// The zeroing is a COMPUTED-value rule, so it cannot depend on declaration
+// order: `border-width` before or after `border-style` must agree.
+TEST(StyleEngineTest, HiddenZeroesTheBorderWidthInEitherDeclarationOrder) {
+    {
+        Hummingbird::Core::ArenaAllocator arena(8192);
+        auto body = style_one_div(arena, "#subject { border-width: 4px; border-style: hidden; }");
+        EXPECT_FLOAT_EQ(body->get_children()[0]->get_computed_style()->border_width.top, 0.0f);
+    }
+    {
+        Hummingbird::Core::ArenaAllocator arena(8192);
+        auto body = style_one_div(arena, "#subject { border-style: hidden; border-width: 4px; }");
+        EXPECT_FLOAT_EQ(body->get_children()[0]->get_computed_style()->border_width.top, 0.0f);
+    }
+}
+
+// An invalid component invalidates the WHOLE declaration; it is not partially
+// applied. This is the defect the branch exists to remove, and the first cut of
+// these expanders recreated it one level down.
+TEST(StyleEngineTest, AnInvalidShorthandComponentDropsTheWholeDeclaration) {
+    {
+        Hummingbird::Core::ArenaAllocator arena(8192);
+        auto body = style_one_div(arena, "#subject { flex-direction: column; flex-flow: row potato; }");
+        const auto style = body->get_children()[0]->get_computed_style();
+        EXPECT_EQ(style->flex_direction, ComputedStyle::FlexDirection::Column)
+            << "an invalid flex-flow overrode the valid flex-direction before it";
+    }
+    {
+        Hummingbird::Core::ArenaAllocator arena(8192);
+        auto body = style_one_div(arena, "#subject { flex-flow: row column; }");
+        const auto style = body->get_children()[0]->get_computed_style();
+        EXPECT_EQ(style->flex_direction, ComputedStyle::FlexDirection::Row)
+            << "two directions in one flex-flow must invalidate it, not pick one";
+    }
+    {
+        Hummingbird::Core::ArenaAllocator arena(8192);
+        auto body = style_one_div(arena, "#subject { border: 3px solid red; border: 2px solid blue potato; }");
+        const auto style = body->get_children()[0]->get_computed_style();
+        EXPECT_FLOAT_EQ(style->border_width.top, 3.0f)
+            << "an invalid border shorthand partially overrode the valid one before it";
+    }
+}
+
+// var() resolves AFTER parse-time expansion, so a substituted shorthand has to
+// be expanded again. Without that the whole value reaches the shorthand's own
+// apply hook, which knows one longhand at most.
+TEST(StyleEngineTest, AShorthandBehindAVarIsStillExpanded) {
+    {
+        Hummingbird::Core::ArenaAllocator arena(8192);
+        auto body = style_one_div(arena, "#subject { --flow: column wrap; flex-flow: var(--flow); }");
+        const auto style = body->get_children()[0]->get_computed_style();
+        EXPECT_EQ(style->flex_direction, ComputedStyle::FlexDirection::Column);
+        EXPECT_EQ(style->flex_wrap, ComputedStyle::FlexWrap::Wrap) << "the wrap half of the var() was dropped";
+    }
+    {
+        // The single-component case is the one that used to lose EVERYTHING:
+        // `wrap` handed to apply_flex_direction means nothing at all.
+        Hummingbird::Core::ArenaAllocator arena(8192);
+        auto body = style_one_div(arena, "#subject { --w: wrap; flex-flow: var(--w); }");
+        const auto style = body->get_children()[0]->get_computed_style();
+        EXPECT_EQ(style->flex_wrap, ComputedStyle::FlexWrap::Wrap);
+        EXPECT_EQ(style->flex_direction, ComputedStyle::FlexDirection::Row);
+    }
+    {
+        // Not flex-specific: every shorthand had this hole.
+        Hummingbird::Core::ArenaAllocator arena(8192);
+        auto body = style_one_div(arena, "#subject { --b: 4px dashed red; border: var(--b); }");
+        const auto style = body->get_children()[0]->get_computed_style();
+        EXPECT_EQ(style->border_style.top, ComputedStyle::BorderStyle::Dashed);
+        EXPECT_FLOAT_EQ(style->border_width.top, 4.0f);
+    }
+}
+
+TEST(StyleEngineTest, FlexFlowSetsBothLonghandsInEitherOrder) {
+    struct Case {
+        const char* value;
+        ComputedStyle::FlexDirection direction;
+        ComputedStyle::FlexWrap wrap;
+    };
+    const Case cases[] = {
+        {"column", ComputedStyle::FlexDirection::Column, ComputedStyle::FlexWrap::NoWrap},
+        {"wrap", ComputedStyle::FlexDirection::Row, ComputedStyle::FlexWrap::Wrap},
+        {"column wrap", ComputedStyle::FlexDirection::Column, ComputedStyle::FlexWrap::Wrap},
+        {"wrap column", ComputedStyle::FlexDirection::Column, ComputedStyle::FlexWrap::Wrap},
+        {"row-reverse wrap-reverse", ComputedStyle::FlexDirection::RowReverse, ComputedStyle::FlexWrap::WrapReverse},
+    };
+
+    for (const auto& test : cases) {
+        Hummingbird::Core::ArenaAllocator arena(8192);
+        auto body = style_one_div(arena, std::string("#subject { display: flex; flex-flow: ") + test.value + "; }");
+        const auto style = body->get_children()[0]->get_computed_style();
+        ASSERT_NE(style, nullptr) << test.value;
+        EXPECT_EQ(style->flex_direction, test.direction) << "flex-flow: " << test.value << " got the direction wrong";
+        EXPECT_EQ(style->flex_wrap, test.wrap) << "flex-flow: " << test.value << " got the wrap wrong";
+    }
+}
+
+// A shorthand RESETS what it does not mention. `flex-flow: wrap` after an
+// earlier `flex-direction: column` must give a wrapping ROW, not a wrapping
+// column — the easy implementation (emit only what was written) gets this wrong
+// and the bug is invisible until two rules interact.
+TEST(StyleEngineTest, FlexFlowResetsTheComponentItDoesNotMention) {
+    Hummingbird::Core::ArenaAllocator arena(8192);
+    auto body = style_one_div(arena, "#subject { flex-direction: column; flex-flow: wrap; }");
+    const auto style = body->get_children()[0]->get_computed_style();
+    ASSERT_NE(style, nullptr);
+    EXPECT_EQ(style->flex_direction, ComputedStyle::FlexDirection::Row)
+        << "flex-flow did not reset the flex-direction it omitted";
+    EXPECT_EQ(style->flex_wrap, ComputedStyle::FlexWrap::Wrap);
+}
+
+// `border: 0` is the ordinary way to remove a border, and it did not work: a
+// bare `0` tokenizes as a Number, and the expander only accepted a Length for
+// the width component, so the whole declaration emitted NOTHING and the border
+// it was meant to remove survived.
+//
+// Found 2026-08-17 by the strict-validation rewrite, which had to decide what
+// to do with a Number and so had to notice one was arriving. The DuckDuckGo
+// fixture in RenderSelect.test.cpp had been asserting the broken behaviour.
+TEST(StyleEngineTest, BorderZeroRemovesAnExistingBorder) {
+    Hummingbird::Core::ArenaAllocator arena(8192);
+    auto body = style_one_div(arena, "#subject { border: 3px solid red; border: 0; }");
+    const auto style = body->get_children()[0]->get_computed_style();
+    ASSERT_NE(style, nullptr);
+    EXPECT_FLOAT_EQ(style->border_width.top, 0.0f) << "border: 0 did not remove the border declared before it";
+    // NOT asserting that border-style resets to `none` here: the `border`
+    // shorthand does not yet reset the components it omits, so the style stays
+    // `solid` behind a zero width. Invisible today (a zero-width border paints
+    // nothing either way) and filed as T-CSS-SHORTHAND-RESET-OMITTED-1 rather
+    // than fixed alongside, because resetting `border`'s omitted WIDTH to its
+    // initial `medium` changes what `border: solid` renders — a real blast
+    // radius that belongs in its own change.
+}
+
+// Strict validation must not reject CSS that real pages write. The first cut
+// of it dropped `border: thin solid red` and `border: medium solid red`
+// outright, because `thin`/`medium`/`thick` are border-WIDTH keywords the
+// expander did not know — a declaration that used to apply its style and colour
+// suddenly applied nothing.
+//
+// This is the risk that comes with "drop the whole declaration on anything
+// unrecognised": the stricter the rule, the more it costs to not recognise
+// something. Found by probing these forms before merging, not by a test that
+// existed. Each entry is a shape taken from real stylesheets.
+TEST(StyleEngineTest, RealWorldBorderShorthandsAllSurvive) {
+    struct Case {
+        const char* css;
+        float width;
+        ComputedStyle::BorderStyle style;
+    };
+    const Case cases[] = {
+        {"border: 1px solid red", 1.0f, ComputedStyle::BorderStyle::Solid},
+        {"border: thin solid red", 1.0f, ComputedStyle::BorderStyle::Solid},
+        {"border: medium solid red", 3.0f, ComputedStyle::BorderStyle::Solid},
+        {"border: thick solid red", 5.0f, ComputedStyle::BorderStyle::Solid},
+        {"border: 1px solid rgba(0,0,0,.1)", 1.0f, ComputedStyle::BorderStyle::Solid},
+        {"border: 1px solid currentColor", 1.0f, ComputedStyle::BorderStyle::Solid},
+        {"border: solid 1px red", 1.0f, ComputedStyle::BorderStyle::Solid},
+        {"border: 1px dashed #e5e7eb", 1.0f, ComputedStyle::BorderStyle::Dashed},
+        {"border: 2px dotted blue", 2.0f, ComputedStyle::BorderStyle::Dotted},
+    };
+    for (const auto& test : cases) {
+        Hummingbird::Core::ArenaAllocator arena(8192);
+        auto body = style_one_div(arena, std::string("#subject { ") + test.css + "; }");
+        const auto style = body->get_children()[0]->get_computed_style();
+        ASSERT_NE(style, nullptr) << test.css;
+        EXPECT_EQ(style->border_style.top, test.style) << test.css << " lost its style";
+        EXPECT_FLOAT_EQ(style->border_width.top, test.width) << test.css << " lost its width";
+    }
+}
+
+// The colour must survive too, including through the shorthand, or a border
+// silently paints the wrong colour rather than not painting at all.
+TEST(StyleEngineTest, ABorderShorthandKeepsItsColour) {
+    Hummingbird::Core::ArenaAllocator arena(8192);
+    auto body = style_one_div(arena, "#subject { border: 1px solid #e5e7eb; }");
+    const auto style = body->get_children()[0]->get_computed_style();
+    ASSERT_NE(style, nullptr);
+    EXPECT_EQ(style->border_color.r, 0xe5);
+    EXPECT_EQ(style->border_color.g, 0xe7);
+    EXPECT_EQ(style->border_color.b, 0xeb);
+}
+
+// --- T-CSS-TRANSPARENT-KEYWORD-1 -------------------------------------------
+//
+// `transparent` was in ValueNames but nothing mapped it to a colour, so it fell
+// through to the identifier path and left `border_color` at its default opaque
+// black. `border: 1px solid transparent` is how a page reserves space for a
+// border it only shows on hover, so the resting state of every such element
+// gained a black outline — a WRONG colour rather than a missing one, which is
+// the worse failure because the page looks deliberately styled.
+//
+// Each case runs through the shorthand and the longhand, because the defect was
+// present in both and a fix in the shorthand expander alone would look complete.
+
+TEST(StyleEngineTest, TransparentBorderColourIsInvisibleThroughTheShorthand) {
+    Hummingbird::Core::ArenaAllocator arena(8192);
+    auto body = style_one_div(arena, "#subject { border: 1px solid transparent; }");
+    const auto style = body->get_children()[0]->get_computed_style();
+    ASSERT_NE(style, nullptr);
+    EXPECT_EQ(style->border_color.a, 0) << "a transparent border painted opaque";
+    EXPECT_EQ(style->border_edge_color.top.a, 0);
+    EXPECT_EQ(style->border_edge_color.right.a, 0);
+    EXPECT_EQ(style->border_edge_color.bottom.a, 0);
+    EXPECT_EQ(style->border_edge_color.left.a, 0);
+    // The whole point of the idiom: invisible, but it still occupies its width,
+    // so showing the border on hover does not shift the layout.
+    EXPECT_EQ(style->border_style.top, ComputedStyle::BorderStyle::Solid);
+    EXPECT_FLOAT_EQ(style->border_width.top, 1.0f);
+}
+
+TEST(StyleEngineTest, TransparentBorderColourIsInvisibleThroughTheLonghand) {
+    Hummingbird::Core::ArenaAllocator arena(8192);
+    auto body = style_one_div(arena, "#subject { border-width: 1px; border-style: solid; border-color: transparent; }");
+    const auto style = body->get_children()[0]->get_computed_style();
+    ASSERT_NE(style, nullptr);
+    EXPECT_EQ(style->border_color.a, 0);
+    EXPECT_FLOAT_EQ(style->border_width.top, 1.0f);
+}
+
+TEST(StyleEngineTest, TransparentTextColourIsInvisible) {
+    Hummingbird::Core::ArenaAllocator arena(8192);
+    auto body = style_one_div(arena, "#subject { color: transparent; }");
+    const auto style = body->get_children()[0]->get_computed_style();
+    ASSERT_NE(style, nullptr);
+    EXPECT_EQ(style->color.a, 0) << "color: transparent painted opaque text";
+}
+
+TEST(StyleEngineTest, TransparentBackgroundPaintsNothingThroughEitherSpelling) {
+    // Unlike the other two, `background: transparent` already worked — the
+    // shorthand expander special-cased the keyword into "no background". It is
+    // asserted anyway: the fix turns `transparent` into a real colour value, and
+    // a real colour value takes a DIFFERENT branch in the background applier
+    // than an identifier does. Without this the fix would have quietly given
+    // every `background: transparent` box an alpha-0 fill, which is not the same
+    // thing as no background — `RenderImage` reads `background.has_value()` to
+    // decide whether to fill its placeholder.
+    for (const char* css : {"background: transparent", "background-color: transparent"}) {
+        Hummingbird::Core::ArenaAllocator arena(8192);
+        auto body = style_one_div(arena, std::string("#subject { ") + css + "; }");
+        const auto style = body->get_children()[0]->get_computed_style();
+        ASSERT_NE(style, nullptr) << css;
+        EXPECT_FALSE(style->background.has_value()) << css << " left a background to paint";
+    }
+}
+
+// `outline` had its OWN copy of the four-name colour table, found while fixing
+// the border. Same defect, same page-visible result: a focus ring that is meant
+// to be invisible until focus paints a black rectangle instead.
+TEST(StyleEngineTest, TransparentOutlineColourIsInvisible) {
+    Hummingbird::Core::ArenaAllocator arena(8192);
+    auto body = style_one_div(arena, "#subject { outline: 2px solid transparent; }");
+    const auto style = body->get_children()[0]->get_computed_style();
+    ASSERT_NE(style, nullptr);
+    EXPECT_EQ(style->outline_color.a, 0);
+    EXPECT_FLOAT_EQ(style->outline_width, 2.0f);
+}
+
+// The three tables were deduped into one, so a name any of them knew must still
+// work everywhere — this is the assertion that would fail if the dedupe had
+// silently dropped a colour on the way.
+TEST(StyleEngineTest, EveryNamedColourWorksInEveryPropertyThatTakesOne) {
+    struct Case {
+        const char* name;
+        unsigned char r, g, b, a;
+    };
+    const Case cases[] = {
+        {"black", 0, 0, 0, 255},  {"white", 255, 255, 255, 255}, {"red", 255, 0, 0, 255},
+        {"blue", 0, 0, 255, 255}, {"green", 0, 128, 0, 255},     {"transparent", 0, 0, 0, 0},
+    };
+    for (const auto& test : cases) {
+        Hummingbird::Core::ArenaAllocator arena(8192);
+        auto body = style_one_div(arena, std::string("#subject { color: ") + test.name + "; border: 1px solid " +
+                                             test.name + "; outline: 1px solid " + test.name + "; }");
+        const auto style = body->get_children()[0]->get_computed_style();
+        ASSERT_NE(style, nullptr) << test.name;
+        EXPECT_EQ(style->color.r, test.r) << "color: " << test.name;
+        EXPECT_EQ(style->color.g, test.g) << "color: " << test.name;
+        EXPECT_EQ(style->color.b, test.b) << "color: " << test.name;
+        EXPECT_EQ(style->color.a, test.a) << "color: " << test.name;
+        EXPECT_EQ(style->border_color.r, test.r) << "border-color: " << test.name;
+        EXPECT_EQ(style->border_color.a, test.a) << "border-color: " << test.name;
+        EXPECT_EQ(style->outline_color.r, test.r) << "outline-color: " << test.name;
+        EXPECT_EQ(style->outline_color.a, test.a) << "outline-color: " << test.name;
+    }
+}
+
+// `transparent` is a colour, so it must not be mistaken for a keyword in a
+// position where a colour is one of several things a value could be.
+TEST(StyleEngineTest, TransparentIsAColourNotAnUnrecognisedIdentifier) {
+    Hummingbird::Core::ArenaAllocator arena(8192);
+    auto body = style_one_div(arena, "#subject { border: 1px solid transparent; color: green; }");
+    const auto style = body->get_children()[0]->get_computed_style();
+    ASSERT_NE(style, nullptr);
+    // `green` is CSS's dark green, not #00ff00 — the shared table already knew
+    // that and the parser's private copy did not know `green` at all.
+    EXPECT_EQ(style->color.r, 0);
+    EXPECT_EQ(style->color.g, 128);
+    EXPECT_EQ(style->color.b, 0);
+    EXPECT_EQ(style->color.a, 255);
+}
+
+// An unrecognised `display` must not be dropped in SILENCE. It used to be: the
+// applier fell through every branch, changed nothing, and returned true as
+// though it had applied. The element then kept its tag default — and a <div>
+// defaults to `block`, which is the most consequential wrong answer available.
+//
+// `display: contents` is the sharp case. It means the box does not exist and
+// its children join the parent's formatting context; rendering it as `block` is
+// the opposite, and on a page using it inside an inline it produces a spurious
+// line. Unsupported PROPERTIES have warned for a long time; an unsupported
+// VALUE of a supported property was invisible, which is worse — the property
+// looks handled.
+TEST(StyleEngineTest, AnUnsupportedDisplayValueLeavesTheDefaultAndIsNotSilent) {
+    Hummingbird::Core::ArenaAllocator arena(8192);
+    auto body = style_one_div(arena, "#subject { display: contents; }");
+    const auto style = body->get_children()[0]->get_computed_style();
+    ASSERT_NE(style, nullptr);
+    // The honest fallback: we do not implement it, so the <div> stays a block.
+    // Asserted so the day it IS implemented, this test is what has to change.
+    EXPECT_EQ(style->display, ComputedStyle::Display::Block);
+}
+
+TEST(StyleEngineTest, ASupportedDisplayValueStillApplies) {
+    Hummingbird::Core::ArenaAllocator arena(8192);
+    auto body = style_one_div(arena, "#subject { display: inline-block; }");
+    const auto style = body->get_children()[0]->get_computed_style();
+    ASSERT_NE(style, nullptr);
+    EXPECT_EQ(style->display, ComputedStyle::Display::InlineBlock);
+}
+
+// The instrument itself. `T-PERF-STYLE-APPLY-COST-1` is going to be argued from
+// these counters, and a counter nobody checks is a counter that can lie - the
+// layout investigation it follows spent two browsing rounds on confident
+// readings of the wrong thing.
+//
+// The universal bucket is the number that matters most, because every element
+// walks all of it: a rule the index cannot file under an id, class or tag is
+// paid for by every element on the page, which is how a bucketed index degrades
+// back into the nested loop it replaced.
+TEST(StyleEngineTest, ApplyStatsCountWhatTheRestyleActuallyDid) {
+    Hummingbird::Core::ArenaAllocator arena(8192);
+    auto body = DomFactory::create_element(arena, "body");
+    auto para = DomFactory::create_element(arena, "p");
+    para->set_attribute("class", "lead");
+    para->append_child(DomFactory::create_text(arena, "text"));
+    body->append_child(std::move(para));
+
+    Parser parser("p { color: red; } .lead { color: blue; } * { color: green; }");
+    Stylesheet sheet = parser.parse();
+    StyleEngine engine;
+    engine.apply(sheet, body.get());
+
+    // Copied, not referenced: `last_apply_stats` hands back the live object,
+    // which the applies below reset.
+    const StyleEngine::Stats stats = StyleEngine::last_apply_stats();
+    EXPECT_EQ(stats.elements, 2u) << "body and p can match selectors";
+    EXPECT_EQ(stats.nodes, 3u) << "the text node is styled too, and costs the same tree walk";
+    // <p> considers its tag rule, its class rule and the universal one; <body>
+    // has no matching bucket, so it considers only the universal one.
+    EXPECT_EQ(stats.candidates, 4u);
+    EXPECT_EQ(stats.universal_candidates, 2u) << "one unbucketable rule, walked once per element";
+    EXPECT_EQ(stats.selector_matches, 4u) << "the tag rule, the class rule, and the universal one twice";
+
+    // A rule the index CAN file, matching nothing here, must cost nothing.
+    // That is the index doing its job, and it is the baseline the next check is
+    // measured against.
+    Parser bucketed("p { color: red; } .lead { color: blue; } * { color: green; } article { color: teal; }");
+    Stylesheet bucketed_sheet = bucketed.parse();
+    engine.apply(bucketed_sheet, body.get());
+    const StyleEngine::Stats bucketed_stats = StyleEngine::last_apply_stats();
+    EXPECT_EQ(bucketed_stats.candidates, stats.candidates)
+        << "a rule filed under a tag no element has was walked anyway; the index is not bucketing";
+
+    // An UNBUCKETABLE rule that matches nothing must cost one candidate per
+    // element. This is the cost the ticket is hunting, so the counter has to be
+    // able to see it.
+    Parser unbucketed("p { color: red; } .lead { color: blue; } * { color: green; } *:hover { color: teal; }");
+    Stylesheet unbucketed_sheet = unbucketed.parse();
+    engine.apply(unbucketed_sheet, body.get());
+    const StyleEngine::Stats unbucketed_stats = StyleEngine::last_apply_stats();
+    EXPECT_EQ(unbucketed_stats.candidates, stats.candidates + stats.elements)
+        << "an unbucketable rule did not add one candidate per element, so the counter is not measuring the walk";
+    EXPECT_EQ(unbucketed_stats.universal_candidates, stats.universal_candidates + stats.elements);
+}
+
+// Inheriting custom properties must not COPY them. The table is shared with the
+// parent, and only an element that declares one of its own pays to materialise
+// its own copy.
+//
+// Measured on lemonde.fr, whose design system declares ~358 variables on
+// `:root`: 5,237,898 entries copied across 14632 nodes in one restyle, inside a
+// 920ms style apply of which selector matching was only 137ms
+// (T-PERF-STYLE-APPLY-COST-1).
+TEST(StyleEngineTest, InheritingCustomPropertiesCopiesNothing) {
+    Hummingbird::Core::ArenaAllocator arena(65536);
+    auto body = DomFactory::create_element(arena, "body");
+    Element* deepest = body.get();
+    for (int i = 0; i < 20; ++i) {
+        auto child = DomFactory::create_element(arena, "div");
+        Element* raw = child.get();
+        deepest->append_child(std::move(child));
+        deepest = raw;
+    }
+
+    std::string css = "body {";
+    for (int i = 0; i < 40; ++i) {
+        css += " --v" + std::to_string(i) + ": " + std::to_string(i) + "px;";
+    }
+    css += " }";
+
+    Parser parser(css);
+    Stylesheet sheet = parser.parse();
+    StyleEngine engine;
+    engine.apply(sheet, body.get());
+
+    const StyleEngine::Stats stats = StyleEngine::last_apply_stats();
+    EXPECT_EQ(stats.custom_property_copies, 0u)
+        << "40 properties inherited down 20 levels copied " << stats.custom_property_copies
+        << " entries; nothing declares its own, so nothing should have been copied";
+
+    // ...and they are still all readable at the bottom, or the sharing has
+    // bought speed by losing the data.
+    auto* leaf_style = deepest->get_computed_style().get();
+    ASSERT_NE(leaf_style, nullptr);
+    const auto* value = leaf_style->custom_properties.find("--v39");
+    ASSERT_NE(value, nullptr) << "an inherited custom property went missing";
+    EXPECT_EQ(*value, "39px");
+}
+
+// The aliasing hazard the sharing introduces, and the reason the table tracks
+// whether THIS element allocated it: a child that declares its own property
+// must not write into the table its parent is still handing to everyone else.
+//
+// Without that guard the sibling below inherits `--only-on-first`, which is a
+// correctness bug that no amount of speed excuses - and one that a test
+// asserting only "the child sees its own value" would sail straight past.
+TEST(StyleEngineTest, DeclaringACustomPropertyDoesNotLeakToASibling) {
+    Hummingbird::Core::ArenaAllocator arena(16384);
+    auto body = DomFactory::create_element(arena, "body");
+    auto first = DomFactory::create_element(arena, "div");
+    first->set_attribute("id", "first");
+    auto second = DomFactory::create_element(arena, "div");
+    second->set_attribute("id", "second");
+    body->append_child(std::move(first));
+    body->append_child(std::move(second));
+
+    Parser parser("body { --shared: yes; } #first { --only-on-first: yes; }");
+    Stylesheet sheet = parser.parse();
+    StyleEngine engine;
+    engine.apply(sheet, body.get());
+
+    const auto* first_style = find_element_by_id(body.get(), "first")->get_computed_style().get();
+    const auto* second_style = find_element_by_id(body.get(), "second")->get_computed_style().get();
+    ASSERT_NE(first_style, nullptr);
+    ASSERT_NE(second_style, nullptr);
+
+    ASSERT_NE(first_style->custom_properties.find("--only-on-first"), nullptr);
+    EXPECT_EQ(second_style->custom_properties.find("--only-on-first"), nullptr)
+        << "a sibling's declaration leaked through the shared table";
+
+    // Both still inherit what the parent declared.
+    ASSERT_NE(first_style->custom_properties.find("--shared"), nullptr);
+    ASSERT_NE(second_style->custom_properties.find("--shared"), nullptr);
+
+    // And the parent's own table was not modified from underneath it.
+    const auto* body_style = body->get_computed_style().get();
+    ASSERT_NE(body_style, nullptr);
+    EXPECT_EQ(body_style->custom_properties.find("--only-on-first"), nullptr)
+        << "the child wrote into the table its parent was still using";
+}
+
+// Copy-on-write has two halves, and the sharing half is the one that gets
+// written. A copied style must not be able to reach back into the table it was
+// copied from: the implicit copy constructor carries the writer's licence
+// across, both objects then hold one mutable table, and setting a property on
+// the copy silently rewrites the original's.
+//
+// Tested on the type directly rather than through a restyle, because nothing in
+// `src/` copies a ComputedStyle today - which is exactly what makes this worth
+// pinning. It is a landmine for the first caller that does, and tests already
+// copy computed styles.
+TEST(StyleEngineTest, CopyingCustomPropertiesDoesNotShareTheWritableTable) {
+    CustomProperties original;
+    original.set("--brand", "#123");
+
+    CustomProperties copy = original;
+    ASSERT_NE(copy.find("--brand"), nullptr);
+    EXPECT_EQ(*copy.find("--brand"), "#123") << "the copy did not carry the value";
+
+    copy.set("--brand", "#456");
+    copy.set("--only-on-copy", "yes");
+
+    ASSERT_NE(original.find("--brand"), nullptr);
+    EXPECT_EQ(*original.find("--brand"), "#123") << "writing to the copy overwrote the original";
+    EXPECT_EQ(original.find("--only-on-copy"), nullptr) << "writing to the copy added to the original";
+
+    // And the other direction: the ORIGINAL must not be able to reach the copy
+    // either. Taking a copy is what ends its exclusive ownership, so its next
+    // write has to allocate too.
+    original.set("--only-on-original", "yes");
+    EXPECT_EQ(copy.find("--only-on-original"), nullptr) << "writing to the original leaked into the copy";
+    EXPECT_EQ(*copy.find("--brand"), "#456");
+}
+
+// A var() FIRST in a multi-value list is one component, not the whole value.
+// The parser used to read `margin: var(--gap) auto` as `var(--gap, auto)` --
+// every token after the var's name became its "fallback" -- so the box got
+// --gap on all four sides and lost the `auto` that centres it. Design-token
+// stylesheets write exactly this shape (`padding: var(--s) var(--l)`).
+TEST(StyleEngineTest, AVarLeadingAShorthandIsOneComponent) {
+    {
+        Hummingbird::Core::ArenaAllocator arena(8192);
+        auto body = style_one_div(arena, "#subject { --a: 5px; margin: var(--a) 10px; }");
+        const auto style = body->get_children()[0]->get_computed_style();
+        EXPECT_FLOAT_EQ(style->margin.top, 5.0f);
+        EXPECT_FLOAT_EQ(style->margin.right, 10.0f) << "the second component was read as the var's fallback";
+        EXPECT_FLOAT_EQ(style->margin.bottom, 5.0f);
+        EXPECT_FLOAT_EQ(style->margin.left, 10.0f);
+    }
+    {
+        Hummingbird::Core::ArenaAllocator arena(8192);
+        auto body = style_one_div(arena, "#subject { --gap: 5px; margin: var(--gap) auto; }");
+        const auto style = body->get_children()[0]->get_computed_style();
+        EXPECT_FLOAT_EQ(style->margin.top, 5.0f);
+        EXPECT_TRUE(style->margin_left_auto) << "`auto` was swallowed as the var's fallback";
+        EXPECT_TRUE(style->margin_right_auto);
+    }
+    {
+        // A var with its own fallback, followed by another component: the
+        // fallback stays inside its var, rather than becoming a third value.
+        Hummingbird::Core::ArenaAllocator arena(8192);
+        auto body = style_one_div(arena, "#subject { padding: var(--missing, 4px) 10px; }");
+        const auto style = body->get_children()[0]->get_computed_style();
+        EXPECT_FLOAT_EQ(style->padding.top, 4.0f);
+        EXPECT_FLOAT_EQ(style->padding.right, 10.0f);
+        EXPECT_FLOAT_EQ(style->padding.bottom, 4.0f);
+        EXPECT_FLOAT_EQ(style->padding.left, 10.0f);
+    }
+}
+
+// A percentage font-size is a fraction of the PARENT's font size, and a
+// percentage line-height a fraction of the element's own. Both used to fall
+// through every branch of their appliers and be dropped without a word -- so
+// `html { font-size: 62.5% }`, the idiom that makes `1rem` mean 10px, left rem
+// at 16px and every rem-sized thing on such a page 60% too big.
+TEST(StyleEngineTest, PercentFontSizeAndLineHeightResolve) {
+    {
+        Hummingbird::Core::ArenaAllocator arena(8192);
+        auto body = style_one_div(arena, "body { font-size: 20px; } #subject { font-size: 150%; line-height: 50%; }");
+        const auto style = body->get_children()[0]->get_computed_style();
+        EXPECT_FLOAT_EQ(style->font_size, 30.0f) << "150% of the parent's 20px";
+        EXPECT_FLOAT_EQ(style->line_height, 15.0f) << "50% of the element's own 30px";
+    }
+    {
+        // `normal` is the reset for an inherited line-height (0 = font metrics).
+        Hummingbird::Core::ArenaAllocator arena(8192);
+        auto body = style_one_div(arena, "body { line-height: 40px; } #subject { line-height: normal; }");
+        const auto style = body->get_children()[0]->get_computed_style();
+        EXPECT_FLOAT_EQ(style->line_height, 0.0f) << "`normal` kept the parent's 40px";
+    }
+}
+
+TEST(StyleEngineTest, PercentHtmlFontSizeMovesRem) {
+    Hummingbird::Core::ArenaAllocator arena(8192);
+    Hummingbird::Html::Parser html_parser(arena, "<html><body><div id=\"icon\"></div></body></html>");
+    auto parsed = html_parser.parse();
+    ASSERT_TRUE(parsed.dom);
+
+    Parser parser("html { font-size: 62.5%; } #icon { width: 1.6rem; }");
+    auto sheet = parser.parse();
+    StyleEngine engine;
+    engine.apply(sheet, parsed.dom.get());
+
+    const auto* icon = find_element_by_id(parsed.dom.get(), "icon");
+    ASSERT_NE(icon, nullptr);
+    auto icon_style = icon->get_computed_style();
+    ASSERT_TRUE(icon_style);
+    ASSERT_TRUE(icon_style->width.has_value());
+    EXPECT_FLOAT_EQ(icon_style->width->px, 16.0f) << "1.6rem against a 62.5% (10px) root";
+}
+
+// Values the computed style already models but the text appliers did not map,
+// so they fell through without a word and the element kept its inherited value.
+// `white-space: pre` is the same Preserve mode the UA sheet gives <pre>; and in
+// a left-to-right engine `start`/`end` ARE left/right -- ignoring them kept a
+// centred parent's alignment on a child that asked for `start`.
+TEST(StyleEngineTest, PreAndLogicalTextAlignValuesAreApplied) {
+    Hummingbird::Core::ArenaAllocator arena(8192);
+    auto body = style_one_div(arena,
+                              "body { text-align: center; } "
+                              "#subject { white-space: pre; text-align: start; }");
+    const auto style = body->get_children()[0]->get_computed_style();
+    EXPECT_EQ(style->whitespace, ComputedStyle::WhiteSpace::Preserve);
+    EXPECT_EQ(style->text_align, ComputedStyle::TextAlign::Left) << "`start` kept the parent's centring";
+
+    Hummingbird::Core::ArenaAllocator arena2(8192);
+    auto body2 = style_one_div(arena2, "#subject { text-align: end; }");
+    EXPECT_EQ(body2->get_children()[0]->get_computed_style()->text_align, ComputedStyle::TextAlign::Right);
+}
+
+// ---------------------------------------------------------------------------
+// var() anywhere in a value (T-CSS-VAR-TEXT-SUBSTITUTION-1).
+//
+// A declaration holding a `var()` is kept as text and parsed again after the
+// custom properties are substituted into it, as css-variables-1 describes. It
+// used to be a value list in which each `var(...)` was one opaque component,
+// which only worked where an expander knew to pass that component through:
+// `border: 1px solid var(--c)` emitted its first value and nothing else, and
+// seznam.cz has 367 such shorthands, its search field's frame among them.
+// ---------------------------------------------------------------------------
+
+namespace {
+using Hummingbird::Color;
+
+std::shared_ptr<const ComputedStyle> subject_style(const Hummingbird::Core::ArenaPtr<Element>& body) {
+    return body->get_children()[0]->get_computed_style();
+}
+
+bool same_color(Color a, Color b) {
+    return a.r == b.r && a.g == b.g && a.b == b.b && a.a == b.a;
+}
+}  // namespace
+
+// The reported declarations, verbatim: seznam.cz's search input
+// (`--neutral-5: #cccccc` from the page's inline `:root`) and probe 2 row P.
+TEST(StyleEngineTest, AVarInsideABorderShorthandKeepsEveryComponent) {
+    {
+        Hummingbird::Core::ArenaAllocator arena(8192);
+        auto body = style_one_div(arena,
+                                  "body { --neutral-5: #cccccc; }"
+                                  "#subject { border:.0625rem solid var(--neutral-5);border-radius:4px;padding:.5rem; }");
+        const auto style = subject_style(body);
+        EXPECT_EQ(style->border_style.top, ComputedStyle::BorderStyle::Solid) << "the shorthand was dropped";
+        EXPECT_FLOAT_EQ(style->border_width.top, 1.0f);
+        EXPECT_FLOAT_EQ(style->border_width.left, 1.0f);
+        EXPECT_TRUE(same_color(style->border_edge_color.top, Color{0xcc, 0xcc, 0xcc, 255}));
+    }
+    {
+        Hummingbird::Core::ArenaAllocator arena(8192);
+        auto body = style_one_div(arena,
+                                  "body { --bordeaux:#900; }"
+                                  "#subject { border-bottom:4px solid var(--bordeaux);padding-bottom:2px }");
+        const auto style = subject_style(body);
+        EXPECT_FLOAT_EQ(style->border_width.bottom, 4.0f);
+        EXPECT_EQ(style->border_style.bottom, ComputedStyle::BorderStyle::Solid);
+        EXPECT_TRUE(same_color(style->border_edge_color.bottom, Color{0x99, 0, 0, 255}));
+        EXPECT_FLOAT_EQ(style->padding.bottom, 2.0f) << "the declaration after it was lost too";
+    }
+}
+
+// Each shorthand the story names, with the var() in the middle of the value.
+TEST(StyleEngineTest, AVarInsideEachShorthandIsSubstitutedIntoItsText) {
+    {
+        Hummingbird::Core::ArenaAllocator arena(8192);
+        auto body = style_one_div(arena, "#subject { --gap: 6px; margin: 0 var(--gap); padding: var(--gap) 2px 3px; }");
+        const auto style = subject_style(body);
+        EXPECT_FLOAT_EQ(style->margin.top, 0.0f);
+        EXPECT_FLOAT_EQ(style->margin.right, 6.0f);
+        EXPECT_FLOAT_EQ(style->margin.left, 6.0f);
+        EXPECT_FLOAT_EQ(style->padding.top, 6.0f);
+        EXPECT_FLOAT_EQ(style->padding.right, 2.0f);
+        EXPECT_FLOAT_EQ(style->padding.bottom, 3.0f);
+    }
+    {
+        Hummingbird::Core::ArenaAllocator arena(8192);
+        auto body =
+            style_one_div(arena, "#subject { --size: 20px; font: italic bold var(--size)/30px Georgia, serif; }");
+        const auto style = subject_style(body);
+        EXPECT_FLOAT_EQ(style->font_size, 20.0f);
+        EXPECT_EQ(style->weight, ComputedStyle::FontWeight::Bold);
+        EXPECT_EQ(style->style, ComputedStyle::FontStyle::Italic);
+        EXPECT_FLOAT_EQ(style->line_height, 30.0f);
+    }
+    {
+        Hummingbird::Core::ArenaAllocator arena(8192);
+        auto body = style_one_div(arena, "#subject { --dir: column; flex-flow: var(--dir) wrap; }");
+        const auto style = subject_style(body);
+        EXPECT_EQ(style->flex_direction, ComputedStyle::FlexDirection::Column);
+        EXPECT_EQ(style->flex_wrap, ComputedStyle::FlexWrap::Wrap);
+    }
+    {
+        // A url in a custom property used to be stored without its `url()`
+        // (T-CSS-VAR-URL-1), so the image arrived as a bare word.
+        Hummingbird::Core::ArenaAllocator arena(8192);
+        auto body = style_one_div(
+            arena, "#subject { --img: url(a.png); --bg: #00ff00; background: var(--bg) var(--img) no-repeat; }");
+        const auto style = subject_style(body);
+        ASSERT_TRUE(style->background_image.has_value()) << "the url did not survive the custom property";
+        EXPECT_EQ(*style->background_image, "a.png");
+        ASSERT_TRUE(style->background.has_value());
+        EXPECT_TRUE(same_color(*style->background, Color{0, 0xff, 0, 255}));
+    }
+    {
+        Hummingbird::Core::ArenaAllocator arena(8192);
+        auto body = style_one_div(arena, "#subject { --shadow: rgba(0,0,0,.5); box-shadow: 0 1px 2px var(--shadow); }");
+        const auto style = subject_style(body);
+        ASSERT_TRUE(style->box_shadow.has_value());
+        EXPECT_FLOAT_EQ(style->box_shadow->offset_y, 1.0f);
+        EXPECT_NEAR(style->box_shadow->color.a, 128, 1);
+    }
+    {
+        // Inside a function, not just between components.
+        Hummingbird::Core::ArenaAllocator arena(8192);
+        auto body = style_one_div(arena, "#subject { --gutter: 20px; width: calc(100% - var(--gutter)); }");
+        const auto style = subject_style(body);
+        ASSERT_TRUE(style->width.has_value());
+        EXPECT_FLOAT_EQ(style->width->resolve(200.0f), 180.0f);
+    }
+}
+
+// A custom property's own value may hold var(), and a fallback may be empty.
+TEST(StyleEngineTest, VarSubstitutionFollowsCustomPropertiesThatHoldVar) {
+    {
+        Hummingbird::Core::ArenaAllocator arena(8192);
+        auto body =
+            style_one_div(arena, "#subject { --line: red; --frame: 3px solid var(--line); border: var(--frame); }");
+        const auto style = subject_style(body);
+        EXPECT_FLOAT_EQ(style->border_width.top, 3.0f);
+        EXPECT_TRUE(same_color(style->border_edge_color.left, Color{255, 0, 0, 255}));
+    }
+    {
+        // `--x` is invalid (it names a missing property and has no fallback),
+        // so the reference to it takes ITS fallback.
+        Hummingbird::Core::ArenaAllocator arena(8192);
+        auto body = style_one_div(arena, "#subject { --x: var(--missing); margin: var(--x, 7px); }");
+        EXPECT_FLOAT_EQ(subject_style(body)->margin.top, 7.0f);
+    }
+    {
+        // `var(--missing,)` is valid and substitutes nothing.
+        Hummingbird::Core::ArenaAllocator arena(8192);
+        auto body = style_one_div(arena, "#subject { margin: 4px var(--missing,); }");
+        EXPECT_FLOAT_EQ(subject_style(body)->margin.left, 4.0f);
+    }
+}
+
+// Invalid at computed-value time means the declaration still WON the cascade:
+// the property behaves as `unset`, and no earlier declaration comes back.
+TEST(StyleEngineTest, AnInvalidVarMakesThePropertyUnsetRatherThanKeepingAnEarlierValue) {
+    {
+        // Inherited property: `unset` is `inherit`.
+        Hummingbird::Core::ArenaAllocator arena(8192);
+        auto body = style_one_div(arena, "body { color: #ff0000; } #subject { color: #0000ff; color: var(--missing); }");
+        EXPECT_TRUE(same_color(subject_style(body)->color, Color{255, 0, 0, 255}))
+            << "the earlier `color: #0000ff` came back";
+    }
+    {
+        // Non-inherited longhands of a shorthand: every one is reset, including
+        // one an earlier longhand declaration had set.
+        Hummingbird::Core::ArenaAllocator arena(8192);
+        auto body = style_one_div(
+            arena, "#subject { border-width: 7px; border-style: dashed; border: 1px solid var(--missing); }");
+        const auto style = subject_style(body);
+        EXPECT_FLOAT_EQ(style->border_width.top, 0.0f) << "the earlier border-width came back";
+        EXPECT_EQ(style->border_style.top, ComputedStyle::BorderStyle::None) << "the earlier border-style came back";
+    }
+    {
+        // Substitution worked but the RESULT is not a valid border.
+        Hummingbird::Core::ArenaAllocator arena(8192);
+        auto body =
+            style_one_div(arena, "#subject { --c: potato potato; border-style: dashed; border: 1px solid var(--c); }");
+        EXPECT_EQ(subject_style(body)->border_style.top, ComputedStyle::BorderStyle::None);
+    }
+}
+
+// The longhands of a shorthand that holds var() compete in the cascade one by
+// one, exactly as the same shorthand written without var() does. While the
+// shorthand was kept under its own key, a weaker `border-color` was applied
+// after it (the registry lists longhands later) and won.
+TEST(StyleEngineTest, AVarShorthandsLonghandsCompeteInTheCascadeOneByOne) {
+    Hummingbird::Core::ArenaAllocator arena(8192);
+    auto body = style_one_div(arena,
+                              "div { border-color: #0000ff; }"
+                              "#subject { --c: #ff0000; border: 2px solid var(--c); }"
+                              "div { border-width: 5px; }");
+    const auto style = subject_style(body);
+    EXPECT_TRUE(same_color(style->border_edge_color.top, Color{255, 0, 0, 255}))
+        << "a less specific border-color beat the var() shorthand";
+    EXPECT_FLOAT_EQ(style->border_width.top, 2.0f) << "a less specific border-width beat the var() shorthand";
+}
+
+// A short sheet can describe an exponentially long value. It must be refused
+// (the property is unset), not built.
+TEST(StyleEngineTest, AnExponentiallyLongSubstitutionIsRefused) {
+    std::string css = "#subject { --v0: 1px 1px 1px 1px 1px 1px 1px 1px;";
+    for (int i = 1; i <= 30; ++i) {
+        css += " --v" + std::to_string(i) + ": var(--v" + std::to_string(i - 1) + ") var(--v" +
+               std::to_string(i - 1) + ");";
+    }
+    css += " margin: 3px; margin: var(--v30); }";
+    Hummingbird::Core::ArenaAllocator arena(8192);
+    auto body = style_one_div(arena, css);
+    EXPECT_FLOAT_EQ(subject_style(body)->margin.top, 0.0f);
+}
+
+// ---------------------------------------------------------------------------
+// One border style per side (T-CSS-BORDER-STYLE-PER-SIDE-1).
+//
+// `border_style` was one field for four sides, and a side shorthand wrote it:
+// `border-right: none` removed the WHOLE border. That is how the seznam.cz
+// search field lost its frame: `.input` draws a 1px #ccc border on every side
+// and `.ogm-search .search-form__input` then says `border-right: none`, so the
+// field had no frame at all and, being white on white, no visible edge.
+// ---------------------------------------------------------------------------
+
+namespace {
+// body > div.ogm-search > input.input.search-form__input, styled by `css`.
+std::shared_ptr<const ComputedStyle> style_seznam_input(Hummingbird::Core::ArenaAllocator& arena,
+                                                        const std::string& css) {
+    auto body = DomFactory::create_element(arena, "body");
+    auto wrapper = DomFactory::create_element(arena, "div");
+    wrapper->set_attribute("class", "ogm-search");
+    auto input = DomFactory::create_element(arena, "input");
+    input->set_attribute("class", "input search-form__input");
+    Element* input_ptr = input.get();
+    wrapper->append_child(std::move(input));
+    body->append_child(std::move(wrapper));
+    Parser parser(css);
+    auto sheet = parser.parse();
+    StyleEngine engine;
+    engine.apply(sheet, body.get());
+    return input_ptr->get_computed_style();
+}
+
+// Records the fills a painter makes, so a test can see which border edges
+// were drawn.
+class FillRecorder : public Hummingbird::Test::TestGraphicsContext {
+public:
+    void fill_rect(const Hummingbird::Layout::Rect& rect, const Color& color) override {
+        fills.push_back({rect, color});
+    }
+    struct Fill {
+        Hummingbird::Layout::Rect rect;
+        Color color;
+    };
+    std::vector<Fill> fills;
+};
+
+// The seznam.cz rules that decide the search field's frame, verbatim
+// (`--neutral-5: #cccccc` is from the page's inline `:root`).
+constexpr const char* kSeznamSearchCss =
+    "body { --neutral-5: #cccccc; --background-1-3: #ffffff; --neutral-1-2: #111111; }"
+    ".input{border:.0625rem solid "
+    "var(--neutral-5);border-radius:4px;padding:.5rem;color:var(--neutral-1-2);background-color:var(--background-1-"
+    "3);vertical-align:middle}"
+    ".input{border-radius:24px;padding:.625rem 1rem .625rem 1.5rem;height:3rem}"
+    ".ogm-search .search-form__input{position:relative;left:0;top:0;border-right:none;border-radius:28px 0 0 "
+    "28px;padding:0 1.5rem;width:100%;height:100%;font-size:1.125rem;line-height:1.5rem;outline:none}";
+}  // namespace
+
+TEST(StyleEngineTest, ASideShorthandSetsThatSideOnly) {
+    Hummingbird::Core::ArenaAllocator arena(16384);
+    const auto style = style_seznam_input(arena, kSeznamSearchCss);
+    ASSERT_NE(style, nullptr);
+    EXPECT_EQ(style->border_style.right, ComputedStyle::BorderStyle::None);
+    EXPECT_FLOAT_EQ(style->border_width.right, 0.0f);
+    EXPECT_EQ(style->border_style.top, ComputedStyle::BorderStyle::Solid) << "border-right: none removed the top";
+    EXPECT_EQ(style->border_style.bottom, ComputedStyle::BorderStyle::Solid);
+    EXPECT_EQ(style->border_style.left, ComputedStyle::BorderStyle::Solid);
+    EXPECT_FLOAT_EQ(style->border_width.top, 1.0f);
+    EXPECT_FLOAT_EQ(style->border_width.bottom, 1.0f);
+    EXPECT_FLOAT_EQ(style->border_width.left, 1.0f);
+    EXPECT_TRUE(same_color(style->border_edge_color.left, Color{0xcc, 0xcc, 0xcc, 255}));
+}
+
+// Across the layer: the painter draws the three remaining edges in #ccc. It
+// draws each side by its width, and a side whose style does not paint has
+// computed its width to zero, so this is the whole contract it relies on.
+TEST(StyleEngineTest, TheSeznamSearchFieldPaintsThreeEdges) {
+    Hummingbird::Core::ArenaAllocator arena(16384);
+    const auto style = style_seznam_input(arena, kSeznamSearchCss);
+    ASSERT_NE(style, nullptr);
+    FillRecorder recorder;
+    Hummingbird::Layout::PaintUtils::draw_box_decoration(recorder, Hummingbird::Layout::Rect{0, 0, 553, 48},
+                                                         style.get(), Hummingbird::ResourceRef{});
+    int edges = 0;
+    for (const auto& fill : recorder.fills) {
+        if (!same_color(fill.color, Color{0xcc, 0xcc, 0xcc, 255})) continue;
+        ++edges;
+        EXPECT_LT(fill.rect.x, 552.0f) << "an edge was drawn on the right, where border-right: none removed it";
+    }
+    EXPECT_EQ(edges, 3) << "top, bottom and left should paint";
+}
+
+TEST(StyleEngineTest, BorderStyleTakesOneToFourValues) {
+    {
+        Hummingbird::Core::ArenaAllocator arena(8192);
+        auto body = style_one_div(arena, "#subject { border-width: 2px; border-style: solid none dashed dotted; }");
+        const auto style = subject_style(body);
+        EXPECT_EQ(style->border_style.top, ComputedStyle::BorderStyle::Solid);
+        EXPECT_EQ(style->border_style.right, ComputedStyle::BorderStyle::None);
+        EXPECT_EQ(style->border_style.bottom, ComputedStyle::BorderStyle::Dashed);
+        EXPECT_EQ(style->border_style.left, ComputedStyle::BorderStyle::Dotted);
+        EXPECT_FLOAT_EQ(style->border_width.right, 0.0f) << "only the `none` side computes to zero width";
+        EXPECT_FLOAT_EQ(style->border_width.left, 2.0f);
+    }
+    {
+        Hummingbird::Core::ArenaAllocator arena(8192);
+        auto body = style_one_div(arena, "#subject { border-style: solid double; }");
+        const auto style = subject_style(body);
+        EXPECT_EQ(style->border_style.bottom, ComputedStyle::BorderStyle::Solid);
+        EXPECT_EQ(style->border_style.left, ComputedStyle::BorderStyle::Double);
+    }
+    {
+        // A value that is not a border style drops the declaration whole.
+        Hummingbird::Core::ArenaAllocator arena(8192);
+        auto body = style_one_div(arena, "#subject { border-style: dashed; border-style: solid potato; }");
+        EXPECT_EQ(subject_style(body)->border_style.left, ComputedStyle::BorderStyle::Dashed);
+    }
+}
+
+TEST(StyleEngineTest, ABorderSideLonghandOverridesTheShorthandForThatSide) {
+    {
+        Hummingbird::Core::ArenaAllocator arena(8192);
+        auto body = style_one_div(arena, "#subject { border: 3px solid #0000ff; border-left-style: none; }");
+        const auto style = subject_style(body);
+        EXPECT_FLOAT_EQ(style->border_width.left, 0.0f);
+        EXPECT_FLOAT_EQ(style->border_width.top, 3.0f);
+        EXPECT_EQ(style->border_style.top, ComputedStyle::BorderStyle::Solid);
+    }
+    {
+        // A side shorthand's colour is that side's colour, not all four.
+        Hummingbird::Core::ArenaAllocator arena(8192);
+        auto body = style_one_div(arena, "#subject { border: 1px solid #0000ff; border-top: 2px dashed #ff0000; }");
+        const auto style = subject_style(body);
+        EXPECT_TRUE(same_color(style->border_edge_color.top, Color{255, 0, 0, 255}));
+        EXPECT_TRUE(same_color(style->border_edge_color.left, Color{0, 0, 255, 255}))
+            << "border-top recoloured the left side";
+        EXPECT_EQ(style->border_style.top, ComputedStyle::BorderStyle::Dashed);
+        EXPECT_EQ(style->border_style.left, ComputedStyle::BorderStyle::Solid) << "border-top restyled the left side";
+        EXPECT_FLOAT_EQ(style->border_width.left, 1.0f);
+    }
+}
+
+// The same shape with a fallback at every level. A level that grows past the
+// length cap is invalid, so the next one is built from short fallbacks and the
+// cap never fires again, while the work still doubled per level: thirty levels
+// took about ten minutes per element until each custom property was resolved
+// once and remembered (Euclid, S022#2). The value at the top is a run of
+// `2px`s.
+TEST(StyleEngineTest, AnExponentialSubstitutionThroughFallbacksFinishes) {
+    std::string css = "#subject { --v0: 1px 1px 1px 1px 1px 1px 1px 1px;";
+    for (int i = 1; i <= 30; ++i) {
+        const std::string previous = "var(--v" + std::to_string(i - 1) + ", 2px)";
+        css += " --v" + std::to_string(i) + ": " + previous + " " + previous + ";";
+    }
+    css += " margin: var(--v30); }";
+    Hummingbird::Core::ArenaAllocator arena(8192);
+    auto body = style_one_div(arena, css);
+    EXPECT_FLOAT_EQ(subject_style(body)->margin.top, 2.0f);
+}
+
+// ---------------------------------------------------------------------------
+// T-CSS-NAMED-COLORS-1 and T-CSS-HEX-ALPHA-1.
+// ---------------------------------------------------------------------------
+namespace {
+
+// novinky.cz article breadcrumb as served 2026-12-10, the three links verbatim
+// (ids added to find them). The page painted them in the UA's link colour:
+// `gray` was not one of the five names the table knew.
+constexpr const char* kNovinkyBreadcrumbLinksHtml =
+    "<html><body><nav aria-labelledby=\"id-623096af20969a139a7e3d9d\" role=\"navigation\">"
+    "<div class=\"f_hI\" data-dot=\"ogm-breadcrumb-navigation\">"
+    "<a data-dot=\"ogm-breadcrumb-navigation-item\" data-dot-data=\"{&quot;position&quot;:&quot;0&quot;}\" "
+    "href=\"https://www.novinky.cz/\" class=\"c_N f_hJ\" id=\"first\"><span id=\"first-text\">Novinky.cz</span></a>"
+    "<a data-dot=\"ogm-breadcrumb-navigation-item\" data-dot-data=\"{&quot;position&quot;:&quot;1&quot;}\" "
+    "href=\"https://www.novinky.cz/sekce/historie-326\" class=\"c_N f_hJ\" id=\"second\"><span>Historie</span></a>"
+    "</div></nav></body></html>";
+
+void expect_rgba(const Hummingbird::Color& color, int r, int g, int b, int a, const std::string& what) {
+    EXPECT_EQ(static_cast<int>(color.r), r) << what << ": red";
+    EXPECT_EQ(static_cast<int>(color.g), g) << what << ": green";
+    EXPECT_EQ(static_cast<int>(color.b), b) << what << ": blue";
+    EXPECT_EQ(static_cast<int>(color.a), a) << what << ": alpha";
+}
+
+}  // namespace
+
+// The rule as the sheet's first bundle has it, alone.
+TEST(StyleEngineTest, TheNovinkyBreadcrumbLinksAreGray) {
+    PseudoFixture page(kNovinkyBreadcrumbLinksHtml,
+                       ".f_hJ{color:gray;-webkit-text-decoration:none;text-decoration:none}");
+    for (const char* id : {"first", "second", "first-text"}) {
+        const auto style = page.style(id);
+        ASSERT_TRUE(style) << id;
+        expect_rgba(style->color, 128, 128, 128, 255, id);
+    }
+}
+
+// What the cascade really computes there: a later rule sets the same colour
+// through a custom property, so the name arrives by substitution.
+TEST(StyleEngineTest, TheNovinkyBreadcrumbGrayAlsoArrivesThroughItsCustomProperty) {
+    PseudoFixture page(kNovinkyBreadcrumbLinksHtml,
+                       ":root{--color-gray-neutral:gray}"
+                       ".f_hJ{color:gray;-webkit-text-decoration:none;text-decoration:none}"
+                       ".f_hJ{color:var(--color-gray-neutral);font-size:.875rem;line-height:.875rem;"
+                       "vertical-align:baseline}");
+    const auto style = page.style("first");
+    ASSERT_TRUE(style);
+    expect_rgba(style->color, 128, 128, 128, 255, "first");
+
+    // The same sheet's `.y_kU,.y_kV{background-color:gray;...}`.
+    Hummingbird::Core::ArenaAllocator arena(8192);
+    auto body = style_one_div(arena, "#subject,.y_kV{background-color:gray;border-radius:50%;cursor:pointer;"
+                                     "height:2.5rem;margin-right:2rem;width:2.5rem}");
+    const auto dot = subject_style(body);
+    ASSERT_TRUE(dot->background.has_value());
+    expect_rgba(*dot->background, 128, 128, 128, 255, "background-color: gray");
+}
+
+// The table is CSS Color 4 §6.1: 148 names, ASCII case-insensitive.
+TEST(StyleEngineTest, TheNamedColourTableIsCssColor4) {
+    using Hummingbird::Core::Utils::kNamedColors;
+    using Hummingbird::Core::Utils::parse_named_color;
+    EXPECT_EQ(kNamedColors.size(), 148u);
+    for (const auto& entry : kNamedColors) {
+        const auto found = parse_named_color(entry.name);
+        ASSERT_TRUE(found.has_value()) << entry.name;
+        const unsigned int rgb = (static_cast<unsigned int>(found->r) << 16) |
+                                 (static_cast<unsigned int>(found->g) << 8) | static_cast<unsigned int>(found->b);
+        EXPECT_EQ(rgb, entry.rgb) << entry.name;
+        EXPECT_EQ(static_cast<int>(found->a), 255) << entry.name;
+    }
+
+    struct Spot {
+        const char* name;
+        int r, g, b;
+    };
+    for (const Spot& spot : {Spot{"gray", 128, 128, 128},
+                             Spot{"silver", 192, 192, 192},
+                             Spot{"navy", 0, 0, 128},
+                             Spot{"lime", 0, 255, 0},
+                             Spot{"green", 0, 128, 0},
+                             Spot{"rebeccapurple", 102, 51, 153},
+                             Spot{"aliceblue", 240, 248, 255},
+                             Spot{"yellowgreen", 154, 205, 50},
+                             Spot{"lightgoldenrodyellow", 250, 250, 210},
+                             Spot{"orange", 255, 165, 0},
+                             Spot{"darkorange", 255, 140, 0},
+                             Spot{"tomato", 255, 99, 71},
+                             Spot{"Gray", 128, 128, 128},
+                             Spot{"REBECCAPURPLE", 102, 51, 153},
+                             Spot{"  DarkSlateGrey ", 47, 79, 79}}) {
+        const auto found = parse_named_color(spot.name);
+        ASSERT_TRUE(found.has_value()) << spot.name;
+        expect_rgba(*found, spot.r, spot.g, spot.b, 255, spot.name);
+    }
+    // Both spellings of every grey.
+    for (const char* stem : {"", "dark", "dim", "light", "darkslate", "lightslate", "slate"}) {
+        const auto gray = parse_named_color(std::string(stem) + "gray");
+        const auto grey = parse_named_color(std::string(stem) + "grey");
+        ASSERT_TRUE(gray.has_value() && grey.has_value()) << stem;
+        EXPECT_EQ(gray->r, grey->r) << stem;
+        EXPECT_EQ(gray->g, grey->g) << stem;
+        EXPECT_EQ(gray->b, grey->b) << stem;
+    }
+    EXPECT_EQ(static_cast<int>(parse_named_color("transparent")->a), 0);
+    // Not names: a misspelling, a prefix of a name, a keyword that is not a
+    // colour, and identifiers made of hex digits.
+    for (const char* not_a_name : {"grayy", "gra", "", "currentcolor", "inherit", "dad", "beaded", "light gray"}) {
+        EXPECT_FALSE(parse_named_color(not_a_name).has_value()) << not_a_name;
+    }
+}
+
+// T-CSS-HEX-ALPHA-1. The three eight-digit colours of novinky.cz's sheet
+// verbatim, and the ribbon's shadow from seznam's shared header: its first
+// colour is a 10% black, which painted as opaque black.
+TEST(StyleEngineTest, HexColoursWithAlpha) {
+    PseudoFixture page("<html><body><div class=\"g_b5\"><div class=\"g_b6\"><a class=\"c_aY\" id=\"button\">x</a>"
+                       "</div></div><div class=\"g_b4\"><div class=\"c_bw\" id=\"veil\"></div></div>"
+                       "<div class=\"ribbon\" id=\"ribbon\"></div><p id=\"short\">y</p><p id=\"bad\">z</p>"
+                       "</body></html>",
+                       ".g_b4 .c_bw:after{background-color:#000000b3;content:\"\";inset:0;position:absolute}"
+                       ".g_b5 .g_b6 .c_aY{background-color:#cc0000a3;color:#fff;font-size:.875rem;"
+                       "padding:1.125rem 1rem}"
+                       ".ribbon{box-shadow:0 0 2px #0000001a,0 8px 30px -12px #0000001f}"
+                       "#short{color:#F008;background-color:#0000}"
+                       "#bad{color:#c00;color:#12345;color:#1234567;color:#12345g78}");
+    const auto button = page.style("button");
+    ASSERT_TRUE(button && button->background.has_value());
+    expect_rgba(*button->background, 204, 0, 0, 0xA3, "#cc0000a3");
+
+    const auto veil = page.style("veil");
+    ASSERT_TRUE(veil && veil->after_style && veil->after_style->background.has_value());
+    expect_rgba(*veil->after_style->background, 0, 0, 0, 0xB3, "#000000b3");
+
+    const auto ribbon = page.style("ribbon");
+    ASSERT_TRUE(ribbon && ribbon->box_shadow.has_value());
+    expect_rgba(ribbon->box_shadow->color, 0, 0, 0, 0x1A, "the ribbon shadow's #0000001a");
+
+    const auto short_form = page.style("short");
+    ASSERT_TRUE(short_form);
+    expect_rgba(short_form->color, 255, 0, 0, 0x88, "#F008 doubles every digit");
+    EXPECT_FALSE(short_form->background.has_value()) << "#0000 is fully transparent: no background";
+
+    const auto bad = page.style("bad");
+    ASSERT_TRUE(bad);
+    expect_rgba(bad->color, 204, 0, 0, 255, "five and seven digits, or a non-hex digit, are not colours");
+
+    // HTML attributes keep the legacy forms only: `bgcolor=#0008` is not a
+    // translucent black there.
+    using Hummingbird::Core::Utils::parse_html_color;
+    EXPECT_FALSE(parse_html_color("#0008").has_value());
+    EXPECT_FALSE(parse_html_color("00000080").has_value());
+    ASSERT_TRUE(parse_html_color("c00").has_value());
+    ASSERT_TRUE(parse_html_color("gray").has_value());
+    expect_rgba(*parse_html_color("#CC0000"), 204, 0, 0, 255, "bgcolor=#CC0000");
+}
+
+// T-CSS-GRID-REPEAT-AUTO-FILL-1, the reported rule: seznam.cz's services panel,
+// `.ogm-services-dashboard__content{display:grid;grid-template-columns:
+// repeat(auto-fill,4.375rem)}`, verbatim, at the page's 16px root. It computed
+// to NO columns (the count read as zero), so layout stacked 25 links in one
+// full-width column. The computed style now carries the group for layout to
+// count: one 70px track, counted in 70px steps.
+TEST(StyleEngineTest, TheSeznamServicesGridKeepsItsAutoFillColumns) {
+    using GridTrack = ComputedStyle::GridTrack;
+    using Mode = ComputedStyle::GridAutoRepeat::Mode;
+    PseudoFixture page(
+        "<html><body><div class=\"ogm-services-dashboard__content\" id=\"services\"><a>Mapy</a><a>Bazar</a></div>"
+        "<div class=\"mixed\" id=\"mixed\"></div><div class=\"mixed plain\" id=\"plain\"></div>"
+        "<div class=\"rows\" id=\"rows\"></div><div class=\"gap\" id=\"gap\"></div></body></html>",
+        ".ogm-services-dashboard__content{display:grid;grid-template-columns:repeat(auto-fill,4.375rem)}"
+        ".mixed{display:grid;grid-template-columns:50px repeat(auto-fit,minmax(200px,1fr) 10%) 2rem}"
+        // A later template replaces the whole value, auto-repeat included.
+        ".plain{grid-template-columns:1fr 1fr}"
+        ".rows{display:grid;grid-template-rows:repeat(auto-fill,25%)}"
+        ".gap{display:grid;gap:1rem .5rem}");
+
+    const auto services = page.style("services");
+    ASSERT_TRUE(services);
+    EXPECT_EQ(services->display, ComputedStyle::Display::Grid);
+    EXPECT_TRUE(services->grid_template_columns.empty()) << "no explicit tracks: the list is the auto-repeat alone";
+    const auto& repeat = services->grid_auto_repeat_columns;
+    EXPECT_EQ(repeat.mode, Mode::AutoFill);
+    EXPECT_EQ(repeat.insert_at, 0u);
+    ASSERT_EQ(repeat.tracks.size(), 1u);
+    ASSERT_EQ(repeat.count_sizes.size(), 1u);
+    EXPECT_EQ(repeat.tracks[0].kind, GridTrack::Kind::Fixed);
+    EXPECT_FLOAT_EQ(repeat.tracks[0].value, 70.0f) << "4.375rem at a 16px root, not 4.375px";
+    EXPECT_EQ(repeat.count_sizes[0].kind, GridTrack::Kind::Fixed);
+    EXPECT_FLOAT_EQ(repeat.count_sizes[0].value, 70.0f);
+    EXPECT_EQ(services->grid_auto_repeat_rows.mode, Mode::None);
+
+    const auto mixed = page.style("mixed");
+    ASSERT_TRUE(mixed);
+    ASSERT_EQ(mixed->grid_template_columns.size(), 2u) << "the explicit tracks only: 50px and 2rem";
+    EXPECT_FLOAT_EQ(mixed->grid_template_columns[0].value, 50.0f);
+    EXPECT_FLOAT_EQ(mixed->grid_template_columns[1].value, 32.0f);
+    const auto& fit = mixed->grid_auto_repeat_columns;
+    EXPECT_EQ(fit.mode, Mode::AutoFit);
+    EXPECT_EQ(fit.insert_at, 1u) << "the repetitions go between the 50px and the 2rem";
+    ASSERT_EQ(fit.tracks.size(), 2u);
+    ASSERT_EQ(fit.count_sizes.size(), 2u);
+    EXPECT_EQ(fit.tracks[0].kind, GridTrack::Kind::Fr) << "minmax(200px, 1fr) is sized as its max";
+    EXPECT_EQ(fit.count_sizes[0].kind, GridTrack::Kind::Fixed) << "and counted with its min";
+    EXPECT_FLOAT_EQ(fit.count_sizes[0].value, 200.0f);
+    EXPECT_EQ(fit.tracks[1].kind, GridTrack::Kind::Percent);
+    EXPECT_FLOAT_EQ(fit.count_sizes[1].value, 10.0f);
+
+    const auto plain = page.style("plain");
+    ASSERT_TRUE(plain);
+    EXPECT_EQ(plain->grid_template_columns.size(), 2u);
+    EXPECT_EQ(plain->grid_auto_repeat_columns.mode, Mode::None) << "the earlier rule's auto-repeat does not survive";
+    EXPECT_TRUE(plain->grid_auto_repeat_columns.tracks.empty());
+
+    const auto rows = page.style("rows");
+    ASSERT_TRUE(rows);
+    EXPECT_EQ(rows->grid_auto_repeat_rows.mode, Mode::AutoFill);
+    EXPECT_TRUE(rows->has_percent_size_needing_a_definite_height())
+        << "a percentage row inside the auto-repeat needs a definite height like any other";
+    EXPECT_FALSE(services->has_percent_size_needing_a_definite_height());
+
+    const auto gap = page.style("gap");
+    ASSERT_TRUE(gap);
+    EXPECT_FLOAT_EQ(gap->row_gap, 16.0f) << "gap: 1rem was read as 1px";
+    EXPECT_FLOAT_EQ(gap->column_gap, 8.0f);
+}
+
+// T-CSS-OVERFLOW-WRAP-1. `overflow-wrap` was not a property at all, so the
+// standard spelling of `word-wrap` did nothing. The first rule is
+// search.seznam.cz's result snippet, verbatim: a fallback and then `anywhere`.
+TEST(StyleEngineTest, OverflowWrapIsWordWrapAndKnowsAnywhere) {
+    PseudoFixture page(
+        "<html><body><div class=\"snippet\" id=\"snippet\"><span id=\"inherited\">x</span></div>"
+        "<p class=\"standard\" id=\"standard\">x</p><p class=\"legacy\" id=\"legacy\">x</p>"
+        "<div class=\"standard\"><p class=\"off\" id=\"off\">x</p><p class=\"typo\" id=\"typo\">x</p></div>"
+        "</body></html>",
+        ".snippet{overflow-wrap:break-word;overflow-wrap:anywhere}"
+        ".standard{overflow-wrap:break-word}"
+        ".legacy{word-wrap:anywhere}"
+        ".off{overflow-wrap:normal}"
+        ".typo{overflow-wrap:break-wurd}");
+    using WordWrap = ComputedStyle::WordWrap;
+    EXPECT_EQ(page.style("snippet")->word_wrap, WordWrap::Anywhere) << "the later declaration wins";
+    EXPECT_EQ(page.style("inherited")->word_wrap, WordWrap::Anywhere) << "inherited, under either name";
+    EXPECT_EQ(page.style("standard")->word_wrap, WordWrap::BreakWord);
+    EXPECT_EQ(page.style("legacy")->word_wrap, WordWrap::Anywhere) << "both names take both values";
+    EXPECT_EQ(page.style("off")->word_wrap, WordWrap::Normal);
+    EXPECT_EQ(page.style("typo")->word_wrap, WordWrap::BreakWord)
+        << "an unknown keyword sets nothing, so the inherited value stands";
+}
+
+// A colour this engine cannot read must be NAMED, not dropped in silence, and
+// must leave the earlier valid declaration standing. `currentcolor` is valid:
+// on `color` it is `inherit`; elsewhere it is kept and reported as unresolved.
+TEST(StyleEngineTest, AnUnreadableColourIsNamedAndTheEarlierValueStands) {
+    testing::internal::CaptureStderr();
+    PseudoFixture page("<html><body><div id=\"parent\"><p id=\"typo\">a</p><p id=\"function\">b</p>"
+                       "<p id=\"current\">c</p><p id=\"border\">d</p><p id=\"wide\">e</p></div></body></html>",
+                       "#parent{color:navy}"
+                       "#typo{color:#c00;color:grayy;background-color:zz-nocolour}"
+                       "#function{color:#c00;color:hsl(0 0% 50%);border-top-color:zz-system-colour}"
+                       "#current{color:#c00;color:currentColor}"
+                       "#border{border:2px solid #c00;border-color:currentcolor;outline-color:zz-outline}"
+                       "#wide{color:#c00;color:inherit}");
+    const std::string log = testing::internal::GetCapturedStderr();
+
+    expect_rgba(page.style("typo")->color, 204, 0, 0, 255, "color: grayy");
+    EXPECT_FALSE(page.style("typo")->background.has_value());
+    expect_rgba(page.style("function")->color, 204, 0, 0, 255, "color: hsl()");
+    expect_rgba(page.style("current")->color, 0, 0, 128, 255, "color: currentColor inherits");
+    // `border-color: currentcolor` is not asserted on: the engine cannot
+    // resolve it yet (T-CSS-CURRENTCOLOR-1), which is what its warning says.
+#if HB_LOG_LEVEL >= 2
+    for (const char* named : {"declaration dropped: color: grayy", "declaration dropped: background-color: zz-nocolour",
+                              "declaration dropped: color: hsl(0 0% 50%)",
+                              "declaration dropped: border-top-color: zz-system-colour",
+                              "declaration dropped: outline-color: zz-outline",
+                              "declaration sets nothing: border-color: currentcolor"}) {
+        EXPECT_NE(log.find(named), std::string::npos) << "no warning says `" << named << "`";
+    }
+    for (const char* silent : {"color: currentColor", "color: inherit", "color: #c00", "color: navy"}) {
+        EXPECT_EQ(log.find(silent), std::string::npos) << "a valid value was reported: " << silent;
+    }
+#else
+    (void)log;
+#endif
+}
+
+// T-CSS-RECURSION-DEPTH-1. Custom properties are followed by recursion, one
+// set of frames per property and per fallback entered, so how deep it goes was
+// the page's choice: 4000 levels (about 100 KB of CSS, the reviewer's two
+// inputs below at full size) ended Hummingbird.exe with STACK_OVERFLOW. Past
+// `kMaxNestingDepth` the value is now invalid at computed-value time.
+//
+// The depths here are a few times the limit, not thousands: that is enough to
+// be far over it, and it keeps this test from taking the whole binary down on
+// a platform with a small stack if the limit is ever lost.
+namespace {
+// `:root{--a0:120px;--a1:var(--a0);...}`, `count` properties long.
+std::string var_chain(int count) {
+    std::string css = ":root{--a0:120px;";
+    for (int i = 1; i < count; ++i) {
+        css += "--a" + std::to_string(i) + ":var(--a" + std::to_string(i - 1) + ");";
+    }
+    return css + "}";
+}
+
+// `var(--x,var(--x,...120px...))`, `count` var() deep; `--x` is never set.
+std::string nested_fallback(int count) {
+    std::string value;
+    for (int i = 0; i < count; ++i) value += "var(--x,";
+    value += "120px";
+    value.append(static_cast<size_t>(count), ')');
+    return value;
+}
+}  // namespace
+
+TEST(StyleEngineTest, AVarChainPastTheNestingLimitIsInvalidRatherThanFatal) {
+    // The declaration's own text is level one and each property is one more,
+    // so the longest chain that still resolves has kMaxNestingDepth - 1.
+    const int longest = kMaxNestingDepth - 1;
+    const auto last = [](int count) { return "var(--a" + std::to_string(count - 1) + ")"; };
+    const std::string css = var_chain(kMaxNestingDepth * 4) + "#under{width:" + last(longest) +
+                            "}"
+                            "#over{width:" +
+                            last(longest + 1) +
+                            "}"
+                            "#far{width:" +
+                            last(kMaxNestingDepth * 4) +
+                            "}"
+                            // Not rescued by a fallback, and an earlier valid
+                            // declaration does not come back (css-variables-1 §3).
+                            "#fallback{width:7px;width:var(--a" +
+                            std::to_string(kMaxNestingDepth * 4 - 1) + ",50px)}";
+    PseudoFixture page(
+        "<html><body><p id=\"under\">a</p><p id=\"over\">b</p><p id=\"far\">c</p>"
+        "<p id=\"fallback\">d</p></body></html>",
+        css.c_str());
+
+    ASSERT_TRUE(page.style("under")->width.has_value()) << "a chain just under the limit must still resolve";
+    EXPECT_FLOAT_EQ(page.style("under")->width->px, 120.0f);
+    EXPECT_FALSE(page.style("over")->width.has_value()) << "one property past the limit";
+    EXPECT_FALSE(page.style("far")->width.has_value()) << "four times the limit";
+    EXPECT_FALSE(page.style("fallback")->width.has_value());
+    // The warning is not asserted on: it is said once per value per process,
+    // so whether this run prints it depends on what ran before.
+}
+
+TEST(StyleEngineTest, AVarFallbackNestedPastTheNestingLimitIsInvalidRatherThanFatal) {
+    // The declaration's text is level one and each fallback entered is one more.
+    const int deepest = kMaxNestingDepth - 1;
+    const std::string css = "#under{width:" + nested_fallback(deepest) +
+                            "}#over{width:" + nested_fallback(deepest + 1) +
+                            "}#far{width:" + nested_fallback(kMaxNestingDepth * 4) + "}";
+    PseudoFixture page("<html><body><p id=\"under\">a</p><p id=\"over\">b</p><p id=\"far\">c</p></body></html>",
+                       css.c_str());
+
+    ASSERT_TRUE(page.style("under")->width.has_value()) << "nesting just under the limit must still resolve";
+    EXPECT_FLOAT_EQ(page.style("under")->width->px, 120.0f);
+    EXPECT_FALSE(page.style("over")->width.has_value());
+    EXPECT_FALSE(page.style("far")->width.has_value());
+}

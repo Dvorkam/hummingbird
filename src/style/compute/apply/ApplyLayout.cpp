@@ -1,17 +1,21 @@
 #include "style/compute/apply/ApplyLayout.h"
 
 #include <algorithm>
+#include <iterator>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
 
+#include "core/dom/Element.h"
 #include "core/utils/ColorUtils.h"
+#include "core/utils/Log.h"
 #include "core/utils/ParseUtils.h"
 #include "core/utils/StringUtils.h"
 #include "style/compute/StyleValueUtils.h"
 #include "style/registry/CssValueNames.h"
+#include "style/types/UnsupportedDisplay.h"
 
 namespace Hummingbird::Css::Apply {
 
@@ -40,13 +44,9 @@ std::optional<std::pair<float, float>> parse_transform_translate(
         float out = *number;
         ++index;
         if (index < tokens.size()) {
-            if (tokens[index] == ValueNames::Px) {
-                ++index;
-            } else if (tokens[index] == ValueNames::Em) {
-                out *= length_context.font_size;
-                ++index;
-            } else if (tokens[index] == ValueNames::Rem) {
-                out *= length_context.root_font_size;
+            if (const auto unit = StyleValueUtils::parse_unit_token(tokens[index]);
+                unit && StyleValueUtils::is_resolvable_length_unit(*unit)) {
+                out = StyleValueUtils::length_to_px(out, *unit, length_context).value_or(out);
                 ++index;
             }
         }
@@ -142,6 +142,37 @@ void apply_edge(EdgeSizes& edges, float value) {
     edges.top = edges.right = edges.bottom = edges.left = value;
 }
 
+// One padding side. A percentage cannot be resolved here -- it needs the
+// containing block's width, which style computation does not have -- so it is
+// carried through to layout and the px part is cleared, and vice versa.
+//
+// Both halves are written on every declaration, so a value fully REPLACES what
+// was there rather than adding to it. The user-agent sheet is what makes that
+// bite: it writes px straight onto the style before any author rule, so
+// `padding-left: 10%` on a `<ul>` would otherwise come to the UA's 20px indent
+// plus the percentage. Only that direction is observable today -- the cascade
+// resolves to one winning declaration per property, and no UA default is a
+// percentage -- but the halves are written together on purpose, because a
+// struct updated down one path and not the other is a bug waiting for the first
+// caller that sets both.
+void apply_padding_side(float& px, float& percent, bool& any_percent, const Value& value,
+                        const StyleValueUtils::LengthResolutionContext& length_context) {
+    if (value.type == Value::Type::Length && value.length.unit == Unit::Percent) {
+        px = 0.0f;
+        percent = value.length.value;
+        any_percent = true;
+        return;
+    }
+    if (value.type == Value::Type::Calc) {
+        px = StyleValueUtils::calc_px(value.calc, length_context);
+        percent = value.calc.percent;
+        any_percent = any_percent || percent != 0.0f;
+        return;
+    }
+    px = StyleValueUtils::value_to_length(value, px, length_context);
+    percent = 0.0f;
+}
+
 // A single corner radius value. Percentages are kept unresolved (they need the
 // box dimensions, which only exist at paint time); absolute/font-relative
 // lengths resolve to px here.
@@ -161,6 +192,21 @@ CornerRadius value_to_corner_radius(const Value& value,
     return corner;
 }
 
+// One parsed shadow with its lengths resolved to px. `box-shadow` and
+// `text-shadow` each carried a verbatim copy of this.
+ComputedStyle::BoxShadow resolve_shadow(const Value::Shadow& shadow,
+                                        const StyleValueUtils::LengthResolutionContext& length_context) {
+    auto to_px = [&](const Length& length) {
+        return StyleValueUtils::length_to_px(length, length_context).value_or(0.0f);
+    };
+    ComputedStyle::BoxShadow resolved;
+    resolved.offset_x = to_px(shadow.offset_x);
+    resolved.offset_y = to_px(shadow.offset_y);
+    resolved.blur = std::max(0.0f, to_px(shadow.blur));
+    resolved.color = shadow.color;
+    return resolved;
+}
+
 void apply_optional_length(std::optional<ComputedStyle::LengthValue>& target, const Value& value,
                            const StyleValueUtils::LengthResolutionContext& length_context) {
     // `auto` unsets the length. This matters when it overrides an earlier value
@@ -171,20 +217,16 @@ void apply_optional_length(std::optional<ComputedStyle::LengthValue>& target, co
         return;
     }
     if (value.type == Value::Type::Length) {
-        if (value.length.unit == Unit::Px) {
-            target = ComputedStyle::LengthValue::from_px(value.length.value);
-        } else if (value.length.unit == Unit::Em) {
-            target = ComputedStyle::LengthValue::from_px(value.length.value * length_context.font_size);
-        } else if (value.length.unit == Unit::Rem) {
-            target = ComputedStyle::LengthValue::from_px(value.length.value * length_context.root_font_size);
-        } else if (value.length.unit == Unit::Percent) {
+        if (value.length.unit == Unit::Percent) {
             target = ComputedStyle::LengthValue::from_percent(value.length.value);
+        } else if (const auto px = StyleValueUtils::length_to_px(value.length, length_context)) {
+            target = ComputedStyle::LengthValue::from_px(*px);
         }
     } else if (value.type == Value::Type::Number) {
         target = ComputedStyle::LengthValue::from_px(value.number);
     } else if (value.type == Value::Type::Calc) {
         ComputedStyle::LengthValue length;
-        length.px = value.calc.px;
+        length.px = StyleValueUtils::calc_px(value.calc, length_context);
         length.percent = value.calc.percent;
         length.has_percent = value.calc.has_percent;
         target = length;
@@ -195,31 +237,49 @@ void apply_length(float& target, const Value& value, const StyleValueUtils::Leng
     target = StyleValueUtils::value_to_length(value, target, length_context);
 }
 
-void apply_margin_value(float& target, bool& auto_flag, const Value& value,
+void apply_margin_value(float& target, float& percent, bool& any_percent, bool& auto_flag, const Value& value,
                         const StyleValueUtils::LengthResolutionContext& length_context) {
     if (value.type == Value::Type::Identifier && value.ident == ValueNames::Auto) {
         auto_flag = true;
         target = 0.0f;
+        percent = 0.0f;
         return;
     }
     auto_flag = false;
+    if (value.type == Value::Type::Length && value.length.unit == Unit::Percent) {
+        target = 0.0f;
+        percent = value.length.value;
+        any_percent = true;
+        return;
+    }
+    if (value.type == Value::Type::Calc) {
+        target = StyleValueUtils::calc_px(value.calc, length_context);
+        percent = value.calc.percent;
+        any_percent = any_percent || percent != 0.0f;
+        return;
+    }
+    percent = 0.0f;
     target = StyleValueUtils::value_to_length(value, target, length_context);
 }
 
-void apply_border_style(ComputedStyle& style, const Value& value) {
+// The single source of truth for "is this identifier a border-style keyword".
+// It has to be, because the value is recognised in TWO places — here, and in
+// the `border` shorthand expander — and the two lists disagreeing is exactly
+// how `dashed` came to be dropped: the shorthand did not know it, so
+// `border: 2px dashed red` left border-style at its initial `none` and painted
+// nothing at all while still reserving 2px (T-CSS-BORDER-STYLE-VALUES-1).
+std::optional<ComputedStyle::BorderStyle> border_style_from_ident(std::string_view ident) {
+#define HB_CSS_BORDER_STYLE_CASE(enum_name, value_name) \
+    if (ident == (value_name)) return ComputedStyle::BorderStyle::enum_name;
+    HB_CSS_BORDER_STYLES(HB_CSS_BORDER_STYLE_CASE)
+#undef HB_CSS_BORDER_STYLE_CASE
+    return std::nullopt;
+}
+
+void apply_border_style(ComputedStyle::BorderStyle& side, const Value& value) {
     if (value.type != Value::Type::Identifier) return;
-    if (value.ident == ValueNames::None) {
-        style.border_style = ComputedStyle::BorderStyle::None;
-    } else if (value.ident == ValueNames::Solid) {
-        style.border_style = ComputedStyle::BorderStyle::Solid;
-    } else if (value.ident == ValueNames::Outset) {
-        style.border_style = ComputedStyle::BorderStyle::Outset;
-    } else if (value.ident == ValueNames::Inset) {
-        style.border_style = ComputedStyle::BorderStyle::Inset;
-    } else if (value.ident == ValueNames::Ridge) {
-        style.border_style = ComputedStyle::BorderStyle::Ridge;
-    } else if (value.ident == ValueNames::Groove) {
-        style.border_style = ComputedStyle::BorderStyle::Groove;
+    if (auto parsed = border_style_from_ident(value.ident)) {
+        side = *parsed;
     }
 }
 
@@ -231,11 +291,14 @@ std::optional<Color> parse_outline_color_token(std::string_view token) {
     if (token.starts_with("#")) {
         return Core::Utils::parse_hex_color(token.substr(1));
     }
-    if (token == ValueNames::Red) return Color{255, 0, 0, 255};
-    if (token == ValueNames::Blue) return Color{0, 0, 255, 255};
-    if (token == ValueNames::Black) return Color{0, 0, 0, 255};
-    if (token == ValueNames::White) return Color{255, 255, 255, 255};
-    return std::nullopt;
+    // The shared table. This was the THIRD private copy of the same four names
+    // (T-CSS-TRANSPARENT-KEYWORD-1) — `outline: 1px solid transparent` painted
+    // an opaque black outline for the same reason the border did.
+    //
+    // Deliberately not `parse_html_color`: the token comes from splitting an
+    // identifier value, so accepting bare hex would read `outline: 1px solid
+    // beaded` as a colour.
+    return Core::Utils::parse_named_color(token);
 }
 
 void apply_outline_shorthand(ComputedStyle& style, const Value& value,
@@ -263,6 +326,10 @@ void apply_position_value(ComputedStyle& style, const Value& value) {
         style.position = ComputedStyle::Position::Relative;
     } else if (ident == ValueNames::Absolute) {
         style.position = ComputedStyle::Position::Absolute;
+    } else if (ident == ValueNames::Fixed) {
+        style.position = ComputedStyle::Position::Fixed;
+    } else if (ident == ValueNames::Sticky) {
+        style.position = ComputedStyle::Position::Sticky;
     } else if (ident == ValueNames::Static) {
         style.position = ComputedStyle::Position::Static;
     }
@@ -336,27 +403,53 @@ void apply_opacity_value(ComputedStyle& style, const Value& value) {
     style.opacity = std::clamp(opacity, 0.0f, 1.0f);
 }
 
-bool apply_display_value(ComputedStyle& style, const Value& value) {
+// Every `display` keyword this engine parses, in one table. The table family
+// is here in full (CSS 2.1 §17.2), each as a value of its own: whether a box
+// can honour `table-cell` is layout's question, and it can only ask it if the
+// cascade did not answer "block" first (T-CSS-DISPLAY-TABLE-VALUE-1).
+std::optional<ComputedStyle::Display> display_keyword(std::string_view ident) {
+    struct Keyword {
+        std::string_view name;
+        ComputedStyle::Display display;
+    };
+    static constexpr Keyword kKeywords[] = {
+        {ValueNames::None, ComputedStyle::Display::None},
+        {ValueNames::Inline, ComputedStyle::Display::Inline},
+        {ValueNames::InlineBlock, ComputedStyle::Display::InlineBlock},
+        {ValueNames::ListItem, ComputedStyle::Display::ListItem},
+        {ValueNames::Block, ComputedStyle::Display::Block},
+        {ValueNames::Flex, ComputedStyle::Display::Flex},
+        {ValueNames::InlineFlex, ComputedStyle::Display::InlineFlex},
+        {ValueNames::Grid, ComputedStyle::Display::Grid},
+        {ValueNames::Table, ComputedStyle::Display::Table},
+        {ValueNames::InlineTable, ComputedStyle::Display::InlineTable},
+        {ValueNames::TableRowGroup, ComputedStyle::Display::TableRowGroup},
+        {ValueNames::TableHeaderGroup, ComputedStyle::Display::TableHeaderGroup},
+        {ValueNames::TableFooterGroup, ComputedStyle::Display::TableFooterGroup},
+        {ValueNames::TableRow, ComputedStyle::Display::TableRow},
+        {ValueNames::TableCell, ComputedStyle::Display::TableCell},
+        {ValueNames::TableColumnGroup, ComputedStyle::Display::TableColumnGroup},
+        {ValueNames::TableColumn, ComputedStyle::Display::TableColumn},
+        {ValueNames::TableCaption, ComputedStyle::Display::TableCaption},
+    };
+    const auto* match = std::find_if(std::begin(kKeywords), std::end(kKeywords),
+                                     [&](const Keyword& keyword) { return keyword.name == ident; });
+    if (match == std::end(kKeywords)) {
+        return std::nullopt;
+    }
+    return match->display;
+}
+
+bool apply_display_value(ComputedStyle& style, const Value& value, const DOM::Element* element) {
     if (value.type != Value::Type::Identifier) {
         return false;
     }
-
-    const auto& ident = value.ident;
-    if (ident == ValueNames::None) {
-        style.display = ComputedStyle::Display::None;
-    } else if (ident == ValueNames::Inline) {
-        style.display = ComputedStyle::Display::Inline;
-    } else if (ident == ValueNames::InlineBlock) {
-        style.display = ComputedStyle::Display::InlineBlock;
-    } else if (ident == ValueNames::ListItem) {
-        style.display = ComputedStyle::Display::ListItem;
-    } else if (ident == ValueNames::Block) {
-        style.display = ComputedStyle::Display::Block;
-    } else if (ident == ValueNames::Flex) {
-        style.display = ComputedStyle::Display::Flex;
-    } else if (ident == ValueNames::Grid) {
-        style.display = ComputedStyle::Display::Grid;
+    const auto display = display_keyword(value.ident);
+    if (!display) {
+        warn_unsupported_display("style", value.ident, element, "element keeps its default");
+        return false;
     }
+    style.display = *display;
     return true;
 }
 
@@ -429,8 +522,6 @@ void apply_align_items_value(ComputedStyle& style, const Value& value) {
 void apply_flex_factor_value(float& target, const Value& value, float fallback) {
     if (value.type == Value::Type::Number) {
         target = std::max(0.0f, value.number);
-    } else if (value.type == Value::Type::Length && value.length.unit == Unit::Unknown) {
-        target = std::max(0.0f, value.length.value);
     } else {
         target = fallback;
     }
@@ -456,35 +547,53 @@ ComputedStyle::GridTrack parse_grid_track_token(std::string_view text,
     if (ends_with("fr")) {
         return GridTrack::fr(Core::Utils::parse_float(text.substr(0, text.size() - 2)).value_or(0.0f));
     }
-    if (ends_with("px")) {
-        return GridTrack::fixed(Core::Utils::parse_float(text.substr(0, text.size() - 2)).value_or(0.0f));
-    }
-    if (ends_with("rem")) {
-        return GridTrack::fixed(Core::Utils::parse_float(text.substr(0, text.size() - 3)).value_or(0.0f) *
-                                length_context.root_font_size);
-    }
-    if (ends_with("em")) {
-        return GridTrack::fixed(Core::Utils::parse_float(text.substr(0, text.size() - 2)).value_or(0.0f) *
-                                length_context.font_size);
-    }
     if (text.back() == '%') {
         return GridTrack::percent(Core::Utils::parse_float(text.substr(0, text.size() - 1)).value_or(0.0f));
+    }
+    if (const auto px = StyleValueUtils::parse_length_token(text, length_context)) {
+        return GridTrack::fixed(*px);
     }
     return GridTrack::automatic();
 }
 
+// Decodes the canonical track list the parser produced: tracks separated by
+// single spaces, with at most one `auto-fill( ... )` / `auto-fit( ... )` group
+// (see `Parser::parse_grid_track_list_text`). Inside the group a token is
+// `<track>` or `<track>/<count size>`.
+//
+// The group goes to `auto_repeat`. A caller that passes none (`gap`,
+// `grid-auto-rows`) has no use for one and its tracks are left out.
 std::vector<ComputedStyle::GridTrack> parse_grid_track_list(
-    std::string_view text, const StyleValueUtils::LengthResolutionContext& length_context) {
+    std::string_view text, const StyleValueUtils::LengthResolutionContext& length_context,
+    ComputedStyle::GridAutoRepeat* auto_repeat = nullptr) {
+    using Mode = ComputedStyle::GridAutoRepeat::Mode;
     std::vector<ComputedStyle::GridTrack> tracks;
-    size_t pos = 0;
-    while (pos < text.size()) {
-        size_t space = text.find(' ', pos);
-        std::string_view token = space == std::string_view::npos ? text.substr(pos) : text.substr(pos, space - pos);
-        if (!token.empty()) {
-            tracks.push_back(parse_grid_track_token(token, length_context));
+    bool in_group = false;
+    for (const std::string_view token : StyleValueUtils::split_tokens(text)) {
+        if (token == "auto-fill(" || token == "auto-fit(") {
+            in_group = true;
+            if (auto_repeat) {
+                auto_repeat->mode = token == "auto-fill(" ? Mode::AutoFill : Mode::AutoFit;
+                auto_repeat->insert_at = tracks.size();
+            }
+            continue;
         }
-        if (space == std::string_view::npos) break;
-        pos = space + 1;
+        if (token == ")") {
+            in_group = false;
+            continue;
+        }
+        if (!in_group) {
+            tracks.push_back(parse_grid_track_token(token, length_context));
+            continue;
+        }
+        if (!auto_repeat) {
+            continue;
+        }
+        const size_t slash = token.find('/');
+        const std::string_view track = token.substr(0, slash);
+        const std::string_view count_size = slash == std::string_view::npos ? track : token.substr(slash + 1);
+        auto_repeat->tracks.push_back(parse_grid_track_token(track, length_context));
+        auto_repeat->count_sizes.push_back(parse_grid_track_token(count_size, length_context));
     }
     return tracks;
 }
@@ -496,12 +605,20 @@ void apply_grid_property(Property property, ComputedStyle& style, const Value& v
     }
     const std::string& text = value.ident;
     switch (property) {
-        case Property::GridTemplateColumns:
-            style.grid_template_columns = parse_grid_track_list(text, length_context);
+        // The auto-repeat is assigned with the template, never left over: a
+        // later `grid-template-columns: 1fr 1fr` replaces the whole value.
+        case Property::GridTemplateColumns: {
+            ComputedStyle::GridAutoRepeat auto_repeat;
+            style.grid_template_columns = parse_grid_track_list(text, length_context, &auto_repeat);
+            style.grid_auto_repeat_columns = std::move(auto_repeat);
             return;
-        case Property::GridTemplateRows:
-            style.grid_template_rows = parse_grid_track_list(text, length_context);
+        }
+        case Property::GridTemplateRows: {
+            ComputedStyle::GridAutoRepeat auto_repeat;
+            style.grid_template_rows = parse_grid_track_list(text, length_context, &auto_repeat);
+            style.grid_auto_repeat_rows = std::move(auto_repeat);
             return;
+        }
         case Property::GridAutoRows: {
             auto tracks = parse_grid_track_list(text, length_context);
             if (!tracks.empty()) style.grid_auto_rows = tracks.front();
@@ -544,10 +661,10 @@ void apply_grid_property(Property property, ComputedStyle& style, const Value& v
 
 bool apply_layout_property(Property property, const Value& value, ComputedStyle& style,
                            StyleDefaults::StyleOverrides& overrides, Context& context) {
-    const StyleValueUtils::LengthResolutionContext length_context{style.font_size, context.root_font_size};
+    const StyleValueUtils::LengthResolutionContext length_context = Apply::length_context(style, context);
     switch (property) {
         case Property::Display:
-            if (apply_display_value(style, value) && context.display_set) {
+            if (apply_display_value(style, value, context.element) && context.display_set) {
                 *context.display_set = true;
             }
             return true;
@@ -565,40 +682,65 @@ bool apply_layout_property(Property property, const Value& value, ComputedStyle&
                 style.overflow_y = *overflow;
             }
             return true;
+        case Property::OverflowX:
+            if (auto overflow = parse_overflow_value(value)) {
+                style.overflow_x = *overflow;
+            }
+            return true;
         case Property::ObjectFit:
             if (auto fit = parse_object_fit_value(value)) {
                 style.object_fit = *fit;
             }
             return true;
         case Property::Margin:
-            apply_edge(style.margin, StyleValueUtils::value_to_length(value, 0.0f, length_context));
+            // Through the same helper as the longhands, so a percentage reaches
+            // every side. `auto` rides along with it, which the old
+            // `value_to_length` path silently dropped.
+            apply_margin_value(style.margin.top, style.margin_percent.top, style.has_percent_margin,
+                               style.margin_top_auto, value, length_context);
+            style.margin.right = style.margin.bottom = style.margin.left = style.margin.top;
+            style.margin_percent.right = style.margin_percent.bottom = style.margin_percent.left =
+                style.margin_percent.top;
+            style.margin_right_auto = style.margin_bottom_auto = style.margin_left_auto = style.margin_top_auto;
             return true;
         case Property::MarginTop:
-            apply_margin_value(style.margin.top, style.margin_top_auto, value, length_context);
+            apply_margin_value(style.margin.top, style.margin_percent.top, style.has_percent_margin,
+                               style.margin_top_auto, value, length_context);
             return true;
         case Property::MarginRight:
-            apply_margin_value(style.margin.right, style.margin_right_auto, value, length_context);
+            apply_margin_value(style.margin.right, style.margin_percent.right, style.has_percent_margin,
+                               style.margin_right_auto, value, length_context);
             return true;
         case Property::MarginBottom:
-            apply_margin_value(style.margin.bottom, style.margin_bottom_auto, value, length_context);
+            apply_margin_value(style.margin.bottom, style.margin_percent.bottom, style.has_percent_margin,
+                               style.margin_bottom_auto, value, length_context);
             return true;
         case Property::MarginLeft:
-            apply_margin_value(style.margin.left, style.margin_left_auto, value, length_context);
+            apply_margin_value(style.margin.left, style.margin_percent.left, style.has_percent_margin,
+                               style.margin_left_auto, value, length_context);
             return true;
         case Property::Padding:
-            apply_edge(style.padding, StyleValueUtils::value_to_length(value, 0.0f, length_context));
+            apply_padding_side(style.padding.top, style.padding_percent.top, style.has_percent_padding, value,
+                               length_context);
+            style.padding.right = style.padding.bottom = style.padding.left = style.padding.top;
+            style.padding_percent.right = style.padding_percent.bottom = style.padding_percent.left =
+                style.padding_percent.top;
             return true;
         case Property::PaddingTop:
-            apply_length(style.padding.top, value, length_context);
+            apply_padding_side(style.padding.top, style.padding_percent.top, style.has_percent_padding, value,
+                               length_context);
             return true;
         case Property::PaddingRight:
-            apply_length(style.padding.right, value, length_context);
+            apply_padding_side(style.padding.right, style.padding_percent.right, style.has_percent_padding, value,
+                               length_context);
             return true;
         case Property::PaddingBottom:
-            apply_length(style.padding.bottom, value, length_context);
+            apply_padding_side(style.padding.bottom, style.padding_percent.bottom, style.has_percent_padding, value,
+                               length_context);
             return true;
         case Property::PaddingLeft:
-            apply_length(style.padding.left, value, length_context);
+            apply_padding_side(style.padding.left, style.padding_percent.left, style.has_percent_padding, value,
+                               length_context);
             return true;
         case Property::BoxSizing:
             if (value.type == Value::Type::Identifier) {
@@ -699,7 +841,23 @@ bool apply_layout_property(Property property, const Value& value, ComputedStyle&
             style.outline_offset = StyleValueUtils::value_to_length(value, style.outline_offset, length_context);
             return true;
         case Property::BorderStyle:
-            apply_border_style(style, value);
+            // Shorthand normally expands to the four side longhands in the
+            // parser; handle a direct value defensively as all sides.
+            if (value.type == Value::Type::Identifier) {
+                if (auto parsed = border_style_from_ident(value.ident)) style.border_style.set_all(*parsed);
+            }
+            return true;
+        case Property::BorderTopStyle:
+            apply_border_style(style.border_style.top, value);
+            return true;
+        case Property::BorderRightStyle:
+            apply_border_style(style.border_style.right, value);
+            return true;
+        case Property::BorderBottomStyle:
+            apply_border_style(style.border_style.bottom, value);
+            return true;
+        case Property::BorderLeftStyle:
+            apply_border_style(style.border_style.left, value);
             return true;
         case Property::Width:
             apply_optional_length(style.width, value, length_context);
@@ -791,18 +949,7 @@ bool apply_layout_property(Property property, const Value& value, ComputedStyle&
                 return true;
             }
             if (value.type == Value::Type::Shadow) {
-                auto to_px = [&](const Length& length) {
-                    if (length.unit == Unit::Px) return length.value;
-                    if (length.unit == Unit::Em) return length.value * style.font_size;
-                    if (length.unit == Unit::Rem) return length.value * context.root_font_size;
-                    return 0.0f;
-                };
-                ComputedStyle::BoxShadow shadow;
-                shadow.offset_x = to_px(value.shadow.offset_x);
-                shadow.offset_y = to_px(value.shadow.offset_y);
-                shadow.blur = std::max(0.0f, to_px(value.shadow.blur));
-                shadow.color = value.shadow.color;
-                style.box_shadow = shadow;
+                style.box_shadow = resolve_shadow(value.shadow, length_context);
             }
             return true;
         case Property::TextShadow:
@@ -814,18 +961,7 @@ bool apply_layout_property(Property property, const Value& value, ComputedStyle&
                 return true;
             }
             if (value.type == Value::Type::Shadow) {
-                auto to_px = [&](const Length& length) {
-                    if (length.unit == Unit::Px) return length.value;
-                    if (length.unit == Unit::Em) return length.value * style.font_size;
-                    if (length.unit == Unit::Rem) return length.value * context.root_font_size;
-                    return 0.0f;
-                };
-                ComputedStyle::BoxShadow shadow;
-                shadow.offset_x = to_px(value.shadow.offset_x);
-                shadow.offset_y = to_px(value.shadow.offset_y);
-                shadow.blur = std::max(0.0f, to_px(value.shadow.blur));
-                shadow.color = value.shadow.color;
-                style.text_shadow = shadow;
+                style.text_shadow = resolve_shadow(value.shadow, length_context);
             }
             return true;
         case Property::Clip: {
@@ -836,9 +972,8 @@ bool apply_layout_property(Property property, const Value& value, ComputedStyle&
             }
             auto to_px = [&](const std::optional<Length>& edge) -> std::optional<float> {
                 if (!edge) return std::nullopt;
-                if (edge->unit == Unit::Em) return edge->value * style.font_size;
-                if (edge->unit == Unit::Rem) return edge->value * context.root_font_size;
-                return edge->value;  // px (and unitless treated as px at parse)
+                // px (and unitless, made px at parse), em, rem, viewport units.
+                return StyleValueUtils::length_to_px(*edge, length_context).value_or(edge->value);
             };
             ComputedStyle::ClipRect rect;
             rect.top = to_px(value.clip.top);

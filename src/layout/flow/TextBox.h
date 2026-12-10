@@ -21,18 +21,27 @@ public:
         return std::unique_ptr<TextBox>(new TextBox(dom_node));
     }
 
-    void layout(IGraphicsContext& context, const Rect& bounds) override;
+    void layout_impl(IGraphicsContext& context, const LayoutInput& input) override;
     void paint_self(IGraphicsContext& context, const Point& offset) const override;
     const std::string& rendered_text() const { return m_rendered_text; }
 
     const DOM::Text* get_dom_node() const { return static_cast<const DOM::Text*>(m_dom_node); }
+    // The text this box is made from, before white-space processing and
+    // `text-transform`: its DOM text node's, or, for the text of a `::before`
+    // / `::after` box (which has no node), the pseudo-element's `content`
+    // string. Read this, never `get_dom_node()->get_text()`.
+    const std::string& source_text() const;
 
     IInlineParticipant* as_inline_participant() override { return this; }
     const IInlineParticipant* as_inline_participant() const override { return this; }
 
+    // A text node inherits no `display`, so the base implementation would call
+    // the page's text block-level and paint it under later block backgrounds.
+    bool is_inline_level() const override { return true; }
+
 protected:
     void reset_inline_layout() override;
-    void measure_inline(IGraphicsContext& context) override;
+    void measure_inline(IGraphicsContext& context, const InlineMeasureContext& measure) override;
     void collect_inline_runs(IGraphicsContext& context, std::vector<InlineRun>& runs) override;
     void apply_inline_fragment(size_t index, const InlineFragment& fragment, const InlineRun& run) override;
     void finalize_inline_layout() override;

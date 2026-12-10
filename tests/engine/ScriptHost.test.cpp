@@ -3,11 +3,13 @@
 #include <string>
 
 #include "core/ArenaAllocator.h"
+#include "core/dom/DomDepthLimit.h"
 #include "core/dom/Element.h"
 #include "core/dom/Node.h"
 #include "core/dom/Text.h"
 #include "engine/document/DocumentModel.h"
 #include "engine/script/DocumentScriptHost.h"
+#include "layout/block/BlockBox.h"
 
 namespace {
 using Hummingbird::NodeKind;
@@ -60,6 +62,83 @@ TEST(DocumentScriptHostTest, CreatesAndAppendsElementSubtree) {
     EXPECT_EQ(host.get_text_content(root.get()), "One");
     EXPECT_EQ(host.parent_node(li), root.get());
     EXPECT_TRUE(host.consume_mutations());
+}
+
+TEST(DocumentScriptHostTest, DepthLimitRejectsMovesBeforeChangingOwnership) {
+    ArenaAllocator arena(1 << 18, 16);
+    auto root = Element::create(arena, "div");
+    DocumentScriptHost host;
+    host.reset(root.get(), &arena);
+
+    auto* source = host.create_element("div");
+    auto* subtree = host.create_element("div");
+    auto* leaf = host.create_element("span");
+    ASSERT_EQ(host.append_child(subtree, leaf), leaf);
+    ASSERT_EQ(host.append_child(source, subtree), subtree);
+    ASSERT_EQ(host.append_child(root.get(), source), source);
+
+    Node* deep = root.get();
+    for (size_t depth = 1; depth < Hummingbird::DOM::kMaxDomDepth - 1; ++depth) {
+        auto* child = host.create_element("div");
+        ASSERT_EQ(host.append_child(deep, child), child);
+        deep = child;
+    }
+    EXPECT_EQ(Hummingbird::DOM::node_depth(deep), Hummingbird::DOM::kMaxDomDepth - 1);
+    host.consume_mutations();
+
+    EXPECT_EQ(host.append_child(deep, subtree), nullptr);
+    EXPECT_EQ(host.insert_before(deep, subtree, nullptr), nullptr);
+    EXPECT_EQ(host.parent_node(subtree), source);
+    EXPECT_EQ(source->first_child(), subtree);
+    EXPECT_EQ(subtree->first_child(), leaf);
+    EXPECT_FALSE(host.consume_mutations());
+
+    auto* detached = host.create_element("div");
+    auto* detached_leaf = host.create_element("span");
+    ASSERT_EQ(host.append_child(detached, detached_leaf), detached_leaf);
+    auto* old_child = host.create_element("i");
+    ASSERT_EQ(host.append_child(deep, old_child), old_child);  // depth 96 is allowed
+    host.consume_mutations();
+    EXPECT_EQ(host.replace_child(deep, detached, old_child), nullptr);
+    EXPECT_EQ(host.parent_node(old_child), deep);
+    EXPECT_EQ(host.parent_node(detached), nullptr);
+    EXPECT_FALSE(host.consume_mutations());
+    EXPECT_EQ(host.append_child(root.get(), detached), detached) << "rejected detached node must remain owned";
+
+    host.consume_mutations();
+    host.set_text_content(old_child, "too deep");
+    EXPECT_EQ(old_child->first_child(), nullptr);
+    EXPECT_FALSE(host.consume_mutations());
+}
+
+TEST(DocumentScriptHostTest, DepthLimitRejectsInnerHtmlAndTextContentAtomically) {
+    ArenaAllocator arena(1 << 18, 16);
+    auto root = Element::create(arena, "div");
+    DocumentScriptHost host;
+    host.reset(root.get(), &arena);
+    Node* deep = root.get();
+    for (size_t depth = 1; depth < Hummingbird::DOM::kMaxDomDepth - 1; ++depth) {
+        auto* child = host.create_element("div");
+        ASSERT_EQ(host.append_child(deep, child), child);
+        deep = child;
+    }
+    host.set_text_content(deep, "original");  // text reaches depth 96
+    auto* old = deep->first_child();
+    ASSERT_NE(old, nullptr);
+    host.consume_mutations();
+
+    host.set_inner_html(deep, "<span>too deep</span>");
+    EXPECT_EQ(deep->first_child(), old);
+    EXPECT_EQ(host.get_text_content(deep), "original");
+    EXPECT_FALSE(host.consume_mutations());
+
+    auto* text = dynamic_cast<Text*>(old);
+    ASSERT_NE(text, nullptr);
+    host.set_text_content(old, "updated");  // editing an existing leaf is safe
+    EXPECT_EQ(text->get_text(), "updated");
+    host.consume_mutations();
+    host.set_text_content(old, "");
+    EXPECT_EQ(text->get_text(), "");
 }
 
 TEST(DocumentScriptHostTest, InsertBeforeOrdersChildren) {
@@ -456,8 +535,9 @@ TEST(DocumentScriptHostTest, TraversalAccessorsSkipTextForElementSiblings) {
 // only confirm the assumption instead of testing it.
 TEST(DocumentScriptHostTest, ResolvesTheDocumentPartsFromParsedHtml) {
     Hummingbird::Engine::DocumentModel model;
-    ASSERT_TRUE(model.parse_html("<html><head><title>t</title></head>"
-                                 "<body><p id='hi'>hello</p></body></html>")
+    ASSERT_TRUE(model
+                    .parse_html("<html><head><title>t</title></head>"
+                                "<body><p id='hi'>hello</p></body></html>")
                     .ok);
 
     ArenaAllocator arena(4096, 4);
@@ -467,6 +547,7 @@ TEST(DocumentScriptHostTest, ResolvesTheDocumentPartsFromParsedHtml) {
     auto* document_element = host.document_part(DocumentScriptHost::DocumentPart::DocumentElement);
     ASSERT_NE(document_element, nullptr);
     EXPECT_EQ(host.node_name(document_element), "HTML");
+    EXPECT_EQ(host.document_part(DocumentScriptHost::DocumentPart::ScrollingElement), document_element);
 
     auto* body = host.document_part(DocumentScriptHost::DocumentPart::Body);
     ASSERT_NE(body, nullptr);
@@ -499,12 +580,18 @@ TEST(DocumentScriptHostTest, DocumentBodyFallsBackToFramesetPerTheSpec) {
     EXPECT_EQ(host.node_name(body), "FRAMESET");
 }
 
-// The honest null. This engine's parser does not synthesize the html/head/body
-// skeleton that a browser's tree construction would, so a document written
-// without those tags genuinely has none — and the binding says so rather than
-// substituting the root, which would make `document.body.tagName` a lie.
-// Tracked as T-HTML-TREE-SKELETON-1.
-TEST(DocumentScriptHostTest, DocumentPartsAreNullWhenTheMarkupOmitsThem) {
+// This test used to assert "the honest null": the parser did not synthesize the
+// html/head/body skeleton, so a document written without those tags genuinely
+// had none, and the binding said so rather than substituting the synthetic root
+// — which would have made `document.body.tagName === 'ROOT'` and misled every
+// page that checks. The null was correct FOR THAT PARSER, and the real gap was
+// tracked as T-HTML-TREE-SKELETON-1.
+//
+// Story 10.0.1 closed it: tree construction now builds the skeleton the HTML
+// spec guarantees, so the three parts exist for any document. Inverted rather
+// than deleted — the interesting assertion is still about markup that omits the
+// tags, only the right answer changed. The binding itself was never touched.
+TEST(DocumentScriptHostTest, DocumentPartsExistEvenWhenTheMarkupOmitsThem) {
     Hummingbird::Engine::DocumentModel model;
     ASSERT_TRUE(model.parse_html("<p>bare fragment</p>").ok);
 
@@ -512,13 +599,37 @@ TEST(DocumentScriptHostTest, DocumentPartsAreNullWhenTheMarkupOmitsThem) {
     DocumentScriptHost host;
     host.reset(model.dom_root(), &arena);
 
-    EXPECT_EQ(host.document_part(DocumentScriptHost::DocumentPart::DocumentElement), nullptr);
-    EXPECT_EQ(host.document_part(DocumentScriptHost::DocumentPart::Body), nullptr);
-    EXPECT_EQ(host.document_part(DocumentScriptHost::DocumentPart::Head), nullptr);
+    auto* document_element = host.document_part(DocumentScriptHost::DocumentPart::DocumentElement);
+    auto* body = host.document_part(DocumentScriptHost::DocumentPart::Body);
+    auto* head = host.document_part(DocumentScriptHost::DocumentPart::Head);
+    ASSERT_NE(document_element, nullptr);
+    ASSERT_NE(body, nullptr);
+    ASSERT_NE(head, nullptr);
+    EXPECT_EQ(host.node_name(document_element), "HTML");
+    EXPECT_EQ(host.node_name(body), "BODY");
+    EXPECT_EQ(host.node_name(head), "HEAD");
+    // The content went to the body, not to head and not to the synthetic root.
+    EXPECT_NE(host.get_text_content(body).find("bare fragment"), std::string::npos);
 }
 
 // No host bound at all: every part is null rather than a crash.
 TEST(DocumentScriptHostTest, DocumentPartsAreNullWithoutADocument) {
     DocumentScriptHost host;
     EXPECT_EQ(host.document_part(DocumentScriptHost::DocumentPart::Body), nullptr);
+    EXPECT_EQ(host.document_part(DocumentScriptHost::DocumentPart::ScrollingElement), nullptr);
+}
+
+TEST(DocumentScriptHostTest, ClearDropsTheRenderTreeCache) {
+    ArenaAllocator arena(2048, 1);
+    auto root = Element::create(arena, "div");
+    auto render_root = Hummingbird::Layout::BlockBox::create(root.get());
+    render_root->set_rect({0.0f, 0.0f, 200.0f, 100.0f});
+
+    DocumentScriptHost host;
+    host.reset(root.get(), &arena);
+    host.set_render_tree(render_root.get());
+    ASSERT_TRUE(host.scroll_metrics(nullptr).laid_out);
+
+    host.clear();
+    EXPECT_FALSE(host.scroll_metrics(nullptr).laid_out) << "document teardown retained a pointer to its render tree";
 }

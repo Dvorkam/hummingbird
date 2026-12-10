@@ -5,23 +5,11 @@
 #include <cstddef>
 
 #include "core/net/PublicSuffixData.h"
+#include "core/utils/Url.h"
 
 namespace Hummingbird::Core {
 
 namespace {
-
-bool is_digit(char c) {
-    return c >= '0' && c <= '9';
-}
-
-// Mirrors Cookie.cpp's rule: IPv6 arrives bracketed or colon-bearing, IPv4 is
-// digits and dots only. An address has no registry above it, so it has no
-// public suffix either.
-bool is_ip_literal(std::string_view host) {
-    if (host.find(':') != std::string_view::npos) return true;
-    return !host.empty() && std::all_of(host.begin(), host.end(), [](char c) { return is_digit(c) || c == '.'; }) &&
-           std::any_of(host.begin(), host.end(), is_digit);
-}
 
 char to_lower_ascii(char c) {
     return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
@@ -89,7 +77,8 @@ Labels split_labels(std::string_view host) {
 }  // namespace
 
 std::string_view public_suffix(std::string_view host) {
-    if (host.empty() || is_ip_literal(host)) return {};
+    // An address has no registry above it, so it has no public suffix either.
+    if (host.empty() || is_ip_literal_host(host)) return {};
     const Labels labels = split_labels(host);
     if (labels.count == 0) return {};
 

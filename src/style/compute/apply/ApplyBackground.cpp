@@ -5,26 +5,30 @@
 #include "core/utils/ParseUtils.h"
 #include "core/utils/StringUtils.h"
 #include "style/compute/StyleValueUtils.h"
-#include "style/compute/apply/ApplyColorUtils.h"
 #include "style/registry/CssValueNames.h"
 
 namespace Hummingbird::Css::Apply {
 
 namespace {
-void apply_background_color_value(const Value& value, ComputedStyle& style, StyleDefaults::StyleOverrides& overrides,
-                                  const ComputedStyle* parent_style) {
+void apply_background_color_value(const Value& value, ComputedStyle& style, StyleDefaults::StyleOverrides& overrides) {
     if (value.type == Value::Type::Color) {
-        style.background = value.color;
+        // A fully transparent background IS no background, and the distinction
+        // matters beyond painting: `background.has_value()` is what
+        // `RenderImage` reads to decide whether to fill its placeholder. Keeping
+        // `transparent` as an alpha-0 fill would have quietly changed that.
+        // This also covers the `rgba(0,0,0,0)` spelling, which reached here as a
+        // colour long before `transparent` did.
+        if (value.color.a == 0) {
+            style.background.reset();
+        } else {
+            style.background = value.color;
+        }
         overrides.background = true;
     } else if (value.type == Value::Type::Identifier) {
-        if (value.ident == ValueNames::None || value.ident == ValueNames::Transparent) {
+        if (value.ident == ValueNames::None) {
             style.background.reset();
             overrides.background = true;
             return;
-        }
-        if (auto resolved = resolve_var_color(style, parent_style, value.ident)) {
-            style.background = *resolved;
-            overrides.background = true;
         }
     }
 }
@@ -79,7 +83,7 @@ void apply_background_repeat_value(const Value& value, ComputedStyle& style) {
     }
 }
 
-void apply_background_position_value(const Value& value, ComputedStyle& style, float root_font_size) {
+void apply_background_position_value(const Value& value, ComputedStyle& style, const Context& context) {
     if (value.type != Value::Type::Identifier) {
         return;
     }
@@ -127,7 +131,7 @@ void apply_background_position_value(const Value& value, ComputedStyle& style, f
         return false;
     };
 
-    const StyleValueUtils::LengthResolutionContext length_context{style.font_size, root_font_size};
+    const StyleValueUtils::LengthResolutionContext length_context = Apply::length_context(style, context);
     // Try to parse one axis token as a percentage or a length; keyword otherwise.
     auto apply_axis = [&](std::string_view token, std::optional<float>& offset, bool& is_percent, bool& axis_set) {
         token = Core::Utils::trim_ascii_whitespace(token);
@@ -166,7 +170,7 @@ void apply_background_position_value(const Value& value, ComputedStyle& style, f
     }
 }
 
-void apply_background_size_value(const Value& value, ComputedStyle& style, float root_font_size) {
+void apply_background_size_value(const Value& value, ComputedStyle& style, const Context& context) {
     if (value.type != Value::Type::Identifier) {
         return;
     }
@@ -198,7 +202,7 @@ void apply_background_size_value(const Value& value, ComputedStyle& style, float
         return;
     }
 
-    const StyleValueUtils::LengthResolutionContext length_context{style.font_size, root_font_size};
+    const StyleValueUtils::LengthResolutionContext length_context = Apply::length_context(style, context);
 
     // One axis of `background-size`: `auto`, a percentage (kept unresolved,
     // resolved against the box at paint time), or a length.
@@ -249,7 +253,7 @@ bool apply_background_property(Property property, const Value& value, ComputedSt
                                StyleDefaults::StyleOverrides& overrides, Context& context) {
     switch (property) {
         case Property::BackgroundColor:
-            apply_background_color_value(value, style, overrides, context.parent_style);
+            apply_background_color_value(value, style, overrides);
             return true;
         case Property::BackgroundImage:
             apply_background_image_value(value, style);
@@ -258,10 +262,10 @@ bool apply_background_property(Property property, const Value& value, ComputedSt
             apply_background_repeat_value(value, style);
             return true;
         case Property::BackgroundPosition:
-            apply_background_position_value(value, style, context.root_font_size);
+            apply_background_position_value(value, style, context);
             return true;
         case Property::BackgroundSize:
-            apply_background_size_value(value, style, context.root_font_size);
+            apply_background_size_value(value, style, context);
             return true;
         case Property::Background:
             return true;

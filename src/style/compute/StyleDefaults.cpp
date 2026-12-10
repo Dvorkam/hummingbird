@@ -1,6 +1,8 @@
 #include "style/compute/StyleDefaults.h"
 
 #include <algorithm>
+#include <cstddef>
+#include <iterator>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -48,15 +50,64 @@ long textarea_rows(const DOM::Element& element) {
     return std::clamp(*parsed, 1L, kTextareaMaxRows);
 }
 
-bool input_type_is_toggle(const DOM::Element& element) {
-    const auto* type = element.find_attribute(Hummingbird::Html::AttributeNames::Type);
-    return type &&
-           (Core::Utils::equals_ignore_case(*type, "checkbox") || Core::Utils::equals_ignore_case(*type, "radio"));
-}
-
 bool input_type_is_hidden(const DOM::Element& element) {
     const auto* type = element.find_attribute(Hummingbird::Html::AttributeNames::Type);
     return type && Core::Utils::equals_ignore_case(*type, "hidden");
+}
+
+// The HTML rendering section's `[hidden]:not([hidden=until-found i]):not(embed)
+// { display: none }`. `until-found` hides by `content-visibility`, which this
+// engine does not model, and `<embed hidden>` stays inline at zero size; both
+// are left alone rather than given the wrong treatment.
+bool hidden_attribute_hides(const DOM::Element& element) {
+    const auto* hidden = element.find_attribute("hidden");
+    return hidden && !Core::Utils::equals_ignore_case(*hidden, "until-found") &&
+           element.get_tag_name() != Hummingbird::Html::TagNames::Embed;
+}
+
+// The rendering section's block elements, this engine's document `root`
+// (`TagNames::Root`), and the table family (see `ua_display_for`).
+constexpr std::string_view kUaBlockTags[] = {
+    "root",   "html",     "body",    "address", "article", "aside",    "blockquote", "center",  "dd",       "details",
+    "dialog", "dir",      "div",     "dl",      "dt",      "fieldset", "figcaption", "figure",  "footer",   "form",
+    "frame",  "frameset", "h1",      "h2",      "h3",      "h4",       "h5",         "h6",      "header",   "hgroup",
+    "hr",     "legend",   "listing", "main",    "menu",    "nav",      "noscript",   "ol",      "p",        "plaintext",
+    "pre",    "search",   "section", "summary", "ul",      "xmp",      "table",      "caption", "colgroup", "col",
+    "thead",  "tbody",    "tfoot",   "tr",      "td",      "th"};
+
+// Elements the rendering section never renders.
+constexpr std::string_view kUaNoneTags[] = {"area",   "base",    "basefont", "datalist", "head", "link",
+                                            "meta",   "noembed", "noframes", "param",    "rp",   "script",
+                                            "source", "style",   "template", "title",    "track"};
+
+// Replaced elements this engine does not render (see `ua_display_for`).
+constexpr std::string_view kUnrenderedReplacedTags[] = {"canvas", "embed", "iframe", "object", "video"};
+
+template <std::size_t N>
+bool tag_in(std::string_view tag, const std::string_view (&tags)[N]) {
+    return std::find(std::begin(tags), std::end(tags), tag) != std::end(tags);
+}
+
+ComputedStyle::Display ua_display_for(const DOM::Element& element) {
+    const std::string_view tag = element.get_tag_name();
+    if (tag == Hummingbird::Html::TagNames::Li) {
+        return ComputedStyle::Display::ListItem;
+    }
+    if (tag_in(tag, kUaBlockTags)) {
+        return ComputedStyle::Display::Block;
+    }
+    if (tag_in(tag, kUaNoneTags)) {
+        return ComputedStyle::Display::None;
+    }
+    if (tag == "audio") {
+        // `audio:not([controls]) { display: none }`; with controls it is a
+        // replaced element like the rest below.
+        return element.find_attribute("controls") ? ComputedStyle::Display::InlineBlock : ComputedStyle::Display::None;
+    }
+    if (tag_in(tag, kUnrenderedReplacedTags)) {
+        return ComputedStyle::Display::InlineBlock;
+    }
+    return ComputedStyle::Display::Inline;
 }
 }  // namespace
 
@@ -71,23 +122,33 @@ void apply_user_agent_defaults(const DOM::Element& element, ComputedStyle& style
     };
 
     if (!display_set) {
-        if (tag == Hummingbird::Html::TagNames::A || tag == Hummingbird::Html::TagNames::Span ||
-            tag == Hummingbird::Html::TagNames::Strong || tag == Hummingbird::Html::TagNames::Em ||
-            tag == Hummingbird::Html::TagNames::B || tag == Hummingbird::Html::TagNames::I ||
-            tag == Hummingbird::Html::TagNames::Code || tag == Hummingbird::Html::TagNames::Img ||
-            tag == Hummingbird::Html::TagNames::Svg || tag == Hummingbird::Html::TagNames::Font) {
-            style.display = ComputedStyle::Display::Inline;
+        if (hidden_attribute_hides(element)) {
+            // The `hidden` attribute (T-STYLE-UA-HIDDEN-ATTRIBUTE-1). A UA
+            // rule, so it sits under `!display_set`: any author `display`
+            // wins, exactly as an author-origin declaration beats a UA one
+            // whatever its specificity. That is also why it is not a rule in
+            // `assets/ua.css`: that file is merged INTO the author sheet, where
+            // `[hidden]` would outrank an author's `div { display: block }`.
+            // Ignored, seznam.cz painted 55 hidden checked checkboxes.
+            style.display = ComputedStyle::Display::None;
         } else if (tag == Hummingbird::Html::TagNames::Input && input_type_is_hidden(element)) {
             // `input[type=hidden]` carries form state (parent id, CSRF token, …)
             // and is never rendered — the UA sheet forces display:none. Without
             // this it fell through to the generic input branch and painted as a
             // stray 80x24 button box (seen on HN's comment form).
             style.display = ComputedStyle::Display::None;
+        } else if (tag == Hummingbird::Html::TagNames::Option || tag == Hummingbird::Html::TagNames::OptGroup) {
+            // A drop-down's list is not part of the document's box tree. Without
+            // this each option is a block with text and a `<select>` lays out as
+            // tall as its option list — 2250px for DuckDuckGo's 67-entry region
+            // picker (T-FORM-SELECT-CONTROL-1). `RenderSelect` reads the labels
+            // straight from the DOM instead.
+            style.display = ComputedStyle::Display::None;
         } else if (tag == Hummingbird::Html::TagNames::Input || tag == Hummingbird::Html::TagNames::Textarea ||
-                   tag == Hummingbird::Html::TagNames::Button) {
+                   tag == Hummingbird::Html::TagNames::Button || tag == Hummingbird::Html::TagNames::Select) {
             style.display = ComputedStyle::Display::InlineBlock;
-        } else if (tag == Hummingbird::Html::TagNames::Li) {
-            style.display = ComputedStyle::Display::ListItem;
+        } else {
+            style.display = ua_display_for(element);
         }
     }
 
@@ -143,12 +204,12 @@ void apply_user_agent_defaults(const DOM::Element& element, ComputedStyle& style
         // keeps flex/inline sizing from inflating it to a text-input rectangle.
         style.width = ComputedStyle::LengthValue::from_px(16.0f);
         style.height = ComputedStyle::LengthValue::from_px(16.0f);
-        style.border_style = ComputedStyle::BorderStyle::None;
+        style.border_style.set_all(ComputedStyle::BorderStyle::None);
         style.border_width = {0.0f, 0.0f, 0.0f, 0.0f};
         style.margin.left = style.margin.right = 3.0f;
         style.margin.top = style.margin.bottom = 3.0f;
     } else if (tag == Hummingbird::Html::TagNames::Input) {
-        style.border_style = ComputedStyle::BorderStyle::Solid;
+        style.border_style.set_all(ComputedStyle::BorderStyle::Solid);
         style.border_width = {1.0f, 1.0f, 1.0f, 1.0f};
         style.border_color = {125, 125, 125, 255};
         style.border_edge_color = {style.border_color, style.border_color, style.border_color, style.border_color};
@@ -160,16 +221,30 @@ void apply_user_agent_defaults(const DOM::Element& element, ComputedStyle& style
         if (input_type_is_text_like(element)) {
             style.width = ComputedStyle::LengthValue::from_px(180.0f);
             style.height = ComputedStyle::LengthValue::from_px(24.0f);
-            style.border_style = ComputedStyle::BorderStyle::Inset;
+            style.border_style.set_all(ComputedStyle::BorderStyle::Inset);
             style.background = Color{255, 255, 255, 255};
         } else {
             style.width = ComputedStyle::LengthValue::from_px(80.0f);
             style.height = ComputedStyle::LengthValue::from_px(24.0f);
-            style.border_style = ComputedStyle::BorderStyle::Outset;
+            style.border_style.set_all(ComputedStyle::BorderStyle::Outset);
             style.background = Color{236, 236, 236, 255};
         }
+    } else if (tag == Hummingbird::Html::TagNames::Select) {
+        // Shaped like a text input, minus the width: `RenderSelect` sizes itself
+        // to its widest option, which is what makes an untouched drop-down look
+        // right without the author saying anything.
+        style.border_style.set_all(ComputedStyle::BorderStyle::Inset);
+        style.border_width = {1.0f, 1.0f, 1.0f, 1.0f};
+        style.border_color = {125, 125, 125, 255};
+        style.border_edge_color = {style.border_color, style.border_color, style.border_color, style.border_color};
+        style.border_radius.set_all({2.0f, false});
+        style.padding.left = 8.0f;
+        style.padding.right = 8.0f;
+        style.padding.top = 4.0f;
+        style.padding.bottom = 4.0f;
+        style.background = Color{255, 255, 255, 255};
     } else if (tag == Hummingbird::Html::TagNames::Textarea) {
-        style.border_style = ComputedStyle::BorderStyle::Inset;
+        style.border_style.set_all(ComputedStyle::BorderStyle::Inset);
         style.border_width = {1.0f, 1.0f, 1.0f, 1.0f};
         style.border_color = {125, 125, 125, 255};
         style.border_edge_color = {style.border_color, style.border_color, style.border_color, style.border_color};
@@ -195,7 +270,7 @@ void apply_user_agent_defaults(const DOM::Element& element, ComputedStyle& style
         style.height = ComputedStyle::LengthValue::from_px(
             static_cast<float>(textarea_rows(element)) * style.line_height + 2.0f * kTextareaDefaultVerticalPadding);
     } else if (tag == Hummingbird::Html::TagNames::Button) {
-        style.border_style = ComputedStyle::BorderStyle::Outset;
+        style.border_style.set_all(ComputedStyle::BorderStyle::Outset);
         style.border_width = {1.0f, 1.0f, 1.0f, 1.0f};
         style.border_color = {80, 80, 80, 255};
         style.border_edge_color = {style.border_color, style.border_color, style.border_color, style.border_color};
@@ -259,9 +334,18 @@ void apply_legacy_attributes(const DOM::Element& element, ComputedStyle& style, 
     };
 
     auto parse_font_size_value = [](std::string_view value) -> std::optional<float> {
+        // HTML's legacy font size rules: a leading `+` or `-` is RELATIVE to
+        // the base size 3, so `size="-1"` is 2 (13px) and `size="+1"` is 4.
+        // Read as plain integers, `-1` clamped to the smallest size and `+1`
+        // to size 1, shrinking text that asked to grow.
+        value = Core::Utils::trim_ascii_whitespace(value);
+        const bool relative = !value.empty() && (value.front() == '+' || value.front() == '-');
         auto parsed = Core::Utils::parse_long(value, Core::Utils::NumberParseMode::Strict);
         if (!parsed) {
             return std::nullopt;
+        }
+        if (relative) {
+            *parsed += 3;
         }
         if (*parsed < 1) {
             *parsed = 1;
@@ -360,6 +444,12 @@ void apply_legacy_attributes(const DOM::Element& element, ComputedStyle& style, 
             }
         }
     }
+}
+
+bool input_type_is_toggle(const DOM::Element& element) {
+    const auto* type = element.find_attribute(Hummingbird::Html::AttributeNames::Type);
+    return type &&
+           (Core::Utils::equals_ignore_case(*type, "checkbox") || Core::Utils::equals_ignore_case(*type, "radio"));
 }
 
 }  // namespace Hummingbird::Css::StyleDefaults

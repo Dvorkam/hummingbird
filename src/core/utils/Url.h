@@ -14,8 +14,21 @@ struct UrlParts {
     std::string path;
 };
 
+// Credentials in the authority (`https://user:pass@host/`) are skipped: the host
+// is what follows the last '@', and `UrlParts` does not carry them.
 std::optional<UrlParts> parse_absolute_url(std::string_view url);
 
+// |url| with any userinfo (`user:pass@`) removed from its authority, otherwise
+// unchanged. Hummingbird ignores credentials embedded in URLs: a page at such a
+// URL loads, and the credentials are never sent (libcurl would turn them into
+// Basic auth) nor shown.
+std::string strip_url_credentials(std::string_view url);
+
+// True when |url|'s authority carries userinfo.
+bool url_has_credentials(std::string_view url);
+
+// Address-bar input to a navigable URL. Credentials are dropped, as browsers
+// display a URL without them.
 std::string normalize_input_url(std::string_view input);
 
 // Resolve |href| relative to |base_url|. If |href| is absolute, returns it unchanged.
@@ -34,6 +47,11 @@ std::string_view url_without_fragment(std::string_view url);
 // yields no navigation); we treat it as a no-op link.
 bool is_javascript_url(std::string_view url);
 
+// True when |host| is an IP literal rather than a domain name: IPv6 arrives
+// bracketed or colon-bearing, IPv4 is digits and dots only. Such a host has no
+// public suffix, and a cookie for it matches only itself.
+bool is_ip_literal_host(std::string_view host);
+
 // True when |url| uses a scheme the engine is willing to fetch from the network:
 // http or https only.
 //
@@ -43,5 +61,31 @@ bool is_javascript_url(std::string_view url);
 // render it as a document. Real browsers refuse to navigate web content to
 // file: for exactly this reason.
 bool is_fetchable_web_url(std::string_view url);
+
+// --- Hummingbird's own origin and files (T-SEC-LOCAL-ASSET-PROBE-1) --------
+
+// True when |url| is a document of the built-in demo site, i.e. exactly the
+// URLs the loader routes to the stub network rather than to the internet:
+// `http(s)://example.dev` followed by the end, `/` or `?`. Deliberately the
+// routing test and not a parsed-host comparison, so "internal" can never
+// disagree with "served by the stub": `https://EXAMPLE.dev/` and
+// `https://example.dev:8443/` go to the real network, so they are not
+// internal either. The demo's third-party tracker origin (`ads.example.net`)
+// is routed to the stub too but is NOT a demo-site document.
+bool is_builtin_demo_site_url(std::string_view url);
+
+// True when |reference| names a file in a PUBLIC bundled-asset subtree:
+// `assets/{icons,logos,fonts,stub}/...` or `assets/stub.css`. Strict grammar,
+// checked on the raw text before anything decodes it: only `[A-Za-z0-9._-]`
+// segments separated by single `/`, no segment starting with `.` (so no `.` /
+// `..` traversal), and therefore no drive letters, `:` schemes or NTFS
+// streams, backslashes, `%` escapes, queries or fragments. `assets/config/`
+// (cookie jar, storage, identity) is never public.
+//
+// The ONE list of what Hummingbird lets web content read from its install:
+// the loader applies it to a demo page's relative references, and the stub
+// network to every `https://example.dev/assets/...` path it serves
+// (T-SEC-STUB-SERVES-CONFIG-1). Do not add a second list.
+bool is_public_asset_reference(std::string_view reference);
 
 }  // namespace Hummingbird::Core

@@ -3,13 +3,89 @@
 #include <gtest/gtest.h>
 
 #include <functional>
+#include <string>
 
+#include "core/dom/DomDepthLimit.h"
+#include "html/HtmlTagMetadata.h"
 #include "html/HtmlTagNames.h"
 #include "style/registry/CssPropertyNames.h"
 
 using namespace Hummingbird::Html;
 namespace TagNames = Hummingbird::Html::TagNames;
 namespace PropertyNames = Hummingbird::Css::PropertyNames;
+
+namespace {
+const Hummingbird::DOM::Element* element_by_id(const Hummingbird::DOM::Node* node, std::string_view id);
+// Since T-HTML-TREE-SKELETON-1 every parsed DOCUMENT is `root > html > head +
+// body`, whether or not the author wrote those tags — which is what the HTML
+// spec's tree construction guarantees and what `document.body` depends on.
+// Content tests navigate through this rather than indexing off the root, so
+// they assert what they are actually about.
+Hummingbird::DOM::Node* body_of(const Hummingbird::Html::Parser::Result& result) {
+    if (!result.dom) return nullptr;
+    for (const auto& child : result.dom->get_children()) {
+        auto* html = dynamic_cast<Hummingbird::DOM::Element*>(child.get());
+        if (!html || html->get_tag_name() != TagNames::Html) continue;
+        for (const auto& grandchild : html->get_children()) {
+            auto* element = dynamic_cast<Hummingbird::DOM::Element*>(grandchild.get());
+            if (element && element->get_tag_name() == TagNames::Body) {
+                return element;
+            }
+        }
+    }
+    return nullptr;
+}
+}  // namespace
+
+TEST(HtmlParserTest, DepthLimitKeepsBoundaryTextAndFollowingSibling) {
+    using Hummingbird::DOM::kMaxDomDepth;
+    // root/html/body occupy three levels; the leaf text occupies one more.
+    std::string html;
+    for (size_t i = 0; i < kMaxDomDepth - 4; ++i) html += "<div>";
+    html += "kept";
+    for (size_t i = 0; i < kMaxDomDepth - 4; ++i) html += "</div>";
+    html += "<p id='after'>sibling</p>";
+
+    Hummingbird::Core::ArenaAllocator arena(1 << 18);
+    Parser parser(arena, html);
+    auto result = parser.parse();
+    ASSERT_NE(result.dom, nullptr);
+    auto* cursor = body_of(result);
+    ASSERT_NE(cursor, nullptr);
+    for (size_t i = 0; i < kMaxDomDepth - 4; ++i) {
+        ASSERT_FALSE(cursor->get_children().empty());
+        cursor = cursor->first_child();
+    }
+    ASSERT_EQ(cursor->get_children().size(), 1u);
+    auto* text = dynamic_cast<Hummingbird::DOM::Text*>(cursor->first_child());
+    ASSERT_NE(text, nullptr);
+    EXPECT_EQ(text->get_text(), "kept");
+    ASSERT_EQ(body_of(result)->get_children().size(), 2u);
+    EXPECT_NE(element_by_id(result.dom.get(), "after"), nullptr);
+}
+
+TEST(HtmlParserTest, DepthLimitDropsOverdeepSubtreeAndRecoversAtItsEnd) {
+    using Hummingbird::DOM::kMaxDomDepth;
+    std::string html;
+    for (size_t i = 0; i < kMaxDomDepth - 3; ++i) html += "<div>";
+    html += "<section><span>omitted</span><br></section><p id='inside'>kept</p>";
+    for (size_t i = 0; i < kMaxDomDepth - 3; ++i) html += "</div>";
+    html += "<p id='after'>sibling</p>";
+
+    Hummingbird::Core::ArenaAllocator arena(1 << 18);
+    Parser parser(arena, html);
+    auto result = parser.parse();
+    ASSERT_NE(result.dom, nullptr);
+    EXPECT_EQ(element_by_id(result.dom.get(), "inside"), nullptr);
+    EXPECT_NE(element_by_id(result.dom.get(), "after"), nullptr);
+    auto* cursor = body_of(result);
+    for (size_t i = 0; i < kMaxDomDepth - 3; ++i) {
+        ASSERT_NE(cursor, nullptr);
+        cursor = cursor->first_child();
+    }
+    ASSERT_NE(cursor, nullptr);
+    EXPECT_TRUE(cursor->get_children().empty());
+}
 
 TEST(HtmlParserTest, SimpleTreeConstruction) {
     std::string_view html = "<html><body><p>Hello</p></body></html>";
@@ -19,9 +95,33 @@ TEST(HtmlParserTest, SimpleTreeConstruction) {
     ASSERT_NE(result.dom, nullptr);
     ASSERT_EQ(result.dom->get_children().size(), 1u);
     auto html_node = result.dom->get_children()[0].get();
-    ASSERT_EQ(html_node->get_children().size(), 1u);
-    auto body_node = html_node->get_children()[0].get();
+    // head is always present now, even when the markup omits it entirely.
+    ASSERT_EQ(html_node->get_children().size(), 2u);
+    auto* body_node = body_of(result);
+    ASSERT_NE(body_node, nullptr);
     ASSERT_EQ(body_node->get_children().size(), 1u);
+}
+
+TEST(HtmlParserTest, DepthLimitRecoversWhenMalformedContentClosesAnAcceptedAncestor) {
+    using Hummingbird::DOM::kMaxDomDepth;
+    std::string html;
+    for (size_t i = 0; i < kMaxDomDepth - 3; ++i) html += "<div>";
+    // The omitted section never closes. Closing accepted divs must still
+    // release skip mode; leave room for the sibling's text.
+    html += "<section><aside><br></div></div><p id='recovered'>visible</p>";
+    for (size_t i = 0; i < kMaxDomDepth - 5; ++i) html += "</div>";
+    html += "<p id='after'>tail</p>";
+    Hummingbird::Core::ArenaAllocator arena(1 << 18);
+    Parser parser(arena, html);
+    auto result = parser.parse();
+    ASSERT_NE(result.dom, nullptr);
+    auto* recovered = element_by_id(result.dom.get(), "recovered");
+    ASSERT_NE(recovered, nullptr);
+    ASSERT_EQ(recovered->get_children().size(), 1u);
+    auto* text = dynamic_cast<Hummingbird::DOM::Text*>(recovered->get_children().front().get());
+    ASSERT_NE(text, nullptr);
+    EXPECT_EQ(text->get_text(), "visible");
+    EXPECT_NE(element_by_id(result.dom.get(), "after"), nullptr);
 }
 
 TEST(HtmlParserTest, CoalescesAdjacentTextNodes) {
@@ -30,8 +130,8 @@ TEST(HtmlParserTest, CoalescesAdjacentTextNodes) {
     Parser parser(arena, html);
     auto result = parser.parse();
     ASSERT_NE(result.dom, nullptr);
-    ASSERT_EQ(result.dom->get_children().size(), 1u);
-    auto div_node = dynamic_cast<Hummingbird::DOM::Element*>(result.dom->get_children()[0].get());
+    ASSERT_EQ(body_of(result)->get_children().size(), 1u);
+    auto div_node = dynamic_cast<Hummingbird::DOM::Element*>(body_of(result)->get_children()[0].get());
     ASSERT_NE(div_node, nullptr);
     ASSERT_EQ(div_node->get_children().size(), 1u);
     auto text_node = dynamic_cast<Hummingbird::DOM::Text*>(div_node->get_children()[0].get());
@@ -45,7 +145,7 @@ TEST(HtmlParserTest, HandlesVoidAndSelfClosingTagsWithoutStackingChildren) {
     Parser parser(arena, html);
     auto result = parser.parse();
     ASSERT_NE(result.dom, nullptr);
-    auto div_node = dynamic_cast<Hummingbird::DOM::Element*>(result.dom->get_children()[0].get());
+    auto div_node = dynamic_cast<Hummingbird::DOM::Element*>(body_of(result)->get_children()[0].get());
     ASSERT_NE(div_node, nullptr);
     const auto& children = div_node->get_children();
     ASSERT_EQ(children.size(), 4u);
@@ -72,7 +172,7 @@ TEST(HtmlParserTest, TreatsMalformedTagsAsText) {
     Parser parser(arena, html);
     auto result = parser.parse();
     ASSERT_NE(result.dom, nullptr);
-    auto div_node = dynamic_cast<Hummingbird::DOM::Element*>(result.dom->get_children()[0].get());
+    auto div_node = dynamic_cast<Hummingbird::DOM::Element*>(body_of(result)->get_children()[0].get());
     ASSERT_NE(div_node, nullptr);
     const auto& children = div_node->get_children();
     ASSERT_EQ(children.size(), 1u);
@@ -208,13 +308,15 @@ TEST(HtmlParserTest, TextareaContentDoesNotCloseTheEnclosingForm) {
 // Raw text is literal all the way down: expanding entities here would rewrite the
 // source the JS engine executes.
 TEST(HtmlParserTest, ScriptBodyKeepsCharacterReferencesLiteral) {
-    std::string_view html = "<script>var s = \"&amp;\";</script>";
+    // Written inside <body>: a <script> before any body content belongs in the
+    // head (T-HTML-IMPLIED-BODY-1), and placement is not what this test is about.
+    std::string_view html = "<body><script>var s = \"&amp;\";</script>";
     Hummingbird::Core::ArenaAllocator arena(4096);
     Parser parser(arena, html);
     auto result = parser.parse();
     ASSERT_NE(result.dom, nullptr);
 
-    auto* script = dynamic_cast<Hummingbird::DOM::Element*>(result.dom->get_children()[0].get());
+    auto* script = dynamic_cast<Hummingbird::DOM::Element*>(body_of(result)->get_children()[0].get());
     ASSERT_NE(script, nullptr);
     ASSERT_EQ(script->get_children().size(), 1u);
     auto* text = dynamic_cast<Hummingbird::DOM::Text*>(script->get_children()[0].get());
@@ -314,11 +416,11 @@ TEST(HtmlParserTest, AutoClosesParagraphBeforeBlockTags) {
     Parser parser(arena, html);
     auto result = parser.parse();
     ASSERT_NE(result.dom, nullptr);
-    ASSERT_EQ(result.dom->get_children().size(), 4u);
-    auto first = dynamic_cast<Hummingbird::DOM::Element*>(result.dom->get_children()[0].get());
-    auto second = dynamic_cast<Hummingbird::DOM::Element*>(result.dom->get_children()[1].get());
-    auto dl = dynamic_cast<Hummingbird::DOM::Element*>(result.dom->get_children()[2].get());
-    auto third = dynamic_cast<Hummingbird::DOM::Element*>(result.dom->get_children()[3].get());
+    ASSERT_EQ(body_of(result)->get_children().size(), 4u);
+    auto first = dynamic_cast<Hummingbird::DOM::Element*>(body_of(result)->get_children()[0].get());
+    auto second = dynamic_cast<Hummingbird::DOM::Element*>(body_of(result)->get_children()[1].get());
+    auto dl = dynamic_cast<Hummingbird::DOM::Element*>(body_of(result)->get_children()[2].get());
+    auto third = dynamic_cast<Hummingbird::DOM::Element*>(body_of(result)->get_children()[3].get());
     ASSERT_NE(first, nullptr);
     ASSERT_NE(second, nullptr);
     ASSERT_NE(dl, nullptr);
@@ -335,8 +437,8 @@ TEST(HtmlParserTest, HandlesUnclosedTags) {
     Parser parser(arena, html);
     auto result = parser.parse();
     ASSERT_NE(result.dom, nullptr);
-    ASSERT_EQ(result.dom->get_children().size(), 1u);
-    auto div_node = dynamic_cast<Hummingbird::DOM::Element*>(result.dom->get_children()[0].get());
+    ASSERT_EQ(body_of(result)->get_children().size(), 1u);
+    auto div_node = dynamic_cast<Hummingbird::DOM::Element*>(body_of(result)->get_children()[0].get());
     ASSERT_NE(div_node, nullptr);
     EXPECT_EQ(div_node->get_tag_name(), TagNames::Div);
     ASSERT_EQ(div_node->get_children().size(), 1u);
@@ -351,8 +453,8 @@ TEST(HtmlParserTest, IgnoresUnexpectedEndTags) {
     Parser parser(arena, html);
     auto result = parser.parse();
     ASSERT_NE(result.dom, nullptr);
-    ASSERT_EQ(result.dom->get_children().size(), 1u);
-    auto div_node = dynamic_cast<Hummingbird::DOM::Element*>(result.dom->get_children()[0].get());
+    ASSERT_EQ(body_of(result)->get_children().size(), 1u);
+    auto div_node = dynamic_cast<Hummingbird::DOM::Element*>(body_of(result)->get_children()[0].get());
     ASSERT_NE(div_node, nullptr);
     EXPECT_EQ(div_node->get_tag_name(), TagNames::Div);
     ASSERT_GE(div_node->get_children().size(), 2u);
@@ -367,7 +469,7 @@ TEST(HtmlParserTest, DecodesNamedEntities) {
     Parser parser(arena, html);
     auto result = parser.parse();
     ASSERT_NE(result.dom, nullptr);
-    auto p_node = dynamic_cast<Hummingbird::DOM::Element*>(result.dom->get_children()[0].get());
+    auto p_node = dynamic_cast<Hummingbird::DOM::Element*>(body_of(result)->get_children()[0].get());
     ASSERT_NE(p_node, nullptr);
     ASSERT_EQ(p_node->get_children().size(), 1u);
     auto text_node = dynamic_cast<Hummingbird::DOM::Text*>(p_node->get_children()[0].get());
@@ -384,13 +486,33 @@ TEST(HtmlParserTest, DecodesExtendedAndNumericEntities) {
     Parser parser(arena, html);
     auto result = parser.parse();
     ASSERT_NE(result.dom, nullptr);
-    auto p_node = dynamic_cast<Hummingbird::DOM::Element*>(result.dom->get_children()[0].get());
+    auto p_node = dynamic_cast<Hummingbird::DOM::Element*>(body_of(result)->get_children()[0].get());
     ASSERT_NE(p_node, nullptr);
     ASSERT_EQ(p_node->get_children().size(), 1u);
     auto text_node = dynamic_cast<Hummingbird::DOM::Text*>(p_node->get_children()[0].get());
     ASSERT_NE(text_node, nullptr);
     const std::string expected =
         "\xE2\x86\x90 \xC2\xB7 \xE2\x86\x92 \xE2\x80\xA6 \xE2\x80\x94 \xE2\x86\x92 &bogus; &#xZZ;";
+    EXPECT_EQ(text_node->get_text(), expected);
+}
+
+TEST(HtmlParserTest, DecodesAccentedNamedEntitiesEndToEnd) {
+    // Story 10.0.2's whole point, through the real parser: before the full table
+    // this rendered as the literal source text `caf&eacute;`, which is what a
+    // French, Czech, German or Spanish page looked like throughout.
+    std::string_view html = "<p>caf&eacute; &middot; p&rcaron;&iacute;li&scaron; &middot; Gr&ouml;&szlig;e</p>";
+    Hummingbird::Core::ArenaAllocator arena(4096);
+    Parser parser(arena, html);
+    auto result = parser.parse();
+    ASSERT_NE(result.dom, nullptr);
+    auto p_node = dynamic_cast<Hummingbird::DOM::Element*>(body_of(result)->get_children()[0].get());
+    ASSERT_NE(p_node, nullptr);
+    ASSERT_EQ(p_node->get_children().size(), 1u);
+    auto text_node = dynamic_cast<Hummingbird::DOM::Text*>(p_node->get_children()[0].get());
+    ASSERT_NE(text_node, nullptr);
+    const std::string expected =
+        "caf\xC3\xA9 \xC2\xB7 p\xC5\x99\xC3\xADli\xC5\xA1 \xC2\xB7 Gr\xC3\xB6\xC3\x9F"
+        "e";
     EXPECT_EQ(text_node->get_text(), expected);
 }
 
@@ -402,9 +524,9 @@ TEST(HtmlParserTest, PopsToMatchingAncestorOnMismatchedEndTag) {
     auto result = parser.parse();
     ASSERT_NE(result.dom, nullptr);
 
-    ASSERT_EQ(result.dom->get_children().size(), 2u);
-    auto div_node = dynamic_cast<Hummingbird::DOM::Element*>(result.dom->get_children()[0].get());
-    auto trailing_p = dynamic_cast<Hummingbird::DOM::Element*>(result.dom->get_children()[1].get());
+    ASSERT_EQ(body_of(result)->get_children().size(), 2u);
+    auto div_node = dynamic_cast<Hummingbird::DOM::Element*>(body_of(result)->get_children()[0].get());
+    auto trailing_p = dynamic_cast<Hummingbird::DOM::Element*>(body_of(result)->get_children()[1].get());
     ASSERT_NE(div_node, nullptr);
     ASSERT_NE(trailing_p, nullptr);
     EXPECT_EQ(div_node->get_tag_name(), TagNames::Div);
@@ -430,7 +552,7 @@ TEST(HtmlParserTest, IsCaseInsensitiveForTags) {
     Parser parser(arena, html);
     auto result = parser.parse();
     ASSERT_NE(result.dom, nullptr);
-    auto div_node = dynamic_cast<Hummingbird::DOM::Element*>(result.dom->get_children()[0].get());
+    auto div_node = dynamic_cast<Hummingbird::DOM::Element*>(body_of(result)->get_children()[0].get());
     ASSERT_NE(div_node, nullptr);
     EXPECT_EQ(div_node->get_tag_name(), TagNames::Div);
     auto a_node = dynamic_cast<Hummingbird::DOM::Element*>(div_node->get_children()[0].get());
@@ -481,8 +603,8 @@ TEST(HtmlParserTest, AutoClosesListItems) {
     auto result = parser.parse();
 
     ASSERT_NE(result.dom, nullptr);
-    ASSERT_EQ(result.dom->get_children().size(), 1u);
-    auto* ul = dynamic_cast<Hummingbird::DOM::Element*>(result.dom->get_children()[0].get());
+    ASSERT_EQ(body_of(result)->get_children().size(), 1u);
+    auto* ul = dynamic_cast<Hummingbird::DOM::Element*>(body_of(result)->get_children()[0].get());
     ASSERT_NE(ul, nullptr);
     EXPECT_EQ(ul->get_tag_name(), TagNames::Ul);
     EXPECT_EQ(ul->get_children().size(), 2u);
@@ -507,6 +629,25 @@ TEST(HtmlParserTest, MovesBodyOutOfHead) {
     ASSERT_NE(body, nullptr);
     EXPECT_EQ(head->get_tag_name(), TagNames::Head);
     EXPECT_EQ(body->get_tag_name(), TagNames::Body);
+}
+
+TEST(HtmlParserTest, FragmentSkeletonTagsCloseLikeOrdinaryElements) {
+    // Document parsing keeps its implied skeleton open, but fragment parsing
+    // has no implied skeleton. Treating </body> as special here left every
+    // following node nested inside a literal <body> inserted through innerHTML.
+    std::string_view html = "<body><p>inside</p></body><span>after</span>";
+    Hummingbird::Core::ArenaAllocator arena(4096);
+    Parser parser(arena, html, Parser::Mode::Fragment);
+    auto result = parser.parse();
+
+    ASSERT_NE(result.dom, nullptr);
+    ASSERT_EQ(result.dom->get_children().size(), 2u);
+    auto* body = dynamic_cast<Hummingbird::DOM::Element*>(result.dom->get_children()[0].get());
+    auto* span = dynamic_cast<Hummingbird::DOM::Element*>(result.dom->get_children()[1].get());
+    ASSERT_NE(body, nullptr);
+    ASSERT_NE(span, nullptr);
+    EXPECT_EQ(body->get_tag_name(), TagNames::Body);
+    EXPECT_EQ(span->get_tag_name(), TagNames::Span);
 }
 
 // --- T-HTML-ATTR-ENTITY-DECODE-1 -------------------------------------------
@@ -563,15 +704,22 @@ TEST(HtmlParserTest, DecodesCharacterReferencesInAttributeValues) {
     // A named non-ASCII entity plus a non-breaking space, as UTF-8 bytes.
     // Split literal: an \x escape is greedy, so "\xA0end" would parse as one
     // out-of-range hex escape rather than U+00A0 followed by "end".
-    // `&copy;` and `&nbsp;` are in the decoder's 32-name table; accented Latin
-    // names such as `&eacute;` are NOT — see T-HTML-ENTITY-TABLE-1.
-    EXPECT_EQ(attribute_of(result.dom.get(), "title", "title"), "\xC2\xA9\xC2\xA0" "end");
+    EXPECT_EQ(attribute_of(result.dom.get(), "title", "title"),
+              "\xC2\xA9\xC2\xA0"
+              "end");
 }
 
-// The other half of the spec's rule, and the reason reusing the text decoder is
-// safe here: an UNTERMINATED reference in an attribute must stay literal.
-// Legacy query strings depend on it — `?a=1&amp=2` means what it says, and
-// "helpfully" decoding `&amp` there would corrupt a URL that was never wrong.
+// The other half of the spec's rule: a semicolon-less reference in an attribute
+// followed by `=` or an alphanumeric must stay literal. Legacy query strings
+// depend on it — `?a=1&amp=2` means what it says, and "helpfully" decoding
+// `&amp` there would corrupt a URL that was never wrong.
+//
+// **This test used to hold for a different reason.** Until story 10.0.2 the
+// decoder knew only semicolon-TERMINATED names, so there was nothing here to
+// decode and the rule cost nothing. The table now carries HTML's 106 legacy
+// semicolon-less names, `&amp` matches on its own, and the protection is an
+// explicit `EntityContext::AttributeValue` argument at the call site. Same
+// assertions, load-bearing for the first time.
 TEST(HtmlParserTest, LeavesUnterminatedAndUnknownReferencesAloneInAttributes) {
     std::string_view html =
         "<html><body>"
@@ -586,10 +734,11 @@ TEST(HtmlParserTest, LeavesUnterminatedAndUnknownReferencesAloneInAttributes) {
     ASSERT_NE(result.dom, nullptr);
 
     EXPECT_EQ(attribute_of(result.dom.get(), "bare", "href"), "/q?a=1&amp=2&lt=3")
-        << "no semicolon, so there is nothing to decode";
-    EXPECT_EQ(attribute_of(result.dom.get(), "wordy", "href"), "/q?x=1&ampersand=2");
+        << "`&amp` and `&lt` are real names, but a following '=' makes them ambiguous in an attribute";
+    EXPECT_EQ(attribute_of(result.dom.get(), "wordy", "href"), "/q?x=1&ampersand=2")
+        << "`&amp` matches, then an alphanumeric follows, so it is not a reference here";
     EXPECT_EQ(attribute_of(result.dom.get(), "unknown", "href"), "/q?v=&notanentity;")
-        << "an unknown name is preserved verbatim";
+        << "`&not` matches and 'a' follows it — ambiguous, so the whole run stays literal";
     EXPECT_EQ(attribute_of(result.dom.get(), "lone", "href"), "/q?a=1&b=2")
         << "a bare ampersand is already correct and must not change";
 }
@@ -618,4 +767,120 @@ TEST(HtmlParserTest, ResourceLinkListsCarryDecodedUrls) {
 
     ASSERT_EQ(result.image_links.size(), 1u);
     EXPECT_EQ(result.image_links[0], "/wiki/Special:CentralAutoLogin/start?useformat=desktop&type=1x1&usesul3=1");
+}
+
+// The HTML spec's void elements are a closed list of fourteen; this parser knew
+// six. A missing one stays on the open-element stack and swallows every later
+// sibling as its child. For <base> that was the whole page: it sits in <head>,
+// `</head>` cannot pop it, and every body element landed inside a head that
+// never renders — a blank page for any site that declares a base URL.
+TEST(HtmlParserTest, EveryVoidElementClosesItselfIncludingBaseInHead) {
+    std::string_view html =
+        "<html><head><base href=\"/\"><title>t</title></head>"
+        "<body><p id=\"para\">a<wbr>b</p>"
+        "<table id=\"table\"><col><col><tr><td>x</td></tr></table>"
+        "<video><source src=\"a.mp4\"><track src=\"a.vtt\"></video>"
+        "<object><param name=\"n\" value=\"v\"></object><embed src=\"e.swf\">"
+        "<map><area href=\"#a\"></map>"
+        "<span id=\"after\">after</span></body></html>";
+    Hummingbird::Core::ArenaAllocator arena(16384);
+    Parser parser(arena, html);
+    auto result = parser.parse();
+    ASSERT_NE(result.dom, nullptr);
+    auto* body = body_of(result);
+    ASSERT_NE(body, nullptr);
+
+    // The content is in the body, not swallowed by <base> in the head.
+    const auto* para = element_by_id(result.dom.get(), "para");
+    ASSERT_NE(para, nullptr);
+    EXPECT_EQ(para->get_parent(), body);
+    EXPECT_EQ(para->get_children().size(), 3u) << "\"a\", <wbr>, \"b\" — the text after <wbr> is not inside it";
+    const auto* after = element_by_id(result.dom.get(), "after");
+    ASSERT_NE(after, nullptr);
+    EXPECT_EQ(after->get_parent(), body);
+
+    // <col> must not adopt the row that follows it.
+    const auto* table = element_by_id(result.dom.get(), "table");
+    ASSERT_NE(table, nullptr);
+    EXPECT_EQ(table->get_children().size(), 3u) << "col, col, tr as siblings";
+
+    // And generally: no void element ever has children.
+    std::function<void(const Hummingbird::DOM::Node*)> check = [&](const Hummingbird::DOM::Node* node) {
+        if (const auto* element = dynamic_cast<const Hummingbird::DOM::Element*>(node)) {
+            if (TagMetadata::is_void_tag(element->get_tag_name())) {
+                EXPECT_TRUE(element->get_children().empty()) << "<" << element->get_tag_name() << "> has children";
+            }
+        }
+        for (const auto& child : node->get_children()) check(child.get());
+    };
+    check(result.dom.get());
+    for (std::string_view tag : {"area", "base", "col", "embed", "param", "source", "track", "wbr"}) {
+        EXPECT_TRUE(TagMetadata::is_void_tag(tag)) << tag;
+    }
+}
+
+// Spec "tag open state": only an ASCII letter starts a tag. The tokenizer used
+// to accept any alphanumeric — `1<2` opened an element named "2" — and when no
+// name followed at all it swallowed everything up to the next '>' as text, so
+// `x < y <b>bold</b>` printed "<b>" literally and lost the bold.
+TEST(HtmlParserTest, LessThanNotFollowedByALetterIsTextAndKeepsTheMarkupAfterIt) {
+    std::string_view html = "<p id=\"p\">1<2 and x < y <b>bold</b> <3</p><p id=\"tail\">end<";
+    Hummingbird::Core::ArenaAllocator arena(8192);
+    Parser parser(arena, html);
+    auto result = parser.parse();
+    ASSERT_NE(result.dom, nullptr);
+
+    const auto* p = element_by_id(result.dom.get(), "p");
+    ASSERT_NE(p, nullptr);
+    const auto& children = p->get_children();
+    ASSERT_EQ(children.size(), 3u);
+    const auto* before = dynamic_cast<const Hummingbird::DOM::Text*>(children[0].get());
+    ASSERT_NE(before, nullptr);
+    EXPECT_EQ(before->get_text(), "1<2 and x < y ");
+    const auto* bold = dynamic_cast<const Hummingbird::DOM::Element*>(children[1].get());
+    ASSERT_NE(bold, nullptr);
+    EXPECT_EQ(bold->get_tag_name(), TagNames::B);
+    const auto* after = dynamic_cast<const Hummingbird::DOM::Text*>(children[2].get());
+    ASSERT_NE(after, nullptr);
+    EXPECT_EQ(after->get_text(), " <3");
+
+    // A '<' at the end of the input is text too, rather than silently dropped.
+    const auto* tail = element_by_id(result.dom.get(), "tail");
+    ASSERT_NE(tail, nullptr);
+    ASSERT_EQ(tail->get_children().size(), 1u);
+    const auto* tail_text = dynamic_cast<const Hummingbird::DOM::Text*>(tail->get_children()[0].get());
+    ASSERT_NE(tail_text, nullptr);
+    EXPECT_EQ(tail_text->get_text(), "end<");
+}
+
+// Spec "in body": an option or optgroup start tag first pops a current option.
+// The unclosed form below is common in hand-written forms; without the pop each
+// option nested inside the previous one, and `<select>` — which reads its
+// direct option children — saw only the first and lost the selected one.
+TEST(HtmlParserTest, AnOptionStartTagClosesTheOpenOption) {
+    std::string_view html =
+        "<select id=\"s\"><option>A<option selected>B<optgroup label=\"g\"><option>C<option>D</select>"
+        "<p id=\"after\">after</p>";
+    Hummingbird::Core::ArenaAllocator arena(8192);
+    Parser parser(arena, html);
+    auto result = parser.parse();
+    ASSERT_NE(result.dom, nullptr);
+
+    const auto* select = element_by_id(result.dom.get(), "s");
+    ASSERT_NE(select, nullptr);
+    const auto& options = select->get_children();
+    ASSERT_EQ(options.size(), 3u) << "option A, option B, optgroup";
+    const auto tag_of = [](const Hummingbird::DOM::Node* node) {
+        const auto* element = dynamic_cast<const Hummingbird::DOM::Element*>(node);
+        return element ? element->get_tag_name() : std::string("#text");
+    };
+    EXPECT_EQ(tag_of(options[0].get()), TagNames::Option);
+    EXPECT_EQ(options[0]->get_children().size(), 1u) << "A holds only its own text";
+    EXPECT_EQ(tag_of(options[1].get()), TagNames::Option);
+    ASSERT_EQ(tag_of(options[2].get()), TagNames::OptGroup);
+    EXPECT_EQ(options[2]->get_children().size(), 2u) << "C and D are siblings inside the group";
+
+    const auto* after = element_by_id(result.dom.get(), "after");
+    ASSERT_NE(after, nullptr);
+    EXPECT_EQ(after->get_parent(), body_of(result));
 }

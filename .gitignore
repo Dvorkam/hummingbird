@@ -1,5 +1,6 @@
 # Build artifacts
 /build/
+build-asan
 *.exe
 *.dll
 *.lib
@@ -47,7 +48,12 @@ tmp
 logs
 
 #files
+# Legacy location before T-USER-PROFILE-DIR-1; kept so old data is never committed.
 assets/config/bookmarks.tsv
 assets/config/cookies.tsv
 assets/config/identity.tsv
 assets/config/storage/
+
+# Agent collaboration: transient room lock and headless wake logs
+memory/meeting-room/.lock/
+runs/

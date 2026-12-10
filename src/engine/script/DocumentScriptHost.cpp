@@ -3,13 +3,17 @@
 #include <utility>
 
 #include "core/ArenaAllocator.h"
+#include "core/dom/DomDepthLimit.h"
 #include "core/dom/Element.h"
 #include "core/dom/Node.h"
 #include "core/dom/Text.h"
+#include "core/utils/Log.h"
 #include "core/utils/StringUtils.h"
 #include "html/HtmlAttributeNames.h"
 #include "html/HtmlParser.h"
 #include "html/HtmlTagMetadata.h"
+#include "layout/RenderObject.h"
+#include "layout/geometry/metrics/LayoutMetricsUtils.h"
 #include "style/compute/Stylesheet.h"
 #include "style/parser/CssParser.h"
 #include "style/selector/SelectorMatcher.h"
@@ -235,6 +239,10 @@ void DocumentScriptHost::reset(DOM::Node* root, Core::ArenaAllocator* arena) {
 }
 
 void DocumentScriptHost::clear() {
+    // The render tree is torn down immediately after the script host during a
+    // document reset. Drop both the root pointer and its lazy DOM-to-render
+    // index while they are still known to belong to this document.
+    set_render_tree(nullptr);
     root_ = nullptr;
     arena_ = nullptr;
     mutated_ = false;
@@ -270,7 +278,10 @@ DOM::Element* DocumentScriptHost::document_part(DocumentPart part) {
     // `root_` is the parser's synthetic "root" wrapper, not the document
     // element, so <html> is looked up one level down rather than assumed.
     DOM::Element* document_element = first_child_element_named(root_, "html");
-    if (part == DocumentPart::DocumentElement) {
+    // The parser has no document mode yet. M10 consistently selects the live
+    // html root, including omitted/legacy doctypes; quirks body selection is
+    // deferred until document mode is represented (T-DOCUMENT-QUIRKS-MODE-1).
+    if (part == DocumentPart::DocumentElement || part == DocumentPart::ScrollingElement) {
         return document_element;
     }
     if (!document_element) {
@@ -303,6 +314,10 @@ void DocumentScriptHost::set_text_content(DOM::Node* node, std::string_view text
         return;
     }
     if (!arena_) return;
+    if (!text.empty() && !DOM::can_append_leaf_at_depth(node)) {
+        HB_LOG_WARN("[script] DOM depth limit of " << DOM::kMaxDomDepth << " rejects textContent update");
+        return;
+    }
     detach_children(node);
     if (!text.empty()) {
         node->append_child(DOM::Text::create(*arena_, text));
@@ -395,11 +410,22 @@ void DocumentScriptHost::set_inner_html(DOM::Node* node, std::string_view html) 
     auto* element = dynamic_cast<DOM::Element*>(node);
     if (!element || !arena_) return;
 
-    // Reuse the document parser on the fragment: it appends top-level tags under
-    // a synthetic root without synthesizing <html>/<body>, so the root's children
-    // are exactly the fragment's nodes.
-    Html::Parser parser(*arena_, html);
+    // Fragment mode: no html/head/body skeleton is synthesized, so the root's
+    // children are exactly the fragment's nodes. Since T-HTML-TREE-SKELETON-1 a
+    // DOCUMENT parse builds that skeleton, and inserting one into the middle of
+    // an existing tree would be nonsense — this is the same split the spec makes
+    // between its two parsing entry points.
+    Html::Parser parser(*arena_, html, Html::Parser::Mode::Fragment);
     auto parsed = parser.parse();
+
+    if (parsed.dom) {
+        for (const auto& child : parsed.dom->get_children()) {
+            if (!DOM::can_append_at_depth(node, child.get())) {
+                HB_LOG_WARN("[script] DOM depth limit of " << DOM::kMaxDomDepth << " rejects innerHTML update");
+                return;
+            }
+        }
+    }
 
     detach_children(node);
     if (parsed.dom) {
@@ -469,6 +495,146 @@ void DocumentScriptHost::set_disabled(DOM::Node* node, bool disabled) {
         element->remove_attribute("disabled");
     }
     mutated_ = true;
+}
+
+void DocumentScriptHost::set_render_tree(Layout::RenderObject* root) {
+    render_root_ = root;
+    // Dropped wholesale rather than diffed: a render tree is rebuilt, not
+    // patched, so every entry is stale at once and there is nothing to keep.
+    render_lookup_.clear();
+    render_lookup_built_ = false;
+}
+
+Layout::RenderObject* DocumentScriptHost::render_object_for(const DOM::Node* node) {
+    if (!render_root_ || !node) return nullptr;
+    if (!render_lookup_built_) {
+        // One walk, then O(1) per ask. Built on first use rather than on every
+        // layout, because most documents never read scroll geometry at all and
+        // would otherwise pay for a map nothing reads.
+        std::function<void(Layout::RenderObject*)> index = [&](Layout::RenderObject* current) {
+            if (!current) return;
+            if (const auto* dom = current->get_dom_node()) {
+                // First writer wins: one DOM node can produce several boxes
+                // (anonymous wrappers, inline fragments), and the outermost is
+                // the one whose geometry the DOM property means.
+                render_lookup_.emplace(dom, current);
+            }
+            for (const auto& child : current->get_children()) {
+                index(child.get());
+            }
+        };
+        index(render_root_);
+        render_lookup_built_ = true;
+    }
+    const auto it = render_lookup_.find(node);
+    return it == render_lookup_.end() ? nullptr : it->second;
+}
+
+bool DocumentScriptHost::is_viewport_scroll_target(DOM::Node* node) {
+    // Resolve each time: removing/replacing html immediately retires its alias,
+    // and another html element elsewhere in the document is an ordinary box.
+    return !node || node == document_part(DocumentPart::ScrollingElement);
+}
+
+IScriptHost::ScrollMetrics DocumentScriptHost::scroll_metrics(DOM::Node* node) {
+    ScrollMetrics metrics;
+    // Window's null target and the current scrolling element alias the same
+    // viewport root; every other element keeps its own box metrics.
+    Layout::RenderObject* box = is_viewport_scroll_target(node) ? render_root_ : render_object_for(node);
+    if (!box) return metrics;
+    metrics.laid_out = true;
+
+    const auto* style = box->get_computed_style();
+    const Layout::Rect& rect = box->get_rect();
+    const Layout::Scroll::ScrollRange range = box->scroll_range();
+    const Layout::Point& offset = box->scroll_offset();
+
+    // clientWidth/Height is the PADDING box: padding is visible client area,
+    // while borders are not. Scrollbars are overlays in Hummingbird, so there
+    // is no scrollbar gutter to subtract. The viewport substitutes the window
+    // for its own box because the root spans the whole document (10.2.1.1).
+    if (box->has_visible_size_override()) {
+        metrics.client_width = box->visible_size().width;
+        metrics.client_height = box->visible_size().height;
+    } else {
+        const float border_left = style ? style->border_width.left : 0.0f;
+        const float border_right = style ? style->border_width.right : 0.0f;
+        const float border_top = style ? style->border_width.top : 0.0f;
+        const float border_bottom = style ? style->border_width.bottom : 0.0f;
+        metrics.client_width = std::max(0.0f, rect.width - border_left - border_right);
+        metrics.client_height = std::max(0.0f, rect.height - border_top - border_bottom);
+    }
+    // scrollWidth/Height is the visible padding box PLUS whatever overflows it,
+    // which is exactly what the scroll range measures.
+    metrics.scroll_width = metrics.client_width + range.x;
+    metrics.scroll_height = metrics.client_height + range.y;
+    metrics.scroll_left = offset.x;
+    metrics.scroll_top = offset.y;
+    return metrics;
+}
+
+void DocumentScriptHost::set_scroll_position(DOM::Node* node, float left, float top) {
+    if (is_viewport_scroll_target(node)) {
+        // The page. Its offset lives in the Tab so it can survive a render-tree
+        // rebuild, so writing the root box here would be undone by the next
+        // sync. The sink clamps against the real scrollable extent.
+        if (viewport_scroll_sink_) {
+            viewport_scroll_sink_({left, top});
+        }
+        return;
+    }
+    Layout::RenderObject* box = render_object_for(node);
+    if (!box) return;
+    // set_scroll_offset clamps to the container's range, so a read afterwards
+    // reports what was applied — `el.scrollTop = 1e9` lands at the bottom.
+    box->set_scroll_offset(Layout::Point{left, top});
+}
+
+void DocumentScriptHost::scroll_into_view(DOM::Node* node) {
+    Layout::RenderObject* target = render_object_for(node);
+    if (!target || !render_root_) return;
+
+    // Climb from the target to the root, scrolling every container on the way
+    // that can move. BOTTOM-UP is not a stylistic choice: scrolling an inner
+    // pane changes where the target sits inside the outer one, so each outer
+    // decision has to be made after the inner move, not from the original
+    // geometry. An element inside a scrollable pane that is itself off-screen
+    // needs both to move, which is the case that makes this a walk at all.
+    //
+    // `x`/`y` track the target's position relative to whichever ancestor is
+    // being considered, accumulated as we climb, because a box's rect is
+    // relative to its parent rather than to the document.
+    float x = 0.0f;
+    float y = 0.0f;
+    for (Layout::RenderObject* child = target; child->get_parent() != nullptr; child = child->get_parent()) {
+        x += child->get_rect().x;
+        y += child->get_rect().y;
+
+        Layout::RenderObject* parent = child->get_parent();
+        const bool is_viewport = parent == render_root_;
+        if (!is_viewport && !parent->is_scroll_container()) {
+            continue;
+        }
+        const Layout::Scroll::ScrollRange range = parent->scroll_range();
+        if (range.x <= 0.0f && range.y <= 0.0f) {
+            continue;  // a container with nothing to give
+        }
+        if (is_viewport) {
+            // The page's offset belongs to the Tab, not to the root box.
+            if (viewport_scroll_sink_) {
+                viewport_scroll_sink_({x, y});
+            }
+            continue;
+        }
+        // Align the target with the container's start edge, which is what
+        // `scrollIntoView()` with no argument means (`block: "start"`).
+        parent->set_scroll_offset(Layout::Point{x, y});
+        // Read back what was actually applied — the container clamps — and
+        // rebase, because the target has now moved with it.
+        const Layout::Point& applied = parent->scroll_offset();
+        x -= applied.x;
+        y -= applied.y;
+    }
 }
 
 void DocumentScriptHost::set_focused(DOM::Node* node, bool focused) {
@@ -656,6 +822,10 @@ DOM::Node* DocumentScriptHost::insert_before(DOM::Node* parent, DOM::Node* child
     if (reference && reference->get_parent() != parent) {
         return nullptr;
     }
+    if (!DOM::can_append_at_depth(parent, child)) {
+        HB_LOG_WARN("[script] DOM depth limit of " << DOM::kMaxDomDepth << " rejects node insertion");
+        return nullptr;
+    }
     // Per spec: inserting a node before itself re-targets the reference to its
     // next sibling first — otherwise take_ownership() below detaches `child`
     // from `parent` before insert_child_before() looks for `reference` (== the
@@ -697,6 +867,10 @@ DOM::Node* DocumentScriptHost::replace_child(DOM::Node* parent, DOM::Node* new_c
     if (new_child->is_inclusive_ancestor_of(parent)) {
         return nullptr;
     }
+    if (!DOM::can_append_at_depth(parent, new_child)) {
+        HB_LOG_WARN("[script] DOM depth limit of " << DOM::kMaxDomDepth << " rejects node replacement");
+        return nullptr;
+    }
     // Insert the replacement immediately before the outgoing node, then detach
     // the outgoing node. new_child == old_child is a no-op that keeps old_child.
     if (new_child != old_child) {
@@ -714,6 +888,13 @@ DOM::Node* DocumentScriptHost::replace_child(DOM::Node* parent, DOM::Node* new_c
     }
     mutated_ = true;
     return old_child;
+}
+
+bool DocumentScriptHost::is_connected(DOM::Node* node) {
+    for (DOM::Node* ancestor = node; ancestor; ancestor = ancestor->get_parent()) {
+        if (ancestor == root_) return true;
+    }
+    return false;
 }
 
 DOM::Node* DocumentScriptHost::parent_node(DOM::Node* node) {

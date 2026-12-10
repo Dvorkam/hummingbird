@@ -64,5 +64,19 @@ TEST(ParserFuzzSmokeTest, CssCorpusAndAdversarialInputsDoNotCrash) {
           "a{color:rgb(", "url(", "@import ", ".x{background:url(", "a { } b { } c {", "@keyframes x{"}) {
         feed(&Hummingbird::Fuzz::fuzz_css, s);
     }
+    // Identifier escapes (T-CSS-IDENT-ESCAPES-1). **A backslash before a newline
+    // hung the tokenizer in an unbounded allocation loop** — it was treated as
+    // the start of an identifier, `identifier()` then consumed nothing, and the
+    // main loop went round on the same character forever. The list had no
+    // backslash in it at all, which is why the fuzzer never found a hang that a
+    // single stylesheet character could trigger. Truncations, invalid escapes,
+    // and the out-of-range code points all belong here for the same reason.
+    for (const char* s :
+         {"\\",      "a\\",         ".a\\",     ".a\\\n b{}",   ".a\\\r\nb{}",   "\\\n",          ".\\32 x{}",
+          ".\\32{}", ".\\{}",       ".\\0 a{}", ".a\\d800 b{}", ".\\110000 x{}", ".\\ffffff x{}", ".\\41414141414141{}",
+          "-\\",     "--\\",        "-",        "-{}",          "- {}",          "a{b:\\}",       "@\\media{}",
+          "#\\:x{}", ".x\\:y\\:z{}"}) {
+        feed(&Hummingbird::Fuzz::fuzz_css, s);
+    }
     SUCCEED();
 }

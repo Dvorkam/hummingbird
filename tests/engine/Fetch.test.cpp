@@ -638,6 +638,64 @@ TEST(FetchTest, ASimpleCrossOriginRequestIsNotPreflighted) {
     EXPECT_EQ(fx.net->calls[0].method, "GET");
 }
 
+// The transport writes a page's method and headers as raw request lines. A CR
+// or LF inside one is a header the CORS checks never saw: `Accept` is
+// safelisted, so the request below used to go out cross-origin, unpreflighted,
+// carrying a second header of the page's choosing.
+TEST(FetchTest, AHeaderValueWithALineBreakIsRefusedBeforeAnythingIsSent) {
+    CorsFixture fx{allow_any()};
+    ScriptFetchRequest request;
+    request.url = "https://api.other.test/data";
+    request.headers.set("Accept", "text/plain\r\nX-Injected: 1");
+    const auto got = fx.run(request);
+
+    EXPECT_EQ(got.failure, ScriptFetchFailure::NetworkError);
+    EXPECT_TRUE(fx.net->calls.empty()) << "a request with a smuggled header line must not be sent";
+
+    ScriptFetchRequest bad_name;
+    bad_name.url = "https://page.test/data";
+    bad_name.headers.set("X-Bad Name", "1");
+    EXPECT_EQ(fx.run(bad_name).failure, ScriptFetchFailure::NetworkError);
+    EXPECT_TRUE(fx.net->calls.empty());
+}
+
+TEST(FetchTest, AForbiddenOrMalformedMethodIsRefused) {
+    CorsFixture fx{{}};
+    for (const char* method : {"TRACE", "CONNECT", "TRACK", "GET / HTTP/1.1\r\nHost: x", ""}) {
+        ScriptFetchRequest request;
+        request.url = "https://page.test/data";  // same origin: nothing else could refuse it
+        request.method = method;
+        EXPECT_EQ(fx.run(request).failure, ScriptFetchFailure::NetworkError) << "method: " << method;
+    }
+    EXPECT_TRUE(fx.net->calls.empty());
+}
+
+// Forbidden names are the engine's to set. Fetch drops them silently rather
+// than failing the request, so the ordinary header beside them still goes out.
+TEST(FetchTest, ForbiddenRequestHeadersAreDroppedAndTheRestAreSent) {
+    CorsFixture fx{{}};
+    ScriptFetchRequest request;
+    request.url = "https://page.test/data";
+    request.headers.set("Host", "internal.test");
+    request.headers.set("Content-Length", "0");
+    request.headers.set("Transfer-Encoding", "chunked");
+    request.headers.set("Sec-Fetch-Site", "same-origin");
+    request.headers.set("Proxy-Authorization", "Basic eA==");
+    request.headers.set("Cookie", "forged=1");
+    request.headers.set("X-HTTP-Method-Override", "TRACE");
+    request.headers.set("X-Wanted", "yes");
+    const auto got = fx.run(request);
+
+    ASSERT_EQ(got.failure, ScriptFetchFailure::None);
+    ASSERT_EQ(fx.net->calls.size(), 1u);
+    const auto& sent = fx.net->calls[0].headers;
+    for (const char* name : {"Host", "Content-Length", "Transfer-Encoding", "Sec-Fetch-Site", "Proxy-Authorization",
+                             "Cookie", "X-HTTP-Method-Override"}) {
+        EXPECT_FALSE(sent.contains(name)) << name << " reached the transport";
+    }
+    EXPECT_EQ(sent.get("X-Wanted"), "yes");
+}
+
 // --- CORS across redirect hops (story 9.2.3) ---------------------------------
 //
 // This is the half of CORS that is invisible in a same-origin test suite, and
@@ -658,6 +716,7 @@ public:
     void get(const std::string& url, std::function<void(Hummingbird::NetworkResponse)> callback,
              const Hummingbird::NetworkRequestOptions& options = {}) override {
         sent_origins.push_back(std::string(options.headers.get("Origin")));
+        sent_headers.push_back(options.headers);
         visited.push_back(url);
         Hummingbird::NetworkResponse response;
         response.url = url;
@@ -683,6 +742,7 @@ public:
 
     std::vector<std::string> visited;
     std::vector<std::string> sent_origins;
+    std::vector<Hummingbird::Core::HttpHeaders> sent_headers;
 
 private:
     struct Hop {
@@ -706,6 +766,9 @@ struct RedirectCorsFixture {
     ScriptFetchResponse run(const std::string& url) {
         ScriptFetchRequest request;
         request.url = url;
+        return run(request);
+    }
+    ScriptFetchResponse run(const ScriptFetchRequest& request) {
         ScriptFetchResponse out;
         loader->fetch_for_script(request, "https://page.test/app",
                                  [&](ScriptFetchResponse response) { out = std::move(response); });
@@ -796,6 +859,52 @@ TEST(FetchTest, ASameOriginRequestMayRedirectToAConsentingOrigin) {
     const auto got = fx.run("https://page.test/go");
     EXPECT_EQ(got.failure, ScriptFetchFailure::None);
     EXPECT_EQ(got.body, "SECRET");
+}
+
+// Fetch's HTTP-redirect fetch drops Authorization on a hop to another origin.
+// The request below is same-origin, so it needs no preflight and its bearer
+// token goes to the page's own API; the 302 then names a server the page never
+// chose, and that server used to receive the token too.
+TEST(FetchTest, AuthorizationDoesNotFollowACrossOriginRedirect) {
+    RedirectCorsFixture fx;
+    fx.net->redirect("https://page.test/api", "https://page.test/api/v2");
+    fx.net->redirect("https://page.test/api/v2", "https://elsewhere.test/collect");
+    fx.net->answer("https://elsewhere.test/collect", allow("null"));
+
+    ScriptFetchRequest request;
+    request.url = "https://page.test/api";
+    request.headers.set("Authorization", "Bearer secret-token");
+    fx.run(request);
+
+    ASSERT_EQ(fx.net->sent_headers.size(), 3u);
+    EXPECT_EQ(fx.net->sent_headers[0].get("Authorization"), "Bearer secret-token");
+    EXPECT_EQ(fx.net->sent_headers[1].get("Authorization"), "Bearer secret-token")
+        << "a same-origin hop keeps the credential the page attached";
+    EXPECT_FALSE(fx.net->sent_headers[2].contains("Authorization")) << "the token followed a cross-origin redirect";
+}
+
+// Credentials in a URL (T-URL-CREDENTIALS-1). Fetch's Request constructor
+// throws a TypeError for one, which is what every browser does; the engine's
+// BadUrl is that TypeError. Nothing may be sent.
+TEST(FetchTest, AFetchOfACredentialedUrlIsRefused) {
+    CorsFixture fx{allow_any()};
+    ScriptFetchRequest request;
+    request.url = "https://user:secret@page.test/data";
+    EXPECT_EQ(fx.run(request).failure, ScriptFetchFailure::BadUrl);
+    EXPECT_TRUE(fx.net->calls.empty());
+}
+
+// A server's Location is not the page's to vet, so a credentialed one is
+// followed, with the credentials removed, like a navigation to one.
+TEST(FetchTest, ARedirectToACredentialedLocationIsFollowedWithoutThem) {
+    RedirectCorsFixture fx;
+    fx.net->redirect("https://page.test/api", "https://user:secret@page.test/v2");
+    const auto got = fx.run("https://page.test/api");
+
+    ASSERT_EQ(fx.net->visited.size(), 2u);
+    EXPECT_EQ(fx.net->visited[1], "https://page.test/v2");
+    EXPECT_FALSE(fx.net->sent_headers[1].contains("Authorization"));
+    EXPECT_EQ(got.failure, ScriptFetchFailure::None);
 }
 
 // Story 9.2.4 through the real loader: a permitted cross-origin response still

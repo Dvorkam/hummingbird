@@ -3,6 +3,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <cctype>
 #include <fstream>
 #include <functional>
 #include <iostream>
@@ -13,6 +14,7 @@
 #include <unordered_set>
 #include <vector>
 
+#include "core/dom/DomDepthLimit.h"
 #include "core/dom/Element.h"
 #include "core/dom/Node.h"
 #include "core/dom/Text.h"
@@ -109,6 +111,32 @@ std::optional<Point> center_by_class(const Hummingbird::Layout::RenderObject* no
     return std::nullopt;
 }
 }  // namespace
+
+TEST(DocumentPipelineTest, DepthBoundarySurvivesStyleLayoutPaintAndTeardown) {
+    std::string html = "<html><body>";
+    for (size_t i = 0; i < Hummingbird::DOM::kMaxDomDepth - 4; ++i) html += "<div>";
+    html += "deepest-visible";  // text node sits exactly at the budget
+    for (size_t i = 0; i < Hummingbird::DOM::kMaxDomDepth - 4; ++i) html += "</div>";
+    html += "<p>after-deep-tree</p></body></html>";
+
+    ResourceStore store;
+    auto provider = Hummingbird::create_resource_provider();
+    ASSERT_NE(provider, nullptr);
+    auto engine = Hummingbird::create_script_engine();
+    ASSERT_NE(engine, nullptr);
+    DocumentPipeline pipeline(&store, provider.get(), nullptr, std::move(engine));
+    RecordingGraphicsContext graphics;
+    Rect viewport{0, 0, 400, 300};
+
+    ASSERT_TRUE(pipeline.parse_html(html));
+    pipeline.apply_styles_and_layout(graphics, viewport, "https://example.dev");
+    pipeline.paint(graphics, {viewport, false, 0.0f});
+    EXPECT_NE(std::find(graphics.drawn_texts.begin(), graphics.drawn_texts.end(), "deepest-visible"),
+              graphics.drawn_texts.end());
+    EXPECT_NE(std::find(graphics.drawn_texts.begin(), graphics.drawn_texts.end(), "after-deep-tree"),
+              graphics.drawn_texts.end());
+    pipeline.reset();
+}
 
 TEST(DocumentPipelineTest, DispatchesLoadHandler) {
     const std::string html = R"HTML(
@@ -527,6 +555,54 @@ TEST(DocumentPipelineTest, KeydownAndKeyupRouteToDocumentWithKeyFields) {
     EXPECT_TRUE(painted_has("up:a"));
 }
 
+// `handled` means the document CLAIMED the key, and only `preventDefault()`
+// (or a focused field's own editing) does that. A listener that mirrors every
+// keystroke into a status line mutates the DOM on every key, and folding that
+// into `handled` stopped PageDown scrolling on any such page; review finding.
+TEST(DocumentPipelineTest, AKeydownMutationDoesNotClaimTheKeyButPreventDefaultDoes) {
+    const std::string html = R"HTML(
+<!doctype html>
+<html>
+  <body>
+    <p id="status">idle</p>
+    <script>
+      document.addEventListener('keydown', function(e) {
+        document.getElementById('status').textContent = 'saw:' + e.key;
+        if (e.key === 'PageUp') { e.preventDefault(); }
+      });
+    </script>
+  </body>
+</html>
+)HTML";
+
+    ResourceStore store;
+    auto provider = Hummingbird::create_resource_provider();
+    ASSERT_NE(provider, nullptr);
+    auto engine = Hummingbird::create_script_engine();
+    ASSERT_NE(engine, nullptr);
+
+    DocumentPipeline pipeline(&store, provider.get(), nullptr, std::move(engine));
+    RecordingGraphicsContext graphics;
+    Rect viewport{0, 0, 200, 200};
+    ASSERT_TRUE(pipeline.parse_html(html));
+    pipeline.apply_styles_and_layout(graphics, viewport, "https://example.dev");
+    pipeline.run_scripts();
+
+    Hummingbird::InputEvent page_down{};
+    page_down.type = Hummingbird::EventType::KeyDown;
+    page_down.key.key = Hummingbird::Key::PageDown;
+    auto mirrored = pipeline.handle_key_down(page_down, "https://example.dev");
+    EXPECT_TRUE(mirrored.mutated) << "the listener wrote the key into the status line";
+    EXPECT_FALSE(mirrored.handled) << "a mutation is not a claim: the default scroll must still follow";
+
+    Hummingbird::InputEvent page_up{};
+    page_up.type = Hummingbird::EventType::KeyDown;
+    page_up.key.key = Hummingbird::Key::PageUp;
+    auto cancelled = pipeline.handle_key_down(page_up, "https://example.dev");
+    EXPECT_TRUE(cancelled.mutated);
+    EXPECT_TRUE(cancelled.handled) << "preventDefault() is the claim";
+}
+
 TEST(DocumentPipelineTest, KeydownCarriesKeyCodeForDigitsSpaceAndPunctuation) {
     // Digits, space, and punctuation carry real key/code values, not key: ""
     // (T-KEY-FIELDS-COVERAGE-1, 7.7.4). `key` is the unshifted character; `code`
@@ -743,6 +819,161 @@ TEST(DocumentPipelineTest, SubmitEventPreventDefaultReported) {
     EXPECT_TRUE(result.mutated);  // the handler also set an attribute
 }
 
+// HTML "mutate action URL": a GET submission REPLACES the action's query with
+// the form data and keeps the fragment. It used to append to an existing query
+// (`?x=1&q=...`, which no browser sends) and wrote the query after a fragment,
+// where the server never sees it.
+TEST(DocumentPipelineTest, GetSubmissionReplacesTheActionQueryAndKeepsTheFragment) {
+    const std::string html = R"HTML(
+<html><body>
+  <form action="/search?stale=1&amp;x=2"><input id="replace" name="q" value="saturn v"></form>
+  <form action="/page#results"><input id="fragment" name="q" value="moon"></form>
+  <form action="/find?old=1#top"><input id="both" name="q" value="mars"></form>
+  <form action="/empty?old=1"><input id="nameless" value="dropped"></form>
+</body></html>
+)HTML";
+    Hummingbird::Engine::DocumentModel model;
+    ASSERT_TRUE(model.parse_html(html).ok);
+
+    std::function<const Hummingbird::DOM::Element*(const Hummingbird::DOM::Node*, std::string_view)> by_id =
+        [&](const Hummingbird::DOM::Node* node, std::string_view id) -> const Hummingbird::DOM::Element* {
+        if (const auto* element = dynamic_cast<const Hummingbird::DOM::Element*>(node)) {
+            if (const auto* value = element->find_attribute("id"); value && *value == id) return element;
+        }
+        for (const auto& child : node->get_children()) {
+            if (const auto* found = by_id(child.get(), id)) return found;
+        }
+        return nullptr;
+    };
+    const auto submit = [&](std::string_view id) {
+        const auto* input = by_id(model.dom_root(), id);
+        EXPECT_NE(input, nullptr) << id;
+        auto submission = input ? model.build_form_submission(*input, "https://example.dev/start?from=here")
+                                : std::optional<Hummingbird::Engine::FormSubmission>{};
+        return submission ? submission->url : std::string("<none>");
+    };
+
+    EXPECT_EQ(submit("replace"), "https://example.dev/search?q=saturn+v");
+    EXPECT_EQ(submit("fragment"), "https://example.dev/page?q=moon#results");
+    EXPECT_EQ(submit("both"), "https://example.dev/find?q=mars#top");
+    // No successful controls still replaces the query — with an empty one.
+    EXPECT_EQ(submit("nameless"), "https://example.dev/empty?");
+}
+
+// seznam.cz's search, as Hummingbird receives it (fetched 2026-11-15). Both
+// forms are verbatim from https://www.seznam.cz/, in page order: the sticky
+// header's form first (inside its wrappers, the outer one `display:none`
+// inline, as served), then the main one; each has a `q` field, three hidden
+// inputs and a nameless `<button type="submit">` wrapping an SVG. The CSS is the
+// page's own rules for the main form (static-variable-default-skin.min.css),
+// verbatim except that the colour-only rules are left out. The placeholder's
+// "á" is spelled as bytes (`\xC3\xA1`) so the literal is UTF-8 on every
+// compiler. T-SEZNAM-SEARCH-E2E-1.
+const std::string& seznam_search_page() {
+    static const std::string html =
+        R"HTML(<!DOCTYPE html>
+<html lang="cs"><head><meta charSet="utf-8"/><style>
+.blind{position:absolute;left:-312.5rem;top:auto;width:.0625rem;height:.0625rem;overflow:hidden}
+.szn-input-with-suggest-list__suggest-list-container{position:absolute;bottom:-.25rem;z-index:200;width:calc(100% - 6rem);height:0;text-align:left}
+.sticky-header-search__form .szn-input-with-suggest-list__suggest-list-container{width:calc(100% - 4rem)}
+.ogm-search{width:100%;max-width:41.125rem}
+.ogm-search .ogm-search__wrapper{margin-bottom:1.5rem}
+.ogm-search .ogm-search__wrapper form{position:relative;height:3.25rem}
+.ogm-search .ogm-search-form__button{position:absolute;left:auto;right:0;top:0;border-radius:0 28px 28px 0;width:6rem;height:3.25rem;font-size:1rem;line-height:1.25rem}
+.ogm-search .search-form__input{position:relative;left:0;top:0;border-right:none;border-radius:28px 0 0 28px;padding:0 1.5rem;width:100%;height:100%;font-size:1.125rem;line-height:1.5rem;outline:none;caret-color:var(--primary-1-2)}
+.ogm-search .search-form__input-wrap{display:block;position:static;margin:0 6rem 0 0;height:100%}
+.d-flex{display:-ms-flexbox;display:flex}
+.justify-content-center{-ms-flex-pack:center;justify-content:center}
+.align-items-center{-ms-flex-align:center;align-items:center}
+.w-6{width:1.5rem}
+.h-6{height:1.5rem}
+</style></head><body><div class="position-absolute ogm-sticky-header__search-wrapper" style="display:none"><div class="sticky-header-search ogm-sticky-header__search">)HTML"
+        R"HTML(<form class="sticky-header-search__form" action="https://search.seznam.cz/" data-dot="search-form-ribbon"><label><span class="blind">Hledej v internetu:</span><input class="szn-input-with-suggest-list sticky-header-search__input input" enterKeyHint="search" name="q" value="" placeholder="Najdu tam, co nezn)HTML"
+        "\xC3\xA1"
+        R"HTML(m" autoComplete="off" aria-label="Vyhledat"/></label><input type="hidden" name="oq" value=""/><input type="hidden" name="aq" value="-1"/><input type="hidden" name="sourceid" value="szn-HP"/><div class="szn-input-with-suggest-list__suggest-list-container ph-no-capture"></div><button type="submit" data-dot="search-button-ribbon" class="sticky-header-search__button button button--submit button--with-input" title="Vyhledat" ga-action="search" ga-input-type="sticky"><svg class="w-6 h-6 color-neutral-6-2" viewBox="0 0 24 24"><path d="M9.387 16.325c-1.901 0-3.514-.662-4.838-1.987-1.324-1.324-1.987-2.937-1.987-4.838 0-1.902.663-3.515 1.987-4.839 1.324-1.324 2.937-1.986 4.838-1.986 1.902 0 3.515.662 4.839 1.986 1.324 1.324 1.986 2.937 1.986 4.839 0 .752-.107 1.446-.321 2.082a5.894 5.894 0 0 1-.866 1.675l5.487 5.502c.25.258.375.57.375.933 0 .363-.13.67-.389.919-.249.249-.558.374-.926.374s-.677-.125-.926-.374l-5.473-5.473c-.49.362-1.058.65-1.704.865a6.56 6.56 0 0 1-2.082.322Zm0-2.65c1.166 0 2.153-.405 2.962-1.214.809-.809 1.213-1.796 1.213-2.961 0-1.165-.404-2.153-1.213-2.962-.81-.809-1.796-1.213-2.962-1.213-1.165 0-2.152.404-2.961 1.213-.809.81-1.213 1.797-1.213 2.962 0 1.165.404 2.152 1.213 2.961.81.81 1.796 1.214 2.961 1.214Z" fill="currentColor"></path></svg></button></form></div></div>)HTML"
+        R"HTML(<div class="ogm-search"><div class="ogm-search__wrapper"><form action="https://search.seznam.cz/" data-dot="search-form" class="ogm-search__form"><div class="search-form__input-wrap"><label><span class="blind">Hledej v internetu:</span><input class="szn-input-with-suggest-list search-form__input input" enterKeyHint="search" name="q" value="" placeholder="Najdu tam, co nezn)HTML"
+        "\xC3\xA1"
+        R"HTML(m" autoComplete="off" aria-label="Vyhledat"/></label><input type="hidden" name="oq" value=""/><input type="hidden" name="aq" value="-1"/><input type="hidden" name="sourceid" value="szn-HP"/><div class="szn-input-with-suggest-list__suggest-list-container ph-no-capture"></div></div><button class="ogm-search-form__button button button--submit button--with-input d-flex align-items-center justify-content-center" type="submit" ga-action="search" ga-input-type="header" data-dot="search-button"><svg class="w-6 h-6 color-neutral-6-2" viewBox="0 0 24 24"><path d="M9.387 16.325c-1.901 0-3.514-.662-4.838-1.987-1.324-1.324-1.987-2.937-1.987-4.838 0-1.902.663-3.515 1.987-4.839 1.324-1.324 2.937-1.986 4.838-1.986 1.902 0 3.515.662 4.839 1.986 1.324 1.324 1.986 2.937 1.986 4.839 0 .752-.107 1.446-.321 2.082a5.894 5.894 0 0 1-.866 1.675l5.487 5.502c.25.258.375.57.375.933 0 .363-.13.67-.389.919-.249.249-.558.374-.926.374s-.677-.125-.926-.374l-5.473-5.473c-.49.362-1.058.65-1.704.865a6.56 6.56 0 0 1-2.082.322Zm0-2.65c1.166 0 2.153-.405 2.962-1.214.809-.809 1.213-1.796 1.213-2.961 0-1.165-.404-2.153-1.213-2.962-.81-.809-1.796-1.213-2.962-1.213-1.165 0-2.152.404-2.961 1.213-.809.81-1.213 1.797-1.213 2.962 0 1.165.404 2.152 1.213 2.961.81.81 1.796 1.214 2.961 1.214Z" fill="currentColor"></path></svg></button></form></div></div></body></html>)HTML";
+    return html;
+}
+
+// "počasí praha", as the UTF-8 bytes a keyboard's text event delivers. Split
+// after each escape: `\x8Das` would otherwise read as one hex escape.
+constexpr const char* kSeznamQuery = "po\xC4\x8D"
+                                     "as\xC3\xAD praha";
+
+// What Chrome requests for that form (derived from HTML's form submission
+// algorithm, not captured from Chrome): GET (no `method`), the action's URL
+// with its query replaced by the form data set in tree order: q, then the three
+// hidden inputs; the nameless button contributes nothing. The document is UTF-8,
+// so the query is UTF-8 percent-encoded with `+` for the space.
+constexpr const char* kSeznamResultsUrl =
+    "https://search.seznam.cz/?q=po%C4%8Das%C3%AD+praha&oq=&aq=-1&sourceid=szn-HP";
+
+TEST(DocumentPipelineTest, SeznamSearchSubmitsTheTypedCzechQueryOnEnter) {
+    ResourceStore store;
+    auto provider = Hummingbird::create_resource_provider();
+    ASSERT_NE(provider, nullptr);
+    DocumentPipeline pipeline(&store, provider.get(), nullptr, Hummingbird::create_script_engine());
+    RecordingGraphicsContext graphics;
+    const Rect viewport{0, 0, 1280, 800};
+    const std::string base = "https://www.seznam.cz/";
+
+    ASSERT_TRUE(pipeline.parse_html(seznam_search_page()));
+    pipeline.apply_styles_and_layout(graphics, viewport, base);
+    pipeline.run_scripts();
+
+    // Click the main field where it is laid out, then type.
+    const auto field = center_by_class(pipeline.render_root(), "search-form__input");
+    ASSERT_TRUE(field.has_value());
+    ASSERT_TRUE(pipeline.focus_input_at({*field, viewport, base, 0.0f, 1}));
+    pipeline.handle_text_input(kSeznamQuery);
+    ASSERT_EQ(pipeline.focused_input_value().value_or("<none>"), kSeznamQuery);
+
+    // Enter in a single-line field submits its form (implicit submission).
+    Hummingbird::InputEvent enter{};
+    enter.type = Hummingbird::EventType::KeyDown;
+    enter.key.key = Hummingbird::Key::Enter;
+    auto result = pipeline.handle_key_down(enter, base);
+    ASSERT_TRUE(result.submitted_form.has_value());
+    EXPECT_EQ(result.submitted_form->method, Hummingbird::Engine::FormSubmitMethod::Get);
+    EXPECT_EQ(result.submitted_form->url, kSeznamResultsUrl);
+    // The main form, not the sticky header's twin that comes first in the page.
+    ASSERT_NE(result.submitted_form->form_element, nullptr);
+    EXPECT_EQ(*result.submitted_form->form_element->find_attribute("data-dot"), "search-form");
+}
+
+TEST(DocumentPipelineTest, SeznamSearchButtonSubmitsTheTypedCzechQuery) {
+    ResourceStore store;
+    auto provider = Hummingbird::create_resource_provider();
+    ASSERT_NE(provider, nullptr);
+    DocumentPipeline pipeline(&store, provider.get(), nullptr, Hummingbird::create_script_engine());
+    RecordingGraphicsContext graphics;
+    const Rect viewport{0, 0, 1280, 800};
+    const std::string base = "https://www.seznam.cz/";
+
+    ASSERT_TRUE(pipeline.parse_html(seznam_search_page()));
+    pipeline.apply_styles_and_layout(graphics, viewport, base);
+    pipeline.run_scripts();
+
+    const auto field = center_by_class(pipeline.render_root(), "search-form__input");
+    ASSERT_TRUE(field.has_value());
+    ASSERT_TRUE(pipeline.focus_input_at({*field, viewport, base, 0.0f, 1}));
+    pipeline.handle_text_input(kSeznamQuery);
+
+    // A click at the button's centre, where the magnifier SVG sits (the hit
+    // test resolves the button whichever of the two it reaches first). The app
+    // clears focus before it looks for a submit control, so do the same: the
+    // commit must not lose the typed value.
+    const auto button = center_by_class(pipeline.render_root(), "ogm-search-form__button");
+    ASSERT_TRUE(button.has_value());
+    ASSERT_TRUE(pipeline.clear_input_focus());
+    auto submission = pipeline.submit_form_at({*button, viewport, base, 0.0f, 1});
+    ASSERT_TRUE(submission.has_value());
+    EXPECT_EQ(submission->method, Hummingbird::Engine::FormSubmitMethod::Get);
+    EXPECT_EQ(submission->url, kSeznamResultsUrl);
+}
+
 TEST(DocumentPipelineTest, TodoDemoAssetsDriveTheFullFlow) {
     // End-to-end check of the shipped interactive demo (assets/stub/pages/todo.*):
     // the external script builds the seeded list, and Enter adds a new todo.
@@ -777,11 +1008,32 @@ TEST(DocumentPipelineTest, TodoDemoAssetsDriveTheFullFlow) {
         return source;
     });
 
+    // Searches the painted text as a STREAM rather than looking for one draw
+    // call that happens to contain the whole phrase.
+    //
+    // The engine already emits one `draw_text` per word — this page paints
+    // `[Tick] [ ] [the] [ ] [checkbox] ...` throughout — and this assertion
+    // passed only because the todo label was an inline `<span>`, the one
+    // remaining shape that drew its run whole. Blockifying flex items moved it
+    // onto the same path as everything else and the exact-match broke, though
+    // the text still painted, in the right place, in the right order.
+    //
+    // The question this test is asking is "did the seeded todo reach the
+    // screen", not "in how many calls", so it should not have been able to fail
+    // for that reason. Joining is deliberate rather than lax: the runs are
+    // concatenated in paint order, so the phrase only appears if those words
+    // were painted, adjacent, in sequence.
+    //
+    // The per-call granularity is its own defect — it breaks shaping and
+    // kerning across a run and multiplies draw calls — and is filed as
+    // T-RENDER-TEXT-RUN-PER-WORD-1 rather than absorbed here.
     const auto painted_has = [&](const char* text) {
         graphics.drawn_texts.clear();
         pipeline.apply_styles_and_layout(graphics, viewport, base);
         pipeline.paint(graphics, {viewport, false, 0.0f});
-        return std::find(graphics.drawn_texts.begin(), graphics.drawn_texts.end(), text) != graphics.drawn_texts.end();
+        std::string painted;
+        for (const auto& run : graphics.drawn_texts) painted += run;
+        return painted.find(text) != std::string::npos;
     };
 
     // The external script seeded two todos via createElement/appendChild.
@@ -1621,19 +1873,27 @@ TEST(DocumentPipelineTest, MissingApiTelemetryIsReadableAtDocumentEnd) {
     EXPECT_EQ(touched, (std::vector<std::string>{"XMLHttpRequest", "matchMedia"}));
 }
 
-// The counters' blind spot, pinned so it cannot be forgotten when M12 reads
-// them: the fail-soft prelude stubs GLOBALS THAT GET CALLED. A missing
-// *property* is invisible — it reads as undefined and throws at the use site
-// with nothing reported. `document.body` was exactly this shape, and a fixture
-// author found it while the telemetry did not. Any count these produce is a
-// lower bound (T-DOM-DOCUMENT-BODY-1, story 9.5.2).
-TEST(DocumentPipelineTest, MissingApiTelemetryCannotSeeAbsentProperties) {
+// This test used to pin the counters' BLIND SPOT — the fail-soft prelude stubs
+// globals that get CALLED, so a missing *property* read as undefined and threw
+// at the use site with nothing reported. Its failure message said: "if this ever
+// reports something, property-level telemetry has been added and 9.5.2's 'lower
+// bound' caveat can be relaxed."
+//
+// Story 10.0.4 added it, and this test failed exactly as instructed. Inverted
+// rather than deleted, because the capability is worth pinning in the same place
+// the gap was: a sentinel at the END of each watched object's prototype chain
+// reports reads that missed everything real. Four gaps of this shape
+// (document.body, window.console, location.pathname, a.href) were each found by
+// hand-reading logs before it existed.
+TEST(DocumentPipelineTest, MissingApiTelemetrySeesAbsentProperties) {
     const std::string html = R"HTML(
 <html><body>
   <script>
-    // A property this engine does not implement. Nothing is reported, and the
-    // page silently takes the wrong branch instead.
+    // A property this engine does not implement, read off `document` and off an
+    // ordinary element. Both are now named rather than silently undefined.
     if (typeof document.hbNotARealProperty === 'undefined') { var noted = true; }
+    var el = document.createElement('div');
+    var w = el.hbAlsoNotReal;
   </script>
 </body></html>
 )HTML";
@@ -1649,9 +1909,13 @@ TEST(DocumentPipelineTest, MissingApiTelemetryCannotSeeAbsentProperties) {
     pipeline.apply_styles_and_layout(graphics, viewport, "https://telemetry.test/props");
     pipeline.run_scripts();
 
-    EXPECT_TRUE(pipeline.missing_apis().empty())
-        << "if this ever reports something, property-level telemetry has been added "
-           "and 9.5.2's 'lower bound' caveat can be relaxed";
+    const auto touched = pipeline.missing_apis();
+    EXPECT_NE(std::find(touched.begin(), touched.end(), "document.hbNotARealProperty (undefined property read)"),
+              touched.end())
+        << "a missing document property must be named";
+    EXPECT_NE(std::find(touched.begin(), touched.end(), "Element.hbAlsoNotReal (undefined property read)"),
+              touched.end())
+        << "a missing element property must be named";
 }
 
 // T-RESOURCE-REF-1 / T-CRASH-IMAGE-HEAVY-PAGE-1: the regression test for the
@@ -1834,4 +2098,540 @@ TEST(DocumentPipelineTest, AnImageReservesItsIntrinsicSizeDuringLayout) {
     ASSERT_NE(after, nullptr);
     EXPECT_GE(after->get_rect().y, hero->get_rect().y + hero->get_rect().height)
         << "content after an image must clear it";
+}
+
+// --- the scroll event and its throttle (story 10.2.2) ------------------------
+//
+// The throttle is the load-bearing part. An unthrottled scroll event on a
+// whole-document-relayout engine is a hang, not a feature: a single wheel
+// gesture produces many offset changes, and firing a listener for each would
+// run the page's handler dozens of times per gesture.
+//
+// It is enforced by DIFFING scroll positions once per frame rather than by
+// counting events at each place a scroll can originate, so these tests drive
+// the offset directly and then ask how many events came out.
+TEST(DocumentPipelineTest, ScrollEventFiresOncePerFrameNotOncePerMove) {
+    const std::string html = R"HTML(
+<!doctype html>
+<html>
+  <head><style>
+    body { margin: 0; padding: 0; }
+    #pane { width: 100px; height: 100px; overflow: auto; }
+    #tall { height: 900px; }
+  </style></head>
+  <body>
+    <div id="pane"><div id="tall"></div></div>
+    <p id="count">0</p>
+    <script>
+      window.__scrolls = 0;
+      document.getElementById('pane').addEventListener('scroll', function () {
+        window.__scrolls += 1;
+        document.getElementById('count').textContent = String(window.__scrolls);
+      });
+    </script>
+  </body>
+</html>
+)HTML";
+
+    ResourceStore store;
+    auto provider = Hummingbird::create_resource_provider();
+    ASSERT_NE(provider, nullptr);
+    auto engine = Hummingbird::create_script_engine();
+    ASSERT_NE(engine, nullptr);
+
+    DocumentPipeline pipeline(&store, provider.get(), nullptr, std::move(engine));
+    TestGraphicsContext graphics;
+    Rect viewport{0, 0, 200, 200};
+
+    ASSERT_TRUE(pipeline.parse_html(html));
+    pipeline.apply_styles_and_layout(graphics, viewport, "https://example.dev");
+    // run_scripts reports whether the DOM MUTATED, and registering a listener
+    // does not — so its return value says nothing here.
+    (void)pipeline.run_scripts();
+    pipeline.apply_styles_and_layout(graphics, viewport, "https://example.dev");
+
+    // The listener is registered but nothing has moved: no event.
+    EXPECT_FALSE(pipeline.dispatch_scroll_events().handled) << "an unmoved document must not fire scroll";
+
+    // Find the pane and move it SEVERAL times, as one wheel gesture would.
+    const auto* root = pipeline.render_root();
+    ASSERT_NE(root, nullptr);
+    std::function<Hummingbird::Layout::RenderObject*(const Hummingbird::Layout::RenderObject*)> find_pane =
+        [&](const Hummingbird::Layout::RenderObject* node) -> Hummingbird::Layout::RenderObject* {
+        if (!node) return nullptr;
+        if (const auto* element = dynamic_cast<const Hummingbird::DOM::Element*>(node->get_dom_node())) {
+            if (const auto* id = element->find_attribute("id"); id && *id == "pane") {
+                return const_cast<Hummingbird::Layout::RenderObject*>(node);
+            }
+        }
+        for (const auto& child : node->get_children()) {
+            if (auto* found = find_pane(child.get())) return found;
+        }
+        return nullptr;
+    };
+    auto* pane = find_pane(root);
+    ASSERT_NE(pane, nullptr);
+
+    pane->set_scroll_offset(Point{0.0f, 10.0f});
+    pane->set_scroll_offset(Point{0.0f, 20.0f});
+    pane->set_scroll_offset(Point{0.0f, 30.0f});
+
+    // Three moves, ONE frame, one event.
+    const auto first_frame = pipeline.dispatch_scroll_events();
+    EXPECT_TRUE(first_frame.handled);
+    EXPECT_TRUE(first_frame.mutated) << "the scroll listener did not update the count";
+    ASSERT_NE(pipeline.render_root(), nullptr);
+    const auto* count_after_first = find_render_by_id(pipeline.render_root(), "count");
+    ASSERT_NE(count_after_first, nullptr);
+    const auto read_count = [&]() -> std::string {
+        const auto* element = dynamic_cast<const Hummingbird::DOM::Element*>(count_after_first->get_dom_node());
+        if (!element || element->get_children().empty()) return {};
+        const auto* text = dynamic_cast<const Hummingbird::DOM::Text*>(element->get_children().front().get());
+        return text ? text->get_text() : std::string{};
+    };
+    EXPECT_EQ(read_count(), "1");
+
+    // A frame in which nothing moved fires nothing — the throttle must not
+    // become "fire every frame once anything has ever scrolled".
+    EXPECT_FALSE(pipeline.dispatch_scroll_events().handled) << "a still frame must not fire scroll";
+
+    // Moving again is a new frame and a new event.
+    pane->set_scroll_offset(Point{0.0f, 60.0f});
+    const auto second_frame = pipeline.dispatch_scroll_events();
+    EXPECT_TRUE(second_frame.handled);
+    EXPECT_TRUE(second_frame.mutated);
+    EXPECT_EQ(read_count(), "2");
+}
+
+TEST(DocumentPipelineTest, ANewDocumentDoesNotInheritScrollEventState) {
+    ResourceStore store;
+    auto provider = Hummingbird::create_resource_provider();
+    ASSERT_NE(provider, nullptr);
+    auto engine = Hummingbird::create_script_engine();
+    ASSERT_NE(engine, nullptr);
+
+    DocumentPipeline pipeline(&store, provider.get(), nullptr, std::move(engine));
+    TestGraphicsContext graphics;
+    const Rect viewport{0, 0, 200, 200};
+    const std::string tall_document = "<html><body style='margin:0'><div style='height:900px'></div></body></html>";
+
+    ASSERT_TRUE(pipeline.parse_html(tall_document));
+    pipeline.apply_styles_and_layout(graphics, viewport, "https://example.dev/old");
+    pipeline.sync_viewport_scroll(viewport, {0.0f, 120.0f});
+    ASSERT_TRUE(pipeline.dispatch_scroll_events().handled);
+
+    pipeline.reset();
+    ASSERT_TRUE(pipeline.parse_html("<html><body style='margin:0'>new</body></html>"));
+    pipeline.apply_styles_and_layout(graphics, viewport, "https://example.dev/new");
+    EXPECT_FALSE(pipeline.dispatch_scroll_events().handled)
+        << "the new page fired a synthetic scroll event from the old page's position";
+}
+
+// has_unflushed_scroll (S007) is the flush's diff WITHOUT the flush. The Tab
+// asks it after timers and animation frames run, to repaint a pane a callback
+// moved, while the `scroll` event waits for the next frame's flush. So it must
+// (1) see every move the flush would see, (2) fire nothing, and (3) leave the
+// recorded positions alone, or the next flush would miss the event.
+namespace {
+constexpr const char* kTwoPanesHtml = R"HTML(
+<!doctype html>
+<html>
+  <head><style>
+    body { margin: 0; padding: 0; }
+    .pane { width: 100px; height: 100px; overflow: auto; }
+    .tall { height: 900px; }
+    #page { height: 2000px; }
+  </style></head>
+  <body>
+    <div id="a" class="pane"><div class="tall"></div></div>
+    <div id="b" class="pane"><div class="tall"></div></div>
+    <p id="count">0</p>
+    <div id="page"></div>
+    <script>
+      window.__scrolls = 0;
+      document.getElementById('a').addEventListener('scroll', function () {
+        window.__scrolls += 1;
+        document.getElementById('count').textContent = String(window.__scrolls);
+        // A listener that scrolls another pane: per 10.2.2 that pane's event
+        // belongs to the NEXT frame.
+        document.getElementById('b').scrollTop = 40;
+      });
+    </script>
+  </body>
+</html>
+)HTML";
+
+struct TwoPanesFixture {
+    ResourceStore store;
+    std::unique_ptr<Hummingbird::IResourceProvider> provider = Hummingbird::create_resource_provider();
+    std::unique_ptr<DocumentPipeline> pipeline;
+    TestGraphicsContext graphics;
+    Rect viewport{0, 0, 200, 200};
+
+    bool load() {
+        pipeline =
+            std::make_unique<DocumentPipeline>(&store, provider.get(), nullptr, Hummingbird::create_script_engine());
+        if (!pipeline->parse_html(kTwoPanesHtml)) return false;
+        pipeline->apply_styles_and_layout(graphics, viewport, "https://example.dev");
+        (void)pipeline->run_scripts();
+        pipeline->apply_styles_and_layout(graphics, viewport, "https://example.dev");
+        return pipeline->render_root() != nullptr;
+    }
+    Hummingbird::Layout::RenderObject* box(std::string_view id) const {
+        return const_cast<Hummingbird::Layout::RenderObject*>(find_render_by_id(pipeline->render_root(), id));
+    }
+    // The listener's counter, read from the DOM (not the render tree, which a
+    // mutation would make stale).
+    std::string scroll_count() const {
+        const auto* count = box("count");
+        const auto* element = count ? dynamic_cast<const Hummingbird::DOM::Element*>(count->get_dom_node()) : nullptr;
+        if (!element || element->get_children().empty()) return {};
+        const auto* text = dynamic_cast<const Hummingbird::DOM::Text*>(element->get_children().front().get());
+        return text ? text->get_text() : std::string{};
+    }
+};
+}  // namespace
+
+TEST(DocumentPipelineTest, HasUnflushedScrollSeesAPaneMoveWithoutFiringItsEvent) {
+    TwoPanesFixture page;
+    ASSERT_TRUE(page.load());
+    auto* pane = page.box("a");
+    ASSERT_NE(pane, nullptr);
+
+    EXPECT_FALSE(page.pipeline->has_unflushed_scroll()) << "nothing has moved yet";
+
+    pane->set_scroll_offset(Point{0.0f, 30.0f});
+    EXPECT_TRUE(page.pipeline->has_unflushed_scroll());
+    EXPECT_TRUE(page.pipeline->has_unflushed_scroll()) << "asking twice must give the same answer";
+    EXPECT_EQ(page.scroll_count(), "0") << "the query ran the scroll listener";
+
+    // The query left the recorded positions alone, so the flush still fires.
+    const auto flushed = page.pipeline->dispatch_scroll_events();
+    EXPECT_TRUE(flushed.handled) << "the query consumed the move the flush should have fired";
+    page.pipeline->apply_styles_and_layout(page.graphics, page.viewport, "https://example.dev");
+    EXPECT_EQ(page.scroll_count(), "1");
+}
+
+TEST(DocumentPipelineTest, HasUnflushedScrollIsFalseAfterAFlushUnlessAListenerMovedSomethingElse) {
+    TwoPanesFixture page;
+    ASSERT_TRUE(page.load());
+    page.box("a")->set_scroll_offset(Point{0.0f, 30.0f});
+
+    // The flush fires a's listener, which writes b.scrollTop. b's move is
+    // recorded neither as flushed nor as fired: it is next frame's event, and
+    // the query has to report it so the Tab repaints b now.
+    ASSERT_TRUE(page.pipeline->dispatch_scroll_events().handled);
+    EXPECT_TRUE(page.pipeline->has_unflushed_scroll()) << "b, moved by a's listener, waits for the next flush";
+
+    ASSERT_TRUE(page.pipeline->dispatch_scroll_events().handled);
+    EXPECT_FALSE(page.pipeline->has_unflushed_scroll()) << "a still frame after a flush has nothing unflushed";
+    EXPECT_FALSE(page.pipeline->dispatch_scroll_events().handled) << "and the flush agrees";
+}
+
+TEST(DocumentPipelineTest, HasUnflushedScrollCoversThePageAndEmptyDocuments) {
+    TwoPanesFixture page;
+    // No document yet: no render tree, nothing to diff.
+    page.pipeline = std::make_unique<DocumentPipeline>(&page.store, page.provider.get(), nullptr,
+                                                       Hummingbird::create_script_engine());
+    EXPECT_FALSE(page.pipeline->has_unflushed_scroll());
+
+    ASSERT_TRUE(page.load());
+    // The page itself (the Tab's viewport offset), not only panes.
+    page.pipeline->sync_viewport_scroll(page.viewport, {0.0f, 120.0f});
+    EXPECT_TRUE(page.pipeline->has_unflushed_scroll()) << "a page scroll is a scroll too";
+    ASSERT_TRUE(page.pipeline->dispatch_scroll_events().handled);
+    EXPECT_FALSE(page.pipeline->has_unflushed_scroll());
+
+    // A new document starts with nothing unflushed, even though the old one
+    // was left scrolled.
+    page.pipeline->reset();
+    ASSERT_TRUE(page.pipeline->parse_html("<html><body style='margin:0'>new</body></html>"));
+    page.pipeline->apply_styles_and_layout(page.graphics, page.viewport, "https://example.dev/new");
+    EXPECT_FALSE(page.pipeline->has_unflushed_scroll());
+}
+
+// A pane's scroll position must survive a DOM mutation.
+//
+// Story 10.2.1 moved scroll offsets ONTO the render objects, and the render tree
+// is rebuilt wholesale on every DOM mutation — so a fresh tree starts unscrolled.
+// The VIEWPORT was re-synced from the Tab afterwards, but nothing did the same
+// for per-box offsets, so every pane silently jumped back to the top whenever
+// script touched the DOM.
+//
+// That is not a corner case: it is any page with a scroll handler that updates
+// something (a progress bar, a sticky header, a "load more" counter). The symptom
+// is violent — the pane resets, which fires another scroll event, whose handler
+// mutates again — so it presents as jitter rather than as a lost position.
+TEST(DocumentPipelineTest, APanesScrollPositionSurvivesADomMutation) {
+    const std::string html = R"HTML(
+<!doctype html>
+<html>
+  <head><style>
+    body { margin: 0; padding: 0; }
+    #pane { width: 100px; height: 100px; overflow: auto; }
+    #tall { height: 900px; }
+  </style></head>
+  <body>
+    <div id="pane"><div id="tall"></div></div>
+    <p id="log">idle</p>
+  </body>
+</html>
+)HTML";
+
+    ResourceStore store;
+    auto provider = Hummingbird::create_resource_provider();
+    ASSERT_NE(provider, nullptr);
+    auto engine = Hummingbird::create_script_engine();
+    ASSERT_NE(engine, nullptr);
+
+    DocumentPipeline pipeline(&store, provider.get(), nullptr, std::move(engine));
+    TestGraphicsContext graphics;
+    Rect viewport{0, 0, 200, 200};
+
+    ASSERT_TRUE(pipeline.parse_html(html));
+    pipeline.apply_styles_and_layout(graphics, viewport, "https://example.dev");
+
+    const auto find_pane = [&]() -> Hummingbird::Layout::RenderObject* {
+        return const_cast<Hummingbird::Layout::RenderObject*>(find_render_by_id(pipeline.render_root(), "pane"));
+    };
+
+    auto* pane = find_pane();
+    ASSERT_NE(pane, nullptr);
+    ASSERT_GT(pane->scroll_range().y, 0.0f) << "the pane must be scrollable, or the case is vacuous";
+    pane->set_scroll_offset(Point{0.0f, 300.0f});
+    ASSERT_FLOAT_EQ(pane->scroll_offset().y, 300.0f);
+
+    // A rebuild — which is what every DOM mutation causes.
+    pipeline.apply_styles_and_layout(graphics, viewport, "https://example.dev");
+
+    auto* after = find_pane();
+    ASSERT_NE(after, nullptr);
+    // The render tree really was replaced, or the case is vacuous.
+    ASSERT_NE(after, pane) << "the tree must have been rebuilt for this to test anything";
+    EXPECT_FLOAT_EQ(after->scroll_offset().y, 300.0f) << "a rebuild must not scroll the pane back to the top";
+
+    // And a rebuild whose content SHRANK past the stored offset re-clamps rather
+    // than restoring an impossible position. Mutate the reported input itself:
+    // the old 900px child leaves 800px of travel; 150px leaves only 50px.
+    const auto* tall_render = find_render_by_id(pipeline.render_root(), "tall");
+    ASSERT_NE(tall_render, nullptr);
+    auto* tall_element = const_cast<Hummingbird::DOM::Element*>(
+        dynamic_cast<const Hummingbird::DOM::Element*>(tall_render->get_dom_node()));
+    ASSERT_NE(tall_element, nullptr);
+    tall_element->set_attribute("style", "height: 150px");
+    pipeline.apply_styles_and_layout(graphics, viewport, "https://example.dev");
+    auto* again = find_pane();
+    ASSERT_NE(again, nullptr);
+    ASSERT_LT(again->scroll_range().y, 300.0f) << "the fixture did not shrink past the stored offset";
+    EXPECT_FLOAT_EQ(again->scroll_offset().y, again->scroll_range().y)
+        << "the restored offset was not clamped to the new range";
+}
+
+// The counterpart: a NEW document starts at the top. Scroll positions belong to
+// the document that was scrolled, not to the pipeline that outlives it.
+TEST(DocumentPipelineTest, ANewDocumentStartsUnscrolled) {
+    const std::string html = R"HTML(
+<!doctype html>
+<html>
+  <head><style>
+    body { margin: 0; padding: 0; }
+    #pane { width: 100px; height: 100px; overflow: auto; }
+    #tall { height: 900px; }
+  </style></head>
+  <body><div id="pane"><div id="tall"></div></div></body>
+</html>
+)HTML";
+
+    ResourceStore store;
+    auto provider = Hummingbird::create_resource_provider();
+    ASSERT_NE(provider, nullptr);
+    auto engine = Hummingbird::create_script_engine();
+    ASSERT_NE(engine, nullptr);
+
+    DocumentPipeline pipeline(&store, provider.get(), nullptr, std::move(engine));
+    TestGraphicsContext graphics;
+    Rect viewport{0, 0, 200, 200};
+
+    const auto find_pane = [&]() -> Hummingbird::Layout::RenderObject* {
+        std::function<Hummingbird::Layout::RenderObject*(const Hummingbird::Layout::RenderObject*)> visit =
+            [&](const Hummingbird::Layout::RenderObject* node) -> Hummingbird::Layout::RenderObject* {
+            if (!node) return nullptr;
+            if (const auto* element = dynamic_cast<const Hummingbird::DOM::Element*>(node->get_dom_node())) {
+                if (const auto* id = element->find_attribute("id"); id && *id == "pane") {
+                    return const_cast<Hummingbird::Layout::RenderObject*>(node);
+                }
+            }
+            for (const auto& child : node->get_children()) {
+                if (auto* found = visit(child.get())) return found;
+            }
+            return nullptr;
+        };
+        return visit(pipeline.render_root());
+    };
+
+    ASSERT_TRUE(pipeline.parse_html(html));
+    pipeline.apply_styles_and_layout(graphics, viewport, "https://example.dev");
+    auto* pane = find_pane();
+    ASSERT_NE(pane, nullptr);
+    pane->set_scroll_offset(Point{0.0f, 300.0f});
+
+    // The full navigation sequence: reset THEN parse. `reset` must run while the
+    // DOM arena is still alive (see DocumentPipeline::reset), so parsing a second
+    // document without it is not a supported shortcut.
+    pipeline.reset();
+    ASSERT_TRUE(pipeline.parse_html(html));
+    pipeline.apply_styles_and_layout(graphics, viewport, "https://example.dev");
+
+    auto* fresh = find_pane();
+    ASSERT_NE(fresh, nullptr);
+    EXPECT_FLOAT_EQ(fresh->scroll_offset().y, 0.0f) << "a new document must start at the top";
+}
+
+namespace {
+// The laid-out width of the element with `id`, or -1 when it has no box.
+float laid_out_width(const DocumentPipeline& pipeline, std::string_view id) {
+    std::function<float(const Hummingbird::Layout::RenderObject*)> find =
+        [&](const Hummingbird::Layout::RenderObject* box) -> float {
+        if (!box) return -1.0f;
+        const auto* element = dynamic_cast<const Hummingbird::DOM::Element*>(box->get_dom_node());
+        if (element) {
+            const auto* value = element->find_attribute("id");
+            if (value && *value == id) return box->get_rect().width;
+        }
+        for (const auto& child : box->get_children()) {
+            const float width = find(child.get());
+            if (width >= 0.0f) return width;
+        }
+        return -1.0f;
+    };
+    return find(pipeline.render_root());
+}
+
+// What Tab::relayout_if_viewport_changed does with a new window size.
+void resize_like_the_tab(DocumentPipeline& pipeline, Hummingbird::IGraphicsContext& graphics, const Rect& viewport) {
+    if (pipeline.needs_restyle_for_viewport(viewport)) {
+        pipeline.apply_styles_and_layout(graphics, viewport, "https://example.dev");
+    } else {
+        pipeline.relayout(graphics, viewport);
+    }
+}
+}  // namespace
+
+// T-CSS-VIEWPORT-UNITS-1, the resize half: vw/vh resolve to px in the cascade,
+// so a box sized in them keeps its old px after a resize unless the resize
+// restyles. Before this, only a crossed @media breakpoint did.
+TEST(DocumentPipelineTest, AViewportUnitBoxReresolvesWhenTheWindowIsResized) {
+    const std::string html =
+        "<html><head><style>body{margin:0} #half{width:50vw;height:10px}</style></head>"
+        "<body><div id=\"half\"></div></body></html>";
+    ResourceStore store;
+    auto provider = Hummingbird::create_resource_provider();
+    auto engine = Hummingbird::create_script_engine();
+    DocumentPipeline pipeline(&store, provider.get(), nullptr, std::move(engine));
+    TestGraphicsContext graphics;
+
+    ASSERT_TRUE(pipeline.parse_html(html));
+    pipeline.apply_styles_and_layout(graphics, {0, 0, 800, 600}, "https://example.dev");
+    ASSERT_FLOAT_EQ(laid_out_width(pipeline, "half"), 400.0f);
+
+    EXPECT_FALSE(pipeline.needs_restyle_for_viewport({0, 0, 800, 600})) << "same size, nothing to re-resolve";
+    EXPECT_TRUE(pipeline.needs_restyle_for_viewport({0, 0, 1000, 600}));
+    EXPECT_TRUE(pipeline.needs_restyle_for_viewport({0, 0, 800, 700})) << "vh pages depend on the height too";
+
+    resize_like_the_tab(pipeline, graphics, {0, 0, 1000, 600});
+    EXPECT_FLOAT_EQ(laid_out_width(pipeline, "half"), 500.0f);
+    resize_like_the_tab(pipeline, graphics, {0, 0, 640, 480});
+    EXPECT_FLOAT_EQ(laid_out_width(pipeline, "half"), 320.0f);
+    pipeline.reset();
+}
+
+// The cost side: a page that uses no viewport unit and no @media rule keeps the
+// plain relayout on resize. A full restyle per resized frame is real work on a
+// large page, so it is only paid where it changes something.
+TEST(DocumentPipelineTest, APageWithoutViewportUnitsDoesNotRestyleOnResize) {
+    const std::string html =
+        "<html><head><style>body{margin:0} #half{width:50%;height:10px}</style></head>"
+        "<body><div id=\"half\"></div></body></html>";
+    ResourceStore store;
+    auto provider = Hummingbird::create_resource_provider();
+    auto engine = Hummingbird::create_script_engine();
+    DocumentPipeline pipeline(&store, provider.get(), nullptr, std::move(engine));
+    TestGraphicsContext graphics;
+
+    ASSERT_TRUE(pipeline.parse_html(html));
+    pipeline.apply_styles_and_layout(graphics, {0, 0, 800, 600}, "https://example.dev");
+    EXPECT_FALSE(pipeline.needs_restyle_for_viewport({0, 0, 1000, 600}));
+    EXPECT_FALSE(pipeline.needs_restyle_for_viewport({0, 0, 800, 700}));
+    // And relayout alone gives what a full restyle at the new size gives.
+    resize_like_the_tab(pipeline, graphics, {0, 0, 1000, 600});
+    DocumentPipeline fresh(&store, provider.get(), nullptr, Hummingbird::create_script_engine());
+    ASSERT_TRUE(fresh.parse_html(html));
+    fresh.apply_styles_and_layout(graphics, {0, 0, 1000, 600}, "https://example.dev");
+    EXPECT_FLOAT_EQ(laid_out_width(pipeline, "half"), laid_out_width(fresh, "half"));
+    EXPECT_GT(laid_out_width(pipeline, "half"), 400.0f) << "the percentage box did not follow the window";
+    fresh.reset();
+    pipeline.reset();
+}
+
+// T-HTML-IMPLIED-BODY-1, asserted on what is PAINTED: Albers's page omits
+// <html>, <head> and <body>, and its paragraphs were built inside the
+// display:none head, so the page painted no text at all. The fixture is the
+// reported file verbatim; the UA stylesheet is the real one.
+TEST(DocumentPipelineTest, APageWithoutHtmlHeadOrBodyTagsPaintsItsParagraphs) {
+    std::ifstream file(std::string(HB_TEST_FIXTURE_DIR) + "/html/implied_body_cap.html", std::ios::binary);
+    std::ostringstream buffer;
+    buffer << file.rdbuf();
+    const std::string html = buffer.str();
+    ASSERT_FALSE(html.empty()) << "fixture missing";
+
+    ResourceStore store;
+    auto provider = Hummingbird::create_resource_provider();
+    ASSERT_NE(provider, nullptr);
+    auto engine = Hummingbird::create_script_engine();
+    ASSERT_NE(engine, nullptr);
+    DocumentPipeline pipeline(&store, provider.get(), nullptr, std::move(engine));
+    RecordingGraphicsContext graphics;
+    Rect viewport{0, 0, 800, 600};
+
+    ASSERT_TRUE(pipeline.parse_html(html));
+    pipeline.apply_styles_and_layout(graphics, viewport, "http://127.0.0.1:8000/cap.html");
+    pipeline.paint(graphics, {viewport, false, 0.0f});
+
+    // Compared case-insensitively: the page's own `text-transform: capitalize`
+    // decides the case, and that is not what this test is about.
+    std::string painted;
+    for (const auto& text : graphics.drawn_texts) painted += text + " ";
+    std::transform(painted.begin(), painted.end(), painted.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    for (const char* expected : {"iphone", "hello", "1st", "stop-me", "foo_bar", "co"}) {
+        EXPECT_NE(painted.find(expected), std::string::npos) << expected << " not painted; painted: " << painted;
+    }
+    pipeline.reset();
+}
+
+// Hermes's fault in S043#2: the viewport-units flag was made sticky (never
+// reset), and the suite still passed. One pipeline that styled a vw page and
+// then a page without viewport units must not keep restyling on resize.
+TEST(DocumentPipelineTest, TheViewportUnitFlagDoesNotOutliveThePageThatSetIt) {
+    const std::string with_vw =
+        "<html><head><style>body{margin:0} #half{width:50vw;height:10px}</style></head>"
+        "<body><div id=\"half\"></div></body></html>";
+    const std::string without_vw =
+        "<html><head><style>body{margin:0} #half{width:50%;height:10px}</style></head>"
+        "<body><div id=\"half\"></div></body></html>";
+    ResourceStore store;
+    auto provider = Hummingbird::create_resource_provider();
+    DocumentPipeline pipeline(&store, provider.get(), nullptr, Hummingbird::create_script_engine());
+    TestGraphicsContext graphics;
+
+    ASSERT_TRUE(pipeline.parse_html(with_vw));
+    pipeline.apply_styles_and_layout(graphics, {0, 0, 800, 600}, "https://example.dev");
+    ASSERT_TRUE(pipeline.needs_restyle_for_viewport({0, 0, 1000, 600}));
+
+    pipeline.reset();
+    ASSERT_TRUE(pipeline.parse_html(without_vw));
+    pipeline.apply_styles_and_layout(graphics, {0, 0, 800, 600}, "https://example.dev");
+    EXPECT_FALSE(pipeline.needs_restyle_for_viewport({0, 0, 1000, 600}))
+        << "the previous page's viewport units still force a restyle";
+    pipeline.reset();
 }

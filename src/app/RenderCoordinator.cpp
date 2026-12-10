@@ -1,12 +1,9 @@
 #include "app/RenderCoordinator.h"
 
-#include <cctype>
-#include <cstdlib>
-#include <string_view>
-
 #include "app/BrowserChrome.h"
 #include "app/TabController.h"
 #include "core/platform_api/IWindow.h"
+#include "core/utils/EnvFlags.h"
 #include "core/utils/Log.h"
 #include "engine/tab/Tab.h"
 
@@ -15,24 +12,8 @@ namespace Hummingbird::App {
 namespace {
 constexpr Color kClearColor{255, 255, 255, 255};
 
-bool env_truthy(const char* name) {
-    const char* value = std::getenv(name);
-    if (!value || !value[0]) return false;
-    std::string_view view(value);
-    auto equals = [&](std::string_view needle) {
-        if (view.size() != needle.size()) return false;
-        for (size_t i = 0; i < view.size(); ++i) {
-            char a = static_cast<char>(std::tolower(static_cast<unsigned char>(view[i])));
-            char b = static_cast<char>(std::tolower(static_cast<unsigned char>(needle[i])));
-            if (a != b) return false;
-        }
-        return true;
-    };
-    return equals("1") || equals("true") || equals("yes") || equals("on");
-}
-
 bool render_loop_debug_enabled() {
-    return env_truthy("HB_DEBUG_RENDER_LOOP");
+    return Core::Utils::env_truthy("HB_DEBUG_RENDER_LOOP");
 }
 }  // namespace
 
@@ -43,7 +24,7 @@ void RenderCoordinator::render_if_needed() {
         static int render_log_count = 0;
         ++render_log_count;
         if (render_log_count <= 30 || (render_log_count % 120) == 0) {
-            HB_LOG_WARN("[render-debug] frame count=" << render_log_count << " document_dirty=" << document_dirty_
+            HB_LOG_INFO("[render-debug] frame count=" << render_log_count << " document_dirty=" << document_dirty_
                                                       << " chrome_dirty=" << chrome_dirty_ << " controls_dirty="
                                                       << controls_dirty_ << " cache_valid=" << document_cache_valid_);
         }

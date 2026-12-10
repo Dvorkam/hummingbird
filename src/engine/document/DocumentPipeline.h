@@ -8,11 +8,13 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
 #include "core/platform_api/IScriptEngine.h"
 #include "core/platform_api/ScriptFetch.h"
+#include "engine/document/DocumentPaintContext.h"
 #include "engine/document/ExternalScriptLookup.h"
 #include "engine/forms/FormSubmission.h"
 #include "layout/geometry/Geometry.h"
@@ -58,11 +60,7 @@ public:
         int click_count = 1;  // 2 on a double-click (drives the dblclick event)
     };
 
-    struct PaintContext {
-        Layout::Rect viewport;
-        bool debug_outlines = false;
-        float scroll_y = 0.0f;
-    };
+    using PaintContext = DocumentPaintContext;
 
     struct InputEditResult {
         bool handled = false;
@@ -88,6 +86,35 @@ public:
 
     void reset();
 
+    // Publishes the document's scroll position onto the render tree's root, which
+    // IS the viewport scroll container (story 10.2.1.1). Paint and hit-testing
+    // read it from there rather than being handed a float, so there is one place
+    // that knows where the document is scrolled to instead of nine.
+    //
+    // Must be re-applied after every render-tree rebuild: the tree is rebuilt on
+    // DOM mutation, and a fresh root starts unscrolled. Tab owns the
+    // authoritative value because it has to outlive those rebuilds.
+    void sync_viewport_scroll(const Layout::Rect& viewport, const Layout::Point& offset);
+    // Uses the same overflow extent as the root's CSSOM metrics and scroll
+    // clamp, including clipped panes and viewport-fixed descendants.
+    Layout::Rect viewport_scroll_extent(const Layout::Rect& viewport);
+    // Moves the viewport's scroll offset without restating its size. Scrolling
+    // knows how far it moved but not how wide the window is, and inventing a
+    // width here would give the root a bogus horizontal range that 10.2.1.4
+    // would then happily scroll.
+    void set_viewport_scroll_offset(const Layout::Point& offset);
+    // The render tree, for scroll routing. Named for the purpose so it does not
+    // become a general-purpose escape hatch out of the pipeline.
+    Layout::RenderObject* render_tree_for_scroll();
+    // See DocumentRenderer::invalidate_display_list.
+    void invalidate_display_list();
+    // Whether overlay scroll thumbs (story 10.2.3) are painted; default true.
+    // A setting of the tab, not of the document: it survives reset() and so
+    // every navigation. Changing it drops the retained display list. Headless
+    // `--hide-scrollbars` turns it off.
+    void set_scroll_indicators_visible(bool visible);
+    bool scroll_indicators_visible() const;
+
     // Unimplemented APIs this document's scripts touched (7.5.2 telemetry,
     // surfaced by 9.5.2). Valid until the next reset() clears it.
     std::vector<std::string> missing_apis() const;
@@ -103,6 +130,9 @@ public:
     // document.cookie accessors (8.1.5), forwarded to the script host.
     void set_cookie_accessors(std::function<std::string()> reader, std::function<void(std::string_view)> writer);
     void set_storage_accessor(std::function<Core::StorageArea*()> accessor);
+    // window.scrollTo/scrollBy and scrollIntoView reaching the page (10.2.2).
+    // Supplied by the Tab, which owns the document's scroll position.
+    void set_viewport_scroll_sink(std::function<void(Layout::Point)> sink);
     // fetch (9.1.1): the Tab supplies both, because only it knows the resource
     // loader and the URL of the document currently loaded.
     void set_fetch_sink(std::function<std::uint64_t(const ScriptFetchRequest&)> sink);
@@ -116,11 +146,27 @@ public:
     void apply_styles_and_layout(IGraphicsContext& graphics, const Layout::Rect& viewport, std::string_view base_url);
     bool rebuild_and_layout(IGraphicsContext& graphics, const Layout::Rect& viewport, std::string_view base_url);
     bool update_image_resources(std::string_view base_url);
+
+    // Does any replaced element in the tree now lay out differently than it did?
+    //
+    // An arriving image is the TRIGGER for a relayout, not evidence that one is
+    // needed. Measured over a browsing session, 9 of 21 image-driven
+    // whole-document relayouts changed no geometry at all
+    // (T-PERF-RELAYOUT-ON-LOAD-1) — and that share grows as more images reserve
+    // their space up front, because a box sized from its width/height
+    // attributes does not move when the real pixels turn out to match.
+    //
+    // Conservative by construction: anything that cannot answer certainly says
+    // yes, because a false negative skips a layout that was needed and a false
+    // positive only costs what today already costs.
+    bool replaced_content_resize_pending(IGraphicsContext& graphics) const;
     // Record a URL as visited so anchors pointing at it style with `:visited`
     // (T-HIST-1). The set persists across navigations within the tab.
     void mark_url_visited(std::string_view url);
     // True when the new viewport flips any @media rule vs. the last style
-    // application — the caller must restyle, a plain relayout is not enough.
+    // application, or the last styles used a viewport unit (vw/vh/vmin/vmax)
+    // and the size changed: the caller must restyle, a plain relayout is not
+    // enough.
     bool needs_restyle_for_viewport(const Layout::Rect& viewport) const;
     void relayout(IGraphicsContext& graphics, const Layout::Rect& viewport);
     void paint(IGraphicsContext& graphics, const PaintContext& context);
@@ -168,6 +214,23 @@ public:
     };
     void set_location(std::string_view url);
     FragmentNavResult navigate_fragment(std::string_view url);
+    // Scrolls a `#anchor` target into view (10.2.2). False when the document
+    // has no such element, which must leave the page where it is.
+    bool scroll_to_fragment(std::string_view url);
+    // One `scroll` event per container that moved this frame (10.2.2).
+    ScriptDispatchResult dispatch_scroll_events();
+    // True when the page or some scroll container has moved since the last
+    // dispatch_scroll_events(), i.e. exactly when the next flush would fire at
+    // least one `scroll` event. A pure query over the flush's own diff: it fires
+    // no event, runs no script and does not record positions, so calling it does
+    // not change what the next flush fires.
+    //
+    // For the Tab's frame (S007): after timers and animation frames have run,
+    // it says whether one of them moved a pane, which then needs a repaint this
+    // frame. Its `scroll` event still waits for the next flush, as in the spec.
+    // False without a render tree or a script engine. Costs one walk of the
+    // render tree.
+    bool has_unflushed_scroll() const;
     // Returns/clears a script-initiated location.hash change (7.7.3).
     std::optional<std::string> consume_location_change();
     // History API MVP (9.6.1). pushState/replaceState are reported for the Tab
@@ -226,6 +289,15 @@ private:
     std::unique_ptr<DocumentRenderer> renderer_;
     std::unique_ptr<DocumentStyleCoordinator> style_coordinator_;
     std::unique_ptr<DocumentScripting> scripting_;
+    // Per-box scroll offsets, keyed by DOM node, carried across a render-tree
+    // rebuild (T-SCROLL-REBUILD-RESET-1). The tree is rebuilt wholesale on every
+    // DOM mutation and a fresh one starts unscrolled; the VIEWPORT was already
+    // re-synced from the Tab, and this is the same guarantee for every other
+    // scroll container. Keyed by node because box pointers do not survive.
+    std::unordered_map<const DOM::Node*, Layout::Point> preserved_scroll_offsets_;
+    void capture_scroll_offsets();
+    void restore_scroll_offsets();
+
     std::unordered_set<std::string> visited_urls_;
     std::string current_document_url_;
     size_t style_layout_passes_ = 0;  // 7.4.1 invalidation budget instrumentation

@@ -255,7 +255,9 @@ private:
     //   - wraps `callback` so the response's Set-Cookie headers land in the jar
     //     before anything else sees the response;
     //   - follows redirects itself, applying hop/loop limits and RFC 9110
-    //     method semantics.
+    //     method semantics;
+    //   - strips credentials embedded in `requested_url` (`user:pass@`) before
+    //     anything else sees it, so they are never sent (T-URL-CREDENTIALS-1).
     // Every request (document, subresource, POST, and the stub fallbacks) goes
     // through it, so no call site can silently skip any of that. `context` tells
     // the jar who is asking, which SameSite needs (8.1.2).
@@ -267,7 +269,7 @@ private:
     // initializers, and the standard forbids using those in a default argument of
     // the enclosing class's own member (GCC enforces this; MSVC does not). Every
     // caller passes `request_body` (or std::nullopt) and a `RedirectChain` explicitly.
-    void send_request(INetwork& network, const std::string& url, NetworkRequestOptions options,
+    void send_request(INetwork& network, const std::string& requested_url, NetworkRequestOptions options,
                       std::function<void(NetworkResponse)> callback, const Core::CookieRequestContext& context,
                       std::optional<std::string> request_body, RedirectChain chain);
 

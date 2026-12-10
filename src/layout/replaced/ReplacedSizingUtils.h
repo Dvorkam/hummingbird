@@ -20,6 +20,9 @@ struct IntrinsicSize {
     float height = 0.0f;
     bool has_width = false;
     bool has_height = false;
+    // A natural aspect ratio (width / height) the element has WITHOUT natural
+    // dimensions: an `<svg>` with a `viewBox` and no `width`/`height`.
+    std::optional<float> ratio;
 };
 
 // `cb_width`/`cb_height` are the containing block's content extents, used to
@@ -30,6 +33,7 @@ ReplacedElementUtils::LayoutSize compute_layout_size(const DOM::Element& element
                                                      float default_width, float default_height,
                                                      const IntrinsicSize& intrinsic,
                                                      std::optional<float> cb_width = std::nullopt,
-                                                     std::optional<float> cb_height = std::nullopt);
+                                                     std::optional<float> cb_height = std::nullopt,
+                                                     std::optional<float> padding_basis = std::nullopt);
 
 }  // namespace Hummingbird::Layout::ReplacedSizing

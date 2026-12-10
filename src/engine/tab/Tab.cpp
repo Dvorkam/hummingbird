@@ -4,9 +4,12 @@
 #include <cstdint>
 #include <cstdlib>
 #include <ostream>
+#include <sstream>
+#include <string>
 #include <utility>
 #include <vector>
 
+#include "core/dom/Element.h"
 #include "core/platform_api/IGraphicsContext.h"
 #include "core/platform_api/IScriptEngine.h"
 #include "core/platform_api/InputEvent.h"
@@ -17,6 +20,10 @@
 #include "engine/resources/ResourceLoader.h"
 #include "engine/resources/ResourceRequestPlanner.h"
 #include "engine/tab/TabDocumentReadyPolicy.h"
+#include "html/HtmlAttributeNames.h"
+#include "layout/debug/GeometryDigest.h"
+#include "layout/geometry/ScrollRouting.h"
+#include "style/types/ComputedStyleNames.h"
 
 namespace Hummingbird {
 class IGraphicsContext;
@@ -37,6 +44,11 @@ bool layout_state_debug_enabled() {
     return enabled;
 }
 
+bool scroll_debug_enabled() {
+    static const bool enabled = std::getenv("HB_DEBUG_SCROLL") != nullptr;
+    return enabled;
+}
+
 void maybe_log_tab_dirty(std::string_view reason, bool dirty) {
     if (!dirty || !tab_dirty_debug_enabled()) {
         return;
@@ -44,8 +56,70 @@ void maybe_log_tab_dirty(std::string_view reason, bool dirty) {
     static int log_count = 0;
     ++log_count;
     if (log_count <= 20 || (log_count % 120) == 0) {
-        HB_LOG_WARN("[tab-debug] dirty reason=" << reason << " count=" << log_count);
+        HB_LOG_INFO("[tab-debug] dirty reason=" << reason << " count=" << log_count);
     }
+}
+
+std::string describe_box(const Layout::RenderObject& node) {
+    const auto* element = dynamic_cast<const DOM::Element*>(node.get_dom_node());
+    if (!element) {
+        return "<anon>";
+    }
+    std::string text = "<" + std::string(element->get_tag_name()) + ">";
+    if (const auto* id = element->find_attribute(Hummingbird::Html::AttributeNames::Id); id && !id->empty()) {
+        text += "#" + *id;
+    }
+    if (const auto* classes = element->find_attribute(Hummingbird::Html::AttributeNames::Class);
+        classes && !classes->empty()) {
+        text += "." + *classes;
+    }
+    return text;
+}
+
+// Why a wheel turn did or did not move anything.
+//
+// "Nothing scrolled" is compatible with three completely different faults: no
+// container was under the pointer at all, one was and refused the gesture, or
+// one took it and had nowhere to go. Guessing between them from a screenshot
+// cost two rounds on the DuckDuckGo results page, so the routing now says what
+// it did. Every candidate is listed, including the ones it declined and why —
+// the declined ones are usually the answer.
+//
+// Behind `HB_DEBUG_SCROLL`. It shipped unconditional so the reporter of a live
+// scroll bug would not have to reproduce it twice with a flag set; that reason
+// expired when the bug was found, and 40 INFO lines per session forever is not
+// what the instrument is for.
+void log_scroll_routing(const Layout::Point& point, float delta_px,
+                        const std::vector<Layout::Scroll::ScrollCandidate>& candidates, const Layout::Point& remaining,
+                        const Layout::RenderObject* tree, const TabLayoutState& layout_state,
+                        const Layout::Rect& viewport) {
+    if (!scroll_debug_enabled()) {
+        return;
+    }
+    static int log_count = 0;
+    ++log_count;
+    if (log_count > 40 && (log_count % 120) != 0) {
+        return;
+    }
+
+    std::ostringstream out;
+    out << "[scroll] wheel=" << delta_px << " at=(" << point.x << "," << point.y << ")";
+    const float max_scroll = std::max(0.0f, layout_state.scroll_extent.height - viewport.height);
+    out << " page{scrollable=" << (tree && Layout::Scroll::viewport_is_scrollable(*tree) ? 1 : 0)
+        << " y=" << layout_state.scroll_offset.y << " max=" << max_scroll
+        << " content_h=" << layout_state.content_height << "}";
+    out << " candidates=" << candidates.size();
+    for (const auto& candidate : candidates) {
+        if (!candidate.node) {
+            continue;
+        }
+        out << " | " << describe_box(*candidate.node) << " " << candidate.absolute.width << "x"
+            << candidate.absolute.height << " overflow=" << Css::Names::overflow(candidate.overflow_x) << "/"
+            << Css::Names::overflow(candidate.overflow_y) << " range=" << candidate.range.x << "," << candidate.range.y
+            << (candidate.eligible ? " ELIGIBLE" : " declined") << " took=" << candidate.taken.y;
+    }
+    out << " || remaining=" << remaining.y;
+    HB_LOG_INFO(out.str());
 }
 
 DocumentPipeline::HitTestContext make_hit_test_context(const Layout::Point& point, const Layout::Rect& viewport,
@@ -80,8 +154,23 @@ Tab::Tab(std::unique_ptr<INetwork> network, std::unique_ptr<INetwork> fallback_n
         [this](std::string_view value) {
             auto* jar = resource_loader_->cookie_jar();
             if (!jar) return;
-            jar->store_from_header(navigation_lifecycle_.requested_url(), value, Core::CookieClock::now());
+            // The script entry point, never store_from_header: a script may not
+            // create, overwrite or delete an HttpOnly cookie (RFC 6265bis non-HTTP
+            // API, T-COOKIE-SCRIPT-HTTPONLY-1).
+            jar->store_from_script(navigation_lifecycle_.requested_url(), value, Core::CookieClock::now());
         });
+
+    // window.scrollTo / scrollBy / scrollIntoView reaching the PAGE (10.2.2).
+    // The document's scroll position lives here rather than on the render tree
+    // because it has to survive a rebuild, so a script write has to come back
+    // to it — writing the root box directly would be undone by the next sync.
+    // TabLayoutState clamps against the real scrollable extent, which is why the
+    // sink hands it the raw request rather than a pre-clamped value.
+    document_pipeline_->set_viewport_scroll_sink([this](Layout::Point offset) {
+        layout_state_.scroll_to(offset);
+        document_pipeline_->set_viewport_scroll_offset(layout_state_.scroll_offset);
+        mark_dirty("script_scroll");
+    });
 
     // window.localStorage (8.2.2). Same shape as cookies: the manager is shared
     // per profile, the origin is read lazily from the current URL, and an opaque
@@ -119,6 +208,7 @@ Tab::Tab(std::unique_ptr<INetwork> network, std::unique_ptr<INetwork> fallback_n
         // after a navigation is dropped rather than settled: its promise belongs
         // to a page that no longer exists (see 9.0.2).
         const std::uint64_t generation = fetch_generation_;
+        ++script_fetches_in_flight_;
         resource_loader_->fetch_for_script(request, navigation_lifecycle_.requested_url(),
                                            [this, id, generation](ScriptFetchResponse response) {
                                                response.id = id;
@@ -137,6 +227,9 @@ void Tab::process_settled_fetches(IGraphicsContext& graphics, const Layout::Rect
         ready.swap(settled_fetches_);
     }
     if (ready.empty()) return;
+    // Only current-generation responses reach the queue, so each one here is
+    // one of the fetches counted at issue.
+    script_fetches_in_flight_ -= std::min(script_fetches_in_flight_, ready.size());
 
     bool mutated = false;
     for (auto& response : ready) {
@@ -296,7 +389,7 @@ void Tab::navigate(const FormSubmission& submission) {
     resource_loader_->navigate(navigation_lifecycle_.requested_url(), request);
 }
 
-bool Tab::tick(IGraphicsContext& graphics, const Layout::Rect& viewport) {
+bool Tab::tick(IGraphicsContext& graphics, const Layout::Rect& viewport, Core::Clock::time_point now) {
     if (shutting_down_.load(std::memory_order_relaxed)) return false;
 
     consume_pending_resources(graphics, viewport);
@@ -306,7 +399,7 @@ bool Tab::tick(IGraphicsContext& graphics, const Layout::Rect& viewport) {
     apply_extension_css_if_needed(graphics, viewport);
     relayout_if_viewport_changed(graphics, viewport);
     process_animation_updates();
-    process_scheduled_scripts(graphics, viewport);
+    process_scheduled_scripts(graphics, viewport, now);
     process_script_url_change();
 
     bool dirty = dirty_;
@@ -359,8 +452,35 @@ bool Tab::advance_animation_tick() {
     return resource_loader_->store().tick_animations(*ready_delta_ms) && document_pipeline_->has_render_tree();
 }
 
-void Tab::process_scheduled_scripts(IGraphicsContext& graphics, const Layout::Rect& viewport) {
-    const auto now = Core::Clock::now();
+void Tab::process_scheduled_scripts(IGraphicsContext& graphics, const Layout::Rect& viewport,
+                                    Core::Clock::time_point now) {
+    // Scroll events first, and OUTSIDE the timer gate below: a page can scroll
+    // with no timer or animation frame pending at all, and gating this on those
+    // would mean a wheel turn fires `scroll` only if something else happened to
+    // be scheduled. This is the once-per-frame flush, so it is also the throttle
+    // (story 10.2.2).
+    if (document_pipeline_->has_dom_tree()) {
+        const auto scroll_result = document_pipeline_->dispatch_scroll_events();
+        if (scroll_result.handled) {
+            // `handled` means SOME container moved this frame, not that a script
+            // moved it: the wheel paths already invalidate (Tab::scroll_at for a
+            // pane, the viewport-offset check for the page), so for those this is
+            // redundant but free. The case it exists for is a script write, which
+            // moves a pane's render object directly and reaches neither path —
+            // the retained display list is keyed on VIEWPORT scroll, so an
+            // inner-pane move otherwise keeps painting the old position
+            // indefinitely. Deliberately not narrowed to script writes: a
+            // condition that has to enumerate every way a box can move is the
+            // kind that goes stale the next time one is added.
+            document_pipeline_->invalidate_display_list();
+            mark_dirty("script_pane_scroll");
+        }
+        if (scroll_result.mutated) {
+            (void)rebuild_document_and_sync_layout(graphics, viewport, "tick:scroll_listener_mutation");
+            mark_dirty("scroll_listener_mutation");
+        }
+    }
+
     const bool active = document_pipeline_->has_dom_tree() && (document_pipeline_->has_pending_timers() ||
                                                                document_pipeline_->has_pending_animation_frames());
     if (!timer_has_tick_ || !active) {
@@ -373,14 +493,31 @@ void Tab::process_scheduled_scripts(IGraphicsContext& graphics, const Layout::Re
     timer_clock_ms_ += Core::duration_ms(timer_last_tick_, now);
     timer_last_tick_ = now;
 
-    bool mutated = false;
     // requestAnimationFrame callbacks run once per frame before paint; timers are
     // ordinary tasks. Run the frame callbacks first, then any due timers.
-    mutated |= document_pipeline_->run_animation_frames(timer_clock_ms_).mutated;
-    mutated |= document_pipeline_->run_timers(timer_clock_ms_).mutated;
-    if (mutated) {
+    const auto frames = document_pipeline_->run_animation_frames(timer_clock_ms_);
+    const auto timers = document_pipeline_->run_timers(timer_clock_ms_);
+    if (frames.mutated || timers.mutated) {
         (void)rebuild_document_and_sync_layout(graphics, viewport, "tick:scheduled_script_mutation");
         mark_dirty("scheduled_script_mutation");
+    }
+
+    // A callback whose only effect is a scroll write (`pane.scrollTop = 0` in a
+    // timer or animation frame) is not a DOM mutation, and the flush above has
+    // already run, so nothing else in this tick would repaint it: the move
+    // would show one tick late (T-M10-REVIEW-SCHEDULED-SCROLL-1). Repaint it
+    // now WITHOUT dispatching. The flush stays first because HTML's "update the
+    // rendering" runs the scroll steps before the animation-frame callbacks, so
+    // a rAF requested by a scroll listener (`scroll -> requestAnimationFrame`)
+    // runs in the same frame as the wheel turn that caused it. This write's
+    // `scroll` event fires at the next tick's flush, which is the frame the
+    // spec gives a callback's scroll. The query only diffs positions; it fires
+    // nothing and records nothing, and it costs one render-tree walk, paid only
+    // on ticks where a callback actually ran. Like the flush, it covers every
+    // way a box can move rather than enumerating script writes.
+    if ((frames.fired || timers.fired) && document_pipeline_->has_unflushed_scroll()) {
+        document_pipeline_->invalidate_display_list();
+        mark_dirty("scheduled_script_scroll");
     }
 }
 
@@ -390,6 +527,20 @@ const Layout::RenderObject* Tab::render_root() const {
 
 size_t Tab::style_layout_pass_count() const {
     return document_pipeline_->style_layout_pass_count();
+}
+
+void Tab::set_scroll_indicators_visible(bool visible) {
+    document_pipeline_->set_scroll_indicators_visible(visible);
+}
+
+Tab::LoadProgress Tab::load_progress() const {
+    LoadProgress progress;
+    progress.document_ready = document_pipeline_->has_render_tree();
+    progress.document_failed = document_failed_;
+    progress.load_event_dispatched = load_event_dispatched_;
+    progress.resources_in_flight = resource_loader_->store().in_flight_count();
+    progress.script_fetches_in_flight = script_fetches_in_flight_;
+    return progress;
 }
 
 // history.pushState / replaceState (9.6.1): record the entry and move the URL
@@ -447,7 +598,7 @@ std::optional<std::string> Tab::consume_url_bar_update() {
 void Tab::paint(IGraphicsContext& graphics, const Layout::Rect& viewport, bool debug_outlines) {
     if (!document_pipeline_->has_render_tree()) return;
     graphics.set_text_cache_owner(static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(this)));
-    DocumentPipeline::PaintContext context{viewport, debug_outlines, layout_state_.scroll_y};
+    DocumentPipeline::PaintContext context{viewport, debug_outlines, layout_state_.scroll_offset.y};
     document_pipeline_->paint(graphics, context);
     graphics.set_text_cache_owner(0);
 }
@@ -455,25 +606,25 @@ void Tab::paint(IGraphicsContext& graphics, const Layout::Rect& viewport, bool d
 void Tab::paint_controls(IGraphicsContext& graphics, const Layout::Rect& viewport) {
     if (!document_pipeline_->has_render_tree()) return;
     graphics.set_text_cache_owner(static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(this)));
-    DocumentPipeline::PaintContext context{viewport, false, layout_state_.scroll_y};
+    DocumentPipeline::PaintContext context{viewport, false, layout_state_.scroll_offset.y};
     document_pipeline_->paint_controls(graphics, context, true);
     graphics.set_text_cache_owner(0);
 }
 
 std::optional<std::string> Tab::hit_test_link(const Layout::Point& point, const Layout::Rect& viewport) const {
     return document_pipeline_->hit_test_link(
-        make_hit_test_context(point, viewport, navigation_lifecycle_.requested_url(), layout_state_.scroll_y));
+        make_hit_test_context(point, viewport, navigation_lifecycle_.requested_url(), layout_state_.scroll_offset.y));
 }
 
 std::optional<std::string> Tab::inspect_at(const Layout::Point& point, const Layout::Rect& viewport) const {
     return document_pipeline_->inspect_at(
-        make_hit_test_context(point, viewport, navigation_lifecycle_.requested_url(), layout_state_.scroll_y));
+        make_hit_test_context(point, viewport, navigation_lifecycle_.requested_url(), layout_state_.scroll_offset.y));
 }
 
 Tab::ClickResult Tab::dispatch_click(const Layout::Point& point, const Layout::Rect& viewport,
                                      IGraphicsContext& graphics, int click_count) {
     auto context =
-        make_hit_test_context(point, viewport, navigation_lifecycle_.requested_url(), layout_state_.scroll_y);
+        make_hit_test_context(point, viewport, navigation_lifecycle_.requested_url(), layout_state_.scroll_offset.y);
     context.click_count = click_count;
     auto result = document_pipeline_->dispatch_click(context);
     if (result.mutated) {
@@ -485,12 +636,12 @@ Tab::ClickResult Tab::dispatch_click(const Layout::Point& point, const Layout::R
 
 std::optional<FormSubmission> Tab::submit_form_at(const Layout::Point& point, const Layout::Rect& viewport) const {
     return document_pipeline_->submit_form_at(
-        make_hit_test_context(point, viewport, navigation_lifecycle_.requested_url(), layout_state_.scroll_y));
+        make_hit_test_context(point, viewport, navigation_lifecycle_.requested_url(), layout_state_.scroll_offset.y));
 }
 
 bool Tab::focus_input_at(const Layout::Point& point, const Layout::Rect& viewport) {
     return document_pipeline_->focus_input_at(
-        make_hit_test_context(point, viewport, navigation_lifecycle_.requested_url(), layout_state_.scroll_y));
+        make_hit_test_context(point, viewport, navigation_lifecycle_.requested_url(), layout_state_.scroll_offset.y));
 }
 
 bool Tab::clear_input_focus() {
@@ -499,7 +650,7 @@ bool Tab::clear_input_focus() {
 
 bool Tab::set_control_interaction_at(const Layout::Point& point, const Layout::Rect& viewport) {
     return document_pipeline_->set_control_interaction_at(
-        make_hit_test_context(point, viewport, navigation_lifecycle_.requested_url(), layout_state_.scroll_y));
+        make_hit_test_context(point, viewport, navigation_lifecycle_.requested_url(), layout_state_.scroll_offset.y));
 }
 
 bool Tab::clear_control_interaction() {
@@ -554,6 +705,16 @@ Tab::FragmentResult Tab::navigate_fragment(std::string_view url, IGraphicsContex
         (void)rebuild_document_and_sync_layout(graphics, viewport, "navigate_fragment:hashchange_mutation");
         mark_dirty();
     }
+    // Story 10.2.2: land on the target. AFTER any hashchange rebuild, because a
+    // listener that rewrites the page moves the very box we are scrolling to —
+    // scrolling first would aim at geometry that no longer exists.
+    //
+    // Routed through scrollIntoView rather than a document offset so a target
+    // inside a pane scrolls THAT pane. Wikipedia's ToC is the case: its article
+    // sits in its own scroll container, and moving the document does nothing.
+    if (document_pipeline_->scroll_to_fragment(url)) {
+        mark_dirty("navigate_fragment:scroll");
+    }
     return {result.hash_changed, result.mutated};
 }
 
@@ -583,12 +744,89 @@ std::optional<ResourceView> Tab::resource_view(std::string_view url, ResourceTyp
     return resource_loader_->view(url, type);
 }
 
+void Tab::scroll_at(const Layout::Point& point, float delta_px, const Layout::Rect& viewport) {
+    // The gesture goes to the innermost scrollable box under the pointer, and
+    // whatever that box cannot absorb chains outward (story 10.2.1.4). The
+    // remainder scrolls the document, which is the outermost link in that chain
+    // — it stays in TabLayoutState rather than on the render tree because the
+    // document's scroll position has to survive render-tree rebuilds.
+    auto* tree = document_pipeline_->render_tree_for_scroll();
+    Layout::Point remaining{0.0f, -delta_px};  // wheel delta is inverted: up scrolls content down
+    bool a_pane_took_it = false;
+    std::vector<Layout::Scroll::ScrollCandidate> trace;
+    if (tree) {
+        const Layout::Point before = remaining;
+        remaining = Layout::Scroll::scroll_at(*tree, point, remaining, viewport, &trace);
+        a_pane_took_it = remaining.y != before.y;
+    }
+    log_scroll_routing(point, delta_px, trace, remaining, tree, layout_state_, viewport);
+
+    // Scroll latching. A gesture belongs to the box it STARTED on: while the
+    // user keeps scrolling, reaching that box's end must not hand the rest to
+    // the page. Browsers all do this, and without it a short pane scrolls to its
+    // end and jerks the page in the same gesture — which is exactly how this
+    // read when first tried on the demo page.
+    //
+    // Chaining still happens, just not mid-gesture: pause, scroll again, and the
+    // page moves. The latch is time-based rather than a held pointer, because a
+    // render-tree rebuild between ticks would leave a stored RenderObject*
+    // dangling — the hazard T-RESOURCE-REF-1 was about.
+    const auto now = Core::Clock::now();
+    constexpr double kLatchWindowMs = 250.0;
+    const bool continuing = latched_to_pane_ && Core::duration_ms(last_wheel_time_, now) < kLatchWindowMs;
+    last_wheel_time_ = now;
+
+    if (a_pane_took_it) {
+        latched_to_pane_ = true;
+        // The retained display list is keyed on the VIEWPORT's scroll offset,
+        // which has not moved — so without dropping it here the pane scrolls in
+        // the model and nothing is redrawn. It looked exactly like scrolling
+        // being ignored, right up until an unrelated page scroll invalidated the
+        // list and the pane jumped to where it had already been.
+        document_pipeline_->invalidate_display_list();
+        mark_dirty("scroll_at");
+        return;
+    }
+    if (continuing) {
+        // Latched to a pane that is now at its limit: swallow the rest rather
+        // than letting it escape to the page mid-gesture.
+        mark_dirty("scroll_at");
+        return;
+    }
+    latched_to_pane_ = false;
+    if (remaining.y != 0.0f && page_may_scroll()) {
+        scroll_by(-remaining.y, viewport.height);
+        return;
+    }
+    mark_dirty("scroll_at");
+}
+
+bool Tab::page_may_scroll() const {
+    const auto* tree = document_pipeline_->render_root();
+    return !tree || Layout::Scroll::viewport_is_scrollable(*tree);
+}
+
+bool Tab::scroll_page_by(float delta_px, float viewport_height) {
+    if (!page_may_scroll()) return false;
+    scroll_by(delta_px, viewport_height);
+    return true;
+}
+
+bool Tab::scroll_page_to(float y, float viewport_height) {
+    if (!page_may_scroll()) return false;
+    layout_state_.scroll_to(y, viewport_height);
+    document_pipeline_->set_viewport_scroll_offset(layout_state_.scroll_offset);
+    mark_dirty();
+    return true;
+}
+
 void Tab::scroll_by(float delta_px, float viewport_height) {
     layout_state_.scroll_by(delta_px, viewport_height);
+    document_pipeline_->set_viewport_scroll_offset(layout_state_.scroll_offset);
     mark_dirty();
     if (tab_dirty_debug_enabled()) {
-        HB_LOG_WARN("[tab-debug] scroll_by delta_px=" << delta_px << " viewport_h=" << viewport_height
-                                                      << " new_scroll_y=" << layout_state_.scroll_y
+        HB_LOG_INFO("[tab-debug] scroll_by delta_px=" << delta_px << " viewport_h=" << viewport_height
+                                                      << " new_scroll_y=" << layout_state_.scroll_offset.y
                                                       << " content_h=" << layout_state_.content_height);
     }
 }
@@ -600,6 +838,13 @@ void Tab::consume_pending_resources(IGraphicsContext& graphics, const Layout::Re
     if (result.is_ready(ResourceType::Document)) {
         handle_document_ready(result.document_url, result.effective_url, result.document_error, graphics, viewport);
         return;
+    }
+    // A document update that is not ready is a navigation that failed with no
+    // page to show (the loader refused the scheme, or a built-in page had no
+    // body). Nothing else will arrive for it, so say so rather than leave the
+    // tab looking as if it were still loading.
+    if (!result.document_url.empty() && result.document_url == navigation_lifecycle_.requested_url()) {
+        document_failed_ = true;
     }
     process_incremental_resource_updates(result, graphics, viewport);
 }
@@ -696,6 +941,7 @@ void Tab::sync_extension_styles_before_stylesheet_update() {
 void Tab::handle_document_ready(std::string_view document_url, std::string_view effective_url,
                                 NetworkError document_error, IGraphicsContext& graphics, const Layout::Rect& viewport) {
     navigation_lifecycle_.update_from_document_ready(*resource_loader_, effective_url, document_error);
+    document_failed_ = document_error != NetworkError::None;
     auto document_body = resolve_document_ready_body(document_url);
     if (!document_body.has_value()) {
         return;
@@ -770,11 +1016,29 @@ void Tab::handle_image_ready(IGraphicsContext& graphics, const Layout::Rect& vie
     // having changed — the handle was bound when the tree was built and did not
     // move, which is the point of it.
     const bool updated = document_pipeline_->update_image_resources(navigation_lifecycle_.requested_url());
-    document_pipeline_->relayout(graphics, viewport);
-    update_layout_state(viewport, "handle_image_ready:relayout");
+
+    // The arrival is the TRIGGER, not the evidence. An image whose decoded size
+    // matches the size its box was already laid out at cannot move anything, so
+    // the only work it needs is a REPAINT — which `mark_dirty` below asks for
+    // either way.
+    //
+    // Measured before building this: 9 of 21 image-driven relayouts in one
+    // browsing session changed no geometry, costing 613ms
+    // (T-PERF-RELAYOUT-ON-LOAD-1). The share grows as more images reserve their
+    // space from `width`/`height` attributes, because a correctly reserved box
+    // does not move when the real pixels match what was reserved.
+    //
+    // This is the cheap first slice of SCOPING, not of coalescing. The same
+    // measurement showed coalescing is worth about 12% and the whole-document
+    // relayout of an unchanged tree is where the rest sits.
+    const bool needs_layout = document_pipeline_->replaced_content_resize_pending(graphics);
+    if (needs_layout) {
+        document_pipeline_->relayout(graphics, viewport);
+        update_layout_state(viewport, "handle_image_ready:relayout");
+    }
     const auto image_update_end = Core::Clock::now();
     HB_LOG_INFO("[perf] image update ms=" << Core::duration_ms(image_update_start, image_update_end)
-                                          << " updated=" << updated);
+                                          << " updated=" << updated << (needs_layout ? " relayout" : " SKIPPED"));
     mark_dirty("image_ready");
 }
 
@@ -807,6 +1071,7 @@ bool Tab::prepare_document_from_response(std::string_view html) {
 
 void Tab::apply_load_mutations_after_document_ready(IGraphicsContext& graphics, const Layout::Rect& viewport) {
     auto load_result = document_pipeline_->dispatch_load();
+    load_event_dispatched_ = true;
     if (!load_result.mutated) {
         return;
     }
@@ -872,6 +1137,9 @@ void Tab::reset_document_state() {
         ++fetch_generation_;
         settled_fetches_.clear();
     }
+    script_fetches_in_flight_ = 0;
+    load_event_dispatched_ = false;
+    document_failed_ = false;
     document_pipeline_->reset();
     resource_loader_->reset();
     layout_state_.reset();
@@ -885,15 +1153,41 @@ void Tab::reset_document_state() {
 
 void Tab::update_layout_state(const Layout::Rect& viewport, std::string_view reason) {
     float old_content_height = layout_state_.content_height;
-    float old_scroll_y = layout_state_.scroll_y;
-    layout_state_.update(viewport, document_pipeline_->content_height());
+    float old_scroll_y = layout_state_.scroll_offset.y;
+    layout_state_.update(viewport, document_pipeline_->viewport_scroll_extent(viewport),
+                         document_pipeline_->content_height());
+    document_pipeline_->sync_viewport_scroll(viewport, layout_state_.scroll_offset);
     mark_dirty();
+
+    // Did this whole-document relayout CHANGE anything?
+    //
+    // T-PERF-RELAYOUT-ON-LOAD-1 measured ten to thirty layouts per page load
+    // and named two candidate levers, coalescing arrivals per tick or scoping
+    // to the changed subtree. They fix different things and the pass count
+    // cannot tell them apart: a pass that produces identical geometry is pure
+    // waste that coalescing removes, while a pass that changes one subtree is
+    // what scoping is for. So count them separately before choosing.
+    //
+    // Under the same flag as the rest of the layout-state tracing, and O(N)
+    // over the tree only when that flag is on.
     if (layout_state_debug_enabled()) {
-        const float max_scroll = std::max(0.0f, layout_state_.content_height - viewport.height);
-        HB_LOG_WARN("[layout-debug] reason="
+        if (auto* tree = document_pipeline_->render_tree_for_scroll()) {
+            const uint64_t digest = Layout::Debug::geometry_digest(*tree);
+            const bool changed = digest != last_geometry_digest_;
+            ++relayout_count_;
+            if (!changed) ++relayout_no_op_count_;
+            last_geometry_digest_ = digest;
+            HB_LOG_INFO("[perf] relayout #" << relayout_count_ << " reason=" << reason
+                                            << (changed ? " CHANGED" : " no-op") << " no_ops=" << relayout_no_op_count_
+                                            << "/" << relayout_count_);
+        }
+    }
+    if (layout_state_debug_enabled()) {
+        const float max_scroll = std::max(0.0f, layout_state_.scroll_extent.height - viewport.height);
+        HB_LOG_INFO("[layout-debug] reason="
                     << reason << " viewport_h=" << viewport.height << " content_h_old=" << old_content_height
                     << " content_h_new=" << layout_state_.content_height << " scroll_old=" << old_scroll_y
-                    << " scroll_new=" << layout_state_.scroll_y << " max_scroll=" << max_scroll);
+                    << " scroll_new=" << layout_state_.scroll_offset.y << " max_scroll=" << max_scroll);
     }
 }
 

@@ -1,13 +1,24 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <chrono>
+#include <filesystem>
 #include <fstream>
+#include <memory>
+#include <optional>
 #include <sstream>
 #include <string>
+#include <string_view>
+#include <vector>
 
+#include "core/platform_api/IScriptEngine.h"
+#include "core/platform_api/ImageDecoderFactory.h"
 #include "core/platform_api/InputEvent.h"
 #include "core/platform_api/ResourceProviderFactory.h"
+#include "layout/geometry/ScrollContainer.h"
+#include "layout/replaced/RenderSvg.h"
 #include "test_utils/HeadlessTabHarness.h"
+#include "test_utils/SvgLocalFileProbe.h"
 #include "test_utils/TestFakes.h"
 
 namespace {
@@ -442,6 +453,74 @@ TEST(EngineTabTest, InspectAtDescribesElementUnderPoint) {
 
     // A point outside any element returns nothing.
     EXPECT_FALSE(harness.tab().inspect_at({190.0f, 190.0f}, harness.viewport()).has_value());
+}
+
+// The inspector reports the box the CLICK lands on, which is the deepest one —
+// and that is often not the box that put it there.
+//
+// This is seznam.cz's headline, in shape: a `<button>` inside a wrapper `<div>`
+// inside a `<span>`. Chasing why those headlines had grown by 18px, four rounds
+// of clicking produced the button and the chevron inside it and could never
+// produce the wrapper, because a wrapper is never the topmost thing at a point.
+// The question an inspector is really being asked is "why is this here", and
+// that is an ancestor question.
+TEST(EngineTabTest, InspectorReportsTheAncestorChain) {
+    const std::string html = R"HTML(
+<!doctype html>
+<html>
+  <head><style>
+    body, h3, a, span, div, button { margin: 0; padding: 0; }
+    .pos-rel { position: relative; }
+    .wrapper { display: block; }
+    .badge { display: block; width: 70px; }
+  </style></head>
+  <body>
+    <h3><a class="title">Headline</a><span class="pos-rel">&nbsp;<div class="wrapper"><button
+      class="badge">Summary</button></div></span></h3>
+  </body>
+</html>
+)HTML";
+
+    auto provider = Hummingbird::create_resource_provider();
+    ASSERT_NE(provider, nullptr);
+
+    HeadlessTabHarness harness(std::make_unique<InlineNetwork>(html), std::make_unique<InlineNetwork>(html),
+                               std::move(provider), nullptr);
+    harness.set_viewport({0, 0, 300, 300});
+    harness.navigate("https://example.dev");
+    EXPECT_TRUE(harness.tick());
+
+    // Find the button by sweeping, because its exact y depends on font metrics
+    // and the point of the test is the CHAIN, not the coordinate.
+    std::optional<std::string> info;
+    for (float y = 1.0f; y < 120.0f && !info.has_value(); y += 2.0f) {
+        auto hit = harness.tab().inspect_at({10.0f, y}, harness.viewport());
+        if (hit && hit->find("<button>") != std::string::npos) {
+            info = hit;
+        }
+    }
+    ASSERT_TRUE(info.has_value()) << "never hit the button";
+
+    // The wrapper is the box that explains the button's position, and it is the
+    // one a click can never select.
+    EXPECT_NE(info->find("wrapper"), std::string::npos) << "the chain does not name the wrapper: " << *info;
+    // Each ancestor carries the three declarations that decide where a box ends
+    // up — display, position, width. That triple is the whole point: reading
+    // `div.wrapper[block,static,…]` off one click is what turned a seznam.cz
+    // investigation from four rounds of guessing into an answer.
+    EXPECT_NE(info->find("div.wrapper[block,static,"), std::string::npos)
+        << "the chain omits the declarations that decide layout: " << *info;
+
+    // The `<span class="pos-rel">` is deliberately NOT in this chain, and its
+    // absence is itself correct: CSS 2.1 §9.2.1.1 splits the span around the
+    // block-level wrapper and hoists the wrapper to the nearest block container,
+    // so the wrapper's parent really is the `<h3>`. The chain reports the tree
+    // as it is, which is the only way it could have shown that the hoist
+    // happened.
+    const size_t wrapper_at = info->find("div.wrapper");
+    const size_t h3_at = info->find("< h3[");
+    ASSERT_NE(h3_at, std::string::npos) << "the chain does not reach the block container: " << *info;
+    EXPECT_LT(wrapper_at, h3_at) << "the wrapper is not the h3's child; the hoist did not happen: " << *info;
 }
 
 TEST(EngineTabTest, HitTestSkipsPointerEventsNone) {
@@ -1394,6 +1473,35 @@ TEST(EngineTabTest, ManyMutationsInOneHandlerProduceExactlyOnePass) {
     EXPECT_EQ(harness.tab().style_layout_pass_count(), passes_before + 1);
 }
 
+TEST(EngineTabTest, ScriptPaneScrollRequestsARepaintOnTheNextFrame) {
+    const std::string html = R"HTML(
+<!doctype html>
+<html>
+  <head><style>
+    #pane { width: 100px; height: 100px; overflow: auto; }
+    #tall { height: 900px; }
+  </style></head>
+  <body>
+    <p id="hit" onclick="document.getElementById('pane').scrollTop = 300">click me</p>
+    <div id="pane"><div id="tall"></div></div>
+  </body>
+</html>
+)HTML";
+
+    auto network = std::make_unique<RoutingNetwork>();
+    network->set_response("https://scroll.test/", html);
+    auto fallback = std::make_unique<RoutingNetwork>();
+    HeadlessTabHarness harness(std::move(network), std::move(fallback), Hummingbird::create_resource_provider(),
+                               nullptr);
+    harness.navigate("https://scroll.test/");
+    ASSERT_TRUE(harness.tick());
+    EXPECT_FALSE(harness.tick()) << "the fixture must be idle before the scripted scroll";
+    harness.paint(false);  // establish a retained display list at scrollTop == 0
+
+    ASSERT_TRUE(harness.dispatch_click({12.0f, 12.0f}).handled);
+    EXPECT_TRUE(harness.tick()) << "a moved inner pane must invalidate retained paint and request a frame";
+}
+
 TEST(EngineTabTest, BackForwardNavigatesFullPageHistory) {
     // 7.6.1: navigating A -> B, then back returns to A and forward returns to B;
     // a fresh navigation from a mid-history point truncates the forward entries.
@@ -1571,4 +1679,809 @@ TEST(EngineTabTest, M7DemoPageLoadsExternalScriptFromAssets) {
     ASSERT_TRUE(script.has_value()) << "external demo script was never requested";
     EXPECT_EQ(script->state, Hummingbird::Engine::ResourceState::Ready);
     EXPECT_NE(script->body.find("step-external"), std::string::npos);
+}
+
+// Keyboard scrolling lands on an ABSOLUTE position, clamped to the content --
+// the move behind Home and End. Asserted against the geometry rather than a
+// number: End is "the last screen", which is content height less the viewport,
+// whatever either happens to be.
+TEST(EngineTabTest, ScrollToClampsToTheContentAtBothEnds) {
+    std::string body;
+    for (int i = 0; i < 80; ++i) {
+        body += "<p>Paragraph " + std::to_string(i) + " keeps the page well past one screen.</p>\n";
+    }
+    const std::string html = "<!doctype html><html><body>" + body + "</body></html>";
+
+    auto provider = Hummingbird::create_resource_provider();
+    ASSERT_NE(provider, nullptr);
+    HeadlessTabHarness harness(std::make_unique<InlineNetwork>(html), std::make_unique<InlineNetwork>(html),
+                               std::move(provider), nullptr);
+    harness.navigate("https://example.dev");
+    ASSERT_TRUE(harness.tick());
+    harness.paint(false);
+
+    const float viewport_height = harness.viewport().height;
+    auto& tab = harness.tab();
+    // The guard that keeps the rest from passing on a short page: a document
+    // that fits its viewport has nowhere to scroll and would satisfy every
+    // assertion below with zeros.
+    ASSERT_GT(tab.content_height(), viewport_height * 2.0f) << "the fixture must be taller than two screens";
+
+    EXPECT_TRUE(tab.scroll_page_to(1.0e9f, viewport_height));
+    EXPECT_FLOAT_EQ(tab.scroll_y(), tab.content_height() - viewport_height)
+        << "End must land on the last screen, not past it";
+
+    EXPECT_TRUE(tab.scroll_page_to(0.0f, viewport_height));
+    EXPECT_FLOAT_EQ(tab.scroll_y(), 0.0f) << "Home must land on the first screen";
+
+    EXPECT_TRUE(tab.scroll_page_to(-500.0f, viewport_height));
+    EXPECT_FLOAT_EQ(tab.scroll_y(), 0.0f) << "a negative request clamps to the top rather than going above it";
+}
+
+// A page pinned with `overflow: hidden` on `html` — a modal's backdrop, a
+// fullscreen app — refuses the keyboard exactly as it refuses the wheel. The
+// first cut of the keys went straight to `scroll_by` and moved a pinned page
+// the wheel would not; review finding.
+TEST(EngineTabTest, KeyboardPageScrollsRefuseAPinnedViewport) {
+    std::string body;
+    for (int i = 0; i < 80; ++i) {
+        body += "<p>Paragraph " + std::to_string(i) + " keeps the page well past one screen.</p>\n";
+    }
+    const std::string html =
+        "<!doctype html><html><head><style>html { overflow: hidden; }</style></head><body>" + body + "</body></html>";
+
+    auto provider = Hummingbird::create_resource_provider();
+    ASSERT_NE(provider, nullptr);
+    HeadlessTabHarness harness(std::make_unique<InlineNetwork>(html), std::make_unique<InlineNetwork>(html),
+                               std::move(provider), nullptr);
+    harness.navigate("https://example.dev");
+    ASSERT_TRUE(harness.tick());
+    harness.paint(false);
+
+    const float viewport_height = harness.viewport().height;
+    auto& tab = harness.tab();
+    ASSERT_GT(tab.content_height(), viewport_height * 2.0f) << "the fixture must be taller than two screens";
+    ASSERT_FALSE(tab.page_may_scroll()) << "`overflow: hidden` on html must pin the viewport";
+
+    EXPECT_FALSE(tab.scroll_page_to(1.0e9f, viewport_height)) << "End must report that it did not move";
+    EXPECT_FLOAT_EQ(tab.scroll_y(), 0.0f) << "End moved a pinned page";
+    EXPECT_FALSE(tab.scroll_page_by(-500.0f, viewport_height)) << "PageDown must report that it did not move";
+    EXPECT_FLOAT_EQ(tab.scroll_y(), 0.0f) << "PageDown moved a pinned page";
+
+    // A script scroll is not the user's, and `overflow: hidden` does not stop it.
+    tab.scroll_by(-500.0f, viewport_height);
+    EXPECT_FLOAT_EQ(tab.scroll_y(), 500.0f) << "a programmatic scroll must still move a pinned page";
+}
+
+namespace {
+class ViewportTextContext : public Hummingbird::Test::TestGraphicsContext {
+public:
+    struct Text {
+        std::string value;
+        Hummingbird::Layout::Point position;
+    };
+    void draw_text(const std::string& text, float x, float y, const Hummingbird::TextStyle& style) override {
+        texts.push_back({text, {x, y}});
+        TestGraphicsContext::draw_text(text, x, y, style);
+    }
+    std::optional<Hummingbird::Layout::Point> position(std::string_view text) const {
+        for (const auto& entry : texts) {
+            if (entry.value == text) return entry.position;
+        }
+        return std::nullopt;
+    }
+    std::vector<Text> texts;
+};
+
+constexpr std::string_view kTwoAxisPage = R"HTML(
+<!doctype html><html><head><style>
+body { margin: 0; width: 1600px; height: 1200px; }
+button { position: fixed; top: 10px; width: 70px; height: 30px; }
+#left { left: 10px; } #top { left: 90px; } #by { left: 170px; }
+#read { left: 250px; } #rebuild { left: 330px; }
+#target { position: absolute; left: 200px; top: 100px; width: 80px; height: 30px; }
+#fixed { position: fixed; left: 20px; top: 220px; }
+#status { position: fixed; left: 20px; top: 260px; }
+</style></head><body>
+<button id="left" onclick="window.scrollTo({left:120})">Left</button>
+<button id="top" onclick="window.scrollTo({top:80})">Top</button>
+<button id="by" onclick="window.scrollBy({left:30,top:20})">By</button>
+<button id="read" onclick="document.getElementById('status').textContent = window.scrollX + ',' + window.pageXOffset + ',' + window.scrollY + ',' + window.pageYOffset">Read</button>
+<button id="rebuild" onclick="document.body.setAttribute('data-rebuilt','yes')">Rebuild</button>
+<a id="target" href="/hit">TARGET</a><span id="fixed">FIXED</span><span id="status">Ready</span>
+</body></html>)HTML";
+
+void load_two_axis_page(HeadlessTabHarness& harness) {
+    harness.set_viewport({0.0f, 0.0f, 400.0f, 300.0f});
+    harness.navigate("https://scroll.test/");
+    ASSERT_TRUE(harness.tick());
+}
+
+// Fixed-time driver for T-M10-REVIEW-SCHEDULED-SCROLL-1. Two 140px panes with
+// 500px content, a page larger than the viewport, and one counting `scroll`
+// listener per target. Ticks take an explicit time so timers fire on exact
+// frames.
+class ScheduledScrollTabTest : public testing::Test {
+protected:
+    void SetUp() override {
+        const std::string html = R"HTML(<!doctype html><html><head><style>
+          body { margin:0; padding:0; width:1600px; height:1200px; }
+          .pane { position:absolute; top:100px; width:140px; height:140px; overflow:auto; }
+          #a { left:10px; } #b { left:200px; }
+          .content { position:relative; width:500px; height:500px; }
+          .marker { position:absolute; left:90px; top:90px; }
+          #rootMarker { position:absolute; left:500px; top:350px; }
+          </style></head><body>
+          <div id="a" class="pane"><div class="content"><span class="marker">PANE_A</span></div></div>
+          <div id="b" class="pane"><div class="content"><span class="marker">PANE_B</span></div></div>
+          <span id="rootMarker">ROOT_MARKER</span>
+          <script>
+            var a=document.getElementById('a'), b=document.getElementById('b');
+            var aEvents=0, bEvents=0, rootEvents=0;
+            a.addEventListener('scroll',function(){aEvents++;});
+            b.addEventListener('scroll',function(){bEvents++;});
+            document.addEventListener('scroll',function(){rootEvents++;});
+          </script></body></html>)HTML";
+        auto script = Hummingbird::create_script_engine();
+        script_ = script.get();
+        harness_ = std::make_unique<HeadlessTabHarness>(
+            std::make_unique<InlineNetwork>(html), std::make_unique<InlineNetwork>(html),
+            Hummingbird::create_resource_provider(), nullptr, std::move(script));
+        harness_->navigate("https://scroll.test/");
+        ASSERT_TRUE(tick(0));
+        ASSERT_FALSE(tick(0));
+        paint();  // Establish the retained display list before any callback runs.
+    }
+
+    bool tick(int milliseconds) {
+        return harness_->tab().tick(graphics_, harness_->viewport(),
+                                    Hummingbird::Core::Clock::time_point{} + std::chrono::milliseconds(milliseconds));
+    }
+    void eval(std::string_view script) {
+        const auto result = script_->eval(script, "scheduled-scroll-test");
+        ASSERT_TRUE(result.ok) << result.error;
+    }
+    void paint() {
+        graphics_.texts.clear();
+        harness_->tab().paint(graphics_, harness_->viewport(), false);
+    }
+    void expect_move(std::string_view marker, Hummingbird::Layout::Point before, Hummingbird::Layout::Point offset) {
+        const auto after = graphics_.position(marker);
+        ASSERT_TRUE(after) << marker;
+        EXPECT_FLOAT_EQ(after->x, before.x - offset.x);
+        EXPECT_FLOAT_EQ(after->y, before.y - offset.y);
+    }
+
+    std::unique_ptr<HeadlessTabHarness> harness_;
+    Hummingbird::IScriptEngine* script_ = nullptr;
+    ViewportTextContext graphics_;
+};
+}  // namespace
+
+// A callback's scroll write paints in the tick the callback ran in; its
+// `scroll` event fires at the next tick's flush (HTML runs the scroll steps
+// before the animation-frame callbacks).
+TEST_F(ScheduledScrollTabTest, TimerPaneScrollPaintsInCurrentTick) {
+    const auto before = graphics_.position("PANE_A");
+    ASSERT_TRUE(before);
+    const auto passes = harness_->tab().style_layout_pass_count();
+    eval("setTimeout(function(){a.scrollTop=40; a.scrollTop=50; a.scrollLeft=60;},10)");
+    EXPECT_FALSE(tick(9));
+    EXPECT_TRUE(tick(10)) << "the scroll-only timer must request paint immediately";
+    EXPECT_EQ(harness_->tab().style_layout_pass_count(), passes) << "scrolling must not need a DOM rebuild";
+    paint();
+    expect_move("PANE_A", *before, {60, 50});
+    eval("if(aEvents!==0) throw new Error('the timer scroll event must wait for the next flush')");
+    (void)tick(11);
+    eval("if(aEvents!==1 || bEvents!==0 || rootEvents!==0) throw new Error('wrong next-frame event count')");
+    EXPECT_FALSE(tick(12));
+    eval("if(aEvents!==1) throw new Error('duplicate scroll event')");
+}
+
+TEST_F(ScheduledScrollTabTest, AnimationFramePaneScrollPaintsInCurrentTick) {
+    const auto before = graphics_.position("PANE_A");
+    ASSERT_TRUE(before);
+    const auto passes = harness_->tab().style_layout_pass_count();
+    eval("requestAnimationFrame(function(){a.scrollTo(60,50);})");
+    EXPECT_TRUE(tick(16)) << "the scroll-only animation callback must request paint immediately";
+    EXPECT_EQ(harness_->tab().style_layout_pass_count(), passes);
+    paint();
+    expect_move("PANE_A", *before, {60, 50});
+    eval("if(aEvents!==0) throw new Error('the frame scroll event must wait for the next flush')");
+    (void)tick(32);
+    eval("if(aEvents!==1 || bEvents!==0 || rootEvents!==0) throw new Error('wrong next-frame event count')");
+    EXPECT_FALSE(tick(48));
+}
+
+TEST_F(ScheduledScrollTabTest, ListenerScrollsPaintNowAndDispatchOncePerContainerNextTick) {
+    const auto before_a = graphics_.position("PANE_A");
+    const auto before_b = graphics_.position("PANE_B");
+    ASSERT_TRUE(before_a);
+    ASSERT_TRUE(before_b);
+    eval(R"JS(
+      a.addEventListener('scroll',function(){
+        if(aEvents===1){a.scrollTo(60,50); b.scrollTo(30,20);}
+      });
+      requestAnimationFrame(function(){a.scrollTo(20,20); b.scrollTo(10,10);});
+    )JS");
+    EXPECT_TRUE(tick(16));
+    paint();
+    expect_move("PANE_A", *before_a, {20, 20});
+    expect_move("PANE_B", *before_b, {10, 10});
+    eval("if(aEvents!==0 || bEvents!==0) throw new Error('frame moves dispatched before the next flush')");
+    EXPECT_TRUE(tick(32)) << "the listener's moves must paint in the flush's tick";
+    paint();
+    expect_move("PANE_A", *before_a, {60, 50});
+    expect_move("PANE_B", *before_b, {30, 20});
+    eval("if(aEvents!==1 || bEvents!==1) throw new Error('container dispatched twice in one frame')");
+    (void)tick(48);
+    eval("if(aEvents!==2 || bEvents!==2) throw new Error('listener moves lost their next-frame event')");
+    EXPECT_FALSE(tick(64));
+}
+
+TEST_F(ScheduledScrollTabTest, ListenerMovingAnUnqueuedPaneDefersItsEvent) {
+    const auto before_b = graphics_.position("PANE_B");
+    ASSERT_TRUE(before_b);
+    eval(R"JS(
+      a.addEventListener('scroll',function(){b.scrollTo(30,20);});
+      setTimeout(function(){a.scrollTop=20;},10);
+    )JS");
+    EXPECT_TRUE(tick(10));
+    eval("if(aEvents!==0 || bEvents!==0) throw new Error('timer move dispatched before the next flush')");
+    EXPECT_TRUE(tick(20));
+    paint();
+    expect_move("PANE_B", *before_b, {30, 20});
+    eval("if(aEvents!==1 || bEvents!==0) throw new Error('listener move dispatched in the same frame')");
+    (void)tick(30);
+    eval("if(aEvents!==1 || bEvents!==1) throw new Error('missing deferred pane event')");
+    EXPECT_FALSE(tick(40));
+}
+
+// Guard, not a repaint regression: the DOM mutation rebuilds and repaints on
+// its own. It pins that a rebuild keeps both the frame's and the listener's
+// scroll offsets and that the event timing holds across rebuilds.
+TEST_F(ScheduledScrollTabTest, CallbackAndListenerMutationsPreserveScrollAcrossRebuilds) {
+    const auto before = graphics_.position("PANE_A");
+    ASSERT_TRUE(before);
+    const auto passes = harness_->tab().style_layout_pass_count();
+    eval(R"JS(
+      a.addEventListener('scroll',function(){
+        if(aEvents===1){a.scrollTo(60,50); a.setAttribute('data-listener','yes');}
+      });
+      requestAnimationFrame(function(){a.scrollTo(20,20); a.setAttribute('data-frame','yes');});
+    )JS");
+    EXPECT_TRUE(tick(16));
+    EXPECT_EQ(harness_->tab().style_layout_pass_count(), passes + 1);
+    paint();
+    expect_move("PANE_A", *before, {20, 20});
+    eval("if(aEvents!==0 || a.scrollLeft!==20 || a.scrollTop!==20) throw new Error('rebuild lost the frame scroll')");
+    EXPECT_TRUE(tick(32));
+    EXPECT_EQ(harness_->tab().style_layout_pass_count(), passes + 2);
+    paint();
+    expect_move("PANE_A", *before, {60, 50});
+    eval(
+        "if(aEvents!==1 || a.scrollLeft!==60 || a.scrollTop!==50) throw new Error('rebuild lost the listener scroll')");
+    (void)tick(48);
+    eval("if(aEvents!==2) throw new Error('rebuild lost deferred event')");
+    EXPECT_FALSE(tick(64));
+}
+
+// Guard, not a repaint regression: a page scroll write already repaints
+// through the viewport scroll sink. It pins both axes through the root alias and
+// one `scroll` event at the next flush.
+TEST_F(ScheduledScrollTabTest, ScheduledRootAliasScrollPaintsBothAxesAndDispatchesOnce) {
+    const auto before = graphics_.position("ROOT_MARKER");
+    ASSERT_TRUE(before);
+    eval(R"JS(
+      requestAnimationFrame(function(){document.scrollingElement.scrollLeft=120;});
+      setTimeout(function(){document.scrollingElement.scrollTop=80;},10);
+    )JS");
+    EXPECT_TRUE(tick(16));
+    EXPECT_FLOAT_EQ(harness_->tab().scroll_x(), 120);
+    EXPECT_FLOAT_EQ(harness_->tab().scroll_y(), 80);
+    paint();
+    expect_move("ROOT_MARKER", *before, {120, 80});
+    eval("if(rootEvents!==0) throw new Error('root scroll dispatched before the next flush')");
+    (void)tick(32);
+    eval("if(rootEvents!==1 || aEvents!==0 || bEvents!==0) throw new Error('root alias dispatched twice')");
+    EXPECT_FALSE(tick(48));
+}
+
+// Gutenberg's S007#2 probes. HTML's "update the rendering" runs the scroll
+// steps before the animation-frame callbacks, so the MDN throttling pattern
+// `scroll -> requestAnimationFrame(update)` must run `update` in the same tick
+// as the wheel turn. Running callbacks before the flush (21c1d32) delays it a
+// tick, which makes scroll-linked effects trail the content by one frame.
+TEST_F(ScheduledScrollTabTest, PaneWheelScrollListenerRafRunsInTheSameTick) {
+    eval("var frames=0; a.addEventListener('scroll',function(){requestAnimationFrame(function(){frames++;});});");
+    harness_->tab().scroll_at({50, 150}, -30, harness_->viewport());
+    (void)tick(16);
+    eval("if(aEvents!==1 || frames!==1) throw new Error('aEvents='+aEvents+' frames='+frames)");
+}
+
+TEST_F(ScheduledScrollTabTest, PageWheelScrollListenerRafRunsInTheSameTick) {
+    eval(
+        "var frames=0; document.addEventListener('scroll',function(){requestAnimationFrame(function(){frames++;});});");
+    harness_->tab().scroll_at({700, 500}, -30, harness_->viewport());
+    (void)tick(16);
+    eval("if(rootEvents!==1 || frames!==1) throw new Error('rootEvents='+rootEvents+' frames='+frames)");
+}
+
+TEST(EngineTabTest, HorizontalViewportScrollMovesPaintAndHitTestingTogether) {
+    HeadlessTabHarness harness(std::make_unique<InlineNetwork>(std::string(kTwoAxisPage)),
+                               std::make_unique<InlineNetwork>(std::string(kTwoAxisPage)),
+                               Hummingbird::create_resource_provider());
+    load_two_axis_page(harness);
+    ViewportTextContext graphics;
+    harness.tab().paint(graphics, harness.viewport(), false);
+    const auto before = graphics.position("TARGET");
+    const auto fixed_before = graphics.position("FIXED");
+    ASSERT_TRUE(before);
+    ASSERT_TRUE(fixed_before);
+    EXPECT_FALSE(harness.tab().hit_test_link({85.0f, 105.0f}, harness.viewport()));
+
+    // No mutation or tick here: the cached display list itself must notice X.
+    ASSERT_TRUE(harness.dispatch_click({15.0f, 15.0f}).handled);
+    ASSERT_FLOAT_EQ(harness.tab().scroll_x(), 120.0f);
+    graphics.texts.clear();
+    harness.tab().paint(graphics, harness.viewport(), false);
+    const auto after = graphics.position("TARGET");
+    const auto fixed_after = graphics.position("FIXED");
+    ASSERT_TRUE(after);
+    ASSERT_TRUE(fixed_after);
+    EXPECT_FLOAT_EQ(after->x, before->x - 120.0f);
+    EXPECT_FLOAT_EQ(after->y, before->y);
+    EXPECT_FLOAT_EQ(fixed_after->x, fixed_before->x);
+    EXPECT_FLOAT_EQ(fixed_after->y, fixed_before->y);
+    EXPECT_EQ(harness.tab().hit_test_link({85.0f, 105.0f}, harness.viewport()), "https://scroll.test/hit");
+    EXPECT_FALSE(harness.tab().hit_test_link({205.0f, 105.0f}, harness.viewport()));
+}
+
+TEST(EngineTabTest, ViewportScriptReadsBothAxesAndVerticalInputPreservesHorizontalScroll) {
+    HeadlessTabHarness harness(std::make_unique<InlineNetwork>(std::string(kTwoAxisPage)),
+                               std::make_unique<InlineNetwork>(std::string(kTwoAxisPage)),
+                               Hummingbird::create_resource_provider());
+    load_two_axis_page(harness);
+    ASSERT_TRUE(harness.dispatch_click({15.0f, 15.0f}).handled);
+    ASSERT_TRUE(harness.dispatch_click({95.0f, 15.0f}).handled);
+    EXPECT_FLOAT_EQ(harness.tab().scroll_x(), 120.0f);
+    EXPECT_FLOAT_EQ(harness.tab().scroll_y(), 80.0f);
+    ASSERT_TRUE(harness.dispatch_click({175.0f, 15.0f}).handled);
+    EXPECT_FLOAT_EQ(harness.tab().scroll_x(), 150.0f);
+    EXPECT_FLOAT_EQ(harness.tab().scroll_y(), 100.0f);
+    ASSERT_TRUE(harness.dispatch_click({255.0f, 15.0f}).mutated);
+    harness.context().drawn_texts.clear();
+    harness.paint();
+    EXPECT_NE(std::find(harness.context().drawn_texts.begin(), harness.context().drawn_texts.end(), "150,150,100,100"),
+              harness.context().drawn_texts.end());
+
+    // A real rebuild follows the readout mutation; both axes must survive it.
+    EXPECT_FLOAT_EQ(harness.tab().scroll_x(), 150.0f);
+    EXPECT_FLOAT_EQ(harness.tab().scroll_y(), 100.0f);
+    harness.tab().scroll_at({390.0f, 290.0f}, -40.0f, harness.viewport());
+    EXPECT_FLOAT_EQ(harness.tab().scroll_x(), 150.0f);
+    EXPECT_FLOAT_EQ(harness.tab().scroll_y(), 140.0f);
+    ASSERT_TRUE(harness.tab().scroll_page_to(0.0f, harness.viewport().height));
+    EXPECT_FLOAT_EQ(harness.tab().scroll_x(), 150.0f);
+    EXPECT_FLOAT_EQ(harness.tab().scroll_y(), 0.0f);
+    ASSERT_TRUE(harness.tab().scroll_page_by(-60.0f, harness.viewport().height));
+    EXPECT_FLOAT_EQ(harness.tab().scroll_x(), 150.0f);
+    EXPECT_FLOAT_EQ(harness.tab().scroll_y(), 60.0f);
+}
+
+TEST(EngineTabTest, ViewportScrollClampsAfterContentShrinkAndResize) {
+    const std::string html = R"HTML(<!doctype html><html><head><style>
+      body { margin: 0; padding: 0; } #extent { width: 1600px; height: 1200px; }
+      button { position: fixed; top: 10px; left: 10px; width: 80px; height: 30px; }
+      #shrink { left: 100px; }
+      </style></head><body><div id="extent"></div>
+      <button onclick="window.scrollTo(1e9,1e9)">End</button>
+      <button id="shrink" onclick="document.getElementById('extent').setAttribute('style','width:600px;height:500px')">Shrink</button>
+      </body></html>)HTML";
+    HeadlessTabHarness harness(std::make_unique<InlineNetwork>(html), std::make_unique<InlineNetwork>(html),
+                               Hummingbird::create_resource_provider());
+    load_two_axis_page(harness);
+    ASSERT_TRUE(harness.dispatch_click({15.0f, 15.0f}).handled);
+    EXPECT_FLOAT_EQ(harness.tab().scroll_x(), 1200.0f);
+    EXPECT_FLOAT_EQ(harness.tab().scroll_y(), 900.0f);
+    ASSERT_TRUE(harness.dispatch_click({105.0f, 15.0f}).mutated);
+    EXPECT_FLOAT_EQ(harness.tab().scroll_x(), 200.0f);
+    EXPECT_FLOAT_EQ(harness.tab().scroll_y(), 200.0f);
+    harness.set_viewport({0.0f, 0.0f, 550.0f, 450.0f});
+    ASSERT_TRUE(harness.tick());
+    EXPECT_FLOAT_EQ(harness.tab().scroll_x(), 50.0f);
+    EXPECT_FLOAT_EQ(harness.tab().scroll_y(), 50.0f);
+    harness.set_viewport({0.0f, 0.0f, 900.0f, 700.0f});
+    ASSERT_TRUE(harness.tick());
+    EXPECT_FLOAT_EQ(harness.tab().scroll_x(), 0.0f);
+    EXPECT_FLOAT_EQ(harness.tab().scroll_y(), 0.0f);
+}
+
+TEST(EngineTabTest, FragmentAndScrollIntoViewReachHorizontalViewportOverflow) {
+    const std::string html = R"HTML(<!doctype html><html><head><style>
+      body { margin: 0; width: 1600px; height: 1200px; }
+      #target { position: absolute; left: 700px; top: 500px; width: 80px; height: 30px; }
+      button { position: fixed; left: 10px; top: 100px; width: 80px; height: 30px; }
+      </style></head><body><a id="target" href="/found">FOUND</a>
+      <button onclick="document.getElementById('target').scrollIntoView()">Find</button>
+      </body></html>)HTML";
+    HeadlessTabHarness harness(std::make_unique<InlineNetwork>(html), std::make_unique<InlineNetwork>(html),
+                               Hummingbird::create_resource_provider());
+    load_two_axis_page(harness);
+    ASSERT_TRUE(harness.navigate_fragment("https://scroll.test/#target").hash_changed);
+    EXPECT_FLOAT_EQ(harness.tab().scroll_x(), 700.0f);
+    EXPECT_FLOAT_EQ(harness.tab().scroll_y(), 500.0f);
+    EXPECT_EQ(harness.tab().hit_test_link({5.0f, 5.0f}, harness.viewport()), "https://scroll.test/found");
+    // A second document resets Tab state; this pass exercises the JS path.
+    harness.navigate("https://scroll.test/");
+    ASSERT_TRUE(harness.tick());
+    EXPECT_FLOAT_EQ(harness.tab().scroll_x(), 0.0f);
+    ASSERT_TRUE(harness.dispatch_click({15.0f, 105.0f}).handled);
+    EXPECT_FLOAT_EQ(harness.tab().scroll_x(), 700.0f);
+    EXPECT_FLOAT_EQ(harness.tab().scroll_y(), 500.0f);
+    harness.paint();
+    EXPECT_NE(std::find(harness.context().drawn_texts.begin(), harness.context().drawn_texts.end(), "FOUND"),
+              harness.context().drawn_texts.end());
+}
+
+TEST(EngineTabTest, ScrollingElementSharesBothViewportAxesAndSurvivesRebuilds) {
+    const std::string html = R"HTML(<!doctype html><html><head><style>
+      body { margin:0; padding:0; width:1600px; height:1200px; }
+      button { position:fixed; top:10px; width:80px; height:30px; }
+      #write { left:10px; } #by { left:100px; } #window { left:190px; } #read { left:280px; }
+      #status { position:fixed; left:20px; top:220px; }
+      </style></head><body>
+      <button id="write" onclick="document.scrollingElement.scrollLeft=120; document.scrollingElement.scrollTo({top:80}); document.documentElement.scrollTop=90">Write</button>
+      <button id="by" onclick="document.scrollingElement.scrollBy(30,10)">By</button>
+      <button id="window" onclick="window.scrollTo(200,160)">Window</button>
+      <button id="read" onclick="var r=document.scrollingElement; document.getElementById('status').textContent=[r===document.documentElement,r.scrollLeft,window.scrollX,r.scrollTop,window.scrollY,r.clientWidth,r.clientHeight,r.scrollWidth,r.scrollHeight].join(',')">Read</button>
+      <span id="status">Ready</span></body></html>)HTML";
+    HeadlessTabHarness harness(std::make_unique<InlineNetwork>(html), std::make_unique<InlineNetwork>(html),
+                               Hummingbird::create_resource_provider());
+    load_two_axis_page(harness);
+    ASSERT_TRUE(harness.dispatch_click({15.0f, 15.0f}).handled);
+    EXPECT_FLOAT_EQ(harness.tab().scroll_x(), 120.0f);
+    EXPECT_FLOAT_EQ(harness.tab().scroll_y(), 90.0f);
+    ASSERT_TRUE(harness.dispatch_click({105.0f, 15.0f}).handled);
+    EXPECT_FLOAT_EQ(harness.tab().scroll_x(), 150.0f);
+    EXPECT_FLOAT_EQ(harness.tab().scroll_y(), 100.0f);
+    ASSERT_TRUE(harness.dispatch_click({285.0f, 15.0f}).mutated);
+    harness.paint();
+    EXPECT_NE(std::find(harness.context().drawn_texts.begin(), harness.context().drawn_texts.end(),
+                        "true,150,150,100,100,400,300,1600,1200"),
+              harness.context().drawn_texts.end());
+    EXPECT_FLOAT_EQ(harness.tab().scroll_x(), 150.0f);
+    EXPECT_FLOAT_EQ(harness.tab().scroll_y(), 100.0f);
+    // Window writes are visible through the same live alias after its rebuild.
+    ASSERT_TRUE(harness.dispatch_click({195.0f, 15.0f}).handled);
+    ASSERT_TRUE(harness.dispatch_click({285.0f, 15.0f}).mutated);
+    harness.context().drawn_texts.clear();
+    harness.paint();
+    EXPECT_NE(std::find(harness.context().drawn_texts.begin(), harness.context().drawn_texts.end(),
+                        "true,200,200,160,160,400,300,1600,1200"),
+              harness.context().drawn_texts.end());
+}
+
+// --- load_progress: the facts the headless screenshot settles on -----------
+
+TEST(TabLoadProgressTest, NothingIsReadyBeforeTheFirstResponse) {
+    auto network = std::make_unique<DeferredNetwork>();
+    auto* network_ptr = network.get();
+    network->defer_response("https://progress.test/", "<html><body><p>hi</p></body></html>");
+    HeadlessTabHarness harness(std::move(network), std::make_unique<DeferredNetwork>(),
+                               Hummingbird::create_resource_provider(), nullptr);
+    harness.navigate("https://progress.test/");
+    (void)harness.tick();
+
+    auto progress = harness.tab().load_progress();
+    EXPECT_FALSE(progress.document_ready);
+    EXPECT_FALSE(progress.load_event_dispatched);
+    EXPECT_EQ(progress.resources_in_flight, 1u) << "the document itself is on the wire";
+    EXPECT_FALSE(progress.idle());
+
+    network_ptr->complete("https://progress.test/");
+    (void)harness.tick();
+    progress = harness.tab().load_progress();
+    EXPECT_TRUE(progress.document_ready);
+    EXPECT_TRUE(progress.load_event_dispatched);
+    EXPECT_EQ(progress.resources_in_flight, 0u);
+    EXPECT_FALSE(progress.document_failed);
+    EXPECT_TRUE(progress.idle());
+}
+
+TEST(TabLoadProgressTest, AnImageOnTheWireKeepsThePageBusyUntilItLands) {
+    const std::string html =
+        R"(<html><body><img src="https://progress.test/a.png" width="10" height="10"></body></html>)";
+    auto network = std::make_unique<DeferredNetwork>();
+    auto* network_ptr = network.get();
+    network->set_response("https://progress.test/", html);
+    network->defer_response("https://progress.test/a.png", "png-bytes");
+    HeadlessTabHarness harness(std::move(network), std::make_unique<DeferredNetwork>(),
+                               Hummingbird::create_resource_provider(), std::make_unique<InlineImageDecoder>());
+    harness.navigate("https://progress.test/");
+    (void)harness.tick();
+
+    auto progress = harness.tab().load_progress();
+    EXPECT_TRUE(progress.document_ready);
+    EXPECT_TRUE(progress.load_event_dispatched);
+    EXPECT_EQ(progress.resources_in_flight, 1u);
+    EXPECT_FALSE(progress.idle());
+
+    network_ptr->complete("https://progress.test/a.png");
+    (void)harness.tick();
+    progress = harness.tab().load_progress();
+    EXPECT_EQ(progress.resources_in_flight, 0u);
+    EXPECT_TRUE(progress.idle());
+}
+
+namespace {
+// Records fills so a test can find the overlay scroll thumb: the page's thumb
+// is the only thing painted in the 6px strip 2px in from the right edge.
+class FillRecordingContext final : public Hummingbird::Test::TestGraphicsContext {
+public:
+    void fill_rect(const Hummingbird::Layout::Rect& rect, const Hummingbird::Color& /*color*/) override {
+        fills.push_back(rect);
+    }
+    int thumb_fills(const Hummingbird::Layout::Rect& viewport) const {
+        using Metrics = Hummingbird::Layout::Scroll::ThumbMetrics;
+        const float left = viewport.x + viewport.width - Metrics::kThickness - Metrics::kMargin;
+        const float right = viewport.x + viewport.width - Metrics::kMargin;
+        int count = 0;
+        for (const auto& rect : fills) {
+            if (rect.x >= left - 0.5f && rect.x + rect.width <= right + 0.5f && rect.width > 0.0f) ++count;
+        }
+        return count;
+    }
+    std::vector<Hummingbird::Layout::Rect> fills;
+};
+}  // namespace
+
+// S009#3: hiding the scroll thumbs is a setting of the TAB, not of the
+// document, so it must survive navigation; and changing it must drop the
+// retained display list, or a page already painted keeps its old thumbs.
+TEST(EngineTabTest, HiddenScrollIndicatorsStayHiddenAcrossNavigation) {
+    const std::string page =
+        "<!doctype html><html><body style='margin:0'><div style='height:3000px'></div></body></html>";
+    HeadlessTabHarness harness(std::make_unique<InlineNetwork>(page), std::make_unique<InlineNetwork>(page),
+                               Hummingbird::create_resource_provider());
+    auto paint_thumbs = [&harness]() {
+        FillRecordingContext graphics;
+        harness.tab().paint(graphics, harness.viewport(), false);
+        return graphics.thumb_fills(harness.viewport());
+    };
+    auto load = [&harness](std::string_view url) {
+        harness.navigate(url);
+        for (int i = 0; i < 8 && harness.tick(); ++i) {
+        }
+    };
+
+    load("https://thumbs.test/a");
+    EXPECT_GT(paint_thumbs(), 0) << "control: a tall page paints its thumb by default";
+
+    harness.tab().set_scroll_indicators_visible(false);
+    EXPECT_EQ(paint_thumbs(), 0) << "the retained list must be dropped when the setting changes";
+
+    load("https://thumbs.test/b");
+    EXPECT_EQ(paint_thumbs(), 0) << "the setting must survive navigation";
+
+    harness.tab().set_scroll_indicators_visible(true);
+    EXPECT_GT(paint_thumbs(), 0);
+}
+
+TEST(TabLoadProgressTest, LoadWaitsForAnExternalScript) {
+    const std::string html =
+        R"(<html><body><script src="https://progress.test/app.js"></script><p>x</p></body></html>)";
+    auto network = std::make_unique<DeferredNetwork>();
+    auto* network_ptr = network.get();
+    network->set_response("https://progress.test/", html);
+    network->defer_response("https://progress.test/app.js", "var loaded = true;");
+    HeadlessTabHarness harness(std::move(network), std::make_unique<DeferredNetwork>(),
+                               Hummingbird::create_resource_provider(), nullptr);
+    harness.navigate("https://progress.test/");
+    (void)harness.tick();
+
+    auto progress = harness.tab().load_progress();
+    EXPECT_TRUE(progress.document_ready);
+    EXPECT_FALSE(progress.load_event_dispatched) << "load must wait for the external script";
+    EXPECT_FALSE(progress.idle());
+
+    network_ptr->complete("https://progress.test/app.js");
+    (void)harness.tick();
+    progress = harness.tab().load_progress();
+    EXPECT_TRUE(progress.load_event_dispatched);
+    EXPECT_TRUE(progress.idle());
+}
+
+TEST(TabLoadProgressTest, AFetchAwaitingItsAnswerKeepsThePageBusy) {
+    const std::string html = R"(<html><body><p id="out">waiting</p><script>
+        fetch('https://progress.test/api').then(function (r) { return r.text(); })
+          .then(function (t) { document.getElementById('out').textContent = t; });
+        </script></body></html>)";
+    auto network = std::make_unique<DeferredNetwork>();
+    auto* network_ptr = network.get();
+    network->set_response("https://progress.test/", html);
+    network->defer_response("https://progress.test/api", "answered");
+    HeadlessTabHarness harness(std::move(network), std::make_unique<DeferredNetwork>(),
+                               Hummingbird::create_resource_provider(), nullptr);
+    harness.navigate("https://progress.test/");
+    (void)harness.tick();
+
+    auto progress = harness.tab().load_progress();
+    EXPECT_TRUE(progress.load_event_dispatched);
+    EXPECT_EQ(progress.script_fetches_in_flight, 1u);
+    EXPECT_FALSE(progress.idle());
+
+    network_ptr->complete("https://progress.test/api");
+    (void)harness.tick();
+    progress = harness.tab().load_progress();
+    EXPECT_EQ(progress.script_fetches_in_flight, 0u);
+    EXPECT_TRUE(progress.idle());
+}
+
+TEST(TabLoadProgressTest, ATransportFailureIsReportedAndANewNavigationClearsIt) {
+    auto network = std::make_unique<TlsFailureNetwork>("<html><body>ok</body></html>");
+    HeadlessTabHarness harness(std::move(network), std::make_unique<InlineNetwork>("<html><body>x</body></html>"),
+                               Hummingbird::create_resource_provider(), nullptr);
+    harness.navigate("https://badcert.test");
+    (void)harness.tick();
+    auto progress = harness.tab().load_progress();
+    EXPECT_TRUE(progress.document_ready) << "the error page is a document";
+    EXPECT_TRUE(progress.document_failed);
+
+    harness.navigate("https://example.dev/");
+    progress = harness.tab().load_progress();
+    EXPECT_FALSE(progress.document_failed);
+    EXPECT_FALSE(progress.load_event_dispatched);
+    EXPECT_FALSE(progress.document_ready);
+}
+
+// T-COOKIE-SCRIPT-HTTPONLY-1. `document.cookie = ...` is RFC 6265bis's
+// "non-HTTP API": it may not overwrite, delete or plant an HttpOnly cookie. Each
+// page re-sends the HttpOnly session cookie on a real response, then its script
+// makes one attack; the jar is checked after each, and the final observable is
+// the Cookie header the Tab sends on its next navigation.
+TEST(EngineTabTest, DocumentCookieCannotOverwriteDeleteOrShadowAnHttpOnlyCookie) {
+    struct Attack {
+        const char* path;
+        const char* write;
+    };
+    const Attack attacks[] = {
+        {"/overwrite", "sid=evil; Path=/"},
+        {"/delete", "sid=; Max-Age=0; Path=/"},
+        // A domain cookie of the same name and path, which would otherwise sit
+        // beside (or replace) the host-only session cookie.
+        {"/shadow", "sid=evil; Domain=app.test; Path=/"},
+        {"/plant", "planted=1; HttpOnly; Path=/"},
+        {"/theme", "theme=dark; Path=/"},
+    };
+
+    auto network = std::make_unique<RoutingNetwork>();
+    auto* routes = network.get();
+    for (const auto& attack : attacks) {
+        const std::string url = std::string("https://app.test") + attack.path;
+        routes->set_response(url, std::string("<!doctype html><html><body><script>document.cookie = '") + attack.write +
+                                      "';</script></body></html>");
+        Hummingbird::Core::HttpHeaders served;
+        served.add("Set-Cookie", "sid=real; HttpOnly; Path=/");
+        routes->set_response_headers(url, std::move(served));
+    }
+    routes->set_response("https://app.test/next", "<!doctype html><html><body>next</body></html>");
+
+    auto jar = std::make_shared<Hummingbird::Core::CookieJar>();
+    HeadlessTabHarness harness(std::move(network), std::make_unique<RoutingNetwork>(),
+                               Hummingbird::create_resource_provider(), nullptr, nullptr, jar);
+    auto load = [&](const std::string& url) {
+        harness.navigate(url);
+        for (int i = 0; i < 8 && harness.tick(); ++i) {
+        }
+    };
+
+    for (const auto& attack : attacks) {
+        SCOPED_TRACE(attack.write);
+        load(std::string("https://app.test") + attack.path);
+        int sid_count = 0;
+        for (const auto& cookie : jar->entries()) {
+            if (cookie.name == "sid") {
+                ++sid_count;
+                EXPECT_EQ(cookie.value, "real");
+                EXPECT_TRUE(cookie.http_only);
+            }
+            EXPECT_NE(cookie.name, "planted") << "a script may not create an HttpOnly cookie";
+        }
+        EXPECT_EQ(sid_count, 1) << "the HttpOnly session cookie must survive, alone";
+    }
+
+    // A non-HttpOnly cookie is still the script's to set, and the server sees
+    // its own session cookie unchanged.
+    load("https://app.test/next");
+    const auto& requested = routes->requested();
+    const auto next = std::find(requested.begin(), requested.end(), "https://app.test/next");
+    ASSERT_NE(next, requested.end());
+    EXPECT_EQ(routes->sent_headers()[static_cast<size_t>(next - requested.begin())].get("Cookie"),
+              "sid=real; theme=dark");
+}
+
+// --- T-SVG-IMAGE-LOCAL-FILE-1, end to end ------------------------------------
+//
+// An http page carries an SVG `<image>` pointing at a file on this machine,
+// once inline and once as an `<img>` SVG, through the real parser, serializer,
+// resource loader and image decoder. The inline markup is the reported fixture
+// (`brunel-seznam.html` svg #2: viewBox only, `xlink:href`, explicit
+// `</image>`), with the probe file's path in place of the icon's.
+namespace {
+struct SvgProbeResult {
+    bool inline_decoded = false;
+    bool inline_painted = false;
+    bool img_decoded = false;
+    bool img_painted = false;
+};
+
+const Hummingbird::Layout::RenderSvg* find_render_svg(const Hummingbird::Layout::RenderObject* node) {
+    if (!node) {
+        return nullptr;
+    }
+    if (const auto* svg = dynamic_cast<const Hummingbird::Layout::RenderSvg*>(node)) {
+        return svg;
+    }
+    for (const auto& child : node->get_children()) {
+        if (const auto* found = find_render_svg(child.get())) {
+            return found;
+        }
+    }
+    return nullptr;
+}
+
+SvgProbeResult load_svg_probe_page(const std::string& href) {
+    const std::string inline_svg =
+        "<svg viewBox=\"0 0 40 40\" xmlns=\"http://www.w3.org/2000/svg\"><image xlink:href=\"" + href +
+        "\" width=\"40\" height=\"40\"></image></svg>";
+    const std::string html = "<!doctype html><html><body>" + inline_svg +
+                             "<img src=\"https://acme.test/probe.svg\" width=\"40\" height=\"40\"></body></html>";
+
+    auto network = std::make_unique<RoutingNetwork>();
+    network->set_response("https://acme.test", html);
+    network->set_response("https://acme.test/probe.svg",
+                          Hummingbird::Test::svg_with_image("xlink:href=\"" + href + "\""));
+    HeadlessTabHarness harness(std::move(network), std::make_unique<RoutingNetwork>(),
+                               Hummingbird::create_resource_provider(), Hummingbird::create_image_decoder());
+    harness.navigate("https://acme.test");
+    for (int i = 0; i < 8 && harness.tick(); ++i) {
+    }
+
+    SvgProbeResult result;
+    if (const auto* svg = find_render_svg(harness.tab().render_root()); svg && svg->image()) {
+        result.inline_decoded = true;
+        result.inline_painted = Hummingbird::Test::has_opaque_pixel(*svg->image());
+    }
+    const auto view = harness.resource_view("https://acme.test/probe.svg", Hummingbird::Engine::ResourceType::Image);
+    if (view && view->image) {
+        result.img_decoded = true;
+        result.img_painted = Hummingbird::Test::has_opaque_pixel(*view->image);
+    }
+    return result;
+}
+}  // namespace
+
+TEST(EngineTabTest, SvgOnAWebPageCannotPaintALocalFile) {
+    const Hummingbird::Test::LocalPngProbe probe(std::filesystem::temp_directory_path() / "hb-svg-tab-probe.png");
+    ASSERT_TRUE(probe.written());
+
+    for (const std::string& href : {probe.path().generic_string(), probe.path().string()}) {
+        SCOPED_TRACE(href);
+        const auto result = load_svg_probe_page(href);
+        ASSERT_TRUE(result.inline_decoded) << "the inline SVG must still be rasterized";
+        EXPECT_FALSE(result.inline_painted) << "inline <svg><image> painted a local file";
+        ASSERT_TRUE(result.img_decoded) << "the <img> SVG must still be decoded";
+        EXPECT_FALSE(result.img_painted) << "<img src=*.svg> with <image> painted a local file";
+    }
+}
+
+// The control that makes the test above mean something: the same page with
+// the same pixel as `data:` paints on both paths.
+TEST(EngineTabTest, SvgOnAWebPageStillPaintsADataImage) {
+    const auto result = load_svg_probe_page(std::string(Hummingbird::Test::kRedPixelPngDataUrl));
+    ASSERT_TRUE(result.inline_decoded);
+    EXPECT_TRUE(result.inline_painted);
+    ASSERT_TRUE(result.img_decoded);
+    EXPECT_TRUE(result.img_painted);
 }

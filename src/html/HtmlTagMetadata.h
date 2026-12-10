@@ -16,6 +16,24 @@ inline bool is_raw_text_tag(std::string_view name) {
            Core::Utils::equals_ignore_case(name, Hummingbird::Html::TagNames::Style);
 }
 
+// Start tags that go into <head> when they appear before any body content (the
+// spec's "in head" insertion mode; T-HTML-TREE-SKELETON-1). <script> and
+// <style> are included (T-HTML-IMPLIED-BODY-1): every browser puts them in
+// the head there, and a script's position in the tree is observable to the
+// script itself, which is exactly why it has to match. They used to be
+// excluded, and the result depended on what came first: after a <meta> they
+// went to the head, without one to the body. Once body content has started
+// they stay where they are written, as in the spec. Not yet included from the
+// spec's list: noscript, template, noframes, basefont, bgsound.
+inline bool is_head_only_tag(std::string_view name) {
+    return Core::Utils::equals_ignore_case(name, Hummingbird::Html::TagNames::Title) ||
+           Core::Utils::equals_ignore_case(name, Hummingbird::Html::TagNames::Meta) ||
+           Core::Utils::equals_ignore_case(name, Hummingbird::Html::TagNames::Link) ||
+           Core::Utils::equals_ignore_case(name, Hummingbird::Html::TagNames::Base) ||
+           Core::Utils::equals_ignore_case(name, Hummingbird::Html::TagNames::Style) ||
+           Core::Utils::equals_ignore_case(name, Hummingbird::Html::TagNames::Script);
+}
+
 // Escapable raw-text (RCDATA) elements: markup is likewise not recognized, but
 // character references ARE expanded, because the content is human-readable text
 // that had to escape `<` and `&` to survive serialization.
@@ -36,10 +54,18 @@ inline bool is_text_control_tag(std::string_view name) {
     return name == Hummingbird::Html::TagNames::Input || name == Hummingbird::Html::TagNames::Textarea;
 }
 
+// The HTML spec's void elements: a CLOSED list, and every entry matters. A
+// missing one is not a missing feature — the element stays on the open-element
+// stack and swallows every following sibling as its child. For <base> that is
+// the whole page: it sits in <head>, `</head>` cannot pop it, and everything
+// after it landed inside a head that never renders.
 inline bool is_void_tag(std::string_view name) {
     static constexpr std::string_view kVoidTags[] = {
-        Hummingbird::Html::TagNames::Meta, Hummingbird::Html::TagNames::Link,  Hummingbird::Html::TagNames::Br,
-        Hummingbird::Html::TagNames::Img,  Hummingbird::Html::TagNames::Input, Hummingbird::Html::TagNames::Hr};
+        Hummingbird::Html::TagNames::Area,  Hummingbird::Html::TagNames::Base,  Hummingbird::Html::TagNames::Br,
+        Hummingbird::Html::TagNames::Col,   Hummingbird::Html::TagNames::Embed, Hummingbird::Html::TagNames::Hr,
+        Hummingbird::Html::TagNames::Img,   Hummingbird::Html::TagNames::Input, Hummingbird::Html::TagNames::Link,
+        Hummingbird::Html::TagNames::Meta,  Hummingbird::Html::TagNames::Param, Hummingbird::Html::TagNames::Source,
+        Hummingbird::Html::TagNames::Track, Hummingbird::Html::TagNames::Wbr};
     for (auto tag : kVoidTags) {
         if (tag == name) return true;
     }
@@ -81,7 +107,9 @@ inline bool is_supported_tag(std::string_view name) {
         Hummingbird::Html::TagNames::Link,       Hummingbird::Html::TagNames::Table,
         Hummingbird::Html::TagNames::Thead,      Hummingbird::Html::TagNames::Tbody,
         Hummingbird::Html::TagNames::Tfoot,      Hummingbird::Html::TagNames::Tr,
-        Hummingbird::Html::TagNames::Td,         Hummingbird::Html::TagNames::Th};
+        Hummingbird::Html::TagNames::Td,         Hummingbird::Html::TagNames::Th,
+        Hummingbird::Html::TagNames::Select,     Hummingbird::Html::TagNames::Option,
+        Hummingbird::Html::TagNames::OptGroup};
     for (auto tag : kKnownTags) {
         if (tag == name) return true;
     }

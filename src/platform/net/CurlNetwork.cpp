@@ -5,9 +5,13 @@
 
 #include <functional>
 #include <ostream>
+#include <string>
 #include <utility>
+#include <vector>
 
+#include "core/net/Cors.h"
 #include "core/utils/Log.h"
+#include "core/utils/Url.h"
 #include "platform/net/CurlTlsConfig.h"
 #include "platform/net/NetworkRequestUtils.h"
 
@@ -62,7 +66,11 @@ int abort_when_stopping(void* clientp, curl_off_t, curl_off_t, curl_off_t, curl_
 void apply_common_curl_options(CURL* curl, const std::string& url, std::string& body_buffer,
                                Core::HttpHeaders& header_buffer, const NetworkRequestOptions& options,
                                const std::atomic<bool>* stopping) {
-    curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
+    // ResourceLoader strips credentials from every URL it sends; this is the
+    // backstop for a direct INetwork user, since libcurl turns `user:pass@` in
+    // the URL into Basic auth. Hummingbird never sends URL credentials.
+    // CURLOPT_URL copies the string, so the temporary is enough.
+    curl_easy_setopt(curl, CURLOPT_URL, Core::strip_url_credentials(url).c_str());
     // The ENGINE follows redirects, not curl (story 8.3.1). Letting curl do it
     // hides intermediate hops, so their Set-Cookie headers never reach the jar
     // and no per-hop cookie/method policy is possible. A 3xx is therefore
@@ -139,14 +147,8 @@ void log_transfer_failure(std::string_view url, CURLcode res, const CurlResponse
                                               << " content_type=" << meta.content_type << " bytes=" << bytes);
 }
 
-// Appends the caller's request headers to `list`, which the caller owns and must
-// free with curl_slist_free_all.
-curl_slist* append_request_headers(curl_slist* list, const Core::HttpHeaders& headers) {
-    for (const auto& field : headers.fields()) {
-        const std::string line = field.name + ": " + field.value;
-        list = curl_slist_append(list, line.c_str());
-    }
-    return list;
+bool is_writable_field(std::string_view name, std::string_view value) {
+    return Core::Cors::is_http_token(name) && Core::Cors::is_valid_header_value(value);
 }
 
 // On an HTTP error, dump what the server actually said: its response headers
@@ -183,6 +185,26 @@ CurlResponseMeta collect_response_meta(CURL* curl) {
     return meta;
 }
 }  // namespace
+
+std::vector<std::string> CurlNetwork::request_header_lines(std::string_view content_type,
+                                                           const Core::HttpHeaders& headers) {
+    std::vector<std::string> lines;
+    if (!content_type.empty() && !headers.contains("Content-Type")) {
+        if (is_writable_field("Content-Type", content_type)) {
+            lines.push_back("Content-Type: " + std::string(content_type));
+        } else {
+            HB_LOG_WARN("[network] dropping malformed Content-Type");
+        }
+    }
+    for (const auto& field : headers.fields()) {
+        if (!is_writable_field(field.name, field.value)) {
+            HB_LOG_WARN("[network] dropping malformed request header field");
+            continue;
+        }
+        lines.push_back(field.name + ": " + field.value);
+    }
+    return lines;
+}
 
 CurlNetwork::CurlNetwork() {
     // Ensure curl_global_init is done once.
@@ -233,6 +255,15 @@ void CurlNetwork::request(const std::string& url, std::string_view method, std::
         return;
     }
     if (Hummingbird::Platform::respond_if_stopping(thread_pool_.stopping(), callback, url)) return;
+    // CURLOPT_CUSTOMREQUEST is written onto the request line verbatim, so a
+    // method that is not a token could carry a whole second request.
+    if (!Core::Cors::is_http_token(method)) {
+        HB_LOG_WARN("[network] refusing request with a malformed method: url=" << url);
+        NetworkResponse refused = Hummingbird::Platform::make_response(url);
+        refused.error = NetworkError::CurlError;
+        if (callback) callback(std::move(refused));
+        return;
+    }
 
     auto cb = std::move(callback);
     const std::string method_copy(method);
@@ -276,11 +307,9 @@ void CurlNetwork::request(const std::string& url, std::string_view method, std::
         }
 
         struct curl_slist* headers = nullptr;
-        if (!content_type.empty()) {
-            const std::string content_type_header = "Content-Type: " + content_type;
-            headers = curl_slist_append(headers, content_type_header.c_str());
+        for (const std::string& line : request_header_lines(content_type, request_headers)) {
+            headers = curl_slist_append(headers, line.c_str());
         }
-        headers = append_request_headers(headers, request_headers);
         if (headers) {
             curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
         }

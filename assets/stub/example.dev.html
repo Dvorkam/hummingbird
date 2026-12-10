@@ -92,9 +92,18 @@
       <h2 class="cards-title">Milestones</h2>
 
       <div class="card">
-        <div class="card-badge">M9</div>
+        <div class="card-badge">M10</div>
         <div class="card-body">
           <p class="card-new">New &mdash; in progress</p>
+          <p class="card-title">Layers &mdash; stacking contexts, scrolling &amp; sticky</p>
+          <p class="card-desc">Modern pages are built out of things that sit on top of other things. First landed: the real CSS 2.1 painting order, built once for the whole document &mdash; so z-index behaves, and what you click is always what you see.</p>
+          <p class="card-link"><a href="https://example.dev/m10">All M10 demos &raquo;</a></p>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-badge">M9</div>
+        <div class="card-body">
           <p class="card-title">The Fetcher &mdash; fetch(), CORS &amp; an HTTP cache</p>
           <p class="card-desc">The page gets its own voice on the network. First up, the two event-loop guarantees everything promise-based rests on: promise continuations run when the JavaScript stack empties, and every navigated document gets a fresh JavaScript global.</p>
           <p class="card-link"><a href="https://example.dev/m9">All M9 demos &raquo;</a>
@@ -181,10 +190,10 @@
 
       <p class="footer">
         <strong>Keyboard</strong><br>
-        <code>Ctrl+L</code> URL bar &middot; <code>Alt+&larr;</code>/<code>Alt+&rarr;</code> back / forward
+        <code>Ctrl+L</code> URL bar &middot; <code>Alt+Left</code>/<code>Alt+Right</code> back / forward
         &middot; <code>F5</code> reload &middot; <code>Ctrl+Shift+R</code> hard reload<br>
         <code>Ctrl+T</code>/<code>Ctrl+W</code> open / close tab &middot;
-        <code>Ctrl+&larr;</code>/<code>Ctrl+&rarr;</code> switch tabs<br>
+        <code>Ctrl+Left</code>/<code>Ctrl+Right</code> switch tabs<br>
         <code>Ctrl+D</code> bookmark &middot; <code>Ctrl+Shift+O</code> bookmarks page &middot;
         <code>Ctrl+Shift+U</code> compatibility mode &middot; <code>F1</code> debug outlines<br>
         JS quick check: <a href="https://example.dev/js">example.dev/js</a>

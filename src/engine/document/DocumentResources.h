@@ -30,7 +30,7 @@ public:
     bool update_image_resources(Layout::RenderObject* render_tree, std::string_view base_url) const;
     bool update_svg_resources(Layout::RenderObject* render_tree) const;
 
-    Css::FontFaceRegistry resolve_font_faces(const std::vector<Css::FontFaceRule>& faces,
+    Css::FontFaceRegistry resolve_font_faces(std::string_view document_url, const std::vector<Css::FontFaceRule>& faces,
                                              std::vector<std::string>& out_pending_remote) const override;
 
 private:
