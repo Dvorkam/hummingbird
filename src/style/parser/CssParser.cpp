@@ -22,6 +22,8 @@
 #include "style/registry/CssPropertyRegistry.h"
 #include "style/registry/CssValueNames.h"
 #include "style/types/ComputedStyle.h"
+#include "style/types/GridLimits.h"
+#include "style/types/NestingLimit.h"
 
 namespace Hummingbird::Css {
 
@@ -131,6 +133,11 @@ Selector Parser::parse_selector() {
         selector.combinators.push_back(Selector::Combinator::Descendant);
         parse_compound();
     }
+    if (selector.parts.size() > static_cast<size_t>(kMaxSelectorCompounds)) {
+        note_unsupported_selector("a selector of more than " + std::to_string(kMaxSelectorCompounds) +
+                                  " compound selectors");
+        selector.valid = false;
+    }
     selector.pseudo_element = m_pseudo_element;
     m_pseudo_element = PseudoElement::None;
     return selector;
@@ -219,14 +226,14 @@ std::string Parser::read_parenthesized_text() {
 // argument is only half understood would match the wrong complement, and
 // matching the inverse of what an author wrote is the exact failure story 10.5.1
 // existed to end.
-bool Parser::parse_not_argument(std::vector<SelectorPart>& out, int depth) {
+bool Parser::parse_not_argument(std::vector<SelectorPart>& out) {
     while (true) {
         skip_whitespace_tokens();
         if (!is_selector_start(peek().type)) {
             return false;
         }
         bool argument_valid = true;
-        SelectorPart part = parse_simple_selector(argument_valid, depth + 1);
+        SelectorPart part = parse_simple_selector(argument_valid);
         if (!argument_valid) {
             return false;
         }
@@ -252,8 +259,7 @@ bool Parser::parse_not_argument(std::vector<SelectorPart>& out, int depth) {
 // (`:has(.a .b)`) is rejected, which drops the rule — the same conservative
 // answer the parser already gives for anything it cannot evaluate faithfully,
 // and strictly better than the status quo where every `:has()` rule is dropped.
-bool Parser::parse_has_argument(std::vector<SelectorPart>& out, std::vector<SelectorCombinator>& combinators,
-                                int depth) {
+bool Parser::parse_has_argument(std::vector<SelectorPart>& out, std::vector<SelectorCombinator>& combinators) {
     while (true) {
         skip_whitespace_tokens();
         SelectorCombinator combinator = SelectorCombinator::Descendant;
@@ -269,7 +275,7 @@ bool Parser::parse_has_argument(std::vector<SelectorPart>& out, std::vector<Sele
             return false;
         }
         bool argument_valid = true;
-        SelectorPart part = parse_simple_selector(argument_valid, depth + 1);
+        SelectorPart part = parse_simple_selector(argument_valid);
         if (!argument_valid) {
             return false;
         }
@@ -288,14 +294,7 @@ bool Parser::parse_has_argument(std::vector<SelectorPart>& out, std::vector<Sele
 // Parses `<name>(...)` with the cursor on the '('. On success the pseudo is
 // appended to `part`; on failure nothing is appended and the group is consumed
 // anyway, so the caller's only job is to invalidate the selector.
-bool Parser::parse_functional_pseudo(const std::string& name, SelectorPart& part, int depth) {
-    // `:not(:not(:not(...)))` nests, and every level is one more frame on a
-    // recursive parse. A stylesheet is untrusted input, so the nesting is
-    // capped rather than trusted — the same reasoning as the `var()` depth
-    // guard added for the Wikipedia crash, and cheaper than discovering the
-    // limit as a stack overflow.
-    constexpr int kMaxSelectorDepth = 8;
-
+bool Parser::parse_functional_pseudo(const std::string& name, SelectorPart& part) {
     if (auto nth = lookup_nth_pseudo(name)) {
         const std::string argument = read_parenthesized_text();
         auto pattern = parse_an_plus_b(argument);
@@ -308,7 +307,11 @@ bool Parser::parse_functional_pseudo(const std::string& name, SelectorPart& part
 
     const bool is_not = name == "not";
     const bool is_has = name == "has";
-    if ((!is_not && !is_has) || depth >= kMaxSelectorDepth || (is_has && m_inside_has)) {
+    // `:not(:not(:not(...)))` nests, and every level is one more set of frames
+    // on a recursive parse (and later on the matcher's and on `specificity()`'s
+    // walk of the same arguments), so the nesting is capped.
+    NestingGuard nesting(m_nesting_depth);
+    if ((!is_not && !is_has) || nesting.too_deep() || (is_has && m_inside_has)) {
         skip_parenthesized_group();
         return false;
     }
@@ -317,10 +320,13 @@ bool Parser::parse_functional_pseudo(const std::string& name, SelectorPart& part
     advance();  // '('
     SelectorPart::Pseudo pseudo{is_has ? SelectorPart::PseudoClass::Has : SelectorPart::PseudoClass::Not, {}, {}, {}};
     const bool was_inside_has = m_inside_has;
+    const bool was_inside_argument = m_inside_pseudo_argument;
     m_inside_has = was_inside_has || is_has;
-    const bool parsed = is_has ? parse_has_argument(pseudo.arguments, pseudo.argument_combinators, depth)
-                               : parse_not_argument(pseudo.arguments, depth);
+    m_inside_pseudo_argument = true;
+    const bool parsed = is_has ? parse_has_argument(pseudo.arguments, pseudo.argument_combinators)
+                               : parse_not_argument(pseudo.arguments);
     m_inside_has = was_inside_has;
+    m_inside_pseudo_argument = was_inside_argument;
     // Rewind and re-consume the group as an opaque unit either way: on failure
     // the cursor is stranded mid-argument, and on success the argument parser
     // stops AT the ')' without eating it. One path for both is less to get
@@ -404,7 +410,7 @@ std::optional<SelectorPart::Attribute> Parser::parse_attribute_selector() {
     return attribute;
 }
 
-SelectorPart Parser::parse_simple_selector(bool& valid, int depth) {
+SelectorPart Parser::parse_simple_selector(bool& valid) {
     SelectorPart selector;
     if (match(TokenType::Star)) {
         selector.tag = "*";
@@ -467,7 +473,8 @@ SelectorPart Parser::parse_simple_selector(bool& valid, int depth) {
                 // and not twice. Anything else is dropped rather than degraded,
                 // because degrading `p::selection` to `p` puts declarations
                 // meant for a pseudo-element onto the real element.
-                if (generated != PseudoElement::None && depth == 0 && m_pseudo_element == PseudoElement::None) {
+                if (generated != PseudoElement::None && !m_inside_pseudo_argument &&
+                    m_pseudo_element == PseudoElement::None) {
                     m_pseudo_element = generated;
                     pseudo_element_here = true;
                     continue;
@@ -481,7 +488,7 @@ SelectorPart Parser::parse_simple_selector(bool& valid, int depth) {
             }
             if (functional) {
                 const size_t group_start = m_pos;
-                if (!parse_functional_pseudo(pseudo, selector, depth)) {
+                if (!parse_functional_pseudo(pseudo, selector)) {
                     // With the argument VERBATIM, not as `has()`. The bare form
                     // says a rule with `:has()` was dropped and nothing about
                     // why — and once `:has()` itself parses, "why" is the only
@@ -575,8 +582,13 @@ std::string Parser::source_between(size_t from, size_t to) const {
 // like one rather than silently dropped — the whole point of this story is that
 // the engine stops PRETENDING to understand these.
 void Parser::note_unsupported_selector(std::string_view text) {
-    if (m_unsupported_selectors.should_log(text)) {
-        HB_LOG_WARN("[parser] Unsupported CSS selector, rule dropped: " << text);
+    // Quoted up to a length. A pseudo-class nested past the limit is reported
+    // by every level above the one that gave up, each time with all the text
+    // inside it: 4000 levels would be megabytes of log for one rule. Cut, the
+    // levels read alike and are reported once.
+    const std::string quoted = excerpt_for_log(text);
+    if (m_unsupported_selectors.should_log(quoted)) {
+        HB_LOG_WARN("[parser] Unsupported CSS selector, rule dropped: " << quoted);
     }
 }
 
@@ -1026,6 +1038,15 @@ std::string Parser::read_one_grid_track(bool& invalid, std::string* minmax_min) 
         if (id == ValueNames::Auto || id == "min-content" || id == "max-content") {
             return "auto";
         }
+        // `minmax(minmax(minmax(...)))` is not valid grid syntax, but this
+        // reader follows it, one call per level. Past the limit the group is
+        // stepped over without recursing and the declaration is dropped.
+        NestingGuard nesting(m_nesting_depth);
+        if (nesting.too_deep()) {
+            skip_parenthesized_group();
+            invalid = true;
+            return {};
+        }
         // minmax(min, max): the track is at least `min` and at most `max`. This
         // engine has no track-sizing algorithm that can honour a range, so it
         // takes the MAX — which is the size the track gets whenever there is
@@ -1093,15 +1114,17 @@ bool is_definite_grid_track(std::string_view track) {
     }
     return !(track.size() > 2 && track.substr(track.size() - 2) == "fr");
 }
-
-// A bound on what one `repeat(N, ...)` may expand to, so a stylesheet cannot
-// ask for a million-entry track list.
-constexpr int kMaxGridRepeatCount = 1000;
 }  // namespace
 
 std::string Parser::parse_grid_track_list_text(bool& invalid, bool* important) {
     std::vector<std::string> tracks;
     bool has_auto_repeat = false;
+    // Tracks outside an auto-repeat group; `tracks` also holds that group and
+    // its two brackets. Both counts are held to `kMaxGridTracks`
+    // (`style/types/GridLimits.h`): the limit is on what a value expands to,
+    // not on the number written in `repeat()`.
+    const auto limit = static_cast<size_t>(kMaxGridTracks);
+    size_t explicit_count = 0;
     while (!eof() && peek().type != TokenType::Semicolon && peek().type != TokenType::RBrace) {
         if (peek().type == TokenType::Whitespace || peek().type == TokenType::Comma) {
             advance();
@@ -1138,7 +1161,12 @@ std::string Parser::parse_grid_track_list_text(bool& invalid, bool* important) {
             int count = 0;
             std::string auto_mode;
             if (peek().type == TokenType::Number) {
-                count = static_cast<int>(Core::Utils::parse_float(advance().lexeme).value_or(0.0f));
+                // Held to one past the limit before the conversion: a float
+                // too large for an int (`repeat(1e30, ...)`) has no defined
+                // conversion, and anything over the limit is refused below.
+                const float written = Core::Utils::parse_float(advance().lexeme).value_or(0.0f);
+                count = written >= 1.0f ? static_cast<int>(std::min(written, static_cast<float>(kMaxGridTracks) + 1.0f))
+                                        : 0;
             } else if (peek().type == TokenType::Identifier) {
                 std::string keyword = Core::Utils::to_lower(std::string(advance().lexeme));
                 if (keyword == "auto-fill" || keyword == "auto-fit") {
@@ -1176,6 +1204,10 @@ std::string Parser::parse_grid_track_list_text(bool& invalid, bool* important) {
                         track += "/" + count_size;
                     }
                 }
+                if (repeated.size() >= limit) {
+                    invalid = true;  // read on to the end of the group, keep nothing more
+                    continue;
+                }
                 repeated.push_back(std::move(track));
             }
             match(TokenType::RParen);
@@ -1188,20 +1220,31 @@ std::string Parser::parse_grid_track_list_text(bool& invalid, bool* important) {
                 tracks.push_back(auto_mode + "(");
                 tracks.insert(tracks.end(), repeated.begin(), repeated.end());
                 tracks.emplace_back(")");
-            } else if (count > 0 && count <= kMaxGridRepeatCount && !repeated.empty()) {
+            } else if (count > 0 && !repeated.empty() && static_cast<size_t>(count) <= limit &&
+                       explicit_count + static_cast<size_t>(count) * repeated.size() <= limit) {
                 for (int i = 0; i < count; ++i) {
                     tracks.insert(tracks.end(), repeated.begin(), repeated.end());
                 }
+                explicit_count += static_cast<size_t>(count) * repeated.size();
             } else {
                 // `repeat(0, ...)`, `repeat(fill, ...)`, `repeat(3)`: not a
                 // repeat this engine can expand. It used to contribute no
                 // tracks and leave the rest of the list standing, silently.
+                // Likewise one that would take the list past the track limit.
                 invalid = true;
             }
             continue;  // tracks may follow the group
         }
         std::string track = read_one_grid_track(invalid);
-        if (!track.empty()) tracks.push_back(std::move(track));
+        if (track.empty()) {
+            continue;
+        }
+        if (explicit_count >= limit) {
+            invalid = true;
+            continue;
+        }
+        tracks.push_back(std::move(track));
+        ++explicit_count;
     }
     std::string out;
     for (const auto& track : tracks) {
@@ -2089,7 +2132,7 @@ bool Parser::consume_raw_value_declaration(PropertyRegistry::ParserHook hook, Pr
         // invalid declaration is dropped so the valid one before it stands,
         // and it is named once so that the drop is not silent.
         const std::string text = std::string(PropertyRegistry::canonical_property_name(property)) + ": " +
-                                 source_between(value_start, value_end);
+                                 excerpt_for_log(source_between(value_start, value_end));
         if (m_unsupported_values.should_log(text)) {
             HB_LOG_WARN("[parser] Unsupported CSS value, declaration dropped: " << text);
         }
@@ -2509,6 +2552,20 @@ void Parser::handle_at_rule(Stylesheet& sheet, const std::optional<MediaConditio
     std::string_view name;
     if (peek().type == TokenType::Identifier) {
         name = peek().lexeme;
+    }
+
+    // `@media { @media { ... } }`: each level parses its rules through
+    // `parse_one_rule`, which comes back here. Past the limit the block is
+    // skipped whole, as an at-rule this engine cannot evaluate would be.
+    NestingGuard nesting(m_nesting_depth);
+    if (nesting.too_deep()) {
+        static Core::Utils::WarnOnce too_deep;
+        if (too_deep.should_log("@")) {
+            HB_LOG_WARN("[parser] At-rules nested deeper than " << kMaxNestingDepth << " levels, inner rules dropped: @"
+                                                                << name);
+        }
+        skip_rule_remainder();
+        return;
     }
 
     if (name == "media") {

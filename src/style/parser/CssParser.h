@@ -41,12 +41,10 @@ private:
 
     void skip_whitespace_tokens();
     Selector parse_selector();
-    // `depth` counts nesting through `:not()`, which parses a selector inside a
-    // selector; it is 0 for everything a stylesheet writes at top level.
-    SelectorPart parse_simple_selector(bool& valid, int depth = 0);
-    bool parse_functional_pseudo(const std::string& name, SelectorPart& part, int depth);
-    bool parse_not_argument(std::vector<SelectorPart>& out, int depth);
-    bool parse_has_argument(std::vector<SelectorPart>& out, std::vector<SelectorCombinator>& combinators, int depth);
+    SelectorPart parse_simple_selector(bool& valid);
+    bool parse_functional_pseudo(const std::string& name, SelectorPart& part);
+    bool parse_not_argument(std::vector<SelectorPart>& out);
+    bool parse_has_argument(std::vector<SelectorPart>& out, std::vector<SelectorCombinator>& combinators);
     // `[name]` / `[name <op> value <flag>?]` with the cursor on the '['. Returns
     // nullopt, cursor anywhere inside the group, for anything not understood.
     std::optional<SelectorPart::Attribute> parse_attribute_selector();
@@ -114,10 +112,18 @@ private:
     // Kept as one member so the two cannot be separated by accident.
     TokenStream m_stream;
     size_t m_pos = 0;
+    // Levels of nesting the parse is inside right now, whatever kind: a
+    // selector in `:not()`, a track in `minmax()`, a rule in `@media`. Every
+    // function here that calls itself takes a `NestingGuard` on it
+    // (`style/types/NestingLimit.h`).
+    int m_nesting_depth = 0;
     // Set while a `:has()` argument is being parsed: `:has()` may not nest
     // (Selectors 4 §4.5), at any depth of the argument — `:has(:not(:has()))`
     // is as invalid as `:has(:has())` — and the whole selector is dropped.
     bool m_inside_has = false;
+    // Set while the argument of `:not()` or `:has()` is being parsed: a
+    // selector inside a selector, where `::before` / `::after` may not appear.
+    bool m_inside_pseudo_argument = false;
     // The `::before` / `::after` of the selector being parsed, recorded by
     // `parse_simple_selector` and moved onto the `Selector` by `parse_selector`,
     // which is also where "a pseudo-element must come last" is enforced.
