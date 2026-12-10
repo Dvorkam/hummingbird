@@ -15,6 +15,7 @@
 #include "html/HtmlParser.h"
 #include "layout/TreeBuilder.h"
 #include "layout/flow/TextLayoutUtils.h"
+#include "layout/flow/TextMeasurer.h"
 #include "style/compute/StyleEngine.h"
 #include "style/parser/CssParser.h"
 #include "style/types/ComputedStyle.h"
@@ -696,5 +697,81 @@ TEST(InterElementSpaceTest, WhitespaceThatNoLineShowsStillMakesNoBox) {
             EXPECT_FLOAT_EQ(spaced.x_of(word), tight.x_of(word)) << c.what << ": x of '" << word << "'";
             EXPECT_FLOAT_EQ(spaced.y_of(word), tight.y_of(word)) << c.what << ": y of '" << word << "'";
         }
+    }
+}
+
+// T-TEXT-MISSING-SPACES-1: `letter-spacing` follows every character, the last
+// one of a word and the space included. The case is seznamzpravy.cz's author
+// line as the cascade computed it: `<span class="f_gy"><a>Radek Kedroň</a>`
+// under `.f_gx { font-size: .75rem; font-weight: 600; letter-spacing: 1.8px;
+// line-height: 1rem; text-transform: uppercase }` (the Montserrat webfont is
+// left out: the defect is in the spacing, not the face). Spacing only BETWEEN
+// a run's characters lost two of them at every word gap, 3px where Chrome has
+// 6.6px, and the live page read "RADEKKEDROŇ".
+TEST(TextBoxLayoutTest, LetterSpacingFollowsTheLastLetterOfAWordAndTheSpace) {
+    Hummingbird::Core::ArenaAllocator arena(4096);
+    auto body = Hummingbird::DOM::DomFactory::create_element(arena, "body");
+    auto div = Hummingbird::DOM::DomFactory::create_element(arena, "div");
+    div->set_attribute("class", "f_gx");
+    auto span = Hummingbird::DOM::DomFactory::create_element(arena, "span");
+    span->set_attribute("class", "f_gy");
+    auto link = Hummingbird::DOM::DomFactory::create_element(arena, "a");
+    link->append_child(Hummingbird::DOM::DomFactory::create_text(arena, "Radek Kedro\xC5\x88"));
+    span->append_child(std::move(link));
+    div->append_child(std::move(span));
+    body->append_child(std::move(div));
+
+    Hummingbird::Css::Parser parser(
+        "body, div { margin: 0; padding: 0; } "
+        ".f_gx { font-size: .75rem; font-weight: 600; letter-spacing: 1.8px; line-height: 1rem; "
+        "text-transform: uppercase; }");
+    auto sheet = parser.parse();
+    Hummingbird::Css::StyleEngine engine;
+    engine.apply(sheet, body.get());
+    auto root = Hummingbird::Layout::TreeBuilder().build(body.get());
+    ASSERT_NE(root, nullptr);
+
+    DrawCaptureContext context;
+    root->layout(context, Hummingbird::Layout::Rect{0, 0, 1280, 800});
+    root->paint(context, {0.0f, 0.0f});
+
+    // Letter-spaced text is drawn a character at a time: R A D E K, the
+    // space, K E D R O Ň.
+    ASSERT_EQ(context.draws.size(), 12u);
+    ASSERT_EQ(context.draws[4].text, "K");
+    ASSERT_EQ(context.draws[5].text, " ");
+    ASSERT_EQ(context.draws[6].text, "K");
+    Hummingbird::TextStyle twelve_px;
+    twelve_px.font_size = 12.0f;
+    const float k_width = context.measure_text("K", twelve_px).width;
+    const float space_width = context.measure_text(" ", twelve_px).width;
+    const float gap = context.draws[6].x - (context.draws[4].x + k_width);
+    EXPECT_FLOAT_EQ(gap, 1.8f + space_width + 1.8f)
+        << "the gap between the words is the spacing after K, the space, and the spacing after it";
+    // Inside a word nothing changes: one spacing between two letters.
+    EXPECT_FLOAT_EQ(context.draws[1].x - (context.draws[0].x + context.measure_text("R", twelve_px).width), 1.8f);
+}
+
+// One rule, one place: cutting text to a width and measuring the piece that was
+// cut go through the same walk, so they cannot disagree about where the letter
+// spacing goes (the rule used to live in four loops, T-REFACTOR-LETTER-SPACING-
+// WIDTH-1). The test font is 8px per BYTE at 16px, so "ň" is 16px wide; with
+// 2px spacing "aňb" advances 10 + 18 + 10.
+TEST(TextMeasurerTest, CuttingAndMeasuringAgreeAndNeverSplitACharacter) {
+    Hummingbird::Test::TestGraphicsContext context;
+    TextStyle style;
+    style.font_size = 16.0f;
+    Hummingbird::Layout::TextMeasurer measurer(context, style, 2.0f);
+    const std::string text = "a\xC5\x88" "b";
+
+    EXPECT_FLOAT_EQ(measurer.measure(text), 38.0f);
+    EXPECT_FLOAT_EQ(measurer.measure(" "), 10.0f) << "a space is followed by its spacing too";
+    EXPECT_EQ(measurer.fit_prefix(text, 9.9f), 0u);
+    EXPECT_EQ(measurer.fit_prefix(text, 10.0f), 1u);
+    EXPECT_EQ(measurer.fit_prefix(text, 27.9f), 1u) << "the two-byte character fits whole or not at all";
+    EXPECT_EQ(measurer.fit_prefix(text, 28.0f), 3u);
+    EXPECT_EQ(measurer.fit_prefix(text, 1000.0f), text.size());
+    for (float width : {0.0f, 12.0f, 30.0f, 38.0f}) {
+        EXPECT_LE(measurer.measure(text.substr(0, measurer.fit_prefix(text, width))), width);
     }
 }
