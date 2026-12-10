@@ -2144,6 +2144,12 @@ bool Parser::drops_unusable_value(std::string_view property_name, const std::vec
 // other properties it is valid but this engine cannot resolve it yet, so the
 // declaration is kept (it sets nothing, as before) and says so once
 // (T-CSS-CURRENTCOLOR-1).
+//
+// ORDER: this treats every identifier on a colour longhand as "not a colour",
+// which is only true because `consume_declaration` calls it after the values
+// are built: by then a named colour and `var(...)` are value types of their
+// own and no longer identifiers. Called on the raw identifiers it would drop
+// every `color: gray` and every `color: var(--x)`.
 bool Parser::drops_unknown_color(Property property, std::string_view property_name, std::vector<Value>& values,
                                  size_t value_start, size_t value_end) {
     if (PropertyRegistry::parser_hook(property) != PropertyRegistry::ParserHook::parse_color ||
