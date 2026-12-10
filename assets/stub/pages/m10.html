@@ -1599,6 +1599,37 @@
       </div>
 
       <div class="card">
+        <h2>Colour names, and hex colours with alpha</h2>
+        <p class="card-lead">The engine knew five colour names, so <code>color: gray</code> set nothing and
+          novinky.cz's breadcrumb painted in the link colour. All 148 CSS names are known now, in any
+          letter case, and <code>#rgba</code> / <code>#rrggbbaa</code> are colours.</p>
+        <p style="margin: 0 0 6px 0">1.
+          <span style="display: inline-block; width: 70px; padding: 2px 6px; color: white; background-color: gray">gray</span>
+          <span style="display: inline-block; width: 70px; padding: 2px 6px; background-color: silver">silver</span>
+          <span style="display: inline-block; width: 70px; padding: 2px 6px; color: white; background-color: navy">navy</span>
+          <span style="display: inline-block; width: 70px; padding: 2px 6px; background-color: tomato">tomato</span>
+          <span style="display: inline-block; width: 70px; padding: 2px 6px; background-color: gold">gold</span>
+          <span style="display: inline-block; width: 110px; padding: 2px 6px; color: white; background-color: RebeccaPurple">RebeccaPurple</span>
+          &mdash; six names, six different colours.</p>
+        <p style="margin: 0 0 6px 0">2. <span style="color: gray">This sentence is <code>color: gray</code></span>,
+          <span style="color: teal">this one teal</span>, <span style="color: crimson">this one crimson</span>.</p>
+        <p style="margin: 0 0 6px 0; background-color: white">3.
+          <span style="display: inline-block; width: 90px; padding: 2px 6px; color: white; background-color: #cc0000">#cc0000</span>
+          <span style="display: inline-block; width: 90px; padding: 2px 6px; color: white; background-color: #cc0000a3">#cc0000a3</span>
+          <span style="display: inline-block; width: 90px; padding: 2px 6px; background-color: #cc00005c">#cc00005c</span>
+          <span style="display: inline-block; width: 90px; padding: 2px 6px; background-color: #c002">#c002</span>
+          &mdash; the same red, each paler than the one before.</p>
+        <p style="margin: 0 0 6px 0">4. <span style="color: #c00; color: grayy">This stays red</span>: the second
+          declaration, <code>color: grayy</code>, is not a colour, is dropped, and the log names it
+          (<code>Unsupported CSS colour value, declaration dropped: color: grayy</code>).</p>
+        <p style="margin: 0">5. <span style="color: teal; border: 2px solid; border-color: currentcolor; padding: 0 6px">not yet</span>
+          &mdash; <code>border-color: currentcolor</code> should give this teal text a teal border. It is not
+          resolved yet, so the border is not teal, and the log says so.</p>
+        <p class="note">Added in M10: the full CSS named-colour table and four- and eight-digit hex colours.
+          Lines 1 to 4 are what landed; line 5 shows the part that has not.</p>
+      </div>
+
+      <div class="card">
         <h2><code>display: table</code> wraps its content</h2>
         <p class="card-lead">Outside a real <code>&lt;table&gt;</code>, <code>display: table</code> used to
           be an unknown value, so the box fell back to a full-width block and the
