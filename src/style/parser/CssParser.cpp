@@ -1285,7 +1285,14 @@ std::string Parser::parse_grid_placement_text(bool* important) {
                 continue;
             }
             if (peek().type == TokenType::Number) {
-                side.value = static_cast<int>(Core::Utils::parse_float(advance().lexeme).value_or(0.0f));
+                // Held to a range before the conversion and the subtractions
+                // below: a float too large for an int (`grid-row: 99999999999`)
+                // has no defined conversion, and `-2000000000 / 2000000000`
+                // overflowed the difference. The range is far outside
+                // `kMaxGridTracks`, so what layout clamps to is unchanged.
+                constexpr float kMaxWrittenLine = 1000000.0f;
+                const float written = Core::Utils::parse_float(advance().lexeme).value_or(0.0f);
+                side.value = static_cast<int>(std::clamp(written, -kMaxWrittenLine, kMaxWrittenLine));
                 continue;
             }
             advance();
