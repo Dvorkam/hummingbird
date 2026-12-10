@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <memory>
 #include <optional>
 #include <string>
@@ -167,8 +168,36 @@ struct ComputedStyle {
         int span = 1;
     };
 
+    // `repeat(auto-fill | auto-fit, <tracks>)` in a track list: a group of
+    // tracks repeated as many times as fit the container, which only layout
+    // can count. Style keeps the group apart from the explicit tracks and
+    // layout expands it (T-CSS-GRID-REPEAT-AUTO-FILL-1).
+    //
+    // With `mode != None`, the axis's full track list is
+    //   template[0 .. insert_at)  +  N x tracks  +  template[insert_at ..)
+    // where `template` is `grid_template_columns` / `grid_template_rows`, which
+    // hold the explicit tracks only. N is the largest count for which the
+    // tracks and their gaps fit the container's content box, and at least 1;
+    // 1 when that size is not definite (CSS Grid 1 §7.2.3.2). `auto-fit` is
+    // counted the same way and then collapses the repetitions that hold no
+    // item.
+    //
+    // `count_sizes[i]` is the size `tracks[i]` is COUNTED with, always Fixed or
+    // Percent. It differs from the track where the track is a range:
+    // `repeat(auto-fill, minmax(200px, 1fr))` is counted in 200px steps and
+    // each repetition is then sized as 1fr.
+    struct GridAutoRepeat {
+        enum class Mode { None, AutoFill, AutoFit };
+        Mode mode = Mode::None;
+        std::vector<GridTrack> tracks;
+        std::vector<GridTrack> count_sizes;  // parallel to `tracks`
+        std::size_t insert_at = 0;
+    };
+
     std::vector<GridTrack> grid_template_columns;
     std::vector<GridTrack> grid_template_rows;
+    GridAutoRepeat grid_auto_repeat_columns;
+    GridAutoRepeat grid_auto_repeat_rows;
     GridTrack grid_auto_rows{GridTrack::Kind::Auto, 0.0f};  // implicit-row sizing
     float row_gap = 0.0f;
     float column_gap = 0.0f;
@@ -384,12 +413,16 @@ struct ComputedStyle {
         if (grid_auto_rows.kind == GridTrack::Kind::Percent) {
             return true;
         }
-        for (const auto& track : grid_template_rows) {
-            if (track.kind == GridTrack::Kind::Percent) {
-                return true;
+        const auto any_percent = [](const std::vector<GridTrack>& tracks) {
+            for (const auto& track : tracks) {
+                if (track.kind == GridTrack::Kind::Percent) {
+                    return true;
+                }
             }
-        }
-        return false;
+            return false;
+        };
+        return any_percent(grid_template_rows) || any_percent(grid_auto_repeat_rows.tracks) ||
+               any_percent(grid_auto_repeat_rows.count_sizes);
     }
 
     // A percentage padding or margin: resolved against the containing block's

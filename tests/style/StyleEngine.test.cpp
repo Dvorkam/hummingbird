@@ -5065,6 +5065,76 @@ TEST(StyleEngineTest, HexColoursWithAlpha) {
     expect_rgba(*parse_html_color("#CC0000"), 204, 0, 0, 255, "bgcolor=#CC0000");
 }
 
+// T-CSS-GRID-REPEAT-AUTO-FILL-1, the reported rule: seznam.cz's services panel,
+// `.ogm-services-dashboard__content{display:grid;grid-template-columns:
+// repeat(auto-fill,4.375rem)}`, verbatim, at the page's 16px root. It computed
+// to NO columns (the count read as zero), so layout stacked 25 links in one
+// full-width column. The computed style now carries the group for layout to
+// count: one 70px track, counted in 70px steps.
+TEST(StyleEngineTest, TheSeznamServicesGridKeepsItsAutoFillColumns) {
+    using GridTrack = ComputedStyle::GridTrack;
+    using Mode = ComputedStyle::GridAutoRepeat::Mode;
+    PseudoFixture page(
+        "<html><body><div class=\"ogm-services-dashboard__content\" id=\"services\"><a>Mapy</a><a>Bazar</a></div>"
+        "<div class=\"mixed\" id=\"mixed\"></div><div class=\"mixed plain\" id=\"plain\"></div>"
+        "<div class=\"rows\" id=\"rows\"></div><div class=\"gap\" id=\"gap\"></div></body></html>",
+        ".ogm-services-dashboard__content{display:grid;grid-template-columns:repeat(auto-fill,4.375rem)}"
+        ".mixed{display:grid;grid-template-columns:50px repeat(auto-fit,minmax(200px,1fr) 10%) 2rem}"
+        // A later template replaces the whole value, auto-repeat included.
+        ".plain{grid-template-columns:1fr 1fr}"
+        ".rows{display:grid;grid-template-rows:repeat(auto-fill,25%)}"
+        ".gap{display:grid;gap:1rem .5rem}");
+
+    const auto services = page.style("services");
+    ASSERT_TRUE(services);
+    EXPECT_EQ(services->display, ComputedStyle::Display::Grid);
+    EXPECT_TRUE(services->grid_template_columns.empty()) << "no explicit tracks: the list is the auto-repeat alone";
+    const auto& repeat = services->grid_auto_repeat_columns;
+    EXPECT_EQ(repeat.mode, Mode::AutoFill);
+    EXPECT_EQ(repeat.insert_at, 0u);
+    ASSERT_EQ(repeat.tracks.size(), 1u);
+    ASSERT_EQ(repeat.count_sizes.size(), 1u);
+    EXPECT_EQ(repeat.tracks[0].kind, GridTrack::Kind::Fixed);
+    EXPECT_FLOAT_EQ(repeat.tracks[0].value, 70.0f) << "4.375rem at a 16px root, not 4.375px";
+    EXPECT_EQ(repeat.count_sizes[0].kind, GridTrack::Kind::Fixed);
+    EXPECT_FLOAT_EQ(repeat.count_sizes[0].value, 70.0f);
+    EXPECT_EQ(services->grid_auto_repeat_rows.mode, Mode::None);
+
+    const auto mixed = page.style("mixed");
+    ASSERT_TRUE(mixed);
+    ASSERT_EQ(mixed->grid_template_columns.size(), 2u) << "the explicit tracks only: 50px and 2rem";
+    EXPECT_FLOAT_EQ(mixed->grid_template_columns[0].value, 50.0f);
+    EXPECT_FLOAT_EQ(mixed->grid_template_columns[1].value, 32.0f);
+    const auto& fit = mixed->grid_auto_repeat_columns;
+    EXPECT_EQ(fit.mode, Mode::AutoFit);
+    EXPECT_EQ(fit.insert_at, 1u) << "the repetitions go between the 50px and the 2rem";
+    ASSERT_EQ(fit.tracks.size(), 2u);
+    ASSERT_EQ(fit.count_sizes.size(), 2u);
+    EXPECT_EQ(fit.tracks[0].kind, GridTrack::Kind::Fr) << "minmax(200px, 1fr) is sized as its max";
+    EXPECT_EQ(fit.count_sizes[0].kind, GridTrack::Kind::Fixed) << "and counted with its min";
+    EXPECT_FLOAT_EQ(fit.count_sizes[0].value, 200.0f);
+    EXPECT_EQ(fit.tracks[1].kind, GridTrack::Kind::Percent);
+    EXPECT_FLOAT_EQ(fit.count_sizes[1].value, 10.0f);
+
+    const auto plain = page.style("plain");
+    ASSERT_TRUE(plain);
+    EXPECT_EQ(plain->grid_template_columns.size(), 2u);
+    EXPECT_EQ(plain->grid_auto_repeat_columns.mode, Mode::None) << "the earlier rule's auto-repeat does not survive";
+    EXPECT_TRUE(plain->grid_auto_repeat_columns.tracks.empty());
+
+    const auto rows = page.style("rows");
+    ASSERT_TRUE(rows);
+    EXPECT_EQ(rows->grid_auto_repeat_rows.mode, Mode::AutoFill);
+    EXPECT_TRUE(rows->has_percent_size_needing_a_definite_height())
+        << "a percentage row inside the auto-repeat needs a definite height like any other";
+    EXPECT_FALSE(services->has_percent_size_needing_a_definite_height());
+
+    const auto gap = page.style("gap");
+    ASSERT_TRUE(gap);
+    EXPECT_FLOAT_EQ(gap->row_gap, 16.0f) << "gap: 1rem was read as 1px";
+    EXPECT_FLOAT_EQ(gap->column_gap, 8.0f);
+}
+
 // T-CSS-OVERFLOW-WRAP-1. `overflow-wrap` was not a property at all, so the
 // standard spelling of `word-wrap` did nothing. The first rule is
 // search.seznam.cz's result snippet, verbatim: a fallback and then `anywhere`.

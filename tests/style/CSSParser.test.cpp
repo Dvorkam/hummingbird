@@ -1239,6 +1239,81 @@ TEST(CSSParserTest, MinmaxAndFitContentResolveToATrack) {
     EXPECT_EQ(sheet.rules[0].declarations[0].value.ident, "1fr 200px 50px");
 }
 
+// T-CSS-GRID-REPEAT-AUTO-FILL-1. `auto-fill` read as a repeat count of zero,
+// so the whole track list vanished and nothing said so. The count belongs to
+// layout (it depends on the container), so the group is passed on whole.
+TEST(CSSParserTest, AutoFillAndAutoFitRepeatsArePassedOnAsAGroup) {
+    const auto canonical = [](const std::string& value) -> std::string {
+        Parser parser(".g { grid-template-columns: " + value + "; }");
+        auto sheet = parser.parse();
+        if (sheet.rules.size() != 1u || sheet.rules[0].declarations.size() != 1u) return "<dropped>";
+        return sheet.rules[0].declarations[0].value.ident;
+    };
+    // seznam.cz `.ogm-services-dashboard__content`, verbatim.
+    EXPECT_EQ(canonical("repeat(auto-fill,4.375rem)"), "auto-fill( 4.375rem )");
+    EXPECT_EQ(canonical("repeat(AUTO-FIT, 100px 20%)"), "auto-fit( 100px 20% )");
+    // Explicit tracks on either side keep their place around the group.
+    EXPECT_EQ(canonical("50px repeat(auto-fill, 100px) 2em"), "50px auto-fill( 100px ) 2em");
+    // The commonest form on the web: counted with the 200px, sized as the 1fr.
+    EXPECT_EQ(canonical("repeat(auto-fill, minmax(200px, 1fr))"), "auto-fill( 1fr/200px )");
+    EXPECT_EQ(canonical("repeat(auto-fit, minmax(auto, 120px))"), "auto-fit( 120px )");
+    // An integer repeat is expanded here, as before.
+    EXPECT_EQ(canonical("repeat(2, 1fr) 100px"), "1fr 1fr 100px");
+}
+
+// What cannot be represented is dropped as a declaration, so the valid one
+// written before it stands, and is named. Each of these used to produce a
+// track list anyway: an empty one, or one with the wrong sizes in it.
+TEST(CSSParserTest, AGridTrackListThisEngineCannotRepresentIsDroppedAndNamed) {
+    testing::internal::CaptureStderr();
+    Parser parser(
+        // No definite size to count with (CSS Grid 1 §7.2.3.1: invalid).
+        ".a { grid-template-columns: 100px 100px; grid-template-columns: repeat(auto-fill, 1fr); }"
+        ".b { grid-template-columns: 100px; grid-template-columns: repeat(auto-fill, minmax(auto, 1fr)); }"
+        // Two auto-repeats.
+        ".c { grid-template-rows: 10px; grid-template-rows: repeat(auto-fill, 10px) repeat(auto-fit, 20px); }"
+        // Not a count at all, and a count of zero.
+        ".d { grid-template-columns: 1fr; grid-template-columns: repeat(fill, 100px); }"
+        ".e { grid-template-columns: 1fr; grid-template-columns: repeat(0, 100px) 50px; }"
+        // A unit that does not exist used to be read as px.
+        ".f { grid-template-columns: 30px; grid-template-columns: 10qq 20px; gap: 4px; gap: 1qq; }");
+    auto sheet = parser.parse();
+    const std::string log = testing::internal::GetCapturedStderr();
+
+    ASSERT_EQ(sheet.rules.size(), 6u);
+    const char* kept[] = {"100px 100px", "100px", "10px", "1fr", "1fr", "30px"};
+    for (size_t i = 0; i < 6; ++i) {
+        ASSERT_FALSE(sheet.rules[i].declarations.empty()) << "rule " << i;
+        EXPECT_EQ(sheet.rules[i].declarations[0].value.ident, kept[i]) << "rule " << i;
+        EXPECT_EQ(sheet.rules[i].declarations.size(), i == 5 ? 2u : 1u) << "rule " << i;
+    }
+    EXPECT_EQ(sheet.rules[5].declarations[1].value.ident, "4px 4px") << "gap: 1qq is dropped, gap: 4px stands";
+#if HB_LOG_LEVEL >= 2
+    for (const char* named : {"declaration dropped: grid-template-columns: repeat(auto-fill, 1fr)",
+                              "declaration dropped: grid-template-columns: repeat(auto-fill, minmax(auto, 1fr))",
+                              "declaration dropped: grid-template-rows: repeat(auto-fill, 10px) repeat(auto-fit, 20px)",
+                              "declaration dropped: grid-template-columns: repeat(fill, 100px)",
+                              "declaration dropped: grid-template-columns: repeat(0, 100px) 50px",
+                              "declaration dropped: grid-template-columns: 10qq 20px", "declaration dropped: gap: 1qq"}) {
+        EXPECT_NE(log.find(named), std::string::npos) << "no warning says `" << named << "`";
+    }
+    EXPECT_EQ(log.find("100px 100px"), std::string::npos) << "a valid value was reported";
+#else
+    (void)log;
+#endif
+}
+
+// A track or a gap in a unit other than px/em was read as that many PIXELS:
+// `gap: 1rem` was a 1px gap. The unit is kept and resolved by the apply hook.
+TEST(CSSParserTest, GridTracksAndGapsKeepTheirLengthUnit) {
+    Parser parser(".g { grid-template-columns: 4.375rem 10vw 1in 2em 30px 1fr 50%; gap: 1rem .5rem; }");
+    auto sheet = parser.parse();
+    ASSERT_EQ(sheet.rules.size(), 1u);
+    ASSERT_EQ(sheet.rules[0].declarations.size(), 2u);
+    EXPECT_EQ(sheet.rules[0].declarations[0].value.ident, "4.375rem 10vw 1in 2em 30px 1fr 50%");
+    EXPECT_EQ(sheet.rules[0].declarations[1].value.ident, "1rem .5rem");
+}
+
 TEST(CSSParserTest, CalcEndsAtItsOwnParenInsteadOfEatingTheRestOfTheValue) {
     // calc() used to run to the end of the declaration, so a following keyword
     // was swallowed. Two values must survive here.

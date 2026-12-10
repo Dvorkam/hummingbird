@@ -556,18 +556,44 @@ ComputedStyle::GridTrack parse_grid_track_token(std::string_view text,
     return GridTrack::automatic();
 }
 
+// Decodes the canonical track list the parser produced: tracks separated by
+// single spaces, with at most one `auto-fill( ... )` / `auto-fit( ... )` group
+// (see `Parser::parse_grid_track_list_text`). Inside the group a token is
+// `<track>` or `<track>/<count size>`.
+//
+// The group goes to `auto_repeat`. A caller that passes none (`gap`,
+// `grid-auto-rows`) has no use for one and its tracks are left out.
 std::vector<ComputedStyle::GridTrack> parse_grid_track_list(
-    std::string_view text, const StyleValueUtils::LengthResolutionContext& length_context) {
+    std::string_view text, const StyleValueUtils::LengthResolutionContext& length_context,
+    ComputedStyle::GridAutoRepeat* auto_repeat = nullptr) {
+    using Mode = ComputedStyle::GridAutoRepeat::Mode;
     std::vector<ComputedStyle::GridTrack> tracks;
-    size_t pos = 0;
-    while (pos < text.size()) {
-        size_t space = text.find(' ', pos);
-        std::string_view token = space == std::string_view::npos ? text.substr(pos) : text.substr(pos, space - pos);
-        if (!token.empty()) {
-            tracks.push_back(parse_grid_track_token(token, length_context));
+    bool in_group = false;
+    for (const std::string_view token : StyleValueUtils::split_tokens(text)) {
+        if (token == "auto-fill(" || token == "auto-fit(") {
+            in_group = true;
+            if (auto_repeat) {
+                auto_repeat->mode = token == "auto-fill(" ? Mode::AutoFill : Mode::AutoFit;
+                auto_repeat->insert_at = tracks.size();
+            }
+            continue;
         }
-        if (space == std::string_view::npos) break;
-        pos = space + 1;
+        if (token == ")") {
+            in_group = false;
+            continue;
+        }
+        if (!in_group) {
+            tracks.push_back(parse_grid_track_token(token, length_context));
+            continue;
+        }
+        if (!auto_repeat) {
+            continue;
+        }
+        const size_t slash = token.find('/');
+        const std::string_view track = token.substr(0, slash);
+        const std::string_view count_size = slash == std::string_view::npos ? track : token.substr(slash + 1);
+        auto_repeat->tracks.push_back(parse_grid_track_token(track, length_context));
+        auto_repeat->count_sizes.push_back(parse_grid_track_token(count_size, length_context));
     }
     return tracks;
 }
@@ -579,12 +605,20 @@ void apply_grid_property(Property property, ComputedStyle& style, const Value& v
     }
     const std::string& text = value.ident;
     switch (property) {
-        case Property::GridTemplateColumns:
-            style.grid_template_columns = parse_grid_track_list(text, length_context);
+        // The auto-repeat is assigned with the template, never left over: a
+        // later `grid-template-columns: 1fr 1fr` replaces the whole value.
+        case Property::GridTemplateColumns: {
+            ComputedStyle::GridAutoRepeat auto_repeat;
+            style.grid_template_columns = parse_grid_track_list(text, length_context, &auto_repeat);
+            style.grid_auto_repeat_columns = std::move(auto_repeat);
             return;
-        case Property::GridTemplateRows:
-            style.grid_template_rows = parse_grid_track_list(text, length_context);
+        }
+        case Property::GridTemplateRows: {
+            ComputedStyle::GridAutoRepeat auto_repeat;
+            style.grid_template_rows = parse_grid_track_list(text, length_context, &auto_repeat);
+            style.grid_auto_repeat_rows = std::move(auto_repeat);
             return;
+        }
         case Property::GridAutoRows: {
             auto tracks = parse_grid_track_list(text, length_context);
             if (!tracks.empty()) style.grid_auto_rows = tracks.front();

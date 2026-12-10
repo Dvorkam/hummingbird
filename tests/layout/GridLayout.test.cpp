@@ -2,10 +2,12 @@
 
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "core/ArenaAllocator.h"
 #include "core/dom/DomFactory.h"
 #include "core/dom/Element.h"
+#include "html/HtmlParser.h"
 #include "layout/TreeBuilder.h"
 #include "style/compute/StyleEngine.h"
 #include "style/parser/CssParser.h"
@@ -196,4 +198,248 @@ TEST(GridLayoutTest, AShrinkToFitGridMeasuresTheSumOfItsFixedTracks) {
     EXPECT_FLOAT_EQ(fixture.rect("c").width, 300.0f)
         << "a 100px + 200px grid measured " << fixture.rect("c").width
         << "px; 200 is the widest track, which is a block's rule and not a grid's";
+}
+
+// --- T-CSS-GRID-REPEAT-AUTO-FILL-1, layout half -----------------------------
+//
+// `repeat(auto-fill | auto-fit, ...)`: the number of repetitions is layout's to
+// count (CSS Grid 1 §7.2.3.2). Until this, style dropped the whole list and
+// the grid was one column.
+
+namespace {
+
+// seznam.cz's services panel ("Služby"), as served on 2026-12-10: the grid
+// container and its first badges verbatim (seven of twenty-four), the rules
+// from homepage.min.css verbatim. `html{font-size:100%}`, so 1rem is 16px:
+// 70px columns, an 8px column gap, a 4px row gap, 8px of padding either side.
+constexpr std::string_view kSeznamServicesCss =
+    ".ogm-services-dashboard__content{display:grid;padding-bottom:.25rem;overflow:hidden;-ms-flex-pack:space-evenly;"
+    "justify-content:space-evenly;gap:.25rem .5rem;grid-template-columns:repeat(auto-fill,4.375rem)}"
+    ".atm-service-dashboard-badge{margin:.125rem 0;padding:.375rem 0 .125rem;min-width:3.75rem;height:4.375rem;"
+    "gap:.25rem;color:var(--neutral-3)}"
+    ".atm-service-dashboard-badge__title{margin-bottom:.5rem}"
+    ".pl-2{padding-left:.5rem}.pr-2{padding-right:.5rem}.w-8{width:2rem}.h-8{height:2rem}.h-full{height:100%}"
+    ".d-block{display:block}.d-flex{display:-ms-flexbox;display:flex}"
+    ".flex-column{-ms-flex-direction:column;flex-direction:column}"
+    ".align-items-center{-ms-flex-align:center;align-items:center}"
+    ".align-items-end{-ms-flex-align:end;align-items:flex-end}"
+    ".font-12{font-size:.75rem}.line-height-14{line-height:.875rem}.text-center{text-align:center}"
+    ".atm-link{text-decoration:none}";
+
+std::string seznam_badge(std::string_view site, std::string_view icon, std::string_view title) {
+    std::string badge = "<div><a href=\"https://";
+    badge += site;
+    badge +=
+        "/?utm_medium=ribbon-sluzeb&amp;utm_source=www.seznam.cz\" target=\"_blank\" class=\"atm-link "
+        "atm-link--styled color-primary-1 d-flex flex-column focusable-box align-items-center cursor-pointer "
+        "atm-service-dashboard-badge\" rel=\"noopener\"><div class=\"w-8 h-8\"><picture class=\"d-block "
+        "atm-picture\"><img class=\"d-block atm-picture__img atm-picture__img--loaded\" src=\"https://d32-a.sdn.cz/"
+        "d_32/c_static_qI_A/oO2vAwAnTpCpx1yETIIlcakR/6179/media/img/services/";
+    badge += icon;
+    badge +=
+        ".svg\" alt=\"\"/></picture></div><span class=\"h-full d-flex align-items-end font-12 line-height-14 "
+        "text-center atm-service-dashboard-badge__title\">";
+    badge += title;
+    badge += "</span></a></div>";
+    return badge;
+}
+
+struct SeznamServicesPanel {
+    Hummingbird::Core::ArenaAllocator arena{1 << 16};
+    std::string html;  // the parser reads it in place
+    Hummingbird::Html::Parser::Result parsed;
+    std::unique_ptr<RenderObject> root;
+    Hummingbird::Test::TestGraphicsContext context;
+    std::vector<Rect> badges;  // the grid's items, in document order
+
+    explicit SeznamServicesPanel(float column_width)
+        : html(markup(column_width)), parsed(Hummingbird::Html::Parser(arena, html).parse()) {
+        Parser parser(std::string("body, div { margin: 0; padding: 0; } ") + std::string(kSeznamServicesCss));
+        auto sheet = parser.parse();
+        StyleEngine engine;
+        engine.apply(sheet, parsed.dom.get());
+        root = TreeBuilder().build(parsed.dom.get());
+        root->layout(context, Rect{0, 0, 1280, 800});
+        if (auto* grid = find_by_id(root.get(), "grid")) {
+            for (const auto& child : grid->get_children()) {
+                badges.push_back(child->get_rect());
+            }
+        }
+    }
+
+    static std::string markup(float column_width) {
+        // The one addition to the served markup: an id on the grid, to find it.
+        std::string text = "<div style=\"width:" + std::to_string(column_width) +
+                           "px\"><div id=\"grid\" class=\"pr-2 pl-2 ogm-services-dashboard__content\">";
+        text += seznam_badge("mapy.com", "mapy", "Mapy");
+        text += seznam_badge("www.sbazar.cz", "bazar", "Bazar");
+        text += seznam_badge("www.sreality.cz", "reality", "Reality");
+        text += seznam_badge("www.sauto.cz", "auto", "Auto");
+        text += seznam_badge("www.zbozi.cz", "zbozi", "Zbo\xC5\xBE\xC3\xAD");
+        text += seznam_badge("www.firmy.cz", "firmy", "Firmy");
+        text += seznam_badge("www.stream.cz", "stream", "Stream");
+        return text + "</div></div>";
+    }
+};
+
+}  // namespace
+
+// The ticket's acceptance: a six-column icon grid. 500px of column leaves 484px
+// of content; six 70px tracks and five 8px gaps are 460px, a seventh would need
+// 538px. The seventh badge starts the second row.
+TEST(GridAutoRepeatTest, TheSeznamServicesPanelIsSixBadgesAcross) {
+    SeznamServicesPanel panel(500.0f);
+    ASSERT_EQ(panel.badges.size(), 7u);
+    for (size_t i = 0; i < 6; ++i) {
+        EXPECT_FLOAT_EQ(panel.badges[i].width, 70.0f) << "badge " << i;
+        EXPECT_FLOAT_EQ(panel.badges[i].y, panel.badges[0].y) << "badge " << i << " is on the first row";
+        if (i > 0) {
+            // `>=`: the rule also says `justify-content: space-evenly`, which may
+            // spread the columns further apart but never closer than the gap.
+            EXPECT_GE(panel.badges[i].x - panel.badges[i - 1].x, 78.0f - 0.01f) << "badge " << i;
+        }
+    }
+    EXPECT_GE(panel.badges[0].x, 8.0f - 0.01f) << "inside the left padding";
+    EXPECT_LE(panel.badges[5].x + panel.badges[5].width, 492.0f + 0.01f) << "inside the right padding";
+    EXPECT_GT(panel.badges[6].y, panel.badges[0].y) << "the seventh wraps";
+    EXPECT_FLOAT_EQ(panel.badges[6].x, panel.badges[0].x);
+}
+
+// The same panel in a 316px column (300px of content): three across.
+TEST(GridAutoRepeatTest, TheSeznamServicesPanelIsThreeAcrossInANarrowColumn) {
+    SeznamServicesPanel panel(316.0f);
+    ASSERT_EQ(panel.badges.size(), 7u);
+    EXPECT_FLOAT_EQ(panel.badges[1].y, panel.badges[0].y);
+    EXPECT_FLOAT_EQ(panel.badges[2].y, panel.badges[0].y);
+    EXPECT_GT(panel.badges[3].y, panel.badges[0].y) << "the fourth wraps";
+    EXPECT_FLOAT_EQ(panel.badges[3].x, panel.badges[0].x);
+    EXPECT_GT(panel.badges[6].y, panel.badges[3].y) << "and the seventh starts a third row";
+    EXPECT_FLOAT_EQ(panel.badges[2].width, 70.0f);
+}
+
+// The count: the most repetitions whose tracks AND gaps fit, and never none.
+TEST(GridAutoRepeatTest, CountsTheRepetitionsThatFitGapsIncluded) {
+    {
+        // 3 x 100 + 2 x 10 = 320: an exact fit is a fit.
+        GridFixture fixture;
+        fixture.build("#c { display: grid; grid-template-columns: repeat(auto-fill, 100px); gap: 10px; width: 320px; }",
+                      4);
+        EXPECT_FLOAT_EQ(fixture.rect("i2").x, 220.0f);
+        EXPECT_FLOAT_EQ(fixture.rect("i2").y, 0.0f);
+        EXPECT_FLOAT_EQ(fixture.rect("i3").x, 0.0f);
+        EXPECT_FLOAT_EQ(fixture.rect("i3").y, 30.0f) << "20px row + 10px gap";
+    }
+    {
+        // One pixel less and the third column no longer fits.
+        GridFixture fixture;
+        fixture.build("#c { display: grid; grid-template-columns: repeat(auto-fill, 100px); gap: 10px; width: 319px; }",
+                      4);
+        EXPECT_FLOAT_EQ(fixture.rect("i1").x, 110.0f);
+        EXPECT_FLOAT_EQ(fixture.rect("i2").x, 0.0f);
+        EXPECT_FLOAT_EQ(fixture.rect("i2").y, 30.0f);
+    }
+    {
+        // Narrower than one track: still one column, and it overflows.
+        GridFixture fixture;
+        fixture.build("#c { display: grid; grid-template-columns: repeat(auto-fill, 100px); width: 50px; }", 2);
+        EXPECT_FLOAT_EQ(fixture.rect("i0").width, 100.0f);
+        EXPECT_FLOAT_EQ(fixture.rect("i1").x, 0.0f);
+        EXPECT_FLOAT_EQ(fixture.rect("i1").y, 20.0f);
+    }
+}
+
+// Explicit tracks beside the group take their room first, and the repetitions
+// go where the group was written. 400 - 50 leaves room for three 100px tracks;
+// the trailing 1fr (counted as zero) gets the 50px that remain.
+TEST(GridAutoRepeatTest, ExplicitTracksBesideTheGroupKeepTheirPlaces) {
+    GridFixture fixture;
+    fixture.build("#c { display: grid; grid-template-columns: 50px repeat(auto-fill, 100px) 1fr; width: 400px; }", 6);
+    EXPECT_FLOAT_EQ(fixture.rect("i0").width, 50.0f);
+    EXPECT_FLOAT_EQ(fixture.rect("i1").x, 50.0f);
+    EXPECT_FLOAT_EQ(fixture.rect("i3").x, 250.0f);
+    EXPECT_FLOAT_EQ(fixture.rect("i3").width, 100.0f);
+    EXPECT_FLOAT_EQ(fixture.rect("i4").x, 350.0f);
+    EXPECT_FLOAT_EQ(fixture.rect("i4").width, 50.0f);
+    EXPECT_FLOAT_EQ(fixture.rect("i5").x, 0.0f);
+    EXPECT_FLOAT_EQ(fixture.rect("i5").y, 20.0f);
+}
+
+// `minmax(100px, 1fr)` is COUNTED in 100px steps and SIZED as 1fr: 350px holds
+// three, and they share it. `auto-fill` keeps the tracks no item sits in;
+// `auto-fit` collapses them, gaps and all, so two items share the whole row.
+TEST(GridAutoRepeatTest, AutoFillKeepsEmptyTracksAndAutoFitCollapsesThem) {
+    {
+        GridFixture fixture;
+        fixture.build(
+            "#c { display: grid; grid-template-columns: repeat(auto-fill, minmax(100px, 1fr)); width: 350px; }", 2);
+        EXPECT_NEAR(fixture.rect("i0").width, 350.0f / 3.0f, 0.01f);
+        EXPECT_NEAR(fixture.rect("i1").x, 350.0f / 3.0f, 0.01f);
+    }
+    {
+        GridFixture fixture;
+        fixture.build(
+            "#c { display: grid; grid-template-columns: repeat(auto-fit, minmax(100px, 1fr)); gap: 10px; "
+            "width: 350px; }",
+            2);
+        // Three fit (320px); one is empty and goes, with its gap: (350 - 10) / 2.
+        EXPECT_FLOAT_EQ(fixture.rect("i0").width, 170.0f);
+        EXPECT_FLOAT_EQ(fixture.rect("i1").x, 180.0f);
+        EXPECT_FLOAT_EQ(fixture.rect("i1").width, 170.0f);
+        EXPECT_FLOAT_EQ(fixture.rect("i1").y, 0.0f);
+    }
+    {
+        // Enough items to fill every repetition: the two keywords agree.
+        GridFixture fixture;
+        fixture.build(
+            "#c { display: grid; grid-template-columns: repeat(auto-fit, minmax(100px, 1fr)); width: 350px; }", 4);
+        EXPECT_NEAR(fixture.rect("i2").x, 700.0f / 3.0f, 0.01f);
+        EXPECT_FLOAT_EQ(fixture.rect("i3").y, 20.0f);
+    }
+}
+
+// With no definite inline size there is nothing to count against: one
+// repetition, unless the author gave a max-width (the most that fit it) or a
+// min-width (the fewest that reach it). The host is shrink-to-fit, so the grid
+// is measured before it is laid out.
+TEST(GridAutoRepeatTest, AnIndefiniteWidthCountsAgainstMaxOrMinWidthElseOnce) {
+    const std::string base =
+        "#host { display: inline-block; } #i0, #i1, #i2, #i3 { display: inline-block; height: 10px; } "
+        "#c { display: grid; grid-template-columns: repeat(auto-fill, 100px); ";
+    {
+        GridFixture fixture;
+        fixture.build(base + "}", 4, /*shrink_to_fit_host=*/true);
+        EXPECT_FLOAT_EQ(fixture.rect("c").width, 100.0f);
+        EXPECT_FLOAT_EQ(fixture.rect("i1").x, 0.0f) << "one column";
+    }
+    {
+        GridFixture fixture;
+        fixture.build(base + "max-width: 250px; }", 4, /*shrink_to_fit_host=*/true);
+        EXPECT_FLOAT_EQ(fixture.rect("c").width, 200.0f);
+        EXPECT_FLOAT_EQ(fixture.rect("i1").x, 100.0f);
+        EXPECT_FLOAT_EQ(fixture.rect("i2").x, 0.0f) << "two columns fit 250px";
+    }
+    {
+        GridFixture fixture;
+        fixture.build(base + "min-width: 250px; }", 4, /*shrink_to_fit_host=*/true);
+        EXPECT_FLOAT_EQ(fixture.rect("c").width, 300.0f);
+        EXPECT_FLOAT_EQ(fixture.rect("i2").x, 200.0f);
+        EXPECT_FLOAT_EQ(fixture.rect("i3").x, 0.0f) << "three columns are the fewest that reach 250px";
+    }
+}
+
+// Rows count against a definite height the same way; without one, once.
+TEST(GridAutoRepeatTest, RowsRepeatToFillADefiniteHeight) {
+    {
+        GridFixture fixture;
+        fixture.build("#c { display: grid; grid-template-rows: repeat(auto-fill, 30px); height: 100px; }", 4);
+        EXPECT_FLOAT_EQ(fixture.rect("i1").y, 30.0f);
+        EXPECT_FLOAT_EQ(fixture.rect("i2").y, 60.0f);
+        EXPECT_FLOAT_EQ(fixture.rect("i3").y, 90.0f) << "three 30px rows fit 100px; the fourth row is implicit";
+    }
+    {
+        GridFixture fixture;
+        fixture.build("#c { display: grid; grid-template-rows: repeat(auto-fill, 30px); }", 3);
+        EXPECT_FLOAT_EQ(fixture.rect("i1").y, 30.0f);
+        EXPECT_FLOAT_EQ(fixture.rect("i2").y, 50.0f) << "one 30px row, then implicit 20px rows";
+    }
 }

@@ -1004,10 +1004,22 @@ void Parser::skip_parenthesized_group() {
 }
 
 // Reads one grid track (a `<track-size>`) from the token stream and returns its
-// canonical text: "Npx" | "Nem" | "N%" | "Nfr" | "auto". The tokenizer splits
+// canonical text: "N<unit>" | "N%" | "Nfr" | "auto". The tokenizer splits
 // "100px" into Number + Identifier and "50%" into Number + Percent, so we peek
 // the unit that follows a number. Unsupported sizes return empty and are skipped.
-std::string Parser::read_one_grid_track() {
+//
+// `invalid` is set when the track is a length in a unit this engine cannot
+// resolve; the caller drops the declaration and says so. The unit used to be
+// read as `px` instead ("lenient"), for every unit but `px`, `em` and `fr` --
+// so seznam.cz's `repeat(auto-fill,4.375rem)` asked for 4.375px tracks and
+// `gap: 1rem` was a 1px gap, both silently. A resolvable unit is now kept by
+// name; the apply hook resolves it where the font sizes and the viewport are
+// known (`StyleValueUtils::parse_length_token`).
+//
+// `minmax_min`, when given, receives the MIN of a `minmax(min, max)`; the
+// return value is still its max. `repeat(auto-fill, minmax(200px, 1fr))` is
+// counted from the 200px and sized as the 1fr, so that caller needs both.
+std::string Parser::read_one_grid_track(bool& invalid, std::string* minmax_min) {
     skip_whitespace_tokens();
     if (peek().type == TokenType::Identifier) {
         std::string id = Core::Utils::to_lower(std::string(advance().lexeme));
@@ -1022,19 +1034,20 @@ std::string Parser::read_one_grid_track() {
         // with the grid sizing algorithm, not the parser.
         if (id == "minmax" && peek().type == TokenType::LParen) {
             advance();  // "("
-            std::string min_track = read_one_grid_track();
+            std::string min_track = read_one_grid_track(invalid);
             skip_whitespace_tokens();
             match(TokenType::Comma);
-            std::string max_track = read_one_grid_track();
+            std::string max_track = read_one_grid_track(invalid);
             skip_whitespace_tokens();
             match(TokenType::RParen);
+            if (minmax_min) *minmax_min = min_track;
             if (!max_track.empty()) return max_track;
             return min_track;
         }
         // fit-content(x) clamps to x when there is room; approximate as x.
         if (id == "fit-content" && peek().type == TokenType::LParen) {
             advance();  // "("
-            std::string track = read_one_grid_track();
+            std::string track = read_one_grid_track(invalid);
             skip_whitespace_tokens();
             match(TokenType::RParen);
             return track;
@@ -1053,13 +1066,16 @@ std::string Parser::read_one_grid_track() {
             return num + "%";
         }
         if (peek().type == TokenType::Identifier) {
-            std::string unit = Core::Utils::to_lower(std::string(peek().lexeme));
-            if (unit == "fr" || unit == ValueNames::Px || unit == ValueNames::Em) {
-                advance();
+            const std::string unit = Core::Utils::to_lower(std::string(advance().lexeme));
+            if (unit == "fr") {
                 return num + unit;
             }
-            advance();          // unknown unit
-            return num + "px";  // lenient: treat as px
+            const auto length_unit = StyleValueUtils::parse_unit_token(unit);
+            if (length_unit && StyleValueUtils::is_resolvable_length_unit(*length_unit)) {
+                return num + unit;
+            }
+            invalid = true;  // `10qq`, `2ch`: not a size this engine can produce
+            return {};
         }
         return num + "px";  // unitless -> px
     }
@@ -1067,8 +1083,25 @@ std::string Parser::read_one_grid_track() {
     return {};
 }
 
-std::string Parser::parse_grid_track_list_text(bool* important) {
+namespace {
+// Can a canonical track ("Npx", "N%", "Nfr", "auto") be counted with? A length
+// or a percentage can; a flexible or intrinsic size cannot (CSS Grid 1 §7.2.3.1
+// asks for a `<fixed-size>` in an auto-repeat for this reason).
+bool is_definite_grid_track(std::string_view track) {
+    if (track.empty() || track == ValueNames::Auto) {
+        return false;
+    }
+    return !(track.size() > 2 && track.substr(track.size() - 2) == "fr");
+}
+
+// A bound on what one `repeat(N, ...)` may expand to, so a stylesheet cannot
+// ask for a million-entry track list.
+constexpr int kMaxGridRepeatCount = 1000;
+}  // namespace
+
+std::string Parser::parse_grid_track_list_text(bool& invalid, bool* important) {
     std::vector<std::string> tracks;
+    bool has_auto_repeat = false;
     while (!eof() && peek().type != TokenType::Semicolon && peek().type != TokenType::RBrace) {
         if (peek().type == TokenType::Whitespace || peek().type == TokenType::Comma) {
             advance();
@@ -1094,9 +1127,23 @@ std::string Parser::parse_grid_track_list_text(bool* important) {
             }
             advance();  // "("
             skip_whitespace_tokens();
+            // The count is a positive integer, or `auto-fill` / `auto-fit`: as
+            // many repetitions as fit the container, which only layout knows.
+            // Those two used to read as a count of zero, which dropped the
+            // track list whole and said nothing -- seznam.cz's services panel
+            // (`grid-template-columns:repeat(auto-fill,4.375rem)`) was one
+            // full-width column of 25 links (T-CSS-GRID-REPEAT-AUTO-FILL-1).
+            // They are passed on instead, as a bracketed group in the canonical
+            // text: `auto-fill( <track>[/<count size>] ... )`.
             int count = 0;
+            std::string auto_mode;
             if (peek().type == TokenType::Number) {
                 count = static_cast<int>(Core::Utils::parse_float(advance().lexeme).value_or(0.0f));
+            } else if (peek().type == TokenType::Identifier) {
+                std::string keyword = Core::Utils::to_lower(std::string(advance().lexeme));
+                if (keyword == "auto-fill" || keyword == "auto-fit") {
+                    auto_mode = std::move(keyword);
+                }
             }
             skip_whitespace_tokens();
             if (peek().type == TokenType::Comma) advance();
@@ -1112,18 +1159,48 @@ std::string Parser::parse_grid_track_list_text(bool* important) {
                     if (important) *important |= flagged;
                     continue;
                 }
-                std::string track = read_one_grid_track();
-                if (!track.empty()) repeated.push_back(std::move(track));
+                std::string minmax_min;
+                std::string track = read_one_grid_track(invalid, &minmax_min);
+                if (track.empty()) {
+                    continue;
+                }
+                if (!auto_mode.empty()) {
+                    // The size the repetitions are COUNTED with: the track's
+                    // max if that is definite, else its min (CSS Grid 1
+                    // §7.2.3.2). A track with neither -- `repeat(auto-fill,
+                    // 1fr)` -- has no count and the declaration is invalid.
+                    const std::string& count_size = is_definite_grid_track(track) ? track : minmax_min;
+                    if (!is_definite_grid_track(count_size)) {
+                        invalid = true;
+                    } else if (count_size != track) {
+                        track += "/" + count_size;
+                    }
+                }
+                repeated.push_back(std::move(track));
             }
             match(TokenType::RParen);
-            if (count > 0 && count <= 1000) {
+            if (!auto_mode.empty()) {
+                // One auto-repeat per track list; a second has no meaning.
+                if (has_auto_repeat || repeated.empty()) {
+                    invalid = true;
+                }
+                has_auto_repeat = true;
+                tracks.push_back(auto_mode + "(");
+                tracks.insert(tracks.end(), repeated.begin(), repeated.end());
+                tracks.emplace_back(")");
+            } else if (count > 0 && count <= kMaxGridRepeatCount && !repeated.empty()) {
                 for (int i = 0; i < count; ++i) {
                     tracks.insert(tracks.end(), repeated.begin(), repeated.end());
                 }
+            } else {
+                // `repeat(0, ...)`, `repeat(fill, ...)`, `repeat(3)`: not a
+                // repeat this engine can expand. It used to contribute no
+                // tracks and leave the rest of the list standing, silently.
+                invalid = true;
             }
             continue;  // tracks may follow the group
         }
-        std::string track = read_one_grid_track();
+        std::string track = read_one_grid_track(invalid);
         if (!track.empty()) tracks.push_back(std::move(track));
     }
     std::string out;
@@ -1205,7 +1282,7 @@ std::string Parser::parse_grid_placement_text(bool* important) {
     return std::to_string(line) + "/" + std::to_string(span);
 }
 
-std::string Parser::parse_gap_text(bool* important) {
+std::string Parser::parse_gap_text(bool& invalid, bool* important) {
     // gap: <row-gap> [<column-gap>]. Each is a length; canonicalized to
     // "<row> <col>" (one value applies to both). % is unsupported (dropped).
     std::vector<std::string> parts;
@@ -1219,7 +1296,7 @@ std::string Parser::parse_gap_text(bool* important) {
             if (important) *important |= flagged;
             continue;
         }
-        std::string track = read_one_grid_track();  // reuses the length reader
+        std::string track = read_one_grid_track(invalid);  // reuses the length reader
         if (!track.empty()) parts.push_back(std::move(track));
     }
     if (parts.empty()) return {};
@@ -1994,16 +2071,30 @@ bool Parser::consume_raw_value_declaration(PropertyRegistry::ParserHook hook, Pr
     // Grid values read raw tokens and canonicalize to a string the apply hook
     // decodes.
     std::string canonical;
+    bool invalid = false;
+    const size_t value_start = m_pos;
     if (hook == PropertyRegistry::ParserHook::parse_grid_track_list) {
-        canonical = parse_grid_track_list_text(&important);
+        canonical = parse_grid_track_list_text(invalid, &important);
     } else if (hook == PropertyRegistry::ParserHook::parse_grid_placement) {
         canonical = parse_grid_placement_text(&important);
     } else if (hook == PropertyRegistry::ParserHook::parse_gap) {
-        canonical = parse_gap_text(&important);
+        canonical = parse_gap_text(invalid, &important);
     } else {
         return false;  // not a raw-token grammar
     }
+    const size_t value_end = m_pos;
     match(TokenType::Semicolon);  // consume if present
+    if (invalid) {
+        // The same rule, and the same line, as `drops_unusable_value`: an
+        // invalid declaration is dropped so the valid one before it stands,
+        // and it is named once so that the drop is not silent.
+        const std::string text = std::string(PropertyRegistry::canonical_property_name(property)) + ": " +
+                                 source_between(value_start, value_end);
+        if (m_unsupported_values.should_log(text)) {
+            HB_LOG_WARN("[parser] Unsupported CSS value, declaration dropped: " << text);
+        }
+        return true;
+    }
     if (!canonical.empty()) {
         ValueSink{decls, important}.emit(property, Value::identifier(std::move(canonical)));
     }
