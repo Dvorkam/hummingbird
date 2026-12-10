@@ -55,6 +55,19 @@ std::string join_value_list(const std::vector<Value>& list) {
     return out;
 }
 
+std::string excerpt_for_log(std::string_view text, std::size_t max_bytes) {
+    if (text.size() <= max_bytes) {
+        return std::string(text);
+    }
+    // Back up over UTF-8 continuation bytes, so a character is kept whole or
+    // not at all.
+    std::size_t cut = max_bytes;
+    while (cut > 0 && (static_cast<unsigned char>(text[cut]) & 0xC0) == 0x80) {
+        --cut;
+    }
+    return std::string(text.substr(0, cut)) + "...";
+}
+
 ContentValue parse_content_value(std::string_view text) {
     using Content = ComputedStyle::Content;
     Tokenizer tokenizer(text);

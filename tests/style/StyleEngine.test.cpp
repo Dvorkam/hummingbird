@@ -24,6 +24,7 @@
 #include "style/parser/CssParser.h"
 #include "style/selector/SelectorMatcher.h"
 #include "style/types/ComputedStyleNames.h"
+#include "style/types/NestingLimit.h"
 #include "test_utils/TestGraphicsContext.h"
 
 using namespace Hummingbird::Css;
@@ -5194,4 +5195,79 @@ TEST(StyleEngineTest, AnUnreadableColourIsNamedAndTheEarlierValueStands) {
 #else
     (void)log;
 #endif
+}
+
+// T-CSS-RECURSION-DEPTH-1. Custom properties are followed by recursion, one
+// set of frames per property and per fallback entered, so how deep it goes was
+// the page's choice: 4000 levels (about 100 KB of CSS, the reviewer's two
+// inputs below at full size) ended Hummingbird.exe with STACK_OVERFLOW. Past
+// `kMaxNestingDepth` the value is now invalid at computed-value time.
+//
+// The depths here are a few times the limit, not thousands: that is enough to
+// be far over it, and it keeps this test from taking the whole binary down on
+// a platform with a small stack if the limit is ever lost.
+namespace {
+// `:root{--a0:120px;--a1:var(--a0);...}`, `count` properties long.
+std::string var_chain(int count) {
+    std::string css = ":root{--a0:120px;";
+    for (int i = 1; i < count; ++i) {
+        css += "--a" + std::to_string(i) + ":var(--a" + std::to_string(i - 1) + ");";
+    }
+    return css + "}";
+}
+
+// `var(--x,var(--x,...120px...))`, `count` var() deep; `--x` is never set.
+std::string nested_fallback(int count) {
+    std::string value;
+    for (int i = 0; i < count; ++i) value += "var(--x,";
+    value += "120px";
+    value.append(static_cast<size_t>(count), ')');
+    return value;
+}
+}  // namespace
+
+TEST(StyleEngineTest, AVarChainPastTheNestingLimitIsInvalidRatherThanFatal) {
+    // The declaration's own text is level one and each property is one more,
+    // so the longest chain that still resolves has kMaxNestingDepth - 1.
+    const int longest = kMaxNestingDepth - 1;
+    const auto last = [](int count) { return "var(--a" + std::to_string(count - 1) + ")"; };
+    const std::string css = var_chain(kMaxNestingDepth * 4) + "#under{width:" + last(longest) +
+                            "}"
+                            "#over{width:" +
+                            last(longest + 1) +
+                            "}"
+                            "#far{width:" +
+                            last(kMaxNestingDepth * 4) +
+                            "}"
+                            // Not rescued by a fallback, and an earlier valid
+                            // declaration does not come back (css-variables-1 §3).
+                            "#fallback{width:7px;width:var(--a" +
+                            std::to_string(kMaxNestingDepth * 4 - 1) + ",50px)}";
+    PseudoFixture page(
+        "<html><body><p id=\"under\">a</p><p id=\"over\">b</p><p id=\"far\">c</p>"
+        "<p id=\"fallback\">d</p></body></html>",
+        css.c_str());
+
+    ASSERT_TRUE(page.style("under")->width.has_value()) << "a chain just under the limit must still resolve";
+    EXPECT_FLOAT_EQ(page.style("under")->width->px, 120.0f);
+    EXPECT_FALSE(page.style("over")->width.has_value()) << "one property past the limit";
+    EXPECT_FALSE(page.style("far")->width.has_value()) << "four times the limit";
+    EXPECT_FALSE(page.style("fallback")->width.has_value());
+    // The warning is not asserted on: it is said once per value per process,
+    // so whether this run prints it depends on what ran before.
+}
+
+TEST(StyleEngineTest, AVarFallbackNestedPastTheNestingLimitIsInvalidRatherThanFatal) {
+    // The declaration's text is level one and each fallback entered is one more.
+    const int deepest = kMaxNestingDepth - 1;
+    const std::string css = "#under{width:" + nested_fallback(deepest) +
+                            "}#over{width:" + nested_fallback(deepest + 1) +
+                            "}#far{width:" + nested_fallback(kMaxNestingDepth * 4) + "}";
+    PseudoFixture page("<html><body><p id=\"under\">a</p><p id=\"over\">b</p><p id=\"far\">c</p></body></html>",
+                       css.c_str());
+
+    ASSERT_TRUE(page.style("under")->width.has_value()) << "nesting just under the limit must still resolve";
+    EXPECT_FLOAT_EQ(page.style("under")->width->px, 120.0f);
+    EXPECT_FALSE(page.style("over")->width.has_value());
+    EXPECT_FALSE(page.style("far")->width.has_value());
 }

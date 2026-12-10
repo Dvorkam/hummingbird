@@ -18,8 +18,10 @@ namespace Hummingbird::Css::Apply {
 // nullopt means the value is INVALID AT COMPUTED-VALUE TIME: a reference
 // with no value and no fallback, a malformed `var()`, a dependency cycle
 // (`--a: var(--b); --b: var(--a)`; a cycle is not rescued by an inner
-// fallback, T-CSS-VAR-CYCLE-FALLBACK-1), or a result over
-// `kMaxSubstitutedLength`.
+// fallback, T-CSS-VAR-CYCLE-FALLBACK-1), a result over
+// `kMaxSubstitutedLength`, or references and fallbacks nested deeper than
+// `kMaxNestingDepth` (`style/types/NestingLimit.h`; warned about, and not
+// rescued by a fallback either).
 //
 // (Kept in this file for history: substitution grew out of the colour
 // resolver that used to be its only caller.)

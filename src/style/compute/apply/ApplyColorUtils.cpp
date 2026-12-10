@@ -9,7 +9,11 @@
 #include <utility>
 #include <vector>
 
+#include "core/utils/Log.h"
 #include "core/utils/StringUtils.h"
+#include "core/utils/WarnOnce.h"
+#include "style/parser/CssValueUtils.h"
+#include "style/types/NestingLimit.h"
 
 namespace Hummingbird::Css::Apply {
 
@@ -20,10 +24,16 @@ namespace {
 // `var()` that asked for it fall back; a CYCLE does not, since every property
 // on a cycle is invalid whatever fallbacks sit inside it
 // (T-CSS-VAR-CYCLE-FALLBACK-1 keeps the use-site fallback for later).
+//
+// TOO DEEP is the third: the references or fallbacks nest past
+// `kMaxNestingDepth`. It ends the whole substitution, fallbacks included. A
+// fallback rescuing it would make the result depend on which level happened to
+// hit the limit, and the limit is this engine's, not the author's.
 enum class Outcome {
     Ok,
     Invalid,
     Cycle,
+    TooDeep,
 };
 
 bool is_ident_char(char c) {
@@ -113,6 +123,12 @@ public:
         : m_style(style), m_parent_style(parent_style) {}
 
     Outcome run(std::string_view text, std::string& out) {
+        // One level per fallback entered and per custom property followed:
+        // both come back here, and both are as deep as the page writes them.
+        NestingGuard nesting(m_nesting_depth);
+        if (nesting.too_deep()) {
+            return Outcome::TooDeep;
+        }
         size_t i = 0;
         while (i < text.size()) {
             const char c = text[i];
@@ -160,8 +176,8 @@ private:
                 out += resolved->text;
                 return out.size() > kMaxSubstitutedLength ? Outcome::Invalid : Outcome::Ok;
             }
-            if (resolved->outcome == Outcome::Cycle) {
-                return Outcome::Cycle;
+            if (resolved->outcome == Outcome::Cycle || resolved->outcome == Outcome::TooDeep) {
+                return resolved->outcome;
             }
             // Otherwise the custom property is itself invalid at computed-value
             // time, which a reference treats exactly like a missing one.
@@ -206,6 +222,13 @@ private:
         if (resolved.outcome != Outcome::Ok) {
             resolved.text.clear();
         }
+        if (resolved.outcome == Outcome::TooDeep) {
+            // Not remembered under the name: unlike a cycle, this outcome
+            // depends on how deep the name was reached from. It ends the whole
+            // substitution, so nothing asks for the name again anyway.
+            m_too_deep = std::move(resolved);
+            return &m_too_deep;
+        }
         return &m_resolved.insert_or_assign(name, std::move(resolved)).first->second;
     }
 
@@ -221,6 +244,8 @@ private:
     const ComputedStyle& m_style;
     const ComputedStyle* m_parent_style;
     std::vector<std::string_view> m_chain;
+    int m_nesting_depth = 0;
+    Resolved m_too_deep;
     // Keys view the names in the declaration text or the custom property
     // tables, both alive for the Substituter's lifetime.
     std::unordered_map<std::string_view, Resolved> m_resolved;
@@ -232,7 +257,19 @@ std::optional<std::string> substitute_var_references(const ComputedStyle& style,
                                                      std::string_view text) {
     std::string out;
     Substituter substituter(style, parent_style);
-    if (substituter.run(text, out) != Outcome::Ok) {
+    const Outcome outcome = substituter.run(text, out);
+    if (outcome == Outcome::TooDeep) {
+        // Said once per value, and for a bounded number of values: this runs
+        // per element, and the text is the page's.
+        constexpr size_t kMaxReported = 32;
+        static Core::Utils::WarnOnce reported;
+        const std::string quoted = excerpt_for_log(text);
+        if (reported.seen().size() < kMaxReported && reported.should_log(quoted)) {
+            HB_LOG_WARN("[style] var() nested deeper than "
+                        << kMaxNestingDepth << " levels, value invalid at computed-value time: " << quoted);
+        }
+    }
+    if (outcome != Outcome::Ok) {
         return std::nullopt;
     }
     return out;

@@ -5,12 +5,15 @@
 #include <algorithm>
 #include <cstddef>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "html/HtmlTagNames.h"
 #include "style/parser/CssValueUtils.h"
 #include "style/registry/CssPropertyRegistry.h"
 #include "style/types/ComputedStyle.h"
+#include "style/types/GridLimits.h"
+#include "style/types/NestingLimit.h"
 
 using namespace Hummingbird::Css;
 
@@ -1960,4 +1963,100 @@ TEST(CSSParserTest, ContentThatIsNotAPlainStringIsUnsupportedAndWarnsNamingTheVa
 #else
     (void)log;
 #endif
+}
+
+// T-CSS-RECURSION-DEPTH-1. Every parser function that calls itself did so as
+// deep as the stylesheet nested, and 4000 levels of `minmax(` or of
+// `@media screen{` ended Hummingbird.exe with STACK_OVERFLOW. All of them now
+// share one limit (`kMaxNestingDepth`).
+//
+// The depths here are a few times the limit, not thousands: far over it, and
+// harmless to the rest of the suite on a small stack if the limit is ever lost.
+namespace {
+std::string repeated(std::string_view piece, int count) {
+    std::string out;
+    for (int i = 0; i < count; ++i) out += piece;
+    return out;
+}
+}  // namespace
+
+TEST(CSSParserTest, AGridTrackNestedPastTheNestingLimitDropsItsDeclarationAndIsNamed) {
+    const auto canonical = [](int depth) -> std::string {
+        Parser parser(".g { grid-template-columns: 50px; grid-template-columns: " + repeated("minmax(", depth) +
+                      "120px" + repeated(")", depth) + "; }");
+        auto sheet = parser.parse();
+        if (sheet.rules.size() != 1u || sheet.rules[0].declarations.empty()) return "<no rule>";
+        return sheet.rules[0].declarations.back().value.ident;
+    };
+    EXPECT_EQ(canonical(kMaxNestingDepth), "120px") << "nesting at the limit is still read";
+    testing::internal::CaptureStderr();
+    EXPECT_EQ(canonical(kMaxNestingDepth + 1), "50px") << "the earlier declaration stands";
+    EXPECT_EQ(canonical(kMaxNestingDepth * 4), "50px");
+    const std::string log = testing::internal::GetCapturedStderr();
+#if HB_LOG_LEVEL >= 2
+    EXPECT_NE(log.find("declaration dropped: grid-template-columns: minmax(minmax("), std::string::npos) << log;
+    EXPECT_LT(log.size(), 2000u) << "the value is quoted up to a length, not whole";
+#else
+    (void)log;
+#endif
+}
+
+TEST(CSSParserTest, AtRulesNestedPastTheNestingLimitAreSkippedWithoutLosingWhatFollows) {
+    const auto rules = [](int depth) {
+        Parser parser(repeated("@media screen{", depth) + ".in{color:red}" + repeated("}", depth) +
+                      ".after{color:blue}");
+        return parser.parse().rules.size();
+    };
+    EXPECT_EQ(rules(kMaxNestingDepth), 2u) << "nesting at the limit is still read";
+    EXPECT_EQ(rules(kMaxNestingDepth + 1), 1u) << "only the rule after the nest is left";
+    EXPECT_EQ(rules(kMaxNestingDepth * 4), 1u);
+}
+
+TEST(CSSParserTest, ASelectorNestedPastTheNestingLimitDropsItsRule) {
+    const auto rules = [](int depth) {
+        Parser parser("p" + repeated(":not(", depth) + ".a" + repeated(")", depth) + "{color:red} .after{color:blue}");
+        return parser.parse().rules.size();
+    };
+    EXPECT_EQ(rules(kMaxNestingDepth), 2u) << "nesting at the limit is still read";
+    EXPECT_EQ(rules(kMaxNestingDepth + 1), 1u);
+    EXPECT_EQ(rules(kMaxNestingDepth * 4), 1u);
+}
+
+// The matcher follows a selector with one call per compound, and across `+`
+// and `~` neither that depth nor the time is bounded by the DOM depth limit:
+// `p+p+...+p`, 8000 long over 8000 paragraphs, took over a minute to style.
+TEST(CSSParserTest, ASelectorOfTooManyCompoundsDropsItsRule) {
+    const auto rules = [](int compounds) {
+        Parser parser("p" + repeated("+p", compounds - 1) + "{color:red} .after{color:blue}");
+        return parser.parse().rules.size();
+    };
+    EXPECT_EQ(rules(kMaxSelectorCompounds), 2u);
+    EXPECT_EQ(rules(kMaxSelectorCompounds + 1), 1u);
+    EXPECT_EQ(rules(8000), 1u) << "the reported length";
+}
+
+// T-LAYOUT-GRID-AUTO-FIT-FREEZE-1, parser half. The limit was on the NUMBER in
+// `repeat()`, so a long group repeated a thousand times was a million tracks.
+// It is on the tracks a value expands to, or hands to layout to repeat.
+TEST(CSSParserTest, AGridTrackListIsLimitedInTracksNotInRepetitions) {
+    const auto tracks = [](const std::string& value) -> int {
+        Parser parser(".g { grid-template-columns: " + value + "; }");
+        auto sheet = parser.parse();
+        if (sheet.rules.size() != 1u || sheet.rules[0].declarations.size() != 1u) return -1;
+        const std::string& text = sheet.rules[0].declarations[0].value.ident;
+        return static_cast<int>(std::count(text.begin(), text.end(), ' ')) + 1;
+    };
+    const std::string limit = std::to_string(kMaxGridTracks);
+    EXPECT_EQ(tracks("repeat(" + limit + ", 1px)"), kMaxGridTracks);
+    EXPECT_EQ(tracks("repeat(" + limit + ", 1px 2px)"), -1) << "twice the limit from one repeat()";
+    EXPECT_EQ(tracks("repeat(" + limit + ", 1px) 1px"), -1) << "one track past the limit";
+    EXPECT_EQ(tracks(repeated("repeat(10, 1px) ", kMaxGridTracks / 10)), kMaxGridTracks);
+    EXPECT_EQ(tracks(repeated("repeat(10, 1px) ", kMaxGridTracks / 10 + 1)), -1) << "many small repeats add up";
+    EXPECT_EQ(tracks(repeated("1px ", kMaxGridTracks + 1)), -1) << "written out in full";
+    // The reviewer's rule, verbatim: a group of 1000 tracks to auto-fit. It is
+    // at the limit, so it is passed on (two brackets beside the tracks), and
+    // layout repeats it once; one track more and it is dropped.
+    EXPECT_EQ(tracks("repeat(auto-fit, " + repeated("0.001px ", kMaxGridTracks) + ")"), kMaxGridTracks + 2);
+    EXPECT_EQ(tracks("repeat(auto-fit, " + repeated("0.001px ", kMaxGridTracks + 1) + ")"), -1);
+    EXPECT_EQ(tracks("repeat(auto-fill, " + repeated("1px ", kMaxGridTracks + 1) + ")"), -1);
 }
