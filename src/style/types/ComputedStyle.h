@@ -212,7 +212,12 @@ struct ComputedStyle {
     float text_indent = 0.0f;
     enum class TextOverflow { Clip, Ellipsis };
     TextOverflow text_overflow = TextOverflow::Clip;
-    enum class WordWrap { Normal, BreakWord };
+    // `overflow-wrap` (and its legacy name `word-wrap`), CSS Text 3 §5.5.
+    // BreakWord and Anywhere both let a word that fits no line break at any
+    // point. They differ in ONE thing: Anywhere's break opportunities count
+    // for the min-content size (the narrowest the box can be is one
+    // character), BreakWord's do not (it is the longest word).
+    enum class WordWrap { Normal, BreakWord, Anywhere };
     WordWrap word_wrap = WordWrap::Normal;
     // Dashed/Dotted/Double currently PAINT as solid: the renderer has no dash
     // support yet. That is a deliberate approximation in the same class as the

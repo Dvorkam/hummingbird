@@ -51,6 +51,7 @@ static constexpr std::string_view Capitalize = "capitalize";
 static constexpr std::string_view Ellipsis = "ellipsis";
 static constexpr std::string_view Clip = "clip";
 static constexpr std::string_view BreakWord = "break-word";
+static constexpr std::string_view Anywhere = "anywhere";
 static constexpr std::string_view Underline = "underline";
 static constexpr std::string_view Disc = "disc";
 static constexpr std::string_view Decimal = "decimal";
