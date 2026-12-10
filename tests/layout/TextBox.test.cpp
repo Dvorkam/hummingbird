@@ -3,9 +3,11 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <cmath>
 #include <memory>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "core/ArenaAllocator.h"
@@ -774,4 +776,188 @@ TEST(TextMeasurerTest, CuttingAndMeasuringAgreeAndNeverSplitACharacter) {
     for (float width : {0.0f, 12.0f, 30.0f, 38.0f}) {
         EXPECT_LE(measurer.measure(text.substr(0, measurer.fit_prefix(text, width))), width);
     }
+}
+
+namespace {
+
+// The painted text line by line: every draw at or right of `min_x`, grouped by
+// its y, runs of spaces collapsed and the ends trimmed. A text under
+// `word-wrap: break-word` paints one draw per character, so the lines are the
+// only place its words can be read back.
+std::vector<std::string> painted_lines(const ParsedPage& page, float min_x = 0.0f) {
+    std::vector<std::pair<float, std::string>> rows;
+    for (const auto& draw : page.context.draws) {
+        if (draw.x < min_x - kSlack) continue;
+        auto row = std::find_if(rows.begin(), rows.end(),
+                                [&](const auto& candidate) { return std::abs(candidate.first - draw.y) < 0.5f; });
+        if (row == rows.end()) {
+            rows.push_back({draw.y, ""});
+            row = rows.end() - 1;
+        }
+        row->second += draw.text;
+    }
+    std::stable_sort(rows.begin(), rows.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+    std::vector<std::string> lines;
+    for (const auto& row : rows) {
+        std::string line;
+        for (char c : row.second) {
+            if (c == ' ' && (line.empty() || line.back() == ' ')) continue;
+            line.push_back(c);
+        }
+        while (!line.empty() && line.back() == ' ') line.pop_back();
+        if (!line.empty()) lines.push_back(std::move(line));
+    }
+    return lines;
+}
+
+std::string joined(const std::vector<std::string>& lines) {
+    std::string text;
+    for (const auto& line : lines) {
+        if (!text.empty()) text.push_back(' ');
+        text += line;
+    }
+    return text;
+}
+
+const Hummingbird::Layout::RenderObject* box_with_id(const Hummingbird::Layout::RenderObject* node,
+                                                     std::string_view id) {
+    if (!node) return nullptr;
+    if (const auto* element = dynamic_cast<const Hummingbird::DOM::Element*>(node->get_dom_node())) {
+        if (const auto* attr = element->find_attribute("id"); attr && *attr == id) return node;
+    }
+    for (const auto& child : node->get_children()) {
+        if (const auto* found = box_with_id(child.get(), id)) return found;
+    }
+    return nullptr;
+}
+
+}  // namespace
+
+// The reported case (T-TEXT-BREAK-WORD-MID-WORD-1): the weather card on
+// search.seznam.cz/?q=po%C4%8Das%C3%AD+praha. Markup, rules and computed styles
+// as in FlexItemBaseSizeTest.TheSeznamWeatherSentenceTakesTheWidthItsFlexContainerHas
+// (served markup verbatim; `.def944`, `.c8168c`, `.c8168c>span` as reported;
+// the rest from `HB_DEBUG_LAYOUT_DUMP=def944` on the live page).
+//
+// `.c8168c>span{word-wrap:break-word}` made every character its own run, so
+// each line ended wherever it filled: the live page read "... Bio předp" /
+// "ověď hlásí ...". The property allows a break inside a word only when the
+// word cannot fit on a line of its own (CSS Text 3 §5.5); no word here is that
+// long, so every line ends at a space, as in Chrome.
+TEST(BreakWordTest, TheSeznamWeatherSentenceWrapsAtItsSpaces) {
+    ParsedPage page(
+        "<div id=\"col\"><div class=\"fd9c6d e8b593\"><div class=\"def944\"><div class=\"c430f6 c78a8b\">"
+        "<picture><img alt=\"Zata\xC5\xBE" "eno, d\xC3\xA9\xC5\xA1\xC5\xA5\" loading=\"lazy\" src=\"//d55"
+        "-a.sdn.cz/d_55/c_data_gT_V/TmeH.png\"/></picture><span class=\"feff7f\"></span></div><div class="
+        "\"d81a2c\"><span class=\"fbc892\">Aktu\xC3\xA1ln\xC3\xAD teplota</span><span class=\"f24082\">4\xC2\xB0<"
+        "/span></div><div class=\"c8168c\"><span>Skoro zata\xC5\xBE" "eno, <b class=sec>siln\xC3\xBD d\xC3\xA9\xC5\xA1\xC5\xA5<"
+        "/b>, denn\xC3\xAD teploty v rozmez\xC3\xAD <b class=sec>4 a\xC5\xBE 5 \xC2\xB0" "C</b>. Od jihoz\xC3\xA1p"
+        "adu bude foukat <b class=sec>dosti \xC4\x8D" "erstv\xC3\xBD v\xC3\xADtr</b>. Bio p\xC5\x99" "edp"
+        "ov\xC4\x9B\xC4\x8F hl\xC3\xA1s\xC3\xAD <b class=sec>stupe\xC5\x88 1</b> - m\xC3\xADrnou z\xC3\xA1t\xC4\x9B\xC5\xBE."
+        "</span></div></div></div></div>",
+        "html{font-size:10px}body{margin:0}"
+        "#col{width:670px}"
+        ".fd9c6d{padding:12px 16px 12px 12px}"
+        ".def944{align-items:center;display:flex;min-height:14.4rem}"
+        ".def944:after{content:\"\";min-height:inherit}"
+        ".c430f6{display:flex;position:relative;overflow:hidden;width:168px;min-width:128px;"
+        "justify-content:center;align-items:center}"
+        ".c430f6 img{width:128px;height:128px}"
+        ".feff7f{display:block;position:absolute;width:100%;height:100%}"
+        ".d81a2c{display:flex;flex-direction:column;min-width:100px;max-width:100px;margin:0 24px}"
+        ".fbc892{margin-bottom:8px}"
+        ".c8168c{display:flex}"
+        ".c8168c>span{word-wrap:break-word;font-size:1.4rem;line-height:2rem;white-space:normal}",
+        1280.0f);
+
+    // The sentence column starts right of the icon (128) and the temperature
+    // column (100 + 48 of margin), after the card's 12px padding.
+    const auto lines = painted_lines(page, 12.0f + 128.0f + 148.0f);
+    ASSERT_GE(lines.size(), 3u) << "the sentence does not fit on one 366px line";
+    EXPECT_EQ(joined(lines),
+              "Skoro zata\xC5\xBE" "eno, siln\xC3\xBD d\xC3\xA9\xC5\xA1\xC5\xA5, denn\xC3\xAD teploty v rozmez\xC3\xAD "
+              "4 a\xC5\xBE 5 \xC2\xB0" "C. Od jihoz\xC3\xA1padu bude foukat dosti \xC4\x8D" "erstv\xC3\xBD v\xC3\xADtr. "
+              "Bio p\xC5\x99" "edpov\xC4\x9B\xC4\x8F hl\xC3\xA1s\xC3\xAD stupe\xC5\x88 1 - m\xC3\xADrnou "
+              "z\xC3\xA1t\xC4\x9B\xC5\xBE.")
+        << "joining the lines with a space gives the sentence back only if every line ends at one of its spaces";
+    // 7px per byte at 14px; the column is 366px.
+    for (const auto& line : lines) {
+        EXPECT_LE(static_cast<float>(line.size()) * 7.0f, 366.0f + 1.5f) << line;
+    }
+}
+
+// The rule itself. The test font is 8px per byte at 16px, so the 100px box
+// holds twelve characters.
+TEST(BreakWordTest, AWordIsSplitOnlyWhenItIsLongerThanAWholeLine) {
+    // "bbbbbbbbbb" does not fit after "aaaa " but fits a line: it moves down
+    // whole, and "cc" (which would make 13) follows on the next line.
+    ParsedPage fits("<div style=\"width:100px;word-wrap:break-word\">aaaa bbbbbbbbbb cc</div>");
+    EXPECT_EQ(painted_lines(fits), (std::vector<std::string>{"aaaa", "bbbbbbbbbb", "cc"}));
+
+    // Twenty characters fit no line. The word still starts on a line of its
+    // own ("there are no otherwise-acceptable break points in the line" is not
+    // true of the line "aa" is on), fills it, and its remainder shares a line
+    // with what follows.
+    ParsedPage longer("<div style=\"width:100px;word-wrap:break-word\">aa Supercalifragilistic bb</div>");
+    EXPECT_EQ(painted_lines(longer), (std::vector<std::string>{"aa", "Supercalifra", "gilistic bb"}));
+
+    // Without the property the long word overflows instead.
+    ParsedPage normal("<div style=\"width:100px\">aa Supercalifragilistic bb</div>");
+    EXPECT_EQ(painted_lines(normal), (std::vector<std::string>{"aa", "Supercalifragilistic", "bb"}));
+
+    // A `white-space: nowrap` inline is still never broken.
+    ParsedPage nowrap(
+        "<div style=\"width:100px;word-wrap:break-word\">aa <span style=\"white-space:nowrap\">Supercalifragilistic"
+        "</span> bb</div>");
+    EXPECT_EQ(painted_lines(nowrap), (std::vector<std::string>{"aa", "Supercalifragilistic", "bb"}));
+}
+
+// `overflow-wrap: break-word` does not affect min-content (CSS Text 3 §5.5:
+// "soft wrap opportunities introduced by the word break are not considered when
+// calculating min-content intrinsic sizes"). Printed on the live weather card
+// before the fix: `floor=12.2773` for the sentence, one character. A flex
+// item's automatic minimum is its min-content width, so in a 100px row this
+// item stays as wide as its longest word (20 characters, 160px) and overflows,
+// with every word whole.
+TEST(BreakWordTest, MinContentIsTheLongestWordNotOneCharacter) {
+    ParsedPage page(
+        "<div style=\"display:flex;width:100px\"><div id=\"item\" style=\"word-wrap:break-word\">alpha "
+        "Supercalifragilistic beta</div></div>");
+    const auto* item = box_with_id(page.root.get(), "item");
+    ASSERT_NE(item, nullptr);
+    EXPECT_FLOAT_EQ(item->get_rect().width, 160.0f);
+    EXPECT_EQ(painted_lines(page), (std::vector<std::string>{"alpha", "Supercalifragilistic", "beta"}));
+
+    // The same answer from a table: the column cannot be squeezed below the
+    // longest word.
+    ParsedPage table(
+        "<table style=\"width:10px;border-collapse:collapse\"><tr><td id=\"cell\" style=\"padding:0;"
+        "word-wrap:break-word\">alpha Supercalifragilistic beta</td></tr></table>");
+    const auto* cell = box_with_id(table.root.get(), "cell");
+    ASSERT_NE(cell, nullptr);
+    EXPECT_FLOAT_EQ(cell->get_rect().width, 160.0f);
+}
+
+// A text box laid out on its own (not through a block's inline loop) follows
+// the same rule: it used to break a long word only when the word opened the
+// text, and to report one character as its narrowest.
+TEST(BreakWordTest, AStandaloneTextBoxBreaksOnlyTheWordThatFitsNoLine) {
+    Hummingbird::Core::ArenaAllocator arena(1024);
+    auto dom_text = Hummingbird::DOM::DomFactory::create_text(arena, "aa Supercalifragilistic bb");
+    auto style = Hummingbird::Css::default_computed_style();
+    style.word_wrap = Hummingbird::Css::ComputedStyle::WordWrap::BreakWord;
+    dom_text->set_computed_style(std::make_shared<Hummingbird::Css::ComputedStyle>(style));
+
+    auto text_box = Hummingbird::Layout::TextBox::create(dom_text.get());
+    DrawCaptureContext context;
+    text_box->layout(context, {{0, 0, 100, 400}});
+    text_box->paint_self(context, {0.0f, 0.0f});
+    ASSERT_EQ(context.draws.size(), 3u);
+    // This path keeps the space a line ends with (it paints nothing).
+    EXPECT_EQ(context.draws[0].text, "aa ");
+    EXPECT_EQ(context.draws[1].text, "Supercalifra");
+    EXPECT_EQ(context.draws[2].text, "gilistic bb");
+
+    text_box->layout(context, {{0, 0, 1, 400}, Hummingbird::Layout::SizeConstraint::MinContent});
+    EXPECT_FLOAT_EQ(text_box->get_rect().width, 160.0f) << "min-content is the longest word";
 }

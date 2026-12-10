@@ -39,6 +39,21 @@ struct InlineRun {
     // reader sees is a blank line under some headlines and not others, depending
     // on how the title happened to wrap (T-LAYOUT-INLINE-NOWRAP-1).
     bool no_break_before = false;
+    // A break before this run is allowed only to stop its word overflowing the
+    // line: `overflow-wrap: break-word` (and its alias `word-wrap`). CSS Text 3
+    // §5.5 lets "an otherwise unbreakable sequence of characters" break at an
+    // arbitrary point "if there are no otherwise-acceptable break points in
+    // the line". A word under that rule arrives as one run per character: the
+    // first keeps its ordinary opportunity (the one after the space before
+    // it) and every later one carries this flag. The line builder keeps the
+    // word together, moves it to a fresh line when it does not fit, and breaks
+    // at a flagged run only when the word is wider than a whole line.
+    //
+    // Before the flag existed each character was an ordinary run, so a line
+    // ended wherever it filled: "Bio předp / ověď" in the weather card on
+    // search.seznam.cz, where a browser moves the whole word down
+    // (T-TEXT-BREAK-WORD-MID-WORD-1).
+    bool emergency_break_before = false;
     // A collapsible space: one ` ` token of text whose `white-space` collapses.
     // CSS Text 3 §4.1.3 removes such a space at the start of a line and at the
     // end of one, so the line builder has to know which runs they are; a

@@ -117,6 +117,18 @@ inline std::optional<float> resolve_inline_percent_basis(float content_width, Si
     return content_width;
 }
 
+// What a block tells the inline content it lays out. Built here because a block
+// and a list item each run their own copy of the inline loop and must say the
+// same thing.
+inline InlineMeasureContext make_inline_measure_context(float content_width, SizeConstraint constraint,
+                                                        std::optional<float> percent_height_basis) {
+    InlineMeasureContext measure;
+    measure.percent_basis = resolve_inline_percent_basis(content_width, constraint);
+    measure.percent_height_basis = percent_height_basis;
+    measure.min_content = constraint == SizeConstraint::MinContent;
+    return measure;
+}
+
 struct LineCursor {
     float x = 0.0f;
     float y = 0.0f;

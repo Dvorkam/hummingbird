@@ -180,8 +180,8 @@ void RenderListItem::layout_impl(IGraphicsContext& context, const LayoutInput& i
         bool text_overflow_ellipsis = style && style->text_overflow == Css::ComputedStyle::TextOverflow::Ellipsis;
         cursor.x = std::max(cursor.x, band.left);
         // Same basis rule as BlockBox — this loop is the list item's copy of it.
-        const InlineMeasureContext measure{FlowLayout::resolve_inline_percent_basis(metrics.content_width, constraint),
-                                           child_height_basis};
+        const InlineMeasureContext measure =
+            FlowLayout::make_inline_measure_context(metrics.content_width, constraint, child_height_basis);
         InlineLayout::InlineLayoutResult inline_layout =
             FlowLayout::layout_inline_group(context, m_children, i, cursor, band.left, band.right - band.left, align,
                                             wrap_width, no_wrap, text_overflow_ellipsis, true, measure);
