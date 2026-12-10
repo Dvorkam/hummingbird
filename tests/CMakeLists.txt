@@ -13,6 +13,11 @@ add_executable(HummingbirdTests
     test_utils/HeadlessTabHarness.h
     test_utils/TestFakes.h
     test_utils/TestGraphicsContext.h
+    test_utils/ScopedEnv.h
+    test_utils/TestProfile.h
+    # Points every store at a throwaway profile folder before any test runs
+    # (T-USER-PROFILE-DIR-1); every test binary compiles it.
+    test_utils/TestProfile.cpp
     engine/DocumentLifecycle.test.cpp
     engine/Tab.test.cpp
     engine/TabManager.test.cpp
@@ -50,6 +55,7 @@ add_executable(HummingbirdTests
     core/StorageArea.test.cpp
     core/StorageManager.test.cpp
     core/AssetPath.test.cpp
+    core/ProfilePath.test.cpp
     core/AssetLoader.test.cpp
     core/TextEditBuffer.test.cpp
     core/UnicodeCase.test.cpp
@@ -159,6 +165,7 @@ add_executable(HummingbirdAppTests
     app/UrlBar.test.cpp
     app/HeadlessOptions.test.cpp
     app/HeadlessScreenshot.test.cpp
+    test_utils/TestProfile.cpp
 )
 target_link_libraries(HummingbirdAppTests PRIVATE
     GTest::gtest_main

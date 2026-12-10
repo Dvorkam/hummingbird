@@ -2,6 +2,19 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Changed
+
+- **BREAKING — your data moves to a per-user folder, and old data is not
+  migrated.** Cookies, bookmarks, site storage and per-site identity choices now
+  live in `%LOCALAPPDATA%\Hummingbird` on Windows and `$XDG_DATA_HOME/hummingbird`
+  (or `~/.local/share/hummingbird`) on Linux; set `HB_PROFILE_DIR` to put the
+  folder elsewhere, for example for a portable copy. Existing data in
+  `assets/config` is not migrated, so **you start signed out with default
+  bookmarks**. To keep it, copy `cookies.tsv`, `bookmarks.tsv`, `identity.tsv`
+  and the `storage` folder into the new folder before first launch.
+
 ## [0.9.0] - 2026-08-02
 
 Milestone 9, "The Fetcher": the page gets its own voice on the network.

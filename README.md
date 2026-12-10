@@ -175,6 +175,17 @@ HB_ASSET_ROOT="$PWD/usr/share/hummingbird" ./usr/bin/hummingbird
 
 Reports from native Linux desktops are especially welcome.
 
+### Your data
+
+Cookies, bookmarks, site storage and per-site identity choices are kept in a
+per-user folder: `%LOCALAPPDATA%\Hummingbird` on Windows, `$XDG_DATA_HOME/hummingbird`
+(default `~/.local/share/hummingbird`) on Linux. `HB_PROFILE_DIR` overrides the
+folder, for example for a portable copy; `HB_COOKIES_FILE`, `HB_BOOKMARKS_FILE`,
+`HB_IDENTITY_FILE` and `HB_STORAGE_DIR` override single stores. The browser logs
+`[profile] <folder>` at startup. If no folder can be found, nothing is saved for
+that session and a warning says so. Settings (`assets/config/browser.ini`) are a
+shipped default and stay next to the program.
+
 ## Controls
 
 Hummingbird has deliberately minimal browser chrome, so many actions use keyboard

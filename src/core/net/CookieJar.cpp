@@ -1,13 +1,12 @@
 #include "core/net/CookieJar.h"
 
 #include <algorithm>
-#include <cstdlib>
 #include <fstream>
 #include <sstream>
 
-#include "core/utils/AssetPath.h"
 #include "core/utils/Log.h"
 #include "core/utils/ParseUtils.h"
+#include "core/utils/ProfilePath.h"
 #include "core/utils/StringUtils.h"
 #include "core/utils/Url.h"
 
@@ -374,10 +373,7 @@ std::vector<std::string> split_tabs(const std::string& line) {
 }  // namespace
 
 std::filesystem::path CookieJar::default_path() {
-    if (const char* configured = std::getenv("HB_COOKIES_FILE"); configured && configured[0]) {
-        return std::filesystem::path(configured);
-    }
-    return Utils::resolve_asset_path("assets/config/cookies.tsv");
+    return Utils::profile_path("cookies.tsv", "HB_COOKIES_FILE");
 }
 
 size_t CookieJar::save_to(const std::filesystem::path& path, CookieTime now) const {

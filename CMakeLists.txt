@@ -138,6 +138,7 @@ add_library(Core STATIC
     src/core/utils/AssetPath.cpp
     src/core/utils/DataUrl.cpp
     src/core/utils/Log.cpp
+    src/core/utils/ProfilePath.cpp
     src/core/utils/TextEditBuffer.cpp
     src/core/utils/UnicodeCase.cpp
     src/core/utils/Url.cpp
