@@ -8,6 +8,7 @@
 #include <memory>
 #include <sstream>
 #include <string>
+#include <system_error>
 #include <thread>
 #include <utility>
 
@@ -179,7 +180,13 @@ int run_headless(const HeadlessOptions& options) {
     // A profile that starts empty and is never saved. Nothing ever calls
     // StorageManager::save_all here, so this directory is never written and
     // lazy localStorage loads from it find nothing.
-    const auto unused_storage_dir = std::filesystem::temp_directory_path() / "hummingbird-headless-empty-profile";
+    // The error_code overload: the other one throws when the OS has no temp
+    // directory to offer. Without one the directory is empty, which
+    // StorageManager treats as "no storage" (it never falls back to the
+    // working directory).
+    std::error_code temp_error;
+    const auto temp = std::filesystem::temp_directory_path(temp_error);
+    const auto unused_storage_dir = temp_error ? std::filesystem::path() : temp / "hummingbird-headless-empty-profile";
     Engine::Tab tab(create_network(NetworkBackend::Curl), create_network(NetworkBackend::Stub),
                     create_resource_provider(), create_image_decoder(), create_script_engine(),
                     std::make_shared<Core::CookieJar>(), std::make_shared<Core::StorageManager>(unused_storage_dir),

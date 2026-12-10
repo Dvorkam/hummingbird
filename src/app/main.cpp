@@ -14,6 +14,19 @@
 #include "core/platform_api/WindowFactory.h"
 #include "core/utils/AssetPath.h"
 #include "core/utils/Log.h"
+#include "core/utils/PathEncoding.h"
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+// shellapi must follow windows.h.
+#include <shellapi.h>
+#endif
 
 namespace {
 
@@ -32,11 +45,37 @@ bool bundled_assets_present() {
     std::cerr << "[error] [assets] cannot start: missing bundled file(s):";
     for (const auto& id : missing) std::cerr << " " << id;
     std::cerr << "\n[error] [assets] searched, in order:";
-    for (const auto& root : Hummingbird::Core::Utils::asset_search_roots()) std::cerr << " " << root.string() << ";";
+    for (const auto& root : Hummingbird::Core::Utils::asset_search_roots()) {
+        std::cerr << " " << Hummingbird::Core::Utils::path_to_utf8(root) << ";";
+    }
     std::cerr << "\n[error] [assets] keep the assets folder next to the executable, set HB_ASSET_ROOT, or run a "
                  "development build from the repository root."
               << std::endl;
     return false;
+}
+
+// The arguments after the program name, as UTF-8.
+//
+// On Windows `argv` is the command line converted to the ANSI code page with
+// best-fit substitution, so `--screenshot=C:/Users/<name with r-caron>/x.png`
+// arrived naming another folder, and a name with an e-acute arrived as a byte
+// that is not UTF-8 and the PNG writer (which takes UTF-8) could not open. The
+// wide command line is the one the OS actually holds. Elsewhere `argv` is the
+// bytes the launcher passed and is used as it is.
+std::vector<std::string> command_line_arguments(int argc, char* argv[]) {
+    std::vector<std::string> arguments;
+#ifdef _WIN32
+    int count = 0;
+    if (wchar_t** wide = CommandLineToArgvW(GetCommandLineW(), &count)) {
+        for (int i = 1; i < count; ++i) {
+            arguments.push_back(Hummingbird::Core::Utils::wide_to_utf8(wide[i]));
+        }
+        LocalFree(wide);
+        return arguments;
+    }
+#endif
+    for (int i = 1; i < argc; ++i) arguments.emplace_back(argv[i]);
+    return arguments;
 }
 
 }  // namespace
@@ -57,8 +96,8 @@ int main(int argc, char* argv[]) {
     // `--headless` turns the process into a one-shot screenshot tool with no
     // window at all (see HeadlessOptions.h). Without it, arguments are not
     // read, as before.
-    std::vector<std::string_view> args;
-    for (int i = 1; i < argc; ++i) args.emplace_back(argv[i]);
+    const std::vector<std::string> arguments = command_line_arguments(argc, argv);
+    const std::vector<std::string_view> args(arguments.begin(), arguments.end());
     const auto command_line = Hummingbird::App::parse_headless_command_line(args);
     // A usage error needs no assets, so it is answered before the asset check:
     // asking for the usage text in a directory without assets prints it rather

@@ -5,6 +5,7 @@
 #include <utility>
 
 #include "core/utils/Log.h"
+#include "core/utils/PathEncoding.h"
 #include "core/utils/ProfilePath.h"
 
 namespace Hummingbird::Core {
@@ -89,11 +90,17 @@ bool BookmarkStore::add(std::string url, std::string title) {
 }
 
 void BookmarkStore::save() const {
+    // No profile, no file: with an empty path the open below fails and every
+    // bookmark change would log "could not write" with nothing after it. The
+    // session was already told once that nothing is saved (BrowserApp).
+    if (path_.empty()) {
+        return;
+    }
     std::error_code ec;
     std::filesystem::create_directories(path_.parent_path(), ec);
     std::ofstream file(path_, std::ios::binary | std::ios::trunc);
     if (!file) {
-        HB_LOG_WARN("[bookmarks] could not write " << path_.string());
+        HB_LOG_WARN("[bookmarks] could not write " << Utils::path_to_utf8(path_));
         return;
     }
     for (const auto& entry : entries_) {

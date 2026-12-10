@@ -1,9 +1,10 @@
 #include "core/utils/ProfilePath.h"
 
-#include <cstdlib>
 #include <filesystem>
 #include <string>
 #include <string_view>
+
+#include "core/utils/PathEncoding.h"
 
 namespace Hummingbird::Core::Utils {
 
@@ -13,11 +14,6 @@ constexpr const char* kProfileOverrideVariable = "HB_PROFILE_DIR";
 constexpr std::string_view kWindowsFolderName = "Hummingbird";
 constexpr std::string_view kXdgFolderName = "hummingbird";
 constexpr std::string_view kXdgDataHomeDefault = ".local/share";
-
-std::string env_or_empty(const char* name) {
-    const char* value = std::getenv(name);
-    return value ? std::string(value) : std::string();
-}
 
 bool is_separator(char c) {
     return c == '/' || c == '\\';
@@ -42,19 +38,19 @@ bool is_absolute_for(ProfileLayout layout, std::string_view value) {
 
 std::filesystem::path resolve_profile_directory(ProfileLayout layout, const ProfileEnvironment& environment) {
     if (!environment.profile_override.empty()) {
-        return std::filesystem::path(environment.profile_override);
+        return path_from_utf8(environment.profile_override);
     }
     if (layout == ProfileLayout::Windows) {
         if (is_absolute_for(layout, environment.local_app_data)) {
-            return std::filesystem::path(environment.local_app_data) / kWindowsFolderName;
+            return path_from_utf8(environment.local_app_data) / kWindowsFolderName;
         }
         return {};
     }
     if (is_absolute_for(layout, environment.xdg_data_home)) {
-        return std::filesystem::path(environment.xdg_data_home) / kXdgFolderName;
+        return path_from_utf8(environment.xdg_data_home) / kXdgFolderName;
     }
     if (is_absolute_for(layout, environment.home)) {
-        return std::filesystem::path(environment.home) / kXdgDataHomeDefault / kXdgFolderName;
+        return path_from_utf8(environment.home) / kXdgDataHomeDefault / kXdgFolderName;
     }
     return {};
 }
@@ -69,10 +65,10 @@ ProfileLayout native_profile_layout() {
 
 ProfileEnvironment current_profile_environment() {
     ProfileEnvironment environment;
-    environment.profile_override = env_or_empty(kProfileOverrideVariable);
-    environment.local_app_data = env_or_empty("LOCALAPPDATA");
-    environment.xdg_data_home = env_or_empty("XDG_DATA_HOME");
-    environment.home = env_or_empty("HOME");
+    environment.profile_override = environment_variable(kProfileOverrideVariable);
+    environment.local_app_data = environment_variable("LOCALAPPDATA");
+    environment.xdg_data_home = environment_variable("XDG_DATA_HOME");
+    environment.home = environment_variable("HOME");
     return environment;
 }
 
@@ -82,15 +78,15 @@ std::filesystem::path profile_directory() {
 
 std::filesystem::path profile_path(std::string_view name, const char* override_variable) {
     if (override_variable) {
-        if (std::string configured = env_or_empty(override_variable); !configured.empty()) {
-            return std::filesystem::path(configured);
+        if (std::string configured = environment_variable(override_variable); !configured.empty()) {
+            return path_from_utf8(configured);
         }
     }
     auto directory = profile_directory();
     if (directory.empty()) {
         return {};
     }
-    return directory / name;
+    return directory / path_from_utf8(name);
 }
 
 }  // namespace Hummingbird::Core::Utils

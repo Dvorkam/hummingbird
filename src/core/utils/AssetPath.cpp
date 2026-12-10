@@ -1,6 +1,5 @@
 #include "core/utils/AssetPath.h"
 
-#include <cstdlib>
 #include <filesystem>
 #include <iterator>
 #include <map>
@@ -10,6 +9,8 @@
 #include <string_view>
 #include <utility>
 #include <vector>
+
+#include "core/utils/PathEncoding.h"
 
 namespace Hummingbird::Core::Utils {
 
@@ -54,12 +55,12 @@ std::filesystem::path& executable_directory() {
 
 std::vector<std::filesystem::path> search_roots_locked() {
     std::vector<std::filesystem::path> roots;
-    if (const char* asset_root = std::getenv("HB_ASSET_ROOT"); asset_root && *asset_root) {
-        roots.emplace_back(asset_root);
+    if (const std::string asset_root = environment_variable("HB_ASSET_ROOT"); !asset_root.empty()) {
+        roots.push_back(path_from_utf8(asset_root));
     }
-    if (const char* appdir = std::getenv("APPDIR"); appdir && *appdir) {
-        roots.push_back(std::filesystem::path(appdir) / "usr/share/hummingbird");
-        roots.emplace_back(appdir);
+    if (const std::string appdir = environment_variable("APPDIR"); !appdir.empty()) {
+        roots.push_back(path_from_utf8(appdir) / "usr/share/hummingbird");
+        roots.push_back(path_from_utf8(appdir));
     }
     if (!executable_directory().empty()) {
         roots.push_back(executable_directory());
@@ -116,11 +117,14 @@ bool is_trusted_non_relative_path(const std::filesystem::path& path, const std::
     return false;
 }
 
+// The string half of every result is UTF-8 (PathEncoding.h): it is handed to
+// Blend2D and SDL, which read file names as UTF-8, and comes back in here when
+// the text renderer resolves an already-resolved font path.
 CachedAssetPath resolve_uncached_locked(std::string_view asset_id) {
-    std::filesystem::path id(asset_id);
+    std::filesystem::path id = path_from_utf8(asset_id);
     if (id.has_root_name() || id.has_root_directory()) {
         if (is_trusted_non_relative_path(id, search_roots_locked())) {
-            return {id, id.string()};
+            return {id, path_to_utf8(id)};
         }
         return {};
     }
@@ -128,9 +132,9 @@ CachedAssetPath resolve_uncached_locked(std::string_view asset_id) {
         return {};
     }
     if (auto found = find_under_roots(id, search_roots_locked())) {
-        return {*found, found->string()};
+        return {*found, path_to_utf8(*found)};
     }
-    return {id, id.string()};
+    return {id, path_to_utf8(id)};
 }
 
 }  // namespace

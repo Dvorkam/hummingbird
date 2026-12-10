@@ -19,7 +19,8 @@ class Blend2DFontCache {
 public:
     static Blend2DFontCache& instance();
 
-    // The face at `font_path` and `font_size`, or nullptr when the file cannot be
+    // The face at `font_path` (UTF-8, as resolve_asset_path_string returns it)
+    // and `font_size`, or nullptr when the file cannot be
     // loaded (missing, refused by AssetPath, not a font). A failure is
     // remembered and logged ONCE per file: the caller falls back to a default
     // face, and before this a page with one broken web font retried the load

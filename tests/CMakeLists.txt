@@ -55,6 +55,7 @@ add_executable(HummingbirdTests
     core/StorageArea.test.cpp
     core/StorageManager.test.cpp
     core/AssetPath.test.cpp
+    core/PathEncoding.test.cpp
     core/ProfilePath.test.cpp
     core/AssetLoader.test.cpp
     core/TextEditBuffer.test.cpp

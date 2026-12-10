@@ -30,7 +30,11 @@ namespace Hummingbird::Core::Utils {
 enum class ProfileLayout { Windows, Xdg };
 
 // The environment values resolution depends on, as read from the process (or
-// supplied by a test, so both layouts are testable on either platform).
+// supplied by a test, so both layouts are testable on either platform). UTF-8
+// (PathEncoding.h): on Windows they are read from the wide environment, because
+// `getenv` best-fits to the code page and a profile under a user folder
+// spelled with an r-caron came back spelled with a plain r, a different folder
+// (T-PROFILE-PATH-WIDE-ENV-1).
 struct ProfileEnvironment {
     std::string profile_override;  // HB_PROFILE_DIR
     std::string local_app_data;    // LOCALAPPDATA (Windows layout)

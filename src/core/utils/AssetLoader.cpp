@@ -5,6 +5,7 @@
 
 #include "core/utils/AssetPath.h"
 #include "core/utils/Log.h"
+#include "core/utils/PathEncoding.h"
 
 namespace Hummingbird::Core::Utils {
 
@@ -27,7 +28,7 @@ std::optional<std::string> load_asset_file(std::string_view resource_id, const c
     std::ifstream file(path, std::ios::in | std::ios::binary);
     if (!file) {
         if (log_missing && label) {
-            HB_LOG_WARN("[resource] missing " << label << " file: " << path.string());
+            HB_LOG_WARN("[resource] missing " << label << " file: " << path_to_utf8(path));
         }
         return std::nullopt;
     }
