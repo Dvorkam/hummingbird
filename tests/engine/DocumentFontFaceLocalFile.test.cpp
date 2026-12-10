@@ -19,18 +19,23 @@
 #include <iterator>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <vector>
 
 #include "core/dom/Element.h"
 #include "core/dom/Node.h"
 #include "core/utils/AssetPath.h"
 #include "core/utils/DataUrl.h"
+#include "core/utils/PathEncoding.h"
 #include "core/utils/Url.h"
 #include "engine/document/DocumentModel.h"
 #include "engine/document/DocumentResources.h"
 #include "engine/resources/ResourceStore.h"
 #include "layout/flow/TextStyleUtils.h"
+#include "platform/graphics/Blend2DFontCache.h"
 #include "style/compute/Stylesheet.h"
+#include "test_utils/NonAsciiNames.h"
+#include "test_utils/ScopedEnv.h"
 
 using Hummingbird::Engine::DocumentModel;
 using Hummingbird::Engine::DocumentResources;
@@ -233,4 +238,57 @@ TEST(FontFaceLocalFileTest, AFailedOrBlockedFontIsNotRequestedAgain) {
         EXPECT_TRUE(pending.empty()) << (blocked ? "blocked" : "failed") << " font requested again";
         EXPECT_TRUE(registry.resolve("probe").empty());
     }
+}
+
+// A user whose name has a non-ASCII character has it in %TEMP%, where fetched
+// fonts are written. The cache file's path used to leave here as
+// `path.string()` (ANSI code page on Windows; throws outside it) and the font
+// cache then read it as UTF-8, which threw on the first text measured: an
+// uncaught exception, exit 127. Followed here from the fetched bytes to the
+// loaded face, across AssetPath and the platform font cache.
+TEST(FontFaceLocalFileTest, AFetchedFontUnderANonAsciiTempDirectoryIsLoaded) {
+    namespace fs = std::filesystem;
+    using Hummingbird::Core::Utils::path_from_utf8;
+    using Hummingbird::Core::Utils::path_to_utf8;
+#ifdef _WIN32
+    const char* const kTempVariable = "TMP";
+#else
+    const char* const kTempVariable = "TMPDIR";
+#endif
+    std::ifstream source(Hummingbird::Core::Utils::resolve_asset_path("assets/fonts/Roboto-Regular.ttf"),
+                         std::ios::binary);
+    const std::string bytes((std::istreambuf_iterator<char>(source)), std::istreambuf_iterator<char>());
+    ASSERT_FALSE(bytes.empty());
+    std::error_code ec;
+    const fs::path scratch = fs::temp_directory_path(ec) / "hb-fontface-non-ascii-temp";
+    fs::remove_all(scratch, ec);
+
+    for (const std::string& name :
+         {Hummingbird::Test::kLatin1Name, Hummingbird::Test::kCzechName, Hummingbird::Test::kNonBmpName}) {
+        const fs::path temp = scratch / path_from_utf8(name);
+        ASSERT_TRUE(fs::create_directories(temp, ec)) << ec.message();
+        Hummingbird::Test::EnvVarGuard guard(kTempVariable, path_to_utf8(temp));
+
+        ResourceStore store;
+        DocumentResources resources(&store, nullptr, nullptr);
+        std::vector<std::string> pending;
+        resources.resolve_font_faces(kRemotePage, {face("probe", "f.ttf")}, pending);
+        ASSERT_EQ(pending.size(), 1u);
+        store.begin_request(pending[0], ResourceType::Font);
+        store.mark_ready(pending[0], ResourceType::Font, bytes);
+        pending.clear();
+        const std::string cached =
+            resources.resolve_font_faces(kRemotePage, {face("probe", "f.ttf")}, pending).resolve("probe");
+        ASSERT_FALSE(cached.empty());
+
+        const fs::path cached_path = path_from_utf8(cached);
+        EXPECT_EQ(cached_path.parent_path(), temp / "hummingbird" / "fonts") << cached;
+        EXPECT_TRUE(fs::exists(cached_path, ec)) << cached;
+
+        // What the painter does with it.
+        const std::string resolved = Hummingbird::Core::Utils::resolve_asset_path_string(cached);
+        EXPECT_EQ(resolved, cached) << "the font cache file was refused or re-encoded";
+        EXPECT_NE(Hummingbird::Platform::Blend2DFontCache::instance().get_or_load(resolved, 16.0f), nullptr);
+    }
+    fs::remove_all(scratch, ec);
 }

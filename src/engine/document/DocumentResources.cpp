@@ -13,6 +13,7 @@
 #include "core/platform_api/IResourceProvider.h"
 #include "core/utils/DataUrl.h"
 #include "core/utils/Log.h"
+#include "core/utils/PathEncoding.h"
 #include "core/utils/Url.h"
 #include "engine/resources/ResourceRequestPlanner.h"
 #include "engine/resources/ResourceStore.h"
@@ -97,7 +98,10 @@ bool is_requestable_font_url(std::string_view url) {
 // returns its path, so the existing file-based font cache can load it via
 // createFromFile (remote and local sources converge on a filesystem path). The
 // cache is content-addressed by url hash and written once; concurrent tabs and
-// repeat navigations reuse it.
+// repeat navigations reuse it. The path is returned as UTF-8 (PathEncoding.h),
+// which is what AssetPath and the font cache read: `file.string()` is the ANSI
+// code page on Windows and throws for a character outside it, which crashed
+// the browser for a user whose %TEMP% (so, whose name) has one.
 std::string write_font_cache_file(const std::string& url, std::string_view bytes) {
     std::error_code ec;
     std::filesystem::path dir = std::filesystem::temp_directory_path(ec) / "hummingbird" / "fonts";
@@ -123,7 +127,7 @@ std::string write_font_cache_file(const std::string& url, std::string_view bytes
             return {};
         }
     }
-    return file.string();
+    return Core::Utils::path_to_utf8(file);
 }
 
 void serialize_svg_node(const DOM::Node* node, std::string& out, bool is_root) {
