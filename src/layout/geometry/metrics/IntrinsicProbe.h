@@ -24,6 +24,21 @@ inline constexpr float kIntrinsicProbeWidth = 100000.0f;
 struct ProbeResult {
     float width = 0.0f;
     float height = 0.0f;
+    // The box's max-content CONTRIBUTION -- `max_content_width(box)` -- read
+    // while the probe's geometry was still under it.
+    //
+    // Not the same number as `width` for a block-level box, which stretched to
+    // the probe and is ~100000px wide; this one is derived from its content.
+    // It is recorded here, rather than read by the caller afterwards, because
+    // "afterwards" is only the probe's geometry on a cache MISS. On a hit the
+    // box holds whatever was laid out last, and a caller that reads the tree
+    // then is measuring some other pass. `FlexBox` did exactly that: an outer
+    // row measured an item's automatic minimum (a 1px layout of its subtree),
+    // the item's own flex container then asked for its child's flex base size,
+    // the probe was a hit, and the child's "max-content" was read off the 1px
+    // layout -- a three-line paragraph came out one character wide
+    // (T-LAYOUT-FLEX-ITEM-NARROW-TEXT-1).
+    float max_content_width = 0.0f;
 };
 
 // Is the geometry being produced right now going to be OVERWRITTEN by a later
@@ -126,6 +141,11 @@ private:
 // not itself provisional, the promised second pass never came, so one runs here
 // before the answer is served.
 ProbeResult probe_max_content(IGraphicsContext& context, RenderObject& box);
+
+// The max-content contribution `probe_max_content` recorded for `box` in this
+// pass, if it was probed. `intrinsic_width` asks before deriving the number
+// from rects, for the reason given on `ProbeResult::max_content_width`.
+std::optional<float> recorded_max_content_width(const RenderObject& box);
 
 // Has `box` been probed in this pass — i.e. does it currently hold geometry
 // from a probe rather than from an unrelated layout? Asked before REUSING that

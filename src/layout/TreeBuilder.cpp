@@ -386,7 +386,12 @@ RenderSequence build_recursive(const DOM::Node* node) {
 
     // Built into a local list rather than appended straight onto the parent,
     // because whether this box keeps them depends on what they turn out to be.
-    RenderSequence children = build_children(node, *render_object);
+    //
+    // A replaced element has none: what is inside an `<svg>` is the picture,
+    // drawn by the rasteriser from the DOM, not CSS boxes. Building them made
+    // every `<path>` a zero-size inline box and every nested `<svg>` a second
+    // replaced element that nothing ever laid out.
+    RenderSequence children = render_object->is_replaced() ? RenderSequence{} : build_children(node, *render_object);
 
     // Only a `display: inline` box splits. An INLINE-BLOCK does not: it
     // establishes a block formatting context, so a block-level child is

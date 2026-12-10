@@ -1232,7 +1232,7 @@ TEST(StyleEngineTest, GeneratedTextBoxesKeepTheContractForEveryDisplay) {
         "<html><body><p class=\"inline\" id=\"inline\">x</p><p class=\"block\" id=\"block\">x</p>"
         "<p class=\"ib-space\" id=\"ib-space\">x</p><p class=\"pre-space\" id=\"pre-space\">x</p>"
         "<p class=\"hidden\" id=\"hidden\">x</p><p class=\"empty\" id=\"empty\">x</p>"
-        "<p class=\"nbsp\" id=\"nbsp\">x</p></body></html>",
+        "<p class=\"nbsp\" id=\"nbsp\">x</p><p class=\"ff\" id=\"ff\">x</p></body></html>",
         // novinky.cz `.b_f:after`, verbatim: display stays the initial inline.
         ".inline:after{content:\"\\00A0\\00B7\\00A0Video\"}"
         ".block:before{content:\"a\" \"b\";display:block;text-transform:uppercase}"
@@ -1243,7 +1243,9 @@ TEST(StyleEngineTest, GeneratedTextBoxesKeepTheContractForEveryDisplay) {
         ".hidden:before{content:\"x\";display:none}"
         ".empty:before{content:\"\";display:block}"
         // A no-break space is not collapsible: it is text in any box.
-        ".nbsp:before{content:\"\\00A0\";display:block}");
+        ".nbsp:before{content:\"\\00A0\";display:block}"
+        // Nor is a form feed: layout collapses space, tab, LF and CR only.
+        ".ff:before{content:\"\\C\";display:block}");
 
     const auto inline_style = page.style("inline");
     ASSERT_TRUE(inline_style && inline_style->after_style);
@@ -1281,6 +1283,12 @@ TEST(StyleEngineTest, GeneratedTextBoxesKeepTheContractForEveryDisplay) {
     ASSERT_TRUE(nbsp && nbsp->before_style);
     EXPECT_EQ(nbsp->before_style->content, ComputedStyle::Content::String);
     EXPECT_EQ(nbsp->before_style->content_text, "\xC2\xA0");
+
+    const auto ff = page.style("ff");
+    ASSERT_TRUE(ff && ff->before_style);
+    EXPECT_EQ(ff->before_style->content, ComputedStyle::Content::String)
+        << "a form feed is not collapsible white space: layout draws it, so style must not call the box empty";
+    EXPECT_EQ(ff->before_style->content_text, "\x0C");
 }
 
 TEST(StyleEngineTest, QuerySelectorShapedMatchingNeverMatchesAPseudoElementSelector) {

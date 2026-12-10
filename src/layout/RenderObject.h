@@ -420,6 +420,17 @@ public:
     // asked whether the box would end up any different. This is that question.
     virtual bool intrinsic_size_changed(IGraphicsContext& /*context*/) const { return false; }
 
+    // A replaced element: its content is not CSS boxes, and it sizes itself
+    // from its own dimensions, natural size and ratio whatever width it is
+    // offered. Two things follow, and each was wrong for a block-level `<svg>`
+    // (a flex item is blockified): its DOM children make no boxes
+    // (`TreeBuilder`), and its intrinsic width is the width it laid itself out
+    // to, never something derived from children (`Metrics::intrinsic_width`).
+    // That walk had only "inline-level" to recognise a self-sizing box by, so
+    // novinky.cz's hamburger icon, `display: block` as a flex item, was
+    // measured as its `<path>` child: 0px (T-LAYOUT-SVG-VIEWBOX-RATIO-1).
+    virtual bool is_replaced() const { return false; }
+
     // seznam.cz headline (T-CSS-INLINE-FLEX-1). Read from the computed display;
     // a box built from its TAG rather than its display (`RenderTable`) overrides
     // this with what it actually is.

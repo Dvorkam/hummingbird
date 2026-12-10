@@ -705,9 +705,14 @@ std::shared_ptr<const ComputedStyle> compute_pseudo_element(const RuleIndex& ind
     // holds only that white space, which CSS 2.1 §16.6.1 removes, so the box
     // is as empty as `content: ""`. In an inline box the space joins the
     // parent's line between two words and shows, so there it stays text.
+    //
+    // Space, tab, LF and CR: the set layout's `collapse_whitespace` collapses,
+    // so "empty" means the same thing on both sides. A form feed is not in it
+    // (CSS Text 3 §4.1 collapses spaces, tabs and segment breaks only), and
+    // `content: "\C"` is one character of text.
     if (style.content == ComputedStyle::Content::String && style.display != ComputedStyle::Display::Inline &&
         style.whitespace != ComputedStyle::WhiteSpace::Preserve &&
-        style.content_text.find_first_not_of(" \t\n\r\f") == std::string::npos) {
+        style.content_text.find_first_not_of(" \t\n\r") == std::string::npos) {
         style.content = ComputedStyle::Content::EmptyString;
         style.content_text.clear();
     }

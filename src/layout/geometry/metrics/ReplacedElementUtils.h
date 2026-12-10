@@ -23,6 +23,15 @@ struct SizeOptions {
     float default_height = 0.0f;
     std::optional<float> intrinsic_width;
     std::optional<float> intrinsic_height;
+    // A natural aspect ratio (width / height) that comes WITHOUT natural
+    // dimensions: an `<svg>` whose only sizing information is its `viewBox`.
+    // One specified dimension derives the other from it, exactly as from
+    // decoded pixels. With neither specified the element has a shape and no
+    // size, and CSS 2.1 §10.3.2 gives it the width a block would take: all of
+    // the containing block (Chrome: `<svg viewBox="0 0 14 12">` in a 600px
+    // block is 600 x 514.29). Where there is no containing block to fill (an
+    // intrinsic measurement) it keeps `default_width`.
+    std::optional<float> intrinsic_ratio;
     // Containing-block content width/height, used as the reference length when a
     // dimension is a percentage (story 8.5.1). Absent means INDEFINITE — there
     // is no reference, which is what an intrinsic-measurement pass reports.
@@ -168,8 +177,10 @@ inline LayoutSize compute_layout_size(const DOM::Element& element, const Css::Co
     const bool height_specified =
         style ? (style->height.has_value() && !height_percentage_is_auto)
               : find_attribute_dimension(element, Hummingbird::Html::AttributeNames::Height).has_value();
-    const bool has_intrinsic_ratio = options.intrinsic_width.has_value() && options.intrinsic_height.has_value() &&
-                                     *options.intrinsic_width > 0.0f && *options.intrinsic_height > 0.0f;
+    const bool has_pixel_ratio = options.intrinsic_width.has_value() && options.intrinsic_height.has_value() &&
+                                 *options.intrinsic_width > 0.0f && *options.intrinsic_height > 0.0f;
+    const bool has_natural_ratio = options.intrinsic_ratio.has_value() && *options.intrinsic_ratio > 0.0f;
+    const bool has_intrinsic_ratio = has_pixel_ratio || has_natural_ratio;
 
     // Before the pixels arrive there is no intrinsic ratio, and the box used to
     // fall back to the 150px placeholder height. So `<img width="4096"
@@ -202,13 +213,25 @@ inline LayoutSize compute_layout_size(const DOM::Element& element, const Css::Co
     // for a measurement that had not happened yet, and a page whose attributes
     // disagree with the image it served must end up matching the image.
     const bool has_ratio = has_intrinsic_ratio || attribute_ratio.has_value();
-    const float ratio =
-        has_intrinsic_ratio ? *options.intrinsic_width / *options.intrinsic_height : attribute_ratio.value_or(1.0f);
+    const float ratio = has_pixel_ratio     ? *options.intrinsic_width / *options.intrinsic_height
+                        : has_natural_ratio ? *options.intrinsic_ratio
+                                            : attribute_ratio.value_or(1.0f);
     if (has_ratio) {
         if (width_specified && !height_specified) {
             content_height = content_width / ratio;
         } else if (!width_specified && height_specified) {
             content_width = content_height * ratio;
+        } else if (!width_specified && !height_specified && has_natural_ratio && !has_pixel_ratio) {
+            // A shape and no size: fill the containing block as a block would
+            // (see `SizeOptions::intrinsic_ratio`). The height follows below,
+            // after the width's own min/max.
+            if (has_definite_percentage_basis(w_basis)) {
+                const float margins = style ? (style->margin_left_auto ? 0.0f : style->margin.left) +
+                                                  (style->margin_right_auto ? 0.0f : style->margin.right)
+                                            : 0.0f;
+                content_width = std::max(0.0f, *w_basis - insets.left - insets.right - margins);
+            }
+            content_height = content_width / ratio;
         }
     }
 

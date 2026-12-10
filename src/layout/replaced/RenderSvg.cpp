@@ -1,6 +1,7 @@
 #include "layout/replaced/RenderSvg.h"
 
 #include <algorithm>
+#include <cstddef>
 #include <optional>
 #include <string_view>
 #include <utility>
@@ -8,6 +9,7 @@
 
 #include "core/dom/ElementUtils.h"
 #include "core/platform_api/IImageDecoder.h"
+#include "core/utils/ParseUtils.h"
 #include "html/HtmlAttributeNames.h"
 #include "layout/flow/inline/InlineTypes.h"
 #include "layout/flow/inline/InlineVerticalAlignUtils.h"
@@ -26,22 +28,73 @@ constexpr float kDefaultSvgHeight = 150.0f;
 const Color kPlaceholderFill{230, 230, 230, 255};
 const Color kPlaceholderStroke{150, 150, 150, 255};
 
+// The aspect ratio a `viewBox="min-x min-y width height"` gives, or nothing
+// when the attribute is absent, malformed or has a non-positive size (SVG 2
+// §8.6: such a viewBox is an error and is ignored).
+std::optional<float> view_box_ratio(const DOM::Element& element) {
+    // The HTML parser keeps the attribute as written; markup built by script
+    // or by hand may carry it lower-cased.
+    auto value = DOM::find_attribute_value(element, "viewBox");
+    if (!value) {
+        value = DOM::find_attribute_value(element, "viewbox");
+    }
+    if (!value) {
+        return std::nullopt;
+    }
+    float numbers[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    size_t count = 0;
+    std::string_view rest = *value;
+    const auto is_separator = [](char c) { return c == ' ' || c == ',' || c == '\t' || c == '\n' || c == '\r'; };
+    while (!rest.empty()) {
+        while (!rest.empty() && is_separator(rest.front())) {
+            rest.remove_prefix(1);
+        }
+        size_t length = 0;
+        while (length < rest.size() && !is_separator(rest[length])) {
+            ++length;
+        }
+        if (length == 0) {
+            break;
+        }
+        const auto number = Core::Utils::parse_float(rest.substr(0, length), Core::Utils::NumberParseMode::Strict);
+        if (!number || count == 4) {
+            return std::nullopt;
+        }
+        numbers[count++] = *number;
+        rest.remove_prefix(length);
+    }
+    if (count != 4 || numbers[2] <= 0.0f || numbers[3] <= 0.0f) {
+        return std::nullopt;
+    }
+    return numbers[2] / numbers[3];
+}
+
 }  // namespace
+
+// What an `<svg>` brings to its own sizing: a ratio from its `viewBox`, and no
+// natural dimensions. Its `width` and `height` attributes are presentational
+// hints and arrive through the computed style like the CSS properties.
+//
+// NOT the size of the decoded bitmap. That is whatever the rasteriser chose to
+// draw at when it was told nothing (the content's bounding box, in whole
+// pixels), so it made the box a different size once the picture arrived, and
+// it was read as a ratio only after decoding. The reported case never got that
+// far (see `RenderObject::is_replaced`), and Chrome sizes
+// `<svg viewBox="0 0 14 12" style="height:12px">` 14x12 with nothing decoded.
+ReplacedSizing::IntrinsicSize RenderSvg::intrinsic_size() const {
+    ReplacedSizing::IntrinsicSize intrinsic;
+    if (const auto* element = static_cast<const DOM::Element*>(get_dom_node())) {
+        intrinsic.ratio = view_box_ratio(*element);
+    }
+    return intrinsic;
+}
 
 void RenderSvg::layout_impl(IGraphicsContext& /*context*/, const LayoutInput& input) {
     const Rect& bounds = input.bounds;
     const SizeConstraint constraint = input.constraint;
     auto* element = static_cast<const DOM::Element*>(get_dom_node());
     const auto* style = get_computed_style();
-    ReplacedSizing::IntrinsicSize intrinsic;
-    if (m_image && m_image->width > 0) {
-        intrinsic.width = static_cast<float>(m_image->width);
-        intrinsic.has_width = true;
-    }
-    if (m_image && m_image->height > 0) {
-        intrinsic.height = static_cast<float>(m_image->height);
-        intrinsic.has_height = true;
-    }
+    const ReplacedSizing::IntrinsicSize intrinsic = intrinsic_size();
     // Resolve percentage dimensions against the containing block (story 8.5.1);
     // a non-positive extent is indefinite -> percentage treated as auto.
     // During an intrinsic pass `bounds` is a measurement probe, not a containing
@@ -126,15 +179,7 @@ void RenderSvg::measure_inline(IGraphicsContext& /*context*/, const InlineMeasur
     record_used_padding(measure.percent_basis);
     auto* element = static_cast<const DOM::Element*>(get_dom_node());
     const auto* style = get_computed_style();
-    ReplacedSizing::IntrinsicSize intrinsic;
-    if (m_image && m_image->width > 0) {
-        intrinsic.width = static_cast<float>(m_image->width);
-        intrinsic.has_width = true;
-    }
-    if (m_image && m_image->height > 0) {
-        intrinsic.height = static_cast<float>(m_image->height);
-        intrinsic.has_height = true;
-    }
+    const ReplacedSizing::IntrinsicSize intrinsic = intrinsic_size();
     // Same containing block the block path gets — see RenderImage::measure_inline
     // for why measuring without one made `display` change an image's size.
     ReplacedElementUtils::LayoutSize size =

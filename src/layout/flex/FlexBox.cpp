@@ -2,9 +2,12 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <optional>
+#include <string>
 #include <vector>
 
+#include "core/dom/Element.h"
 #include "core/utils/Log.h"
 #include "layout/flow/FlowLayoutUtils.h"
 #include "layout/geometry/PositioningUtils.h"
@@ -69,7 +72,53 @@ struct FlexItem {
     // content. That is what keeps the measurement off nearly every item on a
     // page.
     bool basis_is_authored = false;
+    // Trace only (`HB_DEBUG_FLEX`): where the base size came from and the floor
+    // the shrink loop was given, or negative if it never asked for one.
+    const char* basis_source = "none";
+    float shrink_floor = -1.0f;
 };
+
+// `HB_DEBUG_FLEX=<text>`: for every flex container whose tag, class or id
+// contains <text>, log the sizes each line was resolved from -- the available
+// main size and, per item, where the flex base size came from, the base, the
+// floor the shrink loop used and the final main size.
+//
+// These are the numbers a "why is this item this wide" question is about, and
+// none of them survive the pass: a dump of the finished tree shows the final
+// width only. T-LAYOUT-FLEX-ITEM-NARROW-TEXT-1 named two suspects (the base
+// size, or the min-content floor) that a rect cannot tell apart.
+const std::string& flex_trace_filter() {
+    static const std::string filter = [] {
+        const char* value = std::getenv("HB_DEBUG_FLEX");
+        return value ? std::string(value) : std::string{};
+    }();
+    return filter;
+}
+
+std::string describe_for_trace(const RenderObject& box) {
+    const auto* element = dynamic_cast<const DOM::Element*>(box.get_dom_node());
+    if (!element) return "(anonymous)";
+    std::string out = "<" + element->get_tag_name() + ">";
+    if (const auto* value = element->find_attribute("class")) out += " class='" + *value + "'";
+    if (const auto* value = element->find_attribute("id")) out += " id='" + *value + "'";
+    return out;
+}
+
+bool matches_flex_trace(const RenderObject& box) {
+    if (flex_trace_filter().empty()) return false;
+    return describe_for_trace(box).find(flex_trace_filter()) != std::string::npos;
+}
+
+const char* constraint_name(SizeConstraint constraint) {
+    switch (constraint) {
+        case SizeConstraint::Definite:
+            return "definite";
+        case SizeConstraint::MinContent:
+            return "min-content";
+        default:
+            return "max-content";
+    }
+}
 
 float main_margins(const FlexItem& item, bool row) {
     return row ? item.margins.left + item.margins.right : item.margins.top + item.margins.bottom;
@@ -318,6 +367,7 @@ void FlexBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
                 float value = fb.resolve(main_available);
                 basis = row ? Metrics::resolve_border_box_width(child_style, value, child_insets)
                             : Metrics::resolve_border_box_height(child_style, value, child_insets);
+                item.basis_source = "flex-basis";
             }
         }
         if (!basis && child_style) {
@@ -330,6 +380,7 @@ void FlexBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
             if (row && child_style->width.has_value() && Metrics::length_constrains(*child_style->width, constraint)) {
                 float resolved = Metrics::resolve_axis_length(*child_style->width, metrics.content_width);
                 basis = Metrics::resolve_border_box_width(child_style, resolved, child_insets);
+                item.basis_source = "width";
             } else if (!row && child_style->height.has_value() &&
                        !(child_style->height->has_percent && !definite_content_height)) {
                 float reference = definite_content_height.value_or(0.0f);
@@ -345,6 +396,7 @@ void FlexBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
                                                metrics.content_width,
                                                definite_content_height});
                     basis = item.box->get_rect().width;
+                    item.basis_source = "inline-layout-at-container-width";
                 } else {
                     // A display:block item stretches to fill this oversized probe
                     // box; derive its width from content instead, or it balloons
@@ -358,9 +410,13 @@ void FlexBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
                     // (T-PERF-LAYOUT-CALL-MULTIPLIER-1). The item IS laid out
                     // again below, so everything measured under it is scratch.
                     Metrics::ProvisionalGeometryScope provisional(true);
-                    Metrics::probe_max_content(context, *item.box);
-                    basis = Metrics::max_content_width(*item.box) +
+                    //
+                    // The width comes from the PROBE, never from the item's
+                    // rects: on a cache hit the probe lays nothing out, and the
+                    // rects are then whatever pass touched the item last.
+                    basis = Metrics::probe_max_content(context, *item.box).max_content_width +
                             Metrics::percent_padding_inline(child_style, metrics.content_width);
+                    item.basis_source = "max-content-probe";
                 }
             } else {
                 float available = std::max(0.0f, metrics.content_width - item.margins.left - item.margins.right);
@@ -500,6 +556,7 @@ void FlexBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
                 floors[offset] = item.explicit_min_main ? *item.explicit_min_main
                                                         : automatic_minimum_main_size(context, item, row, constraint,
                                                                                       metrics.content_width);
+                item.shrink_floor = floors[offset];
             }
 
             // Bounded by the item count: every iteration freezes at least one
@@ -542,6 +599,20 @@ void FlexBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
                 if (!clamped_any) {
                     break;
                 }
+            }
+        }
+
+        if (matches_flex_trace(*this)) {
+            HB_LOG_INFO("[flex] " << describe_for_trace(*this) << " " << (row ? "row" : "column")
+                                  << " constraint=" << constraint_name(constraint)
+                                  << " main_available=" << main_available << " sum_outer=" << sum_outer
+                                  << " free_space=" << free_space << " items=" << (line.end - line.begin));
+            for (size_t i = line.begin; i < line.end; ++i) {
+                const FlexItem& item = items[i];
+                HB_LOG_INFO("[flex]   " << describe_for_trace(*item.box) << " basis_from=" << item.basis_source
+                                        << " base=" << item.base_main << " grow=" << item.grow
+                                        << " shrink=" << item.shrink << " floor=" << item.shrink_floor
+                                        << " final=" << item.target_main);
             }
         }
 
@@ -618,9 +689,9 @@ void FlexBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
                     !participates_in_inline_layout(*item.box)) {
                     {
                         Metrics::ProvisionalGeometryScope provisional(true);
-                        Metrics::probe_max_content(context, *item.box);
+                        layout_width =
+                            std::min(cross_avail, Metrics::probe_max_content(context, *item.box).max_content_width);
                     }
-                    layout_width = std::min(cross_avail, Metrics::max_content_width(*item.box));
                     // The probe just laid this item out at ~100000px, so
                     // whatever the basis pass measured it at no longer
                     // describes it. Forgetting that is what left a seznam.cz

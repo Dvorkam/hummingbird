@@ -30,6 +30,12 @@ struct InlineMeasureContext {
     // means indefinite -- the usual answer, since a block's height normally
     // comes from its content (story 10.4.2).
     std::optional<float> percent_height_basis;
+    // This pass measures the block's MIN-CONTENT width. `overflow-wrap:
+    // break-word` offers no break opportunities to it (CSS Text 3 §5.5: they
+    // "are not considered when calculating min-content intrinsic sizes"), so a
+    // text box keeps each word whole and the narrowest the block can be is its
+    // longest word, not one character.
+    bool min_content = false;
 };
 
 class IInlineParticipant {

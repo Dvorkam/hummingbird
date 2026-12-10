@@ -1411,6 +1411,104 @@
       </div>
 
       <div class="card">
+        <h2>Text in a flex box inside a flex box keeps its width</h2>
+        <p class="card-lead">A flex container nested in a flex item gave its own items their
+          <em>narrowest</em> possible width whenever the outer row had measured how far that item
+          could shrink: the weather sentence on search.seznam.cz was one character wide and 2060px
+          tall, the podcast titles on seznam.cz and the &ldquo;Chcete-li článek poslouchat&rdquo; box
+          on novinky.cz were one word wide. Each blue box below is a flex container inside a flex
+          item, and its text should fill it.</p>
+        <p style="margin: 0 0 4px 0">1. A row that is too full (icon, label, sentence): the sentence takes
+          what is left and wraps to three or four lines.</p>
+        <div style="display: flex; align-items: center; width: 520px; border: 1px solid #b8c4d8; margin: 0 0 10px 0">
+          <div style="display: flex; width: 120px; min-width: 80px; height: 60px; background: #f0d9a8"></div>
+          <div style="display: flex; flex-direction: column; min-width: 80px; max-width: 80px; margin: 0 12px">
+            <span>Aktuální teplota</span>
+          </div>
+          <div style="display: flex; background: #e6eefc">
+            <span>Skoro zataženo, silný déšť, denní teploty v rozmezí 4 až 5 °C. Od jihozápadu bude foukat dosti čerstvý vítr. Bio předpověď hlásí stupeň 1 - mírnou zátěž.</span>
+          </div>
+        </div>
+        <p style="margin: 0 0 4px 0">2. A column with a width of its own (half of the row) holding a list
+          whose items are flex rows: each title is as wide as the column and wraps inside it.</p>
+        <div style="display: flex; width: 520px; border: 1px solid #b8c4d8; margin: 0 0 10px 0">
+          <div style="display: flex; flex-direction: column; width: 50%">
+            <div style="display: flex; margin: 0 0 4px 0">
+              <div style="display: flex; flex-direction: column; background: #e6eefc">
+                <div>Zákulisí národního týmu a jaký odkaz zanechali noví členové Síně slávy?</div>
+              </div>
+            </div>
+            <div style="display: flex">
+              <div style="display: flex; flex-direction: column; background: #e6eefc">
+                <div>Robert Schuster: V Německu mají prvního premiéra v dějinách</div>
+              </div>
+            </div>
+          </div>
+          <div style="width: 50%; background: #f4f4f4">the other half</div>
+        </div>
+        <p style="margin: 0 0 4px 0">3. The same column, its items not stretched
+          (<code>align-items: flex-start</code>): the short title is as wide as its text, and the long
+          one's background reaches &ldquo;the other half&rdquo; (it stopped a few pixels short, at the
+          end of its longest wrapped line).</p>
+        <div style="display: flex; width: 520px; border: 1px solid #b8c4d8; margin: 0 0 10px 0">
+          <div style="display: flex; flex-direction: column; align-items: flex-start; width: 50%">
+            <div style="background: #e6eefc; margin: 0 0 4px 0">Krátký titulek</div>
+            <div style="background: #e6eefc">Jana Ferenc Perníčková: Myslím, že táta by byl pyšný, jak všechno zvládáme</div>
+          </div>
+          <div style="width: 50%; background: #f4f4f4">the other half</div>
+        </div>
+        <p style="margin: 0 0 4px 0">4. A byline three flex boxes deep, in a column that does not stretch
+          it: both squares, then the two names on one line beside them. Before the fix the squares
+          were stacked and the names stood one word per line (on novinky.cz, on top of the second
+          avatar).</p>
+        <div style="display: flex; width: 520px; border: 1px solid #b8c4d8; margin: 0 0 10px 0">
+          <div style="width: 100%">
+            <div style="display: flex; flex-direction: column; align-items: flex-start">
+              <div style="display: flex; align-items: center">
+                <div>
+                  <div style="display: flex; gap: 4px">
+                    <div style="height: 32px; padding-right: 8px"><span style="display: inline-block; width: 32px; height: 32px; background: #f0d9a8"></span><span style="display: inline-block; width: 32px; height: 32px; background: #d9c0f0"></span></div>
+                    <div style="display: flex; flex-direction: column; justify-content: center; background: #e6eefc">
+                      <div><span><a href="#">Jaroslav Soukup</a><span>, </span></span><span><a href="#">Jan Šponar</a></span></div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <p class="note">Added in M10: a flex item's base size is its max-content width as measured, not
+          as read back from whatever layout last touched the item.</p>
+      </div>
+
+      <div class="card">
+        <h2><code>word-wrap: break-word</code> splits only a word that fits no line</h2>
+        <p style="margin: 0 0 4px 0">1. The weather sentence from search.seznam.cz in a 300px flex row:
+          every line ends at a space. Before the fix a line ended wherever it filled
+          (&ldquo;předp / ověď&rdquo;).</p>
+        <div style="display: flex; width: 300px; border: 1px solid #b8c4d8; margin: 0 0 10px 0">
+          <span style="word-wrap: break-word; background: #e6eefc">Skoro zataženo, silný déšť, denní teploty v rozmezí 4 až 5 °C. Bio předpověď hlásí stupeň 1.</span>
+        </div>
+        <p style="margin: 0 0 4px 0">2. A 160px box, with the property (blue) and without (grey). In the
+          blue box &ldquo;aa&rdquo; has the first line to itself, the long word starts on the second,
+          is cut at the box's right edge and continues below, and &ldquo;bb&rdquo; follows its last
+          piece on the same line. In the grey box the long word is whole and runs out of the box.</p>
+        <div style="width: 160px; word-wrap: break-word; background: #e6eefc; border: 1px solid #b8c4d8; margin: 0 0 6px 0">aa Supercalifragilisticexpialidocious bb</div>
+        <div style="width: 160px; background: #f4f4f4; border: 1px solid #b8c4d8; margin: 0 0 10px 0">aa Supercalifragilisticexpialidocious bb</div>
+        <p style="margin: 0 0 4px 0">3. The narrowest such a text can be is its longest word, not one
+          character: in this 30px flex row the blue item is as wide as &ldquo;nejdelší&rdquo; and
+          sticks out of the row's border, with one whole word per line. Before the fix it was 30px
+          wide and its words were cut.</p>
+        <div style="display: flex; width: 30px; border: 1px solid #b8c4d8; margin: 0 0 10px 0">
+          <div style="word-wrap: break-word; background: #e6eefc">tři nejdelší slova</div>
+        </div>
+        <p class="note">Added in M10: <code>word-wrap: break-word</code> breaks inside a word only when
+          the word is wider than a whole line, and does not make the box's minimum width one
+          character. Not yet: the property's standard name <code>overflow-wrap</code>, its value
+          <code>anywhere</code>, and <code>word-break</code> are not parsed.</p>
+      </div>
+
+      <div class="card">
         <h2>Elements the browser does not list are inline</h2>
         <p class="card-lead">CSS gives <code>display</code> the initial value <code>inline</code>, so
           an element the browser&rsquo;s own stylesheet does not mention flows inside its line. The
@@ -1426,6 +1524,38 @@
           be one flowing sentence, wrapping only where the card is too narrow. <code>&lt;source&gt;</code>,
           <code>&lt;template&gt;</code> and their kind make no box at all; <code>&lt;noscript&gt;</code>
           is still rendered, on purpose, until scripts can write their own stylesheets in.</p>
+      </div>
+
+      <div class="card">
+        <h2>An SVG takes its shape from its <code>viewBox</code></h2>
+        <p style="margin: 0 0 4px 0">Every picture below is the same three bars, <code>viewBox="0 0 14 12"</code>,
+          on a blue background that shows the box it was given.</p>
+        <p style="margin: 0 0 4px 0">1. The menu button of novinky.cz: a 32px grey square with the three bars
+          in its middle. The icon has <code>height: 12px</code> and no width; before the fix it was 0px
+          wide and the square was empty.</p>
+        <div style="display: flex; align-items: center; margin: 0 0 10px 0">
+          <button type="button" style="display: flex; box-sizing: content-box; margin: 0; border: 0; padding: 8px; width: 16px; height: 16px; justify-content: center; align-items: center; background: #dddddd; color: #404040"><svg version="1.1" viewBox="0 0 14 12" xmlns="http://www.w3.org/2000/svg" style="height: 12px"><path fill="currentColor" fill-rule="evenodd" d="M1 12h12a1 1 0 100-2H1a1 1 0 100 2m0-5h12a1 1 0 100-2H1a1 1 0 100 2m0-7h12a1 1 0 110 2H1a1 1 0 110-2"></path></svg></button>
+        </div>
+        <p style="margin: 0 0 4px 0">2. Height only (<code>height: 24px</code>): 28 by 24. Width only
+          (<code>width: 56px</code>): 56 by 48. Both (<code>70px</code> by <code>24px</code>): the box is
+          as asked, wider than the picture's shape.</p>
+        <p style="margin: 0 0 10px 0">
+          <svg viewBox="0 0 14 12" xmlns="http://www.w3.org/2000/svg" style="height: 24px; background: #e6eefc"><path fill="currentColor" fill-rule="evenodd" d="M1 12h12a1 1 0 100-2H1a1 1 0 100 2m0-5h12a1 1 0 100-2H1a1 1 0 100 2m0-7h12a1 1 0 110 2H1a1 1 0 110-2"></path></svg>
+          <svg viewBox="0 0 14 12" xmlns="http://www.w3.org/2000/svg" style="width: 56px; background: #e6eefc"><path fill="currentColor" fill-rule="evenodd" d="M1 12h12a1 1 0 100-2H1a1 1 0 100 2m0-5h12a1 1 0 100-2H1a1 1 0 100 2m0-7h12a1 1 0 110 2H1a1 1 0 110-2"></path></svg>
+          <svg viewBox="0 0 14 12" xmlns="http://www.w3.org/2000/svg" style="width: 70px; height: 24px; background: #e6eefc"><path fill="currentColor" fill-rule="evenodd" d="M1 12h12a1 1 0 100-2H1a1 1 0 100 2m0-5h12a1 1 0 100-2H1a1 1 0 100 2m0-7h12a1 1 0 110 2H1a1 1 0 110-2"></path></svg>
+        </p>
+        <p style="margin: 0 0 4px 0">3. No width and no height, in a 140px box: the picture fills the box's
+          width and is 120px high.</p>
+        <div style="width: 140px; border: 1px solid #b8c4d8; margin: 0 0 10px 0"><svg viewBox="0 0 14 12" xmlns="http://www.w3.org/2000/svg" style="display: block; background: #e6eefc"><path fill="currentColor" fill-rule="evenodd" d="M1 12h12a1 1 0 100-2H1a1 1 0 100 2m0-5h12a1 1 0 100-2H1a1 1 0 100 2m0-7h12a1 1 0 110 2H1a1 1 0 110-2"></path></svg></div>
+        <p style="margin: 0 0 4px 0">4. No <code>viewBox</code> and no size: the 300 by 150 default, here with a
+          <code>height: 30px</code> beside it (300 by 30).</p>
+        <div style="margin: 0 0 10px 0"><svg xmlns="http://www.w3.org/2000/svg" style="display: block; height: 30px; background: #e6eefc"><rect x="0" y="0" width="14" height="12" fill="#404040"></rect></svg></div>
+        <p class="note">Added in M10: an <code>&lt;svg&gt;</code> with one dimension gets the other from its
+          <code>viewBox</code>, with neither it fills its containing block, and as a flex item it is
+          measured as a picture and not as its child elements. Not yet, and not sizing: the picture
+          is drawn 14 by 12 pixels and stretched to its box, so it is blurred where the box is larger
+          (rows 2 and 3), distorted where the shapes differ (row 2, third picture), and in row 4 it
+          fills the whole 300 by 30 box where it should be a small dark rectangle at the left.</p>
       </div>
 
       <div class="card">
@@ -1596,6 +1726,37 @@
           and <code>rem</code>; a declaration with an unknown or unsupported length unit is dropped. Not yet:
           resizing the window does not re-resolve them until the page is restyled (the pipeline half), and
           <code>ex</code>/<code>ch</code> are dropped rather than resolved.</p>
+      </div>
+
+      <div class="card">
+        <h2>Colour names, and hex colours with alpha</h2>
+        <p class="card-lead">The engine knew five colour names, so <code>color: gray</code> set nothing and
+          novinky.cz's breadcrumb painted in the link colour. All 148 CSS names are known now, in any
+          letter case, and <code>#rgba</code> / <code>#rrggbbaa</code> are colours.</p>
+        <p style="margin: 0 0 6px 0">1.
+          <span style="display: inline-block; width: 70px; padding: 2px 6px; color: white; background-color: gray">gray</span>
+          <span style="display: inline-block; width: 70px; padding: 2px 6px; background-color: silver">silver</span>
+          <span style="display: inline-block; width: 70px; padding: 2px 6px; color: white; background-color: navy">navy</span>
+          <span style="display: inline-block; width: 70px; padding: 2px 6px; background-color: tomato">tomato</span>
+          <span style="display: inline-block; width: 70px; padding: 2px 6px; background-color: gold">gold</span>
+          <span style="display: inline-block; width: 110px; padding: 2px 6px; color: white; background-color: RebeccaPurple">RebeccaPurple</span>
+          &mdash; six names, six different colours.</p>
+        <p style="margin: 0 0 6px 0">2. <span style="color: gray">This sentence is <code>color: gray</code></span>,
+          <span style="color: teal">this one teal</span>, <span style="color: crimson">this one crimson</span>.</p>
+        <p style="margin: 0 0 6px 0; background-color: white">3.
+          <span style="display: inline-block; width: 90px; padding: 2px 6px; color: white; background-color: #cc0000">#cc0000</span>
+          <span style="display: inline-block; width: 90px; padding: 2px 6px; color: white; background-color: #cc0000a3">#cc0000a3</span>
+          <span style="display: inline-block; width: 90px; padding: 2px 6px; background-color: #cc00005c">#cc00005c</span>
+          <span style="display: inline-block; width: 90px; padding: 2px 6px; background-color: #c002">#c002</span>
+          &mdash; the same red, each paler than the one before.</p>
+        <p style="margin: 0 0 6px 0">4. <span style="color: #c00; color: grayy">This stays red</span>: the second
+          declaration, <code>color: grayy</code>, is not a colour, is dropped, and the log names it
+          (<code>Unsupported CSS colour value, declaration dropped: color: grayy</code>).</p>
+        <p style="margin: 0">5. <span style="color: teal; border: 2px solid; border-color: currentcolor; padding: 0 6px">not yet</span>
+          &mdash; <code>border-color: currentcolor</code> should give this teal text a teal border. It is not
+          resolved yet, so the border is not teal, and the log says so.</p>
+        <p class="note">Added in M10: the full CSS named-colour table and four- and eight-digit hex colours.
+          Lines 1 to 4 are what landed; line 5 shows the part that has not.</p>
       </div>
 
       <div class="card">

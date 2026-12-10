@@ -7,6 +7,7 @@
 #include "layout/geometry/Geometry.h"
 #include "layout/geometry/PositionPredicates.h"
 #include "layout/geometry/SizeConstraint.h"
+#include "layout/geometry/metrics/IntrinsicProbe.h"
 #include "style/types/ComputedStyle.h"
 
 namespace Hummingbird::Layout::Metrics {
@@ -464,6 +465,11 @@ inline float intrinsic_width(RenderObject& box, IntrinsicSize which) {
     if (static_cast<bool>(box.Inline())) {
         return box.get_rect().width;
     }
+    // Nor does a replaced element, at any display: it sized itself, and it has
+    // no content boxes to be derived from (`RenderObject::is_replaced`).
+    if (box.is_replaced()) {
+        return box.get_rect().width;
+    }
     // Block-level: it stretched to fill, so size it from its content instead --
     // and that content size is only the TENTATIVE width. The box's own
     // `min-width`/`max-width` clamp its contribution exactly as they clamp its
@@ -471,6 +477,20 @@ inline float intrinsic_width(RenderObject& box, IntrinsicSize which) {
     // tells its shrink-to-fit parent it needs 16px and is then laid out at 300.
     // No percentage basis: a contribution is measured without a containing
     // block, so a percentage min/max does not apply (§5.2.1).
+    //
+    // A box that was PROBED in this pass answers from the probe's record, not
+    // from its rects. Deriving from rects is only right while they are a
+    // max-content layout, and a probed box is exactly the one whose rects may
+    // not be: a later provisional pass skips laying it out again on the
+    // strength of that probe, whatever has touched its subtree in between --
+    // an ancestor's min-content measurement, for one. novinky.cz's byline was
+    // measured as its longest NAME that way (138px for a 266px row), one level
+    // above the item whose own probe had the right number.
+    if (which == IntrinsicSize::MaxContent) {
+        if (const auto recorded = recorded_max_content_width(box)) {
+            return *recorded;
+        }
+    }
     Insets insets = compute_insets(style);
     return clamp_border_box_width_to_min_max(style, insets, intrinsic_content_right(box, insets, which) + insets.right,
                                              std::nullopt);
