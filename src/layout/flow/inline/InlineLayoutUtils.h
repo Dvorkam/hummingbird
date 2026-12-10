@@ -7,6 +7,7 @@
 
 #include "core/platform_api/IGraphicsContext.h"
 #include "layout/RenderObject.h"
+#include "layout/flow/inline/IInlineParticipant.h"
 #include "layout/flow/inline/InlineTypes.h"
 #include "layout/geometry/metrics/IntrinsicProbe.h"
 #include "style/types/ComputedStyle.h"
@@ -57,6 +58,43 @@ struct AtomicInlineSize {
 AtomicInlineSize measure_atomic_inline(IGraphicsContext& context, RenderObject& box,
                                        std::optional<float> percent_basis = std::nullopt,
                                        std::optional<float> percent_height_basis = std::nullopt);
+
+// THE one place an atomic inline's margins meet the line.
+//
+// An atomic inline takes its MARGIN box's room on the line, and its border box
+// is placed inside that. The four atomic participants (`AtomicInlineBox` for
+// inline-block and inline-flex, `InlineBox` when it has insets, `RenderImage`,
+// `RenderSvg`) each built their run from the border box and wrote the run's
+// rect straight back, so a margin on any of them took no room: two
+// `inline-block; margin-right: .5rem` tags on novinky.cz touched, and the next
+// box sat at x=30 where Chrome has 36 (T-LAYOUT-ATOMIC-INLINE-MARGIN-1). Four
+// copies of the same four lines is why it was wrong four times; they now all
+// go through these three functions.
+//
+// `resolve_atomic_inline_margins` is called while MEASURING, the only step
+// that knows the containing block a percentage margin is a fraction of (absent
+// in an intrinsic pass, where it contributes nothing). `auto` is zero: an
+// inline-level box has no free space to distribute (CSS 2.1 §10.3.2, §10.3.9).
+struct AtomicInlineMargins {
+    float left = 0.0f;
+    float right = 0.0f;
+    float top = 0.0f;
+    float bottom = 0.0f;
+};
+AtomicInlineMargins resolve_atomic_inline_margins(const Css::ComputedStyle* style, const InlineMeasureContext& measure);
+
+// The run of an atomic inline whose BORDER box is `width` x `height` with its
+// baseline `ascent` below the border box's top. `ascent >= height` means the
+// box has no baseline of its own and sits on the line by its bottom edge,
+// which for an atomic inline is its bottom MARGIN edge (CSS 2.1 §10.8.1).
+// A negative margin pulls the neighbours in, but the run never takes less
+// than no room.
+InlineRun make_atomic_inline_run(RenderObject& owner, float width, float height, float ascent,
+                                 const AtomicInlineMargins& margins);
+
+// The border box of the atomic inline that `run` belongs to, given the
+// fragment the line gave that run.
+Rect atomic_inline_border_box(const InlineFragment& fragment, const InlineRun& run);
 
 struct InlineLayoutResult {
     std::vector<InlineFragment> fragments;

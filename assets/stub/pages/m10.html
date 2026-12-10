@@ -226,6 +226,13 @@
       .ifx-badge { display: inline-flex; background: #e0e7ff; border: 1px solid #6366f1;
                    border-radius: 3px; padding: 1px 6px; font-size: 12px; }
       .ifx-badge span { padding: 0 3px; }
+      .aim-row { border: 1px solid #cbd5e1; padding: 8px; margin-top: 8px; background: #f8fafc;
+                 width: 300px; }
+      .aim-chip { display: inline-block; background: #e0e7ff; border: 1px solid #6366f1; padding: 0 6px; }
+      .aim-gap { margin-right: 12px; }
+      .aim-tall { margin-top: 10px; margin-bottom: 14px; background: #fde68a; border-color: #f59e0b; }
+      .aim-img { width: 16px; height: 16px; margin: 0 12px; }
+      .aim-pad { padding: 0 6px; margin: 0 12px; background: #dcfce7; }
       .ifx-block { display: block; background: #bfdbfe; padding: 1px 6px; font-size: 12px; }
       .res-row { margin-top: 12px; }
       .res-slot { display: inline-block; vertical-align: top; width: 200px; margin-right: 16px; }
@@ -1153,6 +1160,34 @@
         <p class="note">The two are deliberately side by side. A fix that made everything inline
           would look right here on the first paragraph and be just as wrong as the bug &mdash; the
           second paragraph is what stops that passing.</p>
+      </div>
+
+      <div class="card">
+        <h2>A margin on an inline-block is a gap on the line</h2>
+        <p class="card-lead">An inline-block, an inline-flex box, an inline image and an inline with
+          padding each sit on a line as one piece, and their margins are part of the room they take.
+          The engine put only the border box on the line, so <code>margin-right</code> made no gap:
+          the tags under a novinky.cz article
+          (<code>display: inline-block; margin-right: .5rem</code>) ran into each other and into
+          their label.</p>
+        <div class="aim-row"><span class="aim-chip">no</span><span class="aim-chip">margin</span><span
+            class="aim-chip">touching</span></div>
+        <div class="aim-row"><span class="aim-chip aim-gap">margin-right</span><span
+            class="aim-chip aim-gap">12px</span><span class="aim-chip aim-gap">apart</span><span
+            class="aim-chip aim-gap">and</span><span class="aim-chip aim-gap">wrapping</span><span
+            class="aim-chip aim-gap">with</span><span class="aim-chip aim-gap">it</span></div>
+        <div class="aim-row"><span class="aim-chip">before</span><span
+            class="aim-chip aim-tall">10 above, 14 below</span><span class="aim-chip">after</span></div>
+        <div class="aim-row">text<img class="aim-img" src="assets/icons/hummingbird-256.png" alt="">text<span class="aim-pad">padded
+            inline</span>text</div>
+        <p class="note">Added in M10: margins of atomic inlines. Row 1: three chips with no margin,
+          touching. Row 2: the same chips with <code>margin-right: 12px</code>, 12px apart, on two
+          lines (the markup has no spaces between them). Row 3: the amber chip has <code>margin-top: 10px</code> and
+          <code>margin-bottom: 14px</code>; the three chips still share a baseline, and the frame
+          has 10px more room above them and 14px more below than the frame of row 1.
+          Row 4: an image and a padded inline, each 12px from the words on both sides. Not
+          covered: a plain inline with a margin but no padding or border still takes no extra
+          room.</p>
       </div>
 
       <div class="card">

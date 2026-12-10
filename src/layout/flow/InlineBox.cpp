@@ -36,6 +36,7 @@ void InlineBox::reset_inline_layout() {
     m_inline_atomic = false;
     m_inline_measured_width = 0.0f;
     m_inline_measured_height = 0.0f;
+    m_inline_margins = {};
 }
 
 void InlineBox::measure_inline(IGraphicsContext& context, const InlineMeasureContext& measure) {
@@ -57,6 +58,11 @@ void InlineBox::measure_inline(IGraphicsContext& context, const InlineMeasureCon
             InlineLayout::measure_atomic_inline(context, *this, measure.percent_basis, measure.percent_height_basis);
         m_inline_measured_width = measured.width;
         m_inline_measured_height = measured.height;
+        // Horizontal only: "vertical margins will not have any effect on
+        // non-replaced inline elements" (CSS 2.1 §8.3).
+        m_inline_margins = InlineLayout::resolve_atomic_inline_margins(style, measure);
+        m_inline_margins.top = 0.0f;
+        m_inline_margins.bottom = 0.0f;
         return;
     }
 
@@ -79,15 +85,10 @@ void InlineBox::collect_inline_runs(IGraphicsContext& context, std::vector<Inlin
     if (m_inline_atomic) {
         const auto* style = get_computed_style();
         Metrics::Insets insets = Metrics::compute_insets(*this);
-        InlineRun run;
-        run.owner = this;
-        run.local_index = 0;
-        run.width = m_inline_measured_width;
-        run.height = m_inline_measured_height;
-        run.ascent =
-            InlineBaselineUtils::resolve_atomic_inline_ascent(context, style, insets, run.height, !m_children.empty());
-        run.vertical_align = resolve_inline_vertical_align(style);
-        runs.push_back(std::move(run));
+        const float ascent = InlineBaselineUtils::resolve_atomic_inline_ascent(
+            context, style, insets, m_inline_measured_height, !m_children.empty());
+        runs.push_back(InlineLayout::make_atomic_inline_run(*this, m_inline_measured_width, m_inline_measured_height,
+                                                            ascent, m_inline_margins));
         return;
     }
 
@@ -126,10 +127,7 @@ void InlineBox::apply_inline_fragment(size_t index, const InlineFragment& fragme
     if (!m_inline_atomic || index != 0) {
         return;
     }
-    m_rect.x = fragment.rect.x;
-    m_rect.y = fragment.rect.y;
-    m_rect.width = run.width;
-    m_rect.height = run.height;
+    m_rect = InlineLayout::atomic_inline_border_box(fragment, run);
 }
 
 void InlineBox::finalize_inline_layout() {

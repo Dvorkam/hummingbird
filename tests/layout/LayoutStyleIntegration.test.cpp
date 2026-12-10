@@ -943,3 +943,199 @@ TEST_F(DisplayTableTest, TableInternalValuesKeepABlockBoxUntilTheTableLayoutServ
     EXPECT_FLOAT_EQ(box("r")->get_rect().width, 300.0f) << "a span too: the value decides the box, not the tag";
     EXPECT_FALSE(box("r")->is_inline_level());
 }
+
+// --- Margins of atomic inlines take room on the line ------------------------
+//
+// T-LAYOUT-ATOMIC-INLINE-MARGIN-1 (and T-LAYOUT-INLINE-BLOCK-MARGIN-GAP-1, the
+// same defect seen on the demo page). An inline-block, an inline-flex, an
+// inline image and an inline with padding each put their BORDER box on the
+// line, so their margins took no room.
+namespace {
+
+class AtomicInlineMarginTest : public GeneratedBoxTest {
+protected:
+    // The first box whose element has `name` among its classes.
+    static const RenderObject* find_by_class(const RenderObject* node, std::string_view name) {
+        if (!node) return nullptr;
+        if (const auto* element = dynamic_cast<const Element*>(node->get_dom_node())) {
+            const auto* classes = element->find_attribute("class");
+            if (classes && (" " + *classes + " ").find(" " + std::string(name) + " ") != std::string::npos) return node;
+        }
+        for (const auto& child : node->get_children()) {
+            if (const auto* found = find_by_class(child.get(), name)) return found;
+        }
+        return nullptr;
+    }
+};
+
+// The "Související témata:" row of a novinky.cz article as served on 2026-12-10
+// ("Tank svobody..."), markup verbatim inside a 664px column (the width of its
+// containing block on the live page), with every rule of the page's
+// `app.002aaa10d86be231.css` that names `.f_jg`, `.f_iw`, `.f_ix` or `.f_iy`,
+// in sheet order, and the two custom properties they read. HB painted
+// "Související témata:Vojenský historický ústav Praha (VHÚ)Československo...":
+// label and tags touching, and the two lines 16px apart.
+//
+// The engine's own print of the live page (`HB_DEBUG_LAYOUT_DUMP=f_jg`), which
+// this fixture is asserted against first:
+//   <span> class='f_iw' rect=(0,0 120.641x16) display=inline-block marg=(0,8,12,0)
+//   <div>  class='f_ix' rect=(120.641,0 248.885x16) display=inline-block marg=(0,8,12,0)
+//   <a>    class='c_N f_iy' display=inline pad=(0,8,0,0)
+// The tag starts where the label ENDS (120.641), not 8px after it.
+constexpr const char* kNovinkyRelatedTagsHtml =
+    "<html><body><div id=\"col\" class=\"col\"><div class=\"f_jg\" data-dot=\"ogm-related-tags\"><span "
+    "class=\"f_iw\">Souvisej\xC3\xAD"
+    "c\xC3\xAD t\xC3\xA9mata:</span><div class=\"f_ix\"><a data-dot=\"atm-link\" href=\"https://www.nov"
+    "inky.cz/tag/vojensky-historicky-ustav-praha-vhu-119998\" class=\"c_N f_iy\">Vojensk\xC3\xBD histor"
+    "ick\xC3\xBD \xC3\xBAstav Praha (VH\xC3\x9A)</a></div><div class=\"f_ix\"><a data-dot=\"atm-link\" "
+    "href=\"https://www.novinky.cz/tag/ceskoslovensko-3550\" class=\"c_N f_iy\">\xC4\x8C"
+    "eskoslovensko</a></div><div class=\"f_ix\"><a data-dot=\"atm-link\" href=\"https://www.novinky.cz/"
+    "tag/studena-valka-46273\" class=\"c_N f_iy\">Studen\xC3\xA1 v\xC3\xA1lka</a></div><div class=\"f_i"
+    "x\"><a data-dot=\"atm-link\" href=\"https://www.novinky.cz/tag/zelezna-opona-9064\" class=\"c_N f_"
+    "iy\">\xC5\xBD"
+    "elezn\xC3\xA1 opona</a></div><div class=\"f_ix\"><a data-dot=\"atm-link\" href=\"https://www.novin"
+    "ky.cz/tag/historie-31261\" class=\"c_N f_iy\">Historie</a></div><div class=\"f_ix\"><a data-dot=\""
+    "atm-link\" href=\"https://www.novinky.cz/tag/usa-7003\" class=\"c_N f_iy\">USA</a></div></div></di"
+    "v></body></html>";
+
+constexpr const char* kNovinkyRelatedTagsCss =
+    ":root{--color-gray-neutral:gray;--color-brick-base:#c00;--font-family-arial:Arial,sans-serif}"
+    "body{margin:0}.col{width:664px}"
+    ".c_N{-webkit-text-decoration:none;text-decoration:none}"
+    ".f_iw{font-weight:700}"
+    ".f_iw,.f_ix{display:inline-block;margin-bottom:.75rem;margin-right:.5rem}"
+    ".f_iw{color:var(--color-brick-base)}"
+    ".f_ix:not(:last-child):after{content:\"|\";display:inline-block}"
+    ".f_ix{color:var(--color-gray-neutral)}"
+    ".f_ix .c_N{color:var(--color-brick-base)}"
+    ".f_iy{padding-right:.5rem}"
+    ".f_jg{font-family:var(--font-family-arial);font-size:.875rem;line-height:1rem;margin-bottom:.75rem;"
+    "padding:0 .75rem}"
+    ".f_jg{margin-bottom:1.75rem;padding:0 1rem}"
+    ".f_jg{padding:0}";
+
+}  // namespace
+
+TEST_F(AtomicInlineMarginTest, TheNovinkyRelatedTagsAreSpacedByTheirMargins) {
+    build(kNovinkyRelatedTagsHtml, kNovinkyRelatedTagsCss);
+
+    const RenderObject* row = find_by_class(root.get(), "f_jg");
+    ASSERT_NE(row, nullptr);
+    std::vector<const RenderObject*> items;
+    for (const auto& child : row->get_children()) {
+        if (dynamic_cast<const Element*>(child->get_dom_node())) items.push_back(child.get());
+    }
+    ASSERT_EQ(items.size(), 7u) << "the label and six tags";
+
+    // The reported computed values, so the fixture IS the reported case.
+    for (const RenderObject* item : items) {
+        const auto* style = item->get_computed_style();
+        ASSERT_NE(style, nullptr);
+        EXPECT_EQ(style->display, ComputedStyle::Display::InlineBlock);
+        EXPECT_FLOAT_EQ(style->margin.right, 8.0f);
+        EXPECT_FLOAT_EQ(style->margin.bottom, 12.0f);
+        EXPECT_FLOAT_EQ(style->margin.left, 0.0f);
+        EXPECT_FLOAT_EQ(style->margin.top, 0.0f);
+    }
+
+    // On a line, each box starts 8px after the one before it ends; a box that
+    // wrapped starts at the row's left edge, one MARGIN box (16 + 12) lower.
+    size_t lines = 1;
+    for (size_t i = 1; i < items.size(); ++i) {
+        const Rect& prev = items[i - 1]->get_rect();
+        const Rect& cur = items[i]->get_rect();
+        if (cur.y == prev.y) {
+            EXPECT_NEAR(cur.x, prev.x + prev.width + 8.0f, 0.01f) << "item " << i << ": margin-right of the one before";
+        } else {
+            ++lines;
+            EXPECT_NEAR(cur.x, 0.0f, 0.01f) << "item " << i << " starts its line";
+            EXPECT_NEAR(cur.y - prev.y, 28.0f, 0.01f) << "item " << i << ": the line above is 16px + 12px margin-bottom";
+        }
+        EXPECT_FLOAT_EQ(cur.height, 16.0f) << "item " << i << ": the margin is outside the box";
+    }
+    EXPECT_GE(lines, 2u) << "the fixture must wrap, as the live row does";
+    EXPECT_NEAR(row->get_rect().height, 28.0f * static_cast<float>(lines), 0.01f);
+    // Nothing reaches past the column because a margin was left out of a width.
+    for (const RenderObject* item : items) {
+        EXPECT_LE(item->get_rect().x + item->get_rect().width, 664.0f + 0.01f);
+    }
+    EXPECT_LAYOUT_INVARIANTS(*root, viewport);
+}
+
+// The backlog's two probes: "adjacent inline-block spans with margin-right:6px
+// render touching" and "next box at x=30, not 36". Plus the left margin, a
+// negative one, and a percentage (of the containing block's width).
+TEST_F(AtomicInlineMarginTest, HorizontalMarginsOfInlineBlocksSeparateThem) {
+    build("<div id=\"line\"><span id=\"a\" class=\"chip\"></span><span id=\"b\" class=\"chip\"></span>"
+          "<span id=\"c\" class=\"chip left\"></span><span id=\"d\" class=\"chip back\"></span>"
+          "<span id=\"e\" class=\"chip pct\"></span><span id=\"f\" class=\"chip\"></span></div>",
+          "body,div{margin:0;padding:0}#line{width:400px}"
+          ".chip{display:inline-block;width:30px;height:10px;margin-right:6px}"
+          ".left{margin-left:4px}.back{margin-left:-10px}.pct{margin-left:10%;margin-right:5%}");
+
+    EXPECT_NEAR(box("a")->get_rect().x, 0.0f, 0.01f);
+    EXPECT_NEAR(box("b")->get_rect().x, 36.0f, 0.01f) << "30 + margin-right 6";
+    EXPECT_NEAR(box("c")->get_rect().x, 76.0f, 0.01f) << "72 + its own margin-left 4";
+    EXPECT_NEAR(box("d")->get_rect().x, 102.0f, 0.01f) << "112 pulled back by margin-left -10";
+    EXPECT_NEAR(box("e")->get_rect().x, 178.0f, 0.01f) << "138 + 10% of 400";
+    EXPECT_NEAR(box("f")->get_rect().x, 228.0f, 0.01f) << "208 + 5% of 400";
+    for (const char* id : {"a", "b", "c", "d", "e", "f"}) {
+        EXPECT_FLOAT_EQ(box(id)->get_rect().width, 30.0f) << id << ": a margin is not part of the box";
+    }
+}
+
+// Vertical margins of an inline-block are part of the line (CSS 2.1 §10.8.1:
+// the margin box), and its box sits inside them.
+TEST_F(AtomicInlineMarginTest, VerticalMarginsOfAnInlineBlockMakeTheLineTaller) {
+    build("<div id=\"plain\"><span class=\"chip\"></span></div>"
+          "<div id=\"tall\"><span id=\"m\" class=\"chip v\"></span></div>",
+          "body,div{margin:0;padding:0;line-height:0}"
+          ".chip{display:inline-block;width:30px;height:10px}.v{margin-top:5px;margin-bottom:7px}");
+
+    EXPECT_FLOAT_EQ(box("plain")->get_rect().height, 10.0f);
+    EXPECT_FLOAT_EQ(box("tall")->get_rect().height, 22.0f) << "5 + 10 + 7";
+    EXPECT_NEAR(box("m")->get_rect().y, 5.0f, 0.01f) << "below its margin-top (rects are parent-relative)";
+    EXPECT_FLOAT_EQ(box("m")->get_rect().height, 10.0f);
+}
+
+// A shrink-to-fit parent is as wide as the margin boxes of what is on its
+// line. The sizing code already counted a child's right margin from its x, so
+// with the margin missing from x the parent was right and the children
+// overlapped; this pins the two agreeing.
+TEST_F(AtomicInlineMarginTest, AShrinkToFitParentHoldsTheMarginBoxesOnOneLine) {
+    build("<div id=\"f\"><span id=\"a\" class=\"chip\"></span><span id=\"b\" class=\"chip\"></span></div>",
+          "body,div{margin:0;padding:0}#f{display:inline-block}"
+          ".chip{display:inline-block;width:30px;height:10px;margin-left:2px;margin-right:6px}");
+
+    EXPECT_NEAR(box("f")->get_rect().width, 76.0f, 0.01f) << "2 x (2 + 30 + 6)";
+    EXPECT_FLOAT_EQ(box("a")->get_rect().y, box("b")->get_rect().y) << "both fit on the one line";
+    EXPECT_NEAR(box("a")->get_rect().x, 2.0f, 0.01f);
+    EXPECT_NEAR(box("b")->get_rect().x, 40.0f, 0.01f);
+}
+
+// The other atomic inlines share the one helper: an inline-flex, an image, and
+// an inline with padding (whose VERTICAL margins do nothing, CSS 2.1 §8.3).
+TEST_F(AtomicInlineMarginTest, InlineFlexImagesAndPaddedInlinesKeepTheirMarginsToo) {
+    build("<div id=\"flex\"><span id=\"x\" class=\"fx\"></span><span id=\"after-x\" class=\"chip\"></span></div>"
+          "<div id=\"img\"><img id=\"i\" width=\"20\" height=\"10\"><span id=\"after-i\" class=\"chip\"></span></div>"
+          "<div id=\"pad\"><span id=\"p\" class=\"padded\">ab</span><span id=\"after-p\" class=\"chip\"></span></div>"
+          "<div id=\"pad0\"><span class=\"padded0\">ab</span><span class=\"chip\"></span></div>",
+          "body,div{margin:0;padding:0;font-size:10px;line-height:10px}"
+          ".chip{display:inline-block;width:30px;height:10px}"
+          ".fx{display:inline-flex;width:20px;height:10px;margin:0 5px 0 3px}"
+          "img{margin:0 5px 7px 3px}"
+          ".padded{padding:0 4px;margin:20px 6px}.padded0{padding:0 4px}");
+
+    EXPECT_NEAR(box("x")->get_rect().x, 3.0f, 0.01f);
+    EXPECT_NEAR(box("after-x")->get_rect().x, 28.0f, 0.01f) << "3 + 20 + 5";
+
+    EXPECT_NEAR(box("i")->get_rect().x, 3.0f, 0.01f);
+    EXPECT_NEAR(box("after-i")->get_rect().x, 28.0f, 0.01f) << "3 + 20 + 5";
+    EXPECT_FLOAT_EQ(box("i")->get_rect().width, 20.0f);
+    EXPECT_GE(box("img")->get_rect().height, 17.0f) << "the image's margin-bottom is in the line";
+
+    EXPECT_NEAR(box("p")->get_rect().x, 6.0f, 0.01f);
+    EXPECT_NEAR(box("after-p")->get_rect().x, 6.0f + 18.0f + 6.0f, 0.01f) << "margin + (4 + 2 glyphs + 4) + margin";
+    EXPECT_FLOAT_EQ(box("pad")->get_rect().height, box("pad0")->get_rect().height)
+        << "a non-replaced inline's vertical margins take no room";
+}

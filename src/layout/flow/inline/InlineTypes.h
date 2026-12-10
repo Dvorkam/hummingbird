@@ -47,6 +47,16 @@ struct InlineRun {
     // A zero-size placeholder records an out-of-flow child's position in the
     // line. It contributes neither ink, width nor baseline metrics.
     bool static_position = false;
+    // Set on an ATOMIC inline's run (an inline-block or inline-flex, a replaced
+    // element, an inline with padding or a border). `width`, `height` and
+    // `ascent` above then describe the box's MARGIN box, which is what takes
+    // room on a line (CSS 2.1 §10.8.1: "for replaced elements, inline-block
+    // elements ... this is the height of their margin box"; horizontally the
+    // margins of every inline-level box take room, §8.3). This is where the
+    // BORDER box sits inside it: `x`/`y` are the left and top margins.
+    // Built by `InlineLayout::make_atomic_inline_run` and read back by
+    // `InlineLayout::atomic_inline_border_box`, nowhere else.
+    Rect atomic_border_box{};
 };
 
 struct InlineFragment {
