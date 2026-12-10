@@ -131,18 +131,32 @@ void build_wrapped_lines(IGraphicsContext& context, const std::string& text, con
         float tok_width = is_space ? space_width : measure_word(tok);
         bool would_overflow = (available_width > 0.0f && (line_width + tok_width) > available_width);
         if (would_overflow) {
-            if (!is_space && break_long_words && available_width > 0.0f && line_width == 0.0f) {
+            // `overflow-wrap: break-word` breaks inside a word only when the
+            // word is wider than a whole line (CSS Text 3 §5.5); one that
+            // merely does not fit after what is already on the line moves down
+            // whole, below. A broken word's last piece stays the open line, so
+            // what follows continues after it.
+            if (!is_space && break_long_words && tok_width > available_width) {
+                if (line_width > 0.0f) {
+                    append_line(lines, line_widths, content_width, line_text, line_width);
+                }
                 std::string remaining = tok;
-                while (!remaining.empty()) {
+                while (true) {
                     std::string tail;
                     std::string head =
                         split_token_by_width(context, remaining, text_style, letter_spacing, available_width, tail);
                     if (head.empty()) {
-                        head = tail.substr(0, 1);
-                        tail = tail.substr(head.size());
+                        // Not even one character fits: it goes on the line alone.
+                        const size_t first = std::max<size_t>(Core::Utils::next_codepoint(remaining, 0), 1);
+                        head = remaining.substr(0, first);
+                        tail = remaining.substr(head.size());
                     }
-                    float head_width = measure_word(head);
-                    append_line(lines, line_widths, content_width, head, head_width);
+                    line_text = head;
+                    line_width = measure_word(head);
+                    if (tail.empty()) {
+                        break;
+                    }
+                    append_line(lines, line_widths, content_width, line_text, line_width);
                     remaining = tail;
                 }
                 continue;
@@ -218,6 +232,10 @@ void TextBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
 
     float content_width = 0.0f;
     float available_width = Metrics::compute_available_width(style, bounds, insets);
+    // Not while measuring min-content: these break opportunities do not count
+    // towards it (CSS Text 3 §5.5), so the narrowest text is its longest word.
+    const bool break_long_words = style && style->word_wrap == Css::ComputedStyle::WordWrap::BreakWord &&
+                                  input.constraint != SizeConstraint::MinContent;
     if (style && style->whitespace == Css::ComputedStyle::WhiteSpace::Preserve) {
         build_preserved_lines(context, m_rendered_text, text_style, m_lines, m_line_widths, content_width,
                               letter_spacing);
@@ -226,8 +244,7 @@ void TextBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
                             letter_spacing, false);
     } else {
         build_wrapped_lines(context, m_rendered_text, text_style, available_width, m_lines, m_line_widths,
-                            content_width, letter_spacing,
-                            style && style->word_wrap == Css::ComputedStyle::WordWrap::BreakWord);
+                            content_width, letter_spacing, break_long_words);
         if (m_lines.size() > 1 && available_width > 0.0f) {
             std::vector<std::string> tail_lines;
             std::vector<float> tail_widths;
@@ -241,8 +258,7 @@ void TextBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
             }
             if (!tail_text.empty()) {
                 build_wrapped_lines(context, tail_text, text_style, available_width, tail_lines, tail_widths,
-                                    tail_content_width, letter_spacing,
-                                    style && style->word_wrap == Css::ComputedStyle::WordWrap::BreakWord);
+                                    tail_content_width, letter_spacing, break_long_words);
                 m_lines.resize(1);
                 m_line_widths.resize(1);
                 m_lines.insert(m_lines.end(), tail_lines.begin(), tail_lines.end());
@@ -291,7 +307,7 @@ void TextBox::reset_inline_layout() {
     m_inline_runs.clear();
 }
 
-void TextBox::measure_inline(IGraphicsContext& context, const InlineMeasureContext& /*measure*/) {
+void TextBox::measure_inline(IGraphicsContext& context, const InlineMeasureContext& measure) {
     m_inline_runs.clear();
     const auto* style = get_computed_style();
     float letter_spacing = style ? style->letter_spacing : 0.0f;
@@ -318,7 +334,13 @@ void TextBox::measure_inline(IGraphicsContext& context, const InlineMeasureConte
     m_fragments.clear();
     TextMeasurer measurer(context, text_style, letter_spacing);
 
-    bool break_words = style && style->word_wrap == Css::ComputedStyle::WordWrap::BreakWord;
+    // `overflow-wrap: break-word` lets a word break anywhere, but only when it
+    // would otherwise overflow its line, and never for the min-content size
+    // (CSS Text 3 §5.5). The line is not known here, so such a word goes out
+    // as one run per character with every run after the first marked as an
+    // emergency opportunity, and the line builder decides. A min-content pass
+    // has no such opportunities: its words stay whole runs.
+    bool break_words = style && style->word_wrap == Css::ComputedStyle::WordWrap::BreakWord && !measure.min_content;
     m_inline_runs.reserve(tokens.size());
     size_t local_index = 0;
     for (const auto& token : tokens) {
@@ -335,6 +357,7 @@ void TextBox::measure_inline(IGraphicsContext& context, const InlineMeasureConte
                 run.owner = this;
                 run.local_index = local_index++;
                 run.text = std::move(glyph);
+                run.emergency_break_before = idx > 0;
                 run.width = measurer.measure(run.text);
                 run.height = line_height;
                 run.ascent = compute_text_ascent(metrics, line_height);

@@ -157,8 +157,8 @@ void BlockBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) 
         cursor.x = std::max(cursor.x, band.left);
         // The percentage basis is THIS block, not the float band and not the
         // probe: `img { max-width: 100% }` means the block.
-        const InlineMeasureContext measure{FlowLayout::resolve_inline_percent_basis(metrics.content_width, constraint),
-                                           child_height_basis};
+        const InlineMeasureContext measure =
+            FlowLayout::make_inline_measure_context(metrics.content_width, constraint, child_height_basis);
         FlowLayout::layout_inline_group(context, m_children, i, cursor, band.left, band.right - band.left, align,
                                         wrap_width, no_wrap, text_overflow_ellipsis, false, measure);
     }

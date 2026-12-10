@@ -1477,15 +1477,35 @@
             </div>
           </div>
         </div>
-        <p style="margin: 0 0 4px 0">5. Not fixed yet: with <code>word-wrap: break-word</code> a line still
-          ends in the middle of a word (&ldquo;předp / ověď&rdquo;) where Chrome moves the whole word
-          down; the property should only split a word that is longer than a whole line.</p>
-        <div style="display: flex; width: 300px; border: 1px solid #b8c4d8">
-          <span style="word-wrap: break-word; background: #fce6e6">Skoro zataženo, silný déšť, denní teploty v rozmezí 4 až 5 °C. Bio předpověď hlásí stupeň 1.</span>
-        </div>
         <p class="note">Added in M10: a flex item's base size is its max-content width as measured, not
-          as read back from whatever layout last touched the item. Rows 1 to 4 landed; row 5 shows a
-          separate defect in <code>word-wrap: break-word</code> that has not.</p>
+          as read back from whatever layout last touched the item.</p>
+      </div>
+
+      <div class="card">
+        <h2><code>word-wrap: break-word</code> splits only a word that fits no line</h2>
+        <p style="margin: 0 0 4px 0">1. The weather sentence from search.seznam.cz in a 300px flex row:
+          every line ends at a space. Before the fix a line ended wherever it filled
+          (&ldquo;předp / ověď&rdquo;).</p>
+        <div style="display: flex; width: 300px; border: 1px solid #b8c4d8; margin: 0 0 10px 0">
+          <span style="word-wrap: break-word; background: #e6eefc">Skoro zataženo, silný déšť, denní teploty v rozmezí 4 až 5 °C. Bio předpověď hlásí stupeň 1.</span>
+        </div>
+        <p style="margin: 0 0 4px 0">2. A 160px box, with the property (blue) and without (grey). In the
+          blue box &ldquo;aa&rdquo; has the first line to itself, the long word starts on the second,
+          is cut at the box's right edge and continues below, and &ldquo;bb&rdquo; follows its last
+          piece on the same line. In the grey box the long word is whole and runs out of the box.</p>
+        <div style="width: 160px; word-wrap: break-word; background: #e6eefc; border: 1px solid #b8c4d8; margin: 0 0 6px 0">aa Supercalifragilisticexpialidocious bb</div>
+        <div style="width: 160px; background: #f4f4f4; border: 1px solid #b8c4d8; margin: 0 0 10px 0">aa Supercalifragilisticexpialidocious bb</div>
+        <p style="margin: 0 0 4px 0">3. The narrowest such a text can be is its longest word, not one
+          character: in this 30px flex row the blue item is as wide as &ldquo;nejdelší&rdquo; and
+          sticks out of the row's border, with one whole word per line. Before the fix it was 30px
+          wide and its words were cut.</p>
+        <div style="display: flex; width: 30px; border: 1px solid #b8c4d8; margin: 0 0 10px 0">
+          <div style="word-wrap: break-word; background: #e6eefc">tři nejdelší slova</div>
+        </div>
+        <p class="note">Added in M10: <code>word-wrap: break-word</code> breaks inside a word only when
+          the word is wider than a whole line, and does not make the box's minimum width one
+          character. Not yet: the property's standard name <code>overflow-wrap</code>, its value
+          <code>anywhere</code>, and <code>word-break</code> are not parsed.</p>
       </div>
 
       <div class="card">
