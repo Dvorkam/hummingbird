@@ -48,6 +48,7 @@ tmp
 logs
 
 #files
+# Legacy location before T-USER-PROFILE-DIR-1; kept so old data is never committed.
 assets/config/bookmarks.tsv
 assets/config/cookies.tsv
 assets/config/identity.tsv
