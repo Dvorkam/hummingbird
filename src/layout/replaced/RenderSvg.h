@@ -7,6 +7,7 @@
 #include "core/platform_api/IImageDecoder.h"
 #include "layout/RenderObject.h"
 #include "layout/flow/inline/IInlineParticipant.h"
+#include "layout/flow/inline/InlineLayoutUtils.h"
 #include "layout/geometry/Geometry.h"
 
 namespace Hummingbird::Layout {
@@ -44,6 +45,7 @@ private:
 
     float m_inline_measured_width = 0.0f;
     float m_inline_measured_height = 0.0f;
+    InlineLayout::AtomicInlineMargins m_inline_margins{};
     std::unique_ptr<ImageBitmap> m_image;
 };
 

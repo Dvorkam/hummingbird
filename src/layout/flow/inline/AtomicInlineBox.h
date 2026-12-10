@@ -49,6 +49,7 @@ protected:
         m_inline_atomic = false;
         m_inline_measured_width = 0.0f;
         m_inline_measured_height = 0.0f;
+        m_inline_margins = {};
     }
 
     // The measurement context carries the CONTAINING BLOCK's content width, and
@@ -64,6 +65,7 @@ protected:
             InlineLayout::measure_atomic_inline(context, *this, measure.percent_basis, measure.percent_height_basis);
         m_inline_measured_width = measured.width;
         m_inline_measured_height = measured.height;
+        m_inline_margins = InlineLayout::resolve_atomic_inline_margins(this->get_computed_style(), measure);
     }
 
     void collect_inline_runs(IGraphicsContext& context, std::vector<InlineRun>& runs) override {
@@ -71,25 +73,17 @@ protected:
         Metrics::Insets insets = Metrics::compute_insets(*this);
         const auto* element = dynamic_cast<const DOM::Element*>(this->get_dom_node());
         const bool use_text_baseline = InlineBaselineUtils::needs_text_baseline(element, !this->m_children.empty());
-        InlineRun run;
-        run.owner = this;
-        run.local_index = 0;
-        run.width = m_inline_measured_width;
-        run.height = m_inline_measured_height;
-        run.ascent =
-            InlineBaselineUtils::resolve_atomic_inline_ascent(context, style, insets, run.height, use_text_baseline);
-        run.vertical_align = resolve_inline_vertical_align(style);
-        runs.push_back(std::move(run));
+        const float ascent = InlineBaselineUtils::resolve_atomic_inline_ascent(
+            context, style, insets, m_inline_measured_height, use_text_baseline);
+        runs.push_back(InlineLayout::make_atomic_inline_run(*this, m_inline_measured_width, m_inline_measured_height,
+                                                            ascent, m_inline_margins));
     }
 
     void apply_inline_fragment(size_t index, const InlineFragment& fragment, const InlineRun& run) override {
         if (!m_inline_atomic || index != 0) {
             return;
         }
-        this->m_rect.x = fragment.rect.x;
-        this->m_rect.y = fragment.rect.y;
-        this->m_rect.width = run.width;
-        this->m_rect.height = run.height;
+        this->m_rect = InlineLayout::atomic_inline_border_box(fragment, run);
     }
 
     // A box that was never measured as an atomic inline was laid out as a block
@@ -109,6 +103,7 @@ protected:
     bool m_inline_atomic = false;
     float m_inline_measured_width = 0.0f;
     float m_inline_measured_height = 0.0f;
+    InlineLayout::AtomicInlineMargins m_inline_margins{};
 };
 
 }  // namespace Hummingbird::Layout

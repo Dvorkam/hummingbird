@@ -533,7 +533,72 @@ void capture_first_violation(const RenderObject& root, const Rect& viewport,
     HB_LOG_INFO("[layout-capture] ==== end ====");
 }
 
+namespace {
+// `HB_DEBUG_LAYOUT_DUMP=<text>`: print the boxes of every element whose class
+// or id contains <text>, with the declarations that decide geometry, their
+// parent and their subtree. A capture that needs no violation.
+//
+// The invariant capture answers "what is this broken box"; nothing answered
+// "what did the engine compute for THAT element" on a page that violates
+// nothing, and the inspector only works under a mouse. The question that asked
+// for it: is seznam's `.f_ix` tag an inline-block with a margin, or something
+// else (T-LAYOUT-ATOMIC-INLINE-MARGIN-1)? Reading the stylesheet answers what
+// was WRITTEN; this prints what was COMPUTED and where the box ended up.
+//
+// Printed on every layout that holds a match (a page lays out before and after
+// its stylesheets arrive, and only the last dump is the page as shown), capped
+// per layout so a class shared by a hundred cards cannot flood the log.
+const std::string& dump_filter() {
+    static const std::string filter = [] {
+        const char* value = std::getenv("HB_DEBUG_LAYOUT_DUMP");
+        return value ? std::string(value) : std::string{};
+    }();
+    return filter;
+}
+
+bool matches_dump_filter(const RenderObject& box) {
+    const auto* element = dynamic_cast<const Hummingbird::DOM::Element*>(box.get_dom_node());
+    if (!element) return false;
+    for (const char* name : {"class", "id"}) {
+        const auto* value = element->find_attribute(name);
+        if (value && value->find(dump_filter()) != std::string::npos) return true;
+    }
+    return false;
+}
+
+void dump_matching(const RenderObject& box, const RenderObject* parent, int& matches_left) {
+    if (matches_left <= 0) return;
+    if (matches_dump_filter(box)) {
+        --matches_left;
+        HB_LOG_INFO("[layout-dump] ==== match for '" << dump_filter() << "' (rects are relative to the parent) ====");
+        if (parent) {
+            int one = 1;
+            capture_subtree(*parent, 0, 0, one);
+        }
+        int budget = 30;
+        capture_subtree(box, 1, 4, budget);
+        return;  // its subtree is printed; a nested match would repeat it
+    }
+    for (const auto& child : box.get_children()) {
+        if (child) dump_matching(*child, &box, matches_left);
+    }
+}
+
+void dump_matching_boxes_if_enabled(const RenderObject& root) {
+    if (dump_filter().empty()) return;
+    int matches_left = 8;
+    dump_matching(root, nullptr, matches_left);
+    if (matches_left == 8) {
+        HB_LOG_INFO("[layout-dump] no element with class or id containing '" << dump_filter() << "' in this layout");
+    }
+}
+
+}  // namespace
+
 void log_violations_if_enabled(const RenderObject& root, const Rect& viewport) {
+    // Rides on this entry point because it is the one place the engine hands
+    // layout/debug a finished tree; it is independent of the two flags below.
+    dump_matching_boxes_if_enabled(root);
     if (!invariant_logging_enabled() && !capture_enabled()) {
         return;
     }

@@ -6,6 +6,7 @@
 
 #include "layout/RenderObject.h"
 #include "layout/flow/inline/IInlineParticipant.h"
+#include "layout/flow/inline/InlineLayoutUtils.h"
 #include "layout/geometry/Geometry.h"
 
 namespace Hummingbird {
@@ -44,6 +45,7 @@ private:
     bool m_inline_atomic = false;
     float m_inline_measured_width = 0.0f;
     float m_inline_measured_height = 0.0f;
+    InlineLayout::AtomicInlineMargins m_inline_margins{};
 };
 
 }  // namespace Hummingbird::Layout

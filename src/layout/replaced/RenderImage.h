@@ -10,6 +10,7 @@
 #include "core/platform_api/IGraphicsContext.h"
 #include "layout/RenderObject.h"
 #include "layout/flow/inline/IInlineParticipant.h"
+#include "layout/flow/inline/InlineLayoutUtils.h"
 #include "layout/geometry/Geometry.h"
 
 namespace Hummingbird {
@@ -72,6 +73,7 @@ private:
 
     float m_inline_measured_width = 0.0f;
     float m_inline_measured_height = 0.0f;
+    InlineLayout::AtomicInlineMargins m_inline_margins{};
     ResourceRef m_image_ref{};
     mutable TextStyle alt_text_style_;
 };

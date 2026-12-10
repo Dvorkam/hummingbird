@@ -169,6 +169,7 @@ const IInlineParticipant* RenderImage::as_inline_participant() const {
 void RenderImage::reset_inline_layout() {
     m_inline_measured_width = 0.0f;
     m_inline_measured_height = 0.0f;
+    m_inline_margins = {};
 }
 
 void RenderImage::measure_inline(IGraphicsContext& context, const InlineMeasureContext& measure) {
@@ -202,28 +203,21 @@ void RenderImage::measure_inline(IGraphicsContext& context, const InlineMeasureC
                                             measure.percent_basis, measure.percent_height_basis, measure.percent_basis);
     m_inline_measured_width = size.width;
     m_inline_measured_height = size.height;
+    m_inline_margins = InlineLayout::resolve_atomic_inline_margins(style, measure);
 }
 
 void RenderImage::collect_inline_runs(IGraphicsContext& /*context*/, std::vector<InlineRun>& runs) {
-    const auto* style = get_computed_style();
-    InlineRun run;
-    run.owner = this;
-    run.local_index = 0;
-    run.width = m_inline_measured_width;
-    run.height = m_inline_measured_height;
-    run.ascent = m_inline_measured_height;
-    run.vertical_align = resolve_inline_vertical_align(style);
-    runs.push_back(std::move(run));
+    // A replaced element has no baseline of its own: it sits on the line by
+    // its bottom margin edge.
+    runs.push_back(InlineLayout::make_atomic_inline_run(*this, m_inline_measured_width, m_inline_measured_height,
+                                                        m_inline_measured_height, m_inline_margins));
 }
 
 void RenderImage::apply_inline_fragment(size_t index, const InlineFragment& fragment, const InlineRun& run) {
     if (index != 0) {
         return;
     }
-    m_rect.x = fragment.rect.x;
-    m_rect.y = fragment.rect.y;
-    m_rect.width = run.width;
-    m_rect.height = run.height;
+    m_rect = InlineLayout::atomic_inline_border_box(fragment, run);
 }
 
 void RenderImage::finalize_inline_layout() {}
