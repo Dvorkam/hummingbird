@@ -1,8 +1,11 @@
 #include "style/compute/apply/PropertyApplier.h"
 
+#include <utility>
+
 #include "style/compute/apply/ApplyBackground.h"
 #include "style/compute/apply/ApplyLayout.h"
 #include "style/compute/apply/ApplyText.h"
+#include "style/parser/CssValueUtils.h"
 #include "style/registry/CssPropertyRegistry.h"
 
 namespace Hummingbird::Css::Apply {
@@ -258,9 +261,12 @@ void apply_property(Property property, const Value& value, ComputedStyle& style,
         case ApplyHook::apply_order:
             (void)apply_layout_property(Property::Order, value, style, overrides, context);
             return;
-        case ApplyHook::apply_content:
-            style.content = ComputedStyle::content_from_text(value.ident);
+        case ApplyHook::apply_content: {
+            ContentValue content = parse_content_value(value.ident);
+            style.content = content.kind;
+            style.content_text = std::move(content.text);
             return;
+        }
         case ApplyHook::apply_noop:
         case ApplyHook::Unknown:
         case ApplyHook::Count:

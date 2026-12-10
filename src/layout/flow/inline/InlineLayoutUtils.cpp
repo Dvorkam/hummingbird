@@ -10,12 +10,14 @@
 #include "core/dom/Element.h"
 #include "core/utils/Log.h"
 #include "layout/RenderObject.h"
+#include "layout/flow/FlowLayoutUtils.h"
 #include "layout/flow/InlineLineBuilder.h"
 #include "layout/flow/TextMeasurer.h"
 #include "layout/flow/TextOverflowUtils.h"
 #include "layout/flow/TextStyleUtils.h"
 #include "layout/flow/inline/IInlineParticipant.h"
 #include "layout/flow/inline/InlineRef.h"
+#include "layout/flow/inline/InlineVerticalAlignUtils.h"
 #include "layout/geometry/Geometry.h"
 #include "layout/geometry/PositionPredicates.h"
 #include "layout/geometry/metrics/IntrinsicProbe.h"
@@ -167,6 +169,36 @@ void append_static_position_run(RenderObject& box, std::vector<InlineRun>& runs)
     run.static_position = true;
     run.no_break_before = true;
     runs.push_back(std::move(run));
+}
+
+AtomicInlineMargins resolve_atomic_inline_margins(const Css::ComputedStyle* style,
+                                                  const InlineMeasureContext& measure) {
+    // The block path's own resolution, so a percentage margin means the same
+    // thing on a block and on an inline-block. No basis means an intrinsic
+    // pass, where a percentage of an indefinite width contributes nothing.
+    const FlowLayout::ChildMargins used = FlowLayout::compute_child_margins(
+        style, /*allow_auto=*/false, measure.percent_basis.value_or(0.0f),
+        measure.percent_basis ? SizeConstraint::Definite : SizeConstraint::MaxContent);
+    return {used.left, used.right, used.top, used.bottom};
+}
+
+InlineRun make_atomic_inline_run(RenderObject& owner, float width, float height, float ascent,
+                                 const AtomicInlineMargins& margins) {
+    InlineRun run;
+    run.owner = &owner;
+    run.local_index = 0;
+    run.atomic_border_box = {margins.left, margins.top, width, height};
+    run.width = std::max(0.0f, margins.left + width + margins.right);
+    run.height = std::max(0.0f, margins.top + height + margins.bottom);
+    const bool sits_on_its_bottom_edge = ascent >= height;
+    run.ascent = sits_on_its_bottom_edge ? run.height : std::min(run.height, margins.top + ascent);
+    run.vertical_align = resolve_inline_vertical_align(owner.get_computed_style());
+    return run;
+}
+
+Rect atomic_inline_border_box(const InlineFragment& fragment, const InlineRun& run) {
+    return {fragment.rect.x + run.atomic_border_box.x, fragment.rect.y + run.atomic_border_box.y,
+            run.atomic_border_box.width, run.atomic_border_box.height};
 }
 
 AtomicInlineSize measure_atomic_inline(IGraphicsContext& context, RenderObject& box, std::optional<float> percent_basis,

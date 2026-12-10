@@ -134,15 +134,15 @@ bool takes_no_place_on_the_line(const RenderObject& box) {
 // box depends on its NEIGHBOURS, which only `build_children` sees; see
 // `drop_unrendered_whitespace`.
 bool is_collapsible_whitespace(const RenderObject& box) {
+    // `source_text()`, not the DOM node: the text of a `::before` / `::after`
+    // box has no node. (That text is the one child of its generated box and is
+    // never a sibling in the list this is asked about, so the answer for it
+    // decides nothing today; it is asked the same way so the two cannot drift.)
     const auto* text_box = dynamic_cast<const TextBox*>(&box);
-    if (!text_box) {
+    if (!text_box || !is_whitespace_only(text_box->source_text())) {
         return false;
     }
-    const auto* text_node = text_box->get_dom_node();
-    if (!text_node || !is_whitespace_only(text_node->get_text())) {
-        return false;
-    }
-    const auto style = text_node->get_computed_style();
+    const auto* style = text_box->get_computed_style();
     return !style || style->whitespace != Css::ComputedStyle::WhiteSpace::Preserve;
 }
 }  // namespace
@@ -227,18 +227,35 @@ bool splits_the_inline(const RenderObject& child) {
 // none. Whether it does is the cascade's decision, recorded as a non-null
 // `before_style` (`after_style`); see the contract on those fields in
 // `ComputedStyle.h`. The box is built from the pseudo-element's `display` by
-// the same mapping as an element's box, and it never has children: this slice
-// generates no text (`content: ""` only).
+// the same mapping as an element's box.
+//
+// Its children: none for `content: ""`; for a string, ONE text box
+// (T-CSS-GENERATED-CONTENT-TEXT-1). That text box is an ordinary `TextBox`
+// whose source is the pseudo style's `content_text` instead of a DOM text
+// node, so white-space processing, `text-transform`, letter-spacing, wrapping
+// and its place on the line are the code every text run goes through, not a
+// second copy of it. A string that is only collapsible white space reaches
+// here in a `display: inline` box alone (the cascade turns it into the empty
+// box everywhere else) and is a word space on the parent's line.
 std::unique_ptr<RenderObject> create_generated_box(const DOM::Element& element, RenderObject::GeneratedBox which) {
     const auto style = element.get_computed_style();
     if (!style) {
         return nullptr;
     }
-    const auto& pseudo_style = which == RenderObject::GeneratedBox::Before ? style->before_style : style->after_style;
+    const bool is_before = which == RenderObject::GeneratedBox::Before;
+    const auto& pseudo_style = is_before ? style->before_style : style->after_style;
     if (!pseudo_style) {
         return nullptr;
     }
-    return create_render_for_display(element, pseudo_style->display, which);
+    auto box = create_render_for_display(element, pseudo_style->display, which);
+    if (!box || pseudo_style->content != Css::ComputedStyle::Content::String) {
+        return box;
+    }
+    auto text = RenderFactory::create_text_box(nullptr);
+    text->make_generated_box(
+        &element, is_before ? RenderObject::GeneratedBox::BeforeText : RenderObject::GeneratedBox::AfterText);
+    box->append_child(std::move(text));
+    return box;
 }
 
 // A box whose children the layout code picks by TYPE, so a generated block

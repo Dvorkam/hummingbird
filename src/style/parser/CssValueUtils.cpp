@@ -1,7 +1,14 @@
 #include "style/parser/CssValueUtils.h"
 
+#include <cstddef>
+#include <string>
+#include <string_view>
+#include <utility>
+
 #include "core/utils/ColorUtils.h"
+#include "core/utils/StringUtils.h"
 #include "style/compute/StyleValueUtils.h"
+#include "style/parser/CssTokenizer.h"
 
 namespace Hummingbird::Css {
 
@@ -46,6 +53,65 @@ std::string join_value_list(const std::vector<Value>& list) {
         out += piece;
     }
     return out;
+}
+
+ContentValue parse_content_value(std::string_view text) {
+    using Content = ComputedStyle::Content;
+    Tokenizer tokenizer(text);
+    const TokenStream stream = tokenizer.tokenize();
+
+    // The tokenizer has already done the string work: a `String` token's
+    // lexeme is its decoded contents, escapes included.
+    std::string strings;
+    size_t string_count = 0;
+    size_t other_count = 0;
+    std::string_view keyword;
+    bool in_alt_text = false;
+    for (const Token& token : stream.tokens) {
+        switch (token.type) {
+            case TokenType::Whitespace:
+            case TokenType::End:
+                break;
+            case TokenType::String:
+                ++string_count;
+                if (!in_alt_text) {
+                    strings.append(token.lexeme);
+                }
+                break;
+            case TokenType::Slash:
+                // Only `<content-list> / <alt>`; a slash with nothing before
+                // it is not a content value.
+                if (string_count == 0 || in_alt_text) {
+                    ++other_count;
+                }
+                in_alt_text = true;
+                break;
+            case TokenType::Identifier:
+                keyword = token.lexeme;
+                ++other_count;
+                break;
+            default:
+                ++other_count;
+                break;
+        }
+    }
+
+    if (string_count > 0 && other_count == 0) {
+        if (strings.empty()) {
+            return {Content::EmptyString, {}};
+        }
+        return {Content::String, std::move(strings)};
+    }
+    if (string_count == 0 && other_count == 1 && !keyword.empty()) {
+        const std::string lowered = Core::Utils::to_lower(keyword);
+        if (lowered == "none") {
+            return {Content::None, {}};
+        }
+        if (lowered == "normal" || lowered == "initial" || lowered == "unset" || lowered == "inherit") {
+            return {Content::Normal, {}};
+        }
+    }
+    return {Content::Unsupported, {}};
 }
 
 }  // namespace Hummingbird::Css

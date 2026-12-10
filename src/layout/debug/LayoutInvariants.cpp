@@ -48,6 +48,10 @@ std::string unnamed_box_label(const RenderObject& box, const char* fallback) {
             return "::before";
         case RenderObject::GeneratedBox::After:
             return "::after";
+        case RenderObject::GeneratedBox::BeforeText:
+            return "::before text";
+        case RenderObject::GeneratedBox::AfterText:
+            return "::after text";
         case RenderObject::GeneratedBox::None:
         default:
             return fallback;

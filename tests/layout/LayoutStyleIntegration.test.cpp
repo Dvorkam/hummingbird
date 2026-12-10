@@ -12,6 +12,7 @@
 #include "html/HtmlParser.h"
 #include "layout/TreeBuilder.h"
 #include "layout/block/BlockBox.h"
+#include "layout/flow/TextBox.h"
 #include "layout/geometry/PositioningUtils.h"
 #include "style/compute/StyleEngine.h"
 #include "style/parser/CssParser.h"
@@ -771,6 +772,269 @@ TEST_F(GeneratedBoxTest, ARestyleWithoutARebuildDoesNotLeaveTheBoxReadingAFreedS
     EXPECT_FLOAT_EQ(box("d")->get_rect().height, 0.0f);
 }
 
+// --- Generated TEXT: `::before` / `::after` with a string `content` ----------
+//
+// T-CSS-GENERATED-CONTENT-TEXT-1, layout half. For `content: "<string>"` the
+// cascade hands layout `content_text` and `content_text_style` on the pseudo
+// style (Albers's contract); layout gives the generated box ONE child, a
+// `TextBox` that has no DOM text node and reads its text from there. It is an
+// ordinary text box in every other respect, so these tests go through the same
+// line layout and painting as any text.
+namespace {
+
+class GeneratedTextTest : public GeneratedBoxTest {
+protected:
+    static const RenderObject* find_generated(const RenderObject* node, std::string_view id,
+                                              RenderObject::GeneratedBox which) {
+        if (!node) return nullptr;
+        if (node->generated_box() == which) {
+            const auto* element = dynamic_cast<const Element*>(node->originating_element());
+            const auto* attr = element ? element->find_attribute("id") : nullptr;
+            if (attr && *attr == id) return node;
+        }
+        for (const auto& child : node->get_children()) {
+            if (const auto* found = find_generated(child.get(), id, which)) return found;
+        }
+        return nullptr;
+    }
+
+    // The `::before` / `::after` box of the element with this id.
+    const RenderObject* pseudo(std::string_view id, RenderObject::GeneratedBox which) {
+        return find_generated(root.get(), id, which);
+    }
+
+    // The text box inside it (`which` is BeforeText or AfterText).
+    const TextBox* pseudo_text(std::string_view id, RenderObject::GeneratedBox which) {
+        return dynamic_cast<const TextBox*>(find_generated(root.get(), id, which));
+    }
+
+    std::vector<std::string> painted() {
+        context.drawn_texts.clear();
+        root->paint(context, {0.0f, 0.0f});
+        return context.drawn_texts;
+    }
+
+    static std::string joined(const std::vector<std::string>& parts) {
+        std::string out;
+        for (const auto& part : parts) out += part;
+        return out;
+    }
+};
+
+// The breadcrumb of a novinky.cz article as served on 2026-12-10 ("Tank
+// svobody, ktery v roce 1953 prorazil zeleznou oponu, se vratil do Ceska"):
+// the `<nav>` markup as sent (plus an id on each link, to find it), and every
+// rule of `app.7377d0eddd6447d8.css` that names `.f_hI` or `.f_hJ`, in sheet
+// order, with the two custom properties they read. The same fixture as
+// `tests/style/StyleEngine.test.cpp`
+// (`TheNovinkyBreadcrumbSeparatorCarriesItsTextToLayout`), which stops at the
+// computed style; this one starts there.
+constexpr const char* kNovinkyBreadcrumbHtml =
+    "<html><body><nav aria-labelledby=\"id-623096af20969a139a7e3d9d\" role=\"navigation\">"
+    "<h6 id=\"id-623096af20969a139a7e3d9d\" class=\"c_br c_bv c_C\">Drobe\xC4\x8Dkov\xC3\xA1 navigace</h6>"
+    "<div class=\"f_hI\" data-dot=\"ogm-breadcrumb-navigation\">"
+    "<a data-dot=\"ogm-breadcrumb-navigation-item\" data-dot-data=\"{&quot;position&quot;:&quot;0&quot;}\" "
+    "href=\"https://www.novinky.cz/\" class=\"c_N f_hJ\" id=\"first\"><span>Novinky.cz</span></a>"
+    "<a data-dot=\"ogm-breadcrumb-navigation-item\" data-dot-data=\"{&quot;position&quot;:&quot;1&quot;}\" "
+    "href=\"https://www.novinky.cz/sekce/historie-326\" class=\"c_N f_hJ\" id=\"second\"><span>Historie</span></a>"
+    "<a data-dot=\"ogm-breadcrumb-navigation-item\" data-dot-data=\"{&quot;position&quot;:&quot;2&quot;}\" "
+    "href=\"https://www.novinky.cz/clanek/historie-tank-svobody-ktery-v-roce-1953-prorazil-zeleznou-oponu-se-"
+    "vratil-do-ceska-40613164\" class=\"c_N f_hJ\" id=\"last\"><span>Tank svobody, kter\xC3\xBD v roce 1953 "
+    "prorazil \xC5\xBE" "eleznou oponu, se vr\xC3\xA1til do \xC4\x8C"
+    "eska</span></a></div></nav></body></html>";
+
+constexpr const char* kNovinkyBreadcrumbCss =
+    ":root{--color-gray-neutral:gray;--font-family-arial:Arial,sans-serif}"
+    ".c_N{-webkit-text-decoration:none;text-decoration:none}"
+    ".c_N:focus,.c_N:hover{-webkit-text-decoration:underline;text-decoration:underline}"
+    ".f_hJ{color:gray;-webkit-text-decoration:none;text-decoration:none}"
+    ".f_hJ:not(:last-child):after{color:gray;content:\"\\00BB\";display:inline-block}"
+    ".f_hI{overflow:hidden;position:relative;text-overflow:ellipsis;white-space:nowrap}"
+    ".f_hI{font-family:var(--font-family-arial);line-height:1;margin-bottom:1.5rem;padding-top:1.5rem}"
+    ".f_hJ{color:var(--color-gray-neutral);font-size:.875rem;line-height:.875rem;vertical-align:baseline}"
+    ".f_hJ:hover{-webkit-text-decoration:underline;text-decoration:underline}"
+    ".f_hJ:after{font-size:14px;padding:0 4px}";
+
+}  // namespace
+
+// The reported case. HB painted "Novinky.czHistorieTank svobody...": each
+// separator is `.f_hJ:not(:last-child):after{content:"\00BB"}`, a string, and
+// no text was generated for it. Now the `::after` box of the first two links
+// holds the guillemet, is as wide as it plus the rule's 4px padding each side,
+// and the next link starts after it.
+TEST_F(GeneratedTextTest, TheNovinkyBreadcrumbPaintsItsSeparators) {
+    build(kNovinkyBreadcrumbHtml, kNovinkyBreadcrumbCss);
+    using Generated = RenderObject::GeneratedBox;
+
+    // The test font is half an em per BYTE: U+00BB is two bytes at 14px.
+    const float glyph = 14.0f;
+    for (const char* id : {"first", "second"}) {
+        const RenderObject* after = pseudo(id, Generated::After);
+        ASSERT_NE(after, nullptr) << id;
+        ASSERT_EQ(after->get_children().size(), 1u) << id << ": one child, the text";
+        const TextBox* text = pseudo_text(id, Generated::AfterText);
+        ASSERT_NE(text, nullptr) << id;
+        EXPECT_EQ(text, after->get_children().front().get()) << id;
+        EXPECT_EQ(text->rendered_text(), "\xC2\xBB") << id;
+        EXPECT_EQ(text->source_text(), "\xC2\xBB") << id;
+        EXPECT_EQ(text->get_dom_node(), nullptr) << id << ": generated text has no DOM text node";
+        EXPECT_EQ(text->originating_element(), box(id)->get_dom_node()) << id;
+        ASSERT_NE(text->get_computed_style(), nullptr) << id;
+        EXPECT_FLOAT_EQ(text->get_computed_style()->padding.left, 0.0f)
+            << id << ": the padding is the box's, not the text's";
+        EXPECT_NEAR(after->get_rect().width, glyph + 8.0f, 0.01f) << id << ": glyph + padding 0 4px";
+        EXPECT_GT(after->get_rect().height, 0.0f) << id;
+    }
+
+    // "Novinky.cz" is 10 bytes at 14px: 70px. Then the 22px separator.
+    ASSERT_NE(box("first"), nullptr);
+    ASSERT_NE(box("second"), nullptr);
+    ASSERT_NE(box("last"), nullptr);
+    const float x0 = box("first")->get_rect().x;
+    EXPECT_NEAR(box("second")->get_rect().x - x0, 70.0f + 22.0f, 0.01f) << "the second link starts after the separator";
+    EXPECT_NEAR(box("last")->get_rect().x - x0, 92.0f + 56.0f + 22.0f, 0.01f);
+    EXPECT_EQ(pseudo("last", Generated::After), nullptr) << ":not(:last-child): no separator after the last link";
+    EXPECT_FLOAT_EQ(box("first")->get_rect().y, box("last")->get_rect().y) << "white-space: nowrap, one line";
+
+    // What reaches the screen, in order (text is drawn a word at a time).
+    const std::string drawn = joined(painted());
+    const std::string expected =
+        "Drobe\xC4\x8Dkov\xC3\xA1 navigace"
+        "Novinky.cz\xC2\xBBHistorie\xC2\xBB"
+        "Tank svobody, kter\xC3\xBD v roce 1953 prorazil \xC5\xBE"
+        "eleznou oponu, se vr\xC3\xA1til do \xC4\x8C"
+        "eska";
+    EXPECT_EQ(drawn, expected);
+    EXPECT_LAYOUT_INVARIANTS(*root, viewport);
+}
+
+// Generated text is text: white space collapses, `text-transform` and
+// letter-spacing apply (inherited from the element through the pseudo style),
+// and `white-space: pre` keeps what `\A` wrote.
+TEST_F(GeneratedTextTest, WhiteSpaceTextTransformAndLetterSpacingApplyAsToAnyText) {
+    build("<p id=\"up\">x</p><p id=\"plain\">x</p><p id=\"pre\">x</p><p id=\"dom\">a b</p>",
+          "body,p{margin:0;padding:0;font-size:10px}"
+          "#up{text-transform:uppercase;letter-spacing:2px}"
+          "#up::before{content:\"a   b\"}"
+          "#plain::before{content:\"a \\A  b\"}"
+          "#pre::before{content:\"a \\A  b\";white-space:pre}"
+          "#dom{text-transform:uppercase;letter-spacing:2px}");
+    using Generated = RenderObject::GeneratedBox;
+
+    const TextBox* up = pseudo_text("up", Generated::BeforeText);
+    ASSERT_NE(up, nullptr);
+    EXPECT_EQ(up->rendered_text(), "A B") << "collapsed, then uppercased";
+    // The same three characters as a DOM text node, same style: same width.
+    const RenderObject* dom_p = box("dom");
+    ASSERT_NE(dom_p, nullptr);
+    ASSERT_EQ(dom_p->get_children().size(), 1u);
+    EXPECT_FLOAT_EQ(pseudo("up", Generated::Before)->get_rect().width, dom_p->get_children()[0]->get_rect().width)
+        << "letter-spacing is added exactly as for DOM text";
+    EXPECT_GT(pseudo("up", Generated::Before)->get_rect().width, 15.0f) << "wider than three bare 5px glyphs";
+
+    const TextBox* plain = pseudo_text("plain", Generated::BeforeText);
+    ASSERT_NE(plain, nullptr);
+    EXPECT_EQ(plain->rendered_text(), "a b") << "a newline is collapsible white space";
+
+    const TextBox* pre = pseudo_text("pre", Generated::BeforeText);
+    ASSERT_NE(pre, nullptr);
+    // One space after `\A` ends the escape (CSS Syntax 3 §4.3.7); one is text.
+    EXPECT_EQ(pre->rendered_text(), "a \n b") << "white-space: pre keeps it";
+    EXPECT_GT(box("pre")->get_rect().height, box("plain")->get_rect().height) << "and the newline breaks the line";
+}
+
+// It wraps with the line it is on: an inline `::after` is part of its parent's
+// line content, so a long string breaks at its spaces like the text before it.
+TEST_F(GeneratedTextTest, AnInlineAfterWrapsWithItsLine) {
+    build("<div id=\"narrow\"><span id=\"s\">aaaa</span></div><div id=\"wide\"><span id=\"t\">aaaa</span></div>",
+          "body,div{margin:0;padding:0;font-size:10px;line-height:10px}"
+          "#narrow{width:60px}#wide{width:600px}"
+          "#s::after,#t::after{content:\" bbbb cccc dddd\"}");
+
+    EXPECT_FLOAT_EQ(box("wide")->get_rect().height, 10.0f) << "19 glyphs of 5px fit in 600px";
+    EXPECT_FLOAT_EQ(box("narrow")->get_rect().height, 20.0f) << "\"aaaa bbbb\" / \"cccc dddd\" in 60px";
+    EXPECT_EQ(joined(painted()).find("dddd") != std::string::npos, true);
+    EXPECT_LAYOUT_INVARIANTS(*root, viewport);
+}
+
+// A string of one space in an INLINE pseudo-element is a word space on the
+// parent's line (in any other display the cascade makes it the empty box).
+TEST_F(GeneratedTextTest, AnInlineSpaceSeparatesTwoWords) {
+    build("<div><span id=\"a\">aa</span><span id=\"b\">bb</span></div>"
+          "<div><span id=\"c\">aa</span><span id=\"d\">bb</span></div>",
+          "body,div{margin:0;padding:0;font-size:10px}"
+          "#a::after{content:\" \"}");
+
+    EXPECT_NEAR(box("d")->get_rect().x - box("c")->get_rect().x, 10.0f, 0.01f) << "no pseudo: the words touch";
+    EXPECT_NEAR(box("b")->get_rect().x - box("a")->get_rect().x, 15.0f, 0.01f) << "one 5px space between them";
+}
+
+// With the space between two inline elements (T-TEXT-MISSING-SPACES-1 cause
+// (a)): a generated box is a box on the line like any other, so the white
+// space after it in the markup is a word space, and a generated string that
+// ENDS in a space followed by such a space is one space, not two (the line
+// builder removes a space that follows a space, whichever box it came from).
+TEST_F(GeneratedTextTest, GeneratedTextAndTheSpaceBetweenElementsCollapseTogether) {
+    build("<div><span id=\"a\">aa</span> <span id=\"b\">bb</span></div>"
+          "<div><span id=\"c\">aa</span> <span id=\"d\">bb</span></div>"
+          "<div><span id=\"e\">aa</span><span id=\"f\">bb</span></div>",
+          "body,div{margin:0;padding:0;font-size:10px}"
+          "#a::after{content:\"|\"}"
+          "#c::after{content:\"| \"}"
+          "#e::after{content:\" | \"}");
+
+    // 5px per byte. "aa" "|" " " "bb": the markup's space is kept after the box.
+    EXPECT_NEAR(box("b")->get_rect().x - box("a")->get_rect().x, 20.0f, 0.01f);
+    // "aa" "| " " " "bb": the second space is removed.
+    EXPECT_NEAR(box("d")->get_rect().x - box("c")->get_rect().x, 20.0f, 0.01f);
+    // "aa" " | " "bb": both of the string's own spaces show.
+    EXPECT_NEAR(box("f")->get_rect().x - box("e")->get_rect().x, 25.0f, 0.01f);
+}
+
+// `content: ""` still has no child at all, and a value this engine does not
+// render (`attr()`, a counter) still generates no box: no text box appears
+// that draws nothing or the wrong thing.
+TEST_F(GeneratedTextTest, OnlyAStringGeneratesAText) {
+    build("<p id=\"empty\">x</p><p id=\"attr\" title=\"t\">x</p><p id=\"counter\">x</p>",
+          "#empty::before{content:\"\"}"
+          "#attr::before{content:attr(title)}"
+          "#counter::before{content:counter(li)}");
+    using Generated = RenderObject::GeneratedBox;
+
+    ASSERT_NE(pseudo("empty", Generated::Before), nullptr);
+    EXPECT_TRUE(pseudo("empty", Generated::Before)->get_children().empty());
+    EXPECT_EQ(pseudo("attr", Generated::Before), nullptr);
+    EXPECT_EQ(pseudo("counter", Generated::Before), nullptr);
+    const std::vector<std::string> expected = {"x", "x", "x"};
+    EXPECT_EQ(painted(), expected);
+}
+
+// A restyle without a rebuild that changes or removes the string: the text
+// box reads it through the element each time, so it draws the new string, and
+// nothing once the rule is gone (under ASan a cached pointer is a
+// use-after-free).
+TEST_F(GeneratedTextTest, ARestyleWithoutARebuildChangesOrRemovesTheText) {
+    build("<div id=\"d\"></div>", "body,div{margin:0;font-size:10px}#d::before{content:\"old\"}");
+    using Generated = RenderObject::GeneratedBox;
+    const TextBox* text = pseudo_text("d", Generated::BeforeText);
+    ASSERT_NE(text, nullptr);
+    EXPECT_EQ(text->rendered_text(), "old");
+
+    apply_styles("body,div{margin:0;font-size:10px}#d::before{content:\"newer\"}");
+    lay_out();
+    EXPECT_EQ(text->rendered_text(), "newer");
+    EXPECT_EQ(joined(painted()), "newer");
+
+    apply_styles("body,div{margin:0;font-size:10px}");
+    EXPECT_EQ(text->get_computed_style(), nullptr);
+    EXPECT_TRUE(text->source_text().empty());
+    // The pseudo box has no style left and is a stray styleless box until
+    // the rebuild drops it (it still takes a default line's height). What is
+    // asserted is that the string that is gone is not drawn.
+    lay_out();
+    EXPECT_EQ(joined(painted()).find("newer"), std::string::npos);
+}
+
 // --- The CSS table display values: which box each one gets -----------------
 //
 // T-CSS-DISPLAY-TABLE-VALUE-1, layout half. `display: table` on an element that
@@ -942,6 +1206,202 @@ TEST_F(DisplayTableTest, TableInternalValuesKeepABlockBoxUntilTheTableLayoutServ
     EXPECT_FLOAT_EQ(box("c")->get_rect().width, 300.0f);
     EXPECT_FLOAT_EQ(box("r")->get_rect().width, 300.0f) << "a span too: the value decides the box, not the tag";
     EXPECT_FALSE(box("r")->is_inline_level());
+}
+
+// --- Margins of atomic inlines take room on the line ------------------------
+//
+// T-LAYOUT-ATOMIC-INLINE-MARGIN-1 (and T-LAYOUT-INLINE-BLOCK-MARGIN-GAP-1, the
+// same defect seen on the demo page). An inline-block, an inline-flex, an
+// inline image and an inline with padding each put their BORDER box on the
+// line, so their margins took no room.
+namespace {
+
+class AtomicInlineMarginTest : public GeneratedBoxTest {
+protected:
+    // The first box whose element has `name` among its classes.
+    static const RenderObject* find_by_class(const RenderObject* node, std::string_view name) {
+        if (!node) return nullptr;
+        if (const auto* element = dynamic_cast<const Element*>(node->get_dom_node())) {
+            const auto* classes = element->find_attribute("class");
+            if (classes && (" " + *classes + " ").find(" " + std::string(name) + " ") != std::string::npos) return node;
+        }
+        for (const auto& child : node->get_children()) {
+            if (const auto* found = find_by_class(child.get(), name)) return found;
+        }
+        return nullptr;
+    }
+};
+
+// The "Související témata:" row of a novinky.cz article as served on 2026-12-10
+// ("Tank svobody..."), markup verbatim inside a 664px column (the width of its
+// containing block on the live page), with every rule of the page's
+// `app.002aaa10d86be231.css` that names `.f_jg`, `.f_iw`, `.f_ix` or `.f_iy`,
+// in sheet order, and the two custom properties they read. HB painted
+// "Související témata:Vojenský historický ústav Praha (VHÚ)Československo...":
+// label and tags touching, and the two lines 16px apart.
+//
+// The engine's own print of the live page (`HB_DEBUG_LAYOUT_DUMP=f_jg`), which
+// this fixture is asserted against first:
+//   <span> class='f_iw' rect=(0,0 120.641x16) display=inline-block marg=(0,8,12,0)
+//   <div>  class='f_ix' rect=(120.641,0 248.885x16) display=inline-block marg=(0,8,12,0)
+//   <a>    class='c_N f_iy' display=inline pad=(0,8,0,0)
+// The tag starts where the label ENDS (120.641), not 8px after it.
+constexpr const char* kNovinkyRelatedTagsHtml =
+    "<html><body><div id=\"col\" class=\"col\"><div class=\"f_jg\" data-dot=\"ogm-related-tags\"><span "
+    "class=\"f_iw\">Souvisej\xC3\xAD"
+    "c\xC3\xAD t\xC3\xA9mata:</span><div class=\"f_ix\"><a data-dot=\"atm-link\" href=\"https://www.nov"
+    "inky.cz/tag/vojensky-historicky-ustav-praha-vhu-119998\" class=\"c_N f_iy\">Vojensk\xC3\xBD histor"
+    "ick\xC3\xBD \xC3\xBAstav Praha (VH\xC3\x9A)</a></div><div class=\"f_ix\"><a data-dot=\"atm-link\" "
+    "href=\"https://www.novinky.cz/tag/ceskoslovensko-3550\" class=\"c_N f_iy\">\xC4\x8C"
+    "eskoslovensko</a></div><div class=\"f_ix\"><a data-dot=\"atm-link\" href=\"https://www.novinky.cz/"
+    "tag/studena-valka-46273\" class=\"c_N f_iy\">Studen\xC3\xA1 v\xC3\xA1lka</a></div><div class=\"f_i"
+    "x\"><a data-dot=\"atm-link\" href=\"https://www.novinky.cz/tag/zelezna-opona-9064\" class=\"c_N f_"
+    "iy\">\xC5\xBD"
+    "elezn\xC3\xA1 opona</a></div><div class=\"f_ix\"><a data-dot=\"atm-link\" href=\"https://www.novin"
+    "ky.cz/tag/historie-31261\" class=\"c_N f_iy\">Historie</a></div><div class=\"f_ix\"><a data-dot=\""
+    "atm-link\" href=\"https://www.novinky.cz/tag/usa-7003\" class=\"c_N f_iy\">USA</a></div></div></di"
+    "v></body></html>";
+
+constexpr const char* kNovinkyRelatedTagsCss =
+    ":root{--color-gray-neutral:gray;--color-brick-base:#c00;--font-family-arial:Arial,sans-serif}"
+    "body{margin:0}.col{width:664px}"
+    ".c_N{-webkit-text-decoration:none;text-decoration:none}"
+    ".f_iw{font-weight:700}"
+    ".f_iw,.f_ix{display:inline-block;margin-bottom:.75rem;margin-right:.5rem}"
+    ".f_iw{color:var(--color-brick-base)}"
+    ".f_ix:not(:last-child):after{content:\"|\";display:inline-block}"
+    ".f_ix{color:var(--color-gray-neutral)}"
+    ".f_ix .c_N{color:var(--color-brick-base)}"
+    ".f_iy{padding-right:.5rem}"
+    ".f_jg{font-family:var(--font-family-arial);font-size:.875rem;line-height:1rem;margin-bottom:.75rem;"
+    "padding:0 .75rem}"
+    ".f_jg{margin-bottom:1.75rem;padding:0 1rem}"
+    ".f_jg{padding:0}";
+
+}  // namespace
+
+TEST_F(AtomicInlineMarginTest, TheNovinkyRelatedTagsAreSpacedByTheirMargins) {
+    build(kNovinkyRelatedTagsHtml, kNovinkyRelatedTagsCss);
+
+    const RenderObject* row = find_by_class(root.get(), "f_jg");
+    ASSERT_NE(row, nullptr);
+    std::vector<const RenderObject*> items;
+    for (const auto& child : row->get_children()) {
+        if (dynamic_cast<const Element*>(child->get_dom_node())) items.push_back(child.get());
+    }
+    ASSERT_EQ(items.size(), 7u) << "the label and six tags";
+
+    // The reported computed values, so the fixture IS the reported case.
+    for (const RenderObject* item : items) {
+        const auto* style = item->get_computed_style();
+        ASSERT_NE(style, nullptr);
+        EXPECT_EQ(style->display, ComputedStyle::Display::InlineBlock);
+        EXPECT_FLOAT_EQ(style->margin.right, 8.0f);
+        EXPECT_FLOAT_EQ(style->margin.bottom, 12.0f);
+        EXPECT_FLOAT_EQ(style->margin.left, 0.0f);
+        EXPECT_FLOAT_EQ(style->margin.top, 0.0f);
+    }
+
+    // On a line, each box starts 8px after the one before it ends; a box that
+    // wrapped starts at the row's left edge, one MARGIN box (16 + 12) lower.
+    size_t lines = 1;
+    for (size_t i = 1; i < items.size(); ++i) {
+        const Rect& prev = items[i - 1]->get_rect();
+        const Rect& cur = items[i]->get_rect();
+        if (cur.y == prev.y) {
+            EXPECT_NEAR(cur.x, prev.x + prev.width + 8.0f, 0.01f) << "item " << i << ": margin-right of the one before";
+        } else {
+            ++lines;
+            EXPECT_NEAR(cur.x, 0.0f, 0.01f) << "item " << i << " starts its line";
+            EXPECT_NEAR(cur.y - prev.y, 28.0f, 0.01f) << "item " << i << ": the line above is 16px + 12px margin-bottom";
+        }
+        EXPECT_FLOAT_EQ(cur.height, 16.0f) << "item " << i << ": the margin is outside the box";
+    }
+    EXPECT_GE(lines, 2u) << "the fixture must wrap, as the live row does";
+    EXPECT_NEAR(row->get_rect().height, 28.0f * static_cast<float>(lines), 0.01f);
+    // Nothing reaches past the column because a margin was left out of a width.
+    for (const RenderObject* item : items) {
+        EXPECT_LE(item->get_rect().x + item->get_rect().width, 664.0f + 0.01f);
+    }
+    EXPECT_LAYOUT_INVARIANTS(*root, viewport);
+}
+
+// The backlog's two probes: "adjacent inline-block spans with margin-right:6px
+// render touching" and "next box at x=30, not 36". Plus the left margin, a
+// negative one, and a percentage (of the containing block's width).
+TEST_F(AtomicInlineMarginTest, HorizontalMarginsOfInlineBlocksSeparateThem) {
+    build("<div id=\"line\"><span id=\"a\" class=\"chip\"></span><span id=\"b\" class=\"chip\"></span>"
+          "<span id=\"c\" class=\"chip left\"></span><span id=\"d\" class=\"chip back\"></span>"
+          "<span id=\"e\" class=\"chip pct\"></span><span id=\"f\" class=\"chip\"></span></div>",
+          "body,div{margin:0;padding:0}#line{width:400px}"
+          ".chip{display:inline-block;width:30px;height:10px;margin-right:6px}"
+          ".left{margin-left:4px}.back{margin-left:-10px}.pct{margin-left:10%;margin-right:5%}");
+
+    EXPECT_NEAR(box("a")->get_rect().x, 0.0f, 0.01f);
+    EXPECT_NEAR(box("b")->get_rect().x, 36.0f, 0.01f) << "30 + margin-right 6";
+    EXPECT_NEAR(box("c")->get_rect().x, 76.0f, 0.01f) << "72 + its own margin-left 4";
+    EXPECT_NEAR(box("d")->get_rect().x, 102.0f, 0.01f) << "112 pulled back by margin-left -10";
+    EXPECT_NEAR(box("e")->get_rect().x, 178.0f, 0.01f) << "138 + 10% of 400";
+    EXPECT_NEAR(box("f")->get_rect().x, 228.0f, 0.01f) << "208 + 5% of 400";
+    for (const char* id : {"a", "b", "c", "d", "e", "f"}) {
+        EXPECT_FLOAT_EQ(box(id)->get_rect().width, 30.0f) << id << ": a margin is not part of the box";
+    }
+}
+
+// Vertical margins of an inline-block are part of the line (CSS 2.1 §10.8.1:
+// the margin box), and its box sits inside them.
+TEST_F(AtomicInlineMarginTest, VerticalMarginsOfAnInlineBlockMakeTheLineTaller) {
+    build("<div id=\"plain\"><span class=\"chip\"></span></div>"
+          "<div id=\"tall\"><span id=\"m\" class=\"chip v\"></span></div>",
+          "body,div{margin:0;padding:0;line-height:0}"
+          ".chip{display:inline-block;width:30px;height:10px}.v{margin-top:5px;margin-bottom:7px}");
+
+    EXPECT_FLOAT_EQ(box("plain")->get_rect().height, 10.0f);
+    EXPECT_FLOAT_EQ(box("tall")->get_rect().height, 22.0f) << "5 + 10 + 7";
+    EXPECT_NEAR(box("m")->get_rect().y, 5.0f, 0.01f) << "below its margin-top (rects are parent-relative)";
+    EXPECT_FLOAT_EQ(box("m")->get_rect().height, 10.0f);
+}
+
+// A shrink-to-fit parent is as wide as the margin boxes of what is on its
+// line. The sizing code already counted a child's right margin from its x, so
+// with the margin missing from x the parent was right and the children
+// overlapped; this pins the two agreeing.
+TEST_F(AtomicInlineMarginTest, AShrinkToFitParentHoldsTheMarginBoxesOnOneLine) {
+    build("<div id=\"f\"><span id=\"a\" class=\"chip\"></span><span id=\"b\" class=\"chip\"></span></div>",
+          "body,div{margin:0;padding:0}#f{display:inline-block}"
+          ".chip{display:inline-block;width:30px;height:10px;margin-left:2px;margin-right:6px}");
+
+    EXPECT_NEAR(box("f")->get_rect().width, 76.0f, 0.01f) << "2 x (2 + 30 + 6)";
+    EXPECT_FLOAT_EQ(box("a")->get_rect().y, box("b")->get_rect().y) << "both fit on the one line";
+    EXPECT_NEAR(box("a")->get_rect().x, 2.0f, 0.01f);
+    EXPECT_NEAR(box("b")->get_rect().x, 40.0f, 0.01f);
+}
+
+// The other atomic inlines share the one helper: an inline-flex, an image, and
+// an inline with padding (whose VERTICAL margins do nothing, CSS 2.1 §8.3).
+TEST_F(AtomicInlineMarginTest, InlineFlexImagesAndPaddedInlinesKeepTheirMarginsToo) {
+    build("<div id=\"flex\"><span id=\"x\" class=\"fx\"></span><span id=\"after-x\" class=\"chip\"></span></div>"
+          "<div id=\"img\"><img id=\"i\" width=\"20\" height=\"10\"><span id=\"after-i\" class=\"chip\"></span></div>"
+          "<div id=\"pad\"><span id=\"p\" class=\"padded\">ab</span><span id=\"after-p\" class=\"chip\"></span></div>"
+          "<div id=\"pad0\"><span class=\"padded0\">ab</span><span class=\"chip\"></span></div>",
+          "body,div{margin:0;padding:0;font-size:10px;line-height:10px}"
+          ".chip{display:inline-block;width:30px;height:10px}"
+          ".fx{display:inline-flex;width:20px;height:10px;margin:0 5px 0 3px}"
+          "img{margin:0 5px 7px 3px}"
+          ".padded{padding:0 4px;margin:20px 6px}.padded0{padding:0 4px}");
+
+    EXPECT_NEAR(box("x")->get_rect().x, 3.0f, 0.01f);
+    EXPECT_NEAR(box("after-x")->get_rect().x, 28.0f, 0.01f) << "3 + 20 + 5";
+
+    EXPECT_NEAR(box("i")->get_rect().x, 3.0f, 0.01f);
+    EXPECT_NEAR(box("after-i")->get_rect().x, 28.0f, 0.01f) << "3 + 20 + 5";
+    EXPECT_FLOAT_EQ(box("i")->get_rect().width, 20.0f);
+    EXPECT_GE(box("img")->get_rect().height, 17.0f) << "the image's margin-bottom is in the line";
+
+    EXPECT_NEAR(box("p")->get_rect().x, 6.0f, 0.01f);
+    EXPECT_NEAR(box("after-p")->get_rect().x, 6.0f + 18.0f + 6.0f, 0.01f) << "margin + (4 + 2 glyphs + 4) + margin";
+    EXPECT_FLOAT_EQ(box("pad")->get_rect().height, box("pad0")->get_rect().height)
+        << "a non-replaced inline's vertical margins take no room";
 }
 
 namespace {

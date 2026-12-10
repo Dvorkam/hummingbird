@@ -14,6 +14,7 @@
 #include "core/dom/ElementUtils.h"
 #include "core/ResourceRef.h"
 #include "core/dom/Text.h"
+#include "core/utils/ColorUtils.h"
 #include "html/HtmlAttributeNames.h"
 #include "html/HtmlParser.h"
 #include "html/HtmlTagNames.h"
@@ -1058,7 +1059,9 @@ TEST(StyleEngineTest, AClearfixAfterKeepsClearAndAnEmptyBox) {
 
     const auto inline_space = page.style("inline-space");
     ASSERT_TRUE(inline_space);
-    EXPECT_FALSE(inline_space->after_style) << "an inline space is text, which this slice does not generate";
+    ASSERT_TRUE(inline_space->after_style) << "an inline space joins its parent's line and shows";
+    EXPECT_EQ(inline_space->after_style->content, ComputedStyle::Content::String);
+    EXPECT_EQ(inline_space->after_style->content_text, " ");
     // T-CSS-DISPLAY-TABLE-VALUE-1. A table is not an inline box, so the lone
     // space sits in a line of its own and collapses away: an empty box, with
     // its `display: table` intact for layout to give a box.
@@ -1075,18 +1078,19 @@ TEST(StyleEngineTest, AClearfixAfterKeepsClearAndAnEmptyBox) {
     EXPECT_EQ(underlay->after_style->display, ComputedStyle::Display::Table);
 }
 
-TEST(StyleEngineTest, APseudoElementWithTextOrNoContentGeneratesNoBox) {
+TEST(StyleEngineTest, APseudoElementWithNoRenderableContentGeneratesNoBox) {
     PseudoFixture page(
         "<html><body><p class=\"glyph\" id=\"glyph\">x</p><p class=\"bare\" id=\"bare\">x</p>"
         "<p class=\"none\" id=\"none\">x</p><p class=\"hidden\" id=\"hidden\">x</p>"
         "<p class=\"later\" id=\"later\">x</p><p class=\"gone\" id=\"gone\">x</p>"
         "<input class=\"glyph-free\" id=\"input\"></body></html>",
-        ".glyph:before{content:\"\\2022\";display:inline-block;width:8px;height:8px}"
+        ".glyph:before{content:counter(item);display:inline-block;width:8px;height:8px}"
         ".bare:before{display:block;height:10px}"
         ".none:before{content:none;display:block;height:10px}"
         ".hidden:before{content:\"\";display:none}"
-        // The LAST content declaration wins, and it is text: no empty box.
-        ".later:before{content:\"\";display:block;height:10px} .later:before{content:\"x\"}"
+        // The LAST content declaration wins, and it cannot be rendered: no
+        // box, rather than the empty one the earlier declaration asked for.
+        ".later:before{content:\"\";display:block;height:10px} .later:before{content:attr(title)}"
         ".gone{display:none} .gone:before{content:\"\";display:block}"
         ".glyph-free:before{content:\"\";display:block;height:10px}");
     for (const char* id : {"glyph", "bare", "none", "hidden", "later", "gone", "input"}) {
@@ -1099,20 +1103,26 @@ TEST(StyleEngineTest, APseudoElementWithTextOrNoContentGeneratesNoBox) {
 TEST(StyleEngineTest, ContentThroughVarGeneratesTheEmptyBoxOrNothingLikeALiteral) {
     PseudoFixture page(
         "<html><body><div id=\"host\"><p class=\"empty\" id=\"empty\">x</p><p class=\"text\" id=\"text\">x</p>"
-        "<p class=\"none\" id=\"none\">x</p><p class=\"missing\" id=\"missing\">x</p></div></body></html>",
-        "#host{--e:\"\";--t:\"x\";--n:none}"
-        ".empty:before,.text:before,.none:before,.missing:before{display:block;height:10px}"
+        "<p class=\"none\" id=\"none\">x</p><p class=\"missing\" id=\"missing\">x</p>"
+        "<p class=\"attr\" id=\"attr\">x</p></div></body></html>",
+        "#host{--e:\"\";--t:\"\\00BB\" \"x\";--n:none;--a:attr(title)}"
+        ".empty:before,.text:before,.none:before,.missing:before,.attr:before{display:block;height:10px}"
         ".empty:before{content:var(--e)} .text:before{content:var(--t)} .none:before{content:var(--n)}"
-        ".missing:before{content:var(--nope)}");
+        ".missing:before{content:var(--nope)} .attr:before{content:var(--a)}");
     const auto empty = page.style("empty");
     ASSERT_TRUE(empty);
     ASSERT_TRUE(empty->before_style) << "content: var(--e) with --e: \"\" is the empty generated box";
     EXPECT_EQ(empty->before_style->content, ComputedStyle::Content::EmptyString);
     EXPECT_EQ(empty->before_style->display, ComputedStyle::Display::Block);
-    for (const char* id : {"text", "none", "missing"}) {
+    const auto text = page.style("text");
+    ASSERT_TRUE(text);
+    ASSERT_TRUE(text->before_style) << "content: var(--t) with --t a string list is generated text";
+    EXPECT_EQ(text->before_style->content, ComputedStyle::Content::String);
+    EXPECT_EQ(text->before_style->content_text, "\xC2\xBBx");
+    for (const char* id : {"none", "missing", "attr"}) {
         const auto style = page.style(id);
         ASSERT_TRUE(style) << id;
-        EXPECT_FALSE(style->before_style) << id << ": text, none and an invalid substitution generate no box";
+        EXPECT_FALSE(style->before_style) << id << ": none, an invalid substitution and attr() generate no box";
     }
 }
 
@@ -1131,6 +1141,146 @@ TEST(StyleEngineTest, APseudoElementInheritsFromItsElementAndIsBlockifiedLikeACh
     const auto floated = page.style("float");
     ASSERT_TRUE(floated && floated->after_style);
     EXPECT_EQ(floated->after_style->display, ComputedStyle::Display::Block) << "a float is blockified (§9.7)";
+}
+
+// --- T-CSS-GENERATED-CONTENT-TEXT-1: string `content` reaches layout -------
+//
+// The breadcrumb of a novinky.cz article, verbatim from the page served on
+// 2026-12-10 ("Tank svobody, který v roce 1953 prorazil ž" "eleznou oponu, se
+// vrátil do Česka"): the `<nav>` markup as sent, and every rule of
+// `app.7377d0eddd6447d8.css` that names `.f_hI` or `.f_hJ` outside a
+// descendant-of-`.k_lv` context, in sheet order, plus the two custom
+// properties they read. HB painted "Novinky.czHistorieTank svobody…": the
+// separators are `.f_hJ:not(:last-child):after{content:"\00BB"}`.
+namespace {
+
+constexpr const char* kNovinkyBreadcrumbHtml =
+    "<html><body><nav aria-labelledby=\"id-623096af20969a139a7e3d9d\" role=\"navigation\">"
+    "<h6 id=\"id-623096af20969a139a7e3d9d\" class=\"c_br c_bv c_C\">Drobe\xC4\x8Dkov\xC3\xA1 navigace</h6>"
+    "<div class=\"f_hI\" data-dot=\"ogm-breadcrumb-navigation\">"
+    "<a data-dot=\"ogm-breadcrumb-navigation-item\" data-dot-data=\"{&quot;position&quot;:&quot;0&quot;}\" "
+    "href=\"https://www.novinky.cz/\" class=\"c_N f_hJ\" id=\"first\"><span>Novinky.cz</span></a>"
+    "<a data-dot=\"ogm-breadcrumb-navigation-item\" data-dot-data=\"{&quot;position&quot;:&quot;1&quot;}\" "
+    "href=\"https://www.novinky.cz/sekce/historie-326\" class=\"c_N f_hJ\" id=\"second\"><span>Historie</span></a>"
+    "<a data-dot=\"ogm-breadcrumb-navigation-item\" data-dot-data=\"{&quot;position&quot;:&quot;2&quot;}\" "
+    "href=\"https://www.novinky.cz/clanek/historie-tank-svobody-ktery-v-roce-1953-prorazil-zeleznou-oponu-se-"
+    "vratil-do-ceska-40613164\" class=\"c_N f_hJ\" id=\"last\"><span>Tank svobody, kter\xC3\xBD v roce 1953 "
+    "prorazil \xC5\xBE" "eleznou oponu, se vr\xC3\xA1til do \xC4\x8C"
+    "eska</span></a></div></nav></body></html>";
+
+constexpr const char* kNovinkyBreadcrumbCss =
+    ":root{--color-gray-neutral:gray;--font-family-arial:Arial,sans-serif}"
+    ".c_N{-webkit-text-decoration:none;text-decoration:none}"
+    ".c_N:focus,.c_N:hover{-webkit-text-decoration:underline;text-decoration:underline}"
+    ".f_hJ{color:gray;-webkit-text-decoration:none;text-decoration:none}"
+    ".f_hJ:not(:last-child):after{color:gray;content:\"\\00BB\";display:inline-block}"
+    ".f_hI{overflow:hidden;position:relative;text-overflow:ellipsis;white-space:nowrap}"
+    ".f_hI{font-family:var(--font-family-arial);line-height:1;margin-bottom:1.5rem;padding-top:1.5rem}"
+    ".f_hJ{color:var(--color-gray-neutral);font-size:.875rem;line-height:.875rem;vertical-align:baseline}"
+    ".f_hJ:hover{-webkit-text-decoration:underline;text-decoration:underline}"
+    ".f_hJ:after{font-size:14px;padding:0 4px}";
+
+}  // namespace
+
+TEST(StyleEngineTest, TheNovinkyBreadcrumbSeparatorCarriesItsTextToLayout) {
+    PseudoFixture page(kNovinkyBreadcrumbHtml, kNovinkyBreadcrumbCss);
+
+    for (const char* id : {"first", "second"}) {
+        const auto link = page.style(id);
+        ASSERT_TRUE(link) << id;
+        EXPECT_FALSE(link->before_style) << id;
+        ASSERT_TRUE(link->after_style) << id << ": the separator after this link generates a box";
+        const ComputedStyle& after = *link->after_style;
+        EXPECT_EQ(after.content, ComputedStyle::Content::String) << id;
+        EXPECT_EQ(after.content_text, "\xC2\xBB") << id << ": \\00BB is U+00BB, the right guillemet";
+        // Both `:after` rules apply: the first gives display and colour, the
+        // second size and padding.
+        EXPECT_EQ(after.display, ComputedStyle::Display::InlineBlock) << id;
+        EXPECT_FLOAT_EQ(after.font_size, 14.0f) << id;
+        EXPECT_FLOAT_EQ(after.padding.left, 4.0f) << id;
+        EXPECT_FLOAT_EQ(after.padding.right, 4.0f) << id;
+        // NOT asserted: the colour itself. `color:gray` is dropped today
+        // (`parse_named_color` knows six names, T-CSS-NAMED-COLORS-1), so the
+        // separator computes black where Chrome has gray. That is a colour
+        // defect with its own ticket, not part of carrying the text.
+        EXPECT_EQ(after.whitespace, ComputedStyle::WhiteSpace::NoWrap) << id << ": inherited from .f_hI";
+
+        // The text's own style: the inherited half of the box's style, and
+        // none of its box properties, or the padding would be applied twice.
+        ASSERT_TRUE(after.content_text_style) << id;
+        const ComputedStyle& text = *after.content_text_style;
+        EXPECT_FLOAT_EQ(text.font_size, 14.0f) << id;
+        EXPECT_EQ(text.color.r, after.color.r) << id << ": the text takes the box's colour";
+        EXPECT_FLOAT_EQ(text.line_height, after.line_height) << id;
+        EXPECT_EQ(text.font_face, after.font_face) << id;
+        EXPECT_EQ(text.whitespace, ComputedStyle::WhiteSpace::NoWrap) << id;
+        EXPECT_FLOAT_EQ(text.padding.left, 0.0f) << id;
+        EXPECT_FLOAT_EQ(text.padding.right, 0.0f) << id;
+        EXPECT_EQ(text.content, ComputedStyle::Content::Normal) << id << ": the text generates nothing itself";
+        EXPECT_TRUE(text.content_text.empty()) << id;
+        EXPECT_FALSE(text.before_style || text.after_style || text.content_text_style) << id;
+    }
+
+    const auto last = page.style("last");
+    ASSERT_TRUE(last);
+    EXPECT_FALSE(last->after_style) << ":not(:last-child) leaves the last link without a separator";
+    EXPECT_EQ(last->content, ComputedStyle::Content::Normal) << "the element itself has no content";
+}
+
+TEST(StyleEngineTest, GeneratedTextBoxesKeepTheContractForEveryDisplay) {
+    PseudoFixture page(
+        "<html><body><p class=\"inline\" id=\"inline\">x</p><p class=\"block\" id=\"block\">x</p>"
+        "<p class=\"ib-space\" id=\"ib-space\">x</p><p class=\"pre-space\" id=\"pre-space\">x</p>"
+        "<p class=\"hidden\" id=\"hidden\">x</p><p class=\"empty\" id=\"empty\">x</p>"
+        "<p class=\"nbsp\" id=\"nbsp\">x</p></body></html>",
+        // novinky.cz `.b_f:after`, verbatim: display stays the initial inline.
+        ".inline:after{content:\"\\00A0\\00B7\\00A0Video\"}"
+        ".block:before{content:\"a\" \"b\";display:block;text-transform:uppercase}"
+        // A lone space in an inline-block is alone on that box's line and
+        // collapses away: the box stays, empty.
+        ".ib-space:before{content:\" \";display:inline-block;width:8px}"
+        ".pre-space:before{content:\" \";display:block;white-space:pre}"
+        ".hidden:before{content:\"x\";display:none}"
+        ".empty:before{content:\"\";display:block}"
+        // A no-break space is not collapsible: it is text in any box.
+        ".nbsp:before{content:\"\\00A0\";display:block}");
+
+    const auto inline_style = page.style("inline");
+    ASSERT_TRUE(inline_style && inline_style->after_style);
+    EXPECT_EQ(inline_style->after_style->display, ComputedStyle::Display::Inline);
+    EXPECT_EQ(inline_style->after_style->content_text, "\xC2\xA0\xC2\xB7\xC2\xA0Video");
+    EXPECT_TRUE(inline_style->after_style->content_text_style);
+
+    const auto block = page.style("block");
+    ASSERT_TRUE(block && block->before_style);
+    EXPECT_EQ(block->before_style->content_text, "ab") << "the text is not transformed here; that is layout's";
+    ASSERT_TRUE(block->before_style->content_text_style);
+    EXPECT_EQ(block->before_style->content_text_style->text_transform, ComputedStyle::TextTransform::Uppercase);
+
+    const auto ib_space = page.style("ib-space");
+    ASSERT_TRUE(ib_space && ib_space->before_style);
+    EXPECT_EQ(ib_space->before_style->content, ComputedStyle::Content::EmptyString);
+    EXPECT_TRUE(ib_space->before_style->content_text.empty());
+    EXPECT_FALSE(ib_space->before_style->content_text_style) << "an empty box has no text and no text style";
+
+    const auto pre_space = page.style("pre-space");
+    ASSERT_TRUE(pre_space && pre_space->before_style);
+    EXPECT_EQ(pre_space->before_style->content, ComputedStyle::Content::String) << "preserved white space is text";
+    EXPECT_EQ(pre_space->before_style->content_text, " ");
+
+    const auto hidden = page.style("hidden");
+    ASSERT_TRUE(hidden);
+    EXPECT_FALSE(hidden->before_style);
+
+    const auto empty = page.style("empty");
+    ASSERT_TRUE(empty && empty->before_style);
+    EXPECT_EQ(empty->before_style->content, ComputedStyle::Content::EmptyString);
+    EXPECT_FALSE(empty->before_style->content_text_style);
+
+    const auto nbsp = page.style("nbsp");
+    ASSERT_TRUE(nbsp && nbsp->before_style);
+    EXPECT_EQ(nbsp->before_style->content, ComputedStyle::Content::String);
+    EXPECT_EQ(nbsp->before_style->content_text, "\xC2\xA0");
 }
 
 TEST(StyleEngineTest, QuerySelectorShapedMatchingNeverMatchesAPseudoElementSelector) {
@@ -4748,4 +4898,198 @@ TEST(StyleEngineTest, AnExponentialSubstitutionThroughFallbacksFinishes) {
     Hummingbird::Core::ArenaAllocator arena(8192);
     auto body = style_one_div(arena, css);
     EXPECT_FLOAT_EQ(subject_style(body)->margin.top, 2.0f);
+}
+
+// ---------------------------------------------------------------------------
+// T-CSS-NAMED-COLORS-1 and T-CSS-HEX-ALPHA-1.
+// ---------------------------------------------------------------------------
+namespace {
+
+// novinky.cz article breadcrumb as served 2026-12-10, the three links verbatim
+// (ids added to find them). The page painted them in the UA's link colour:
+// `gray` was not one of the five names the table knew.
+constexpr const char* kNovinkyBreadcrumbLinksHtml =
+    "<html><body><nav aria-labelledby=\"id-623096af20969a139a7e3d9d\" role=\"navigation\">"
+    "<div class=\"f_hI\" data-dot=\"ogm-breadcrumb-navigation\">"
+    "<a data-dot=\"ogm-breadcrumb-navigation-item\" data-dot-data=\"{&quot;position&quot;:&quot;0&quot;}\" "
+    "href=\"https://www.novinky.cz/\" class=\"c_N f_hJ\" id=\"first\"><span id=\"first-text\">Novinky.cz</span></a>"
+    "<a data-dot=\"ogm-breadcrumb-navigation-item\" data-dot-data=\"{&quot;position&quot;:&quot;1&quot;}\" "
+    "href=\"https://www.novinky.cz/sekce/historie-326\" class=\"c_N f_hJ\" id=\"second\"><span>Historie</span></a>"
+    "</div></nav></body></html>";
+
+void expect_rgba(const Hummingbird::Color& color, int r, int g, int b, int a, const std::string& what) {
+    EXPECT_EQ(static_cast<int>(color.r), r) << what << ": red";
+    EXPECT_EQ(static_cast<int>(color.g), g) << what << ": green";
+    EXPECT_EQ(static_cast<int>(color.b), b) << what << ": blue";
+    EXPECT_EQ(static_cast<int>(color.a), a) << what << ": alpha";
+}
+
+}  // namespace
+
+// The rule as the sheet's first bundle has it, alone.
+TEST(StyleEngineTest, TheNovinkyBreadcrumbLinksAreGray) {
+    PseudoFixture page(kNovinkyBreadcrumbLinksHtml,
+                       ".f_hJ{color:gray;-webkit-text-decoration:none;text-decoration:none}");
+    for (const char* id : {"first", "second", "first-text"}) {
+        const auto style = page.style(id);
+        ASSERT_TRUE(style) << id;
+        expect_rgba(style->color, 128, 128, 128, 255, id);
+    }
+}
+
+// What the cascade really computes there: a later rule sets the same colour
+// through a custom property, so the name arrives by substitution.
+TEST(StyleEngineTest, TheNovinkyBreadcrumbGrayAlsoArrivesThroughItsCustomProperty) {
+    PseudoFixture page(kNovinkyBreadcrumbLinksHtml,
+                       ":root{--color-gray-neutral:gray}"
+                       ".f_hJ{color:gray;-webkit-text-decoration:none;text-decoration:none}"
+                       ".f_hJ{color:var(--color-gray-neutral);font-size:.875rem;line-height:.875rem;"
+                       "vertical-align:baseline}");
+    const auto style = page.style("first");
+    ASSERT_TRUE(style);
+    expect_rgba(style->color, 128, 128, 128, 255, "first");
+
+    // The same sheet's `.y_kU,.y_kV{background-color:gray;...}`.
+    Hummingbird::Core::ArenaAllocator arena(8192);
+    auto body = style_one_div(arena, "#subject,.y_kV{background-color:gray;border-radius:50%;cursor:pointer;"
+                                     "height:2.5rem;margin-right:2rem;width:2.5rem}");
+    const auto dot = subject_style(body);
+    ASSERT_TRUE(dot->background.has_value());
+    expect_rgba(*dot->background, 128, 128, 128, 255, "background-color: gray");
+}
+
+// The table is CSS Color 4 §6.1: 148 names, ASCII case-insensitive.
+TEST(StyleEngineTest, TheNamedColourTableIsCssColor4) {
+    using Hummingbird::Core::Utils::kNamedColors;
+    using Hummingbird::Core::Utils::parse_named_color;
+    EXPECT_EQ(kNamedColors.size(), 148u);
+    for (const auto& entry : kNamedColors) {
+        const auto found = parse_named_color(entry.name);
+        ASSERT_TRUE(found.has_value()) << entry.name;
+        const unsigned int rgb = (static_cast<unsigned int>(found->r) << 16) |
+                                 (static_cast<unsigned int>(found->g) << 8) | static_cast<unsigned int>(found->b);
+        EXPECT_EQ(rgb, entry.rgb) << entry.name;
+        EXPECT_EQ(static_cast<int>(found->a), 255) << entry.name;
+    }
+
+    struct Spot {
+        const char* name;
+        int r, g, b;
+    };
+    for (const Spot& spot : {Spot{"gray", 128, 128, 128},
+                             Spot{"silver", 192, 192, 192},
+                             Spot{"navy", 0, 0, 128},
+                             Spot{"lime", 0, 255, 0},
+                             Spot{"green", 0, 128, 0},
+                             Spot{"rebeccapurple", 102, 51, 153},
+                             Spot{"aliceblue", 240, 248, 255},
+                             Spot{"yellowgreen", 154, 205, 50},
+                             Spot{"lightgoldenrodyellow", 250, 250, 210},
+                             Spot{"orange", 255, 165, 0},
+                             Spot{"darkorange", 255, 140, 0},
+                             Spot{"tomato", 255, 99, 71},
+                             Spot{"Gray", 128, 128, 128},
+                             Spot{"REBECCAPURPLE", 102, 51, 153},
+                             Spot{"  DarkSlateGrey ", 47, 79, 79}}) {
+        const auto found = parse_named_color(spot.name);
+        ASSERT_TRUE(found.has_value()) << spot.name;
+        expect_rgba(*found, spot.r, spot.g, spot.b, 255, spot.name);
+    }
+    // Both spellings of every grey.
+    for (const char* stem : {"", "dark", "dim", "light", "darkslate", "lightslate", "slate"}) {
+        const auto gray = parse_named_color(std::string(stem) + "gray");
+        const auto grey = parse_named_color(std::string(stem) + "grey");
+        ASSERT_TRUE(gray.has_value() && grey.has_value()) << stem;
+        EXPECT_EQ(gray->r, grey->r) << stem;
+        EXPECT_EQ(gray->g, grey->g) << stem;
+        EXPECT_EQ(gray->b, grey->b) << stem;
+    }
+    EXPECT_EQ(static_cast<int>(parse_named_color("transparent")->a), 0);
+    // Not names: a misspelling, a prefix of a name, a keyword that is not a
+    // colour, and identifiers made of hex digits.
+    for (const char* not_a_name : {"grayy", "gra", "", "currentcolor", "inherit", "dad", "beaded", "light gray"}) {
+        EXPECT_FALSE(parse_named_color(not_a_name).has_value()) << not_a_name;
+    }
+}
+
+// T-CSS-HEX-ALPHA-1. The three eight-digit colours of novinky.cz's sheet
+// verbatim, and the ribbon's shadow from seznam's shared header: its first
+// colour is a 10% black, which painted as opaque black.
+TEST(StyleEngineTest, HexColoursWithAlpha) {
+    PseudoFixture page("<html><body><div class=\"g_b5\"><div class=\"g_b6\"><a class=\"c_aY\" id=\"button\">x</a>"
+                       "</div></div><div class=\"g_b4\"><div class=\"c_bw\" id=\"veil\"></div></div>"
+                       "<div class=\"ribbon\" id=\"ribbon\"></div><p id=\"short\">y</p><p id=\"bad\">z</p>"
+                       "</body></html>",
+                       ".g_b4 .c_bw:after{background-color:#000000b3;content:\"\";inset:0;position:absolute}"
+                       ".g_b5 .g_b6 .c_aY{background-color:#cc0000a3;color:#fff;font-size:.875rem;"
+                       "padding:1.125rem 1rem}"
+                       ".ribbon{box-shadow:0 0 2px #0000001a,0 8px 30px -12px #0000001f}"
+                       "#short{color:#F008;background-color:#0000}"
+                       "#bad{color:#c00;color:#12345;color:#1234567;color:#12345g78}");
+    const auto button = page.style("button");
+    ASSERT_TRUE(button && button->background.has_value());
+    expect_rgba(*button->background, 204, 0, 0, 0xA3, "#cc0000a3");
+
+    const auto veil = page.style("veil");
+    ASSERT_TRUE(veil && veil->after_style && veil->after_style->background.has_value());
+    expect_rgba(*veil->after_style->background, 0, 0, 0, 0xB3, "#000000b3");
+
+    const auto ribbon = page.style("ribbon");
+    ASSERT_TRUE(ribbon && ribbon->box_shadow.has_value());
+    expect_rgba(ribbon->box_shadow->color, 0, 0, 0, 0x1A, "the ribbon shadow's #0000001a");
+
+    const auto short_form = page.style("short");
+    ASSERT_TRUE(short_form);
+    expect_rgba(short_form->color, 255, 0, 0, 0x88, "#F008 doubles every digit");
+    EXPECT_FALSE(short_form->background.has_value()) << "#0000 is fully transparent: no background";
+
+    const auto bad = page.style("bad");
+    ASSERT_TRUE(bad);
+    expect_rgba(bad->color, 204, 0, 0, 255, "five and seven digits, or a non-hex digit, are not colours");
+
+    // HTML attributes keep the legacy forms only: `bgcolor=#0008` is not a
+    // translucent black there.
+    using Hummingbird::Core::Utils::parse_html_color;
+    EXPECT_FALSE(parse_html_color("#0008").has_value());
+    EXPECT_FALSE(parse_html_color("00000080").has_value());
+    ASSERT_TRUE(parse_html_color("c00").has_value());
+    ASSERT_TRUE(parse_html_color("gray").has_value());
+    expect_rgba(*parse_html_color("#CC0000"), 204, 0, 0, 255, "bgcolor=#CC0000");
+}
+
+// A colour this engine cannot read must be NAMED, not dropped in silence, and
+// must leave the earlier valid declaration standing. `currentcolor` is valid:
+// on `color` it is `inherit`; elsewhere it is kept and reported as unresolved.
+TEST(StyleEngineTest, AnUnreadableColourIsNamedAndTheEarlierValueStands) {
+    testing::internal::CaptureStderr();
+    PseudoFixture page("<html><body><div id=\"parent\"><p id=\"typo\">a</p><p id=\"function\">b</p>"
+                       "<p id=\"current\">c</p><p id=\"border\">d</p><p id=\"wide\">e</p></div></body></html>",
+                       "#parent{color:navy}"
+                       "#typo{color:#c00;color:grayy;background-color:zz-nocolour}"
+                       "#function{color:#c00;color:hsl(0 0% 50%);border-top-color:zz-system-colour}"
+                       "#current{color:#c00;color:currentColor}"
+                       "#border{border:2px solid #c00;border-color:currentcolor;outline-color:zz-outline}"
+                       "#wide{color:#c00;color:inherit}");
+    const std::string log = testing::internal::GetCapturedStderr();
+
+    expect_rgba(page.style("typo")->color, 204, 0, 0, 255, "color: grayy");
+    EXPECT_FALSE(page.style("typo")->background.has_value());
+    expect_rgba(page.style("function")->color, 204, 0, 0, 255, "color: hsl()");
+    expect_rgba(page.style("current")->color, 0, 0, 128, 255, "color: currentColor inherits");
+    // `border-color: currentcolor` is not asserted on: the engine cannot
+    // resolve it yet (T-CSS-CURRENTCOLOR-1), which is what its warning says.
+#if HB_LOG_LEVEL >= 2
+    for (const char* named : {"declaration dropped: color: grayy", "declaration dropped: background-color: zz-nocolour",
+                              "declaration dropped: color: hsl(0 0% 50%)",
+                              "declaration dropped: border-top-color: zz-system-colour",
+                              "declaration dropped: outline-color: zz-outline",
+                              "declaration sets nothing: border-color: currentcolor"}) {
+        EXPECT_NE(log.find(named), std::string::npos) << "no warning says `" << named << "`";
+    }
+    for (const char* silent : {"color: currentColor", "color: inherit", "color: #c00", "color: navy"}) {
+        EXPECT_EQ(log.find(silent), std::string::npos) << "a valid value was reported: " << silent;
+    }
+#else
+    (void)log;
+#endif
 }

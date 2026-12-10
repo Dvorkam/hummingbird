@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "html/HtmlTagNames.h"
+#include "style/parser/CssValueUtils.h"
 #include "style/registry/CssPropertyRegistry.h"
 #include "style/types/ComputedStyle.h"
 
@@ -1730,12 +1731,158 @@ TEST(CSSParserTest, ContentKeepsItsSourceTextSoAnEmptyStringIsNotAKeyword) {
         return sheet.rules[rule].declarations.empty() ? std::string() : sheet.rules[rule].declarations[0].value.ident;
     };
     using C = ComputedStyle::Content;
-    EXPECT_EQ(ComputedStyle::content_from_text(text(0)), C::EmptyString);
-    EXPECT_EQ(ComputedStyle::content_from_text(text(1)), C::EmptyString) << "single quotes are the same string";
-    EXPECT_EQ(ComputedStyle::content_from_text(text(2)), C::None);
-    EXPECT_EQ(ComputedStyle::content_from_text(text(3)), C::Unsupported) << "a STRING reading none is text";
-    EXPECT_EQ(ComputedStyle::content_from_text(text(4)), C::Unsupported) << "the bullet glyph is text";
-    EXPECT_EQ(ComputedStyle::content_from_text(text(5)), C::Unsupported);
-    EXPECT_EQ(ComputedStyle::content_from_text(text(6)), C::Whitespace);
+    EXPECT_EQ(parse_content_value(text(0)).kind, C::EmptyString);
+    EXPECT_EQ(parse_content_value(text(1)).kind, C::EmptyString) << "single quotes are the same string";
+    EXPECT_EQ(parse_content_value(text(2)).kind, C::None);
+    EXPECT_EQ(parse_content_value(text(3)).kind, C::String) << "a STRING reading none is text";
+    EXPECT_EQ(parse_content_value(text(3)).text, "none");
+    EXPECT_EQ(parse_content_value(text(4)).kind, C::String) << "the bullet glyph is text";
+    EXPECT_EQ(parse_content_value(text(4)).text, "\xE2\x80\xA2");
+    EXPECT_EQ(parse_content_value(text(5)).kind, C::Unsupported);
+    EXPECT_EQ(parse_content_value(text(6)).kind, C::String) << "a space is text; the cascade decides if it shows";
+    EXPECT_EQ(parse_content_value(text(6)).text, " ");
     EXPECT_TRUE(sheet.rules[6].declarations[0].important);
+}
+
+// --- T-CSS-GENERATED-CONTENT-TEXT-1: string `content` -----------------------
+//
+// Every value below is copied from what novinky.cz served on 2026-12-10
+// (`app.7377d0eddd6447d8.css`, and the article page's inline sheet for the en
+// dash), in the order: the breadcrumb separator `.f_hJ:not(:last-child):after`,
+// the video and live badges `.b_f:after` / `.b_g:after`, the two middle-dot
+// separators, the list punctuation, the suggest dash, and the one value on the
+// sheet this engine cannot render, `.c_cx:before{content:counter(li)}`.
+namespace {
+
+// The `content` declaration of each rule of `css`, classified as the cascade
+// will classify it: through the parser, then `parse_content_value`.
+std::vector<ContentValue> content_values_of(const char* css) {
+    Parser parser(css);
+    const auto sheet = parser.parse();
+    std::vector<ContentValue> out;
+    for (const auto& rule : sheet.rules) {
+        for (const auto& declaration : rule.declarations) {
+            if (declaration.property == Property::Content) {
+                out.push_back(parse_content_value(declaration.value.ident));
+            }
+        }
+    }
+    return out;
+}
+
+}  // namespace
+
+TEST(CSSParserTest, TheNovinkyContentStringsDecodeToTheirText) {
+    const auto values = content_values_of(
+        ".f_hJ:not(:last-child):after{color:gray;content:\"\\00BB\";display:inline-block}"
+        ".b_f:after{content:\"\\00A0\\00B7\\00A0Video\"}"
+        ".b_g:after{content:\"\\00A0\\00B7\\00A0\xC5\xBDiv\xC4\x9B\"}"
+        ".f_jP:after{color:var(--color-gray-neutral);content:\"\\00B7\";padding:0 4px}"
+        ".n_j5:not(:first-child):before{color:var(--color-blue-dark);content:\"\\00B7\\00A0\";display:inline-block}"
+        ".g_e- .g_eU:after{content:\", \"}"
+        ".g_e- .g_eZ:after{content:\": \"}"
+        ".g_bX:before{content:\"(\"}"
+        ".szn-suggest-list__text-metadata--text.szn-suggest-list__text-metadata--trailing:before{content:\"\\2013  \"}");
+    ASSERT_EQ(values.size(), 9u) << "every one of these rules must parse and keep its content";
+    const char* expected[] = {
+        "\xC2\xBB",                                  // »
+        "\xC2\xA0\xC2\xB7\xC2\xA0Video",              // nbsp · nbsp Video
+        "\xC2\xA0\xC2\xB7\xC2\xA0\xC5\xBDiv\xC4\x9B",  // nbsp · nbsp Živě
+        "\xC2\xB7",                                  // ·
+        "\xC2\xB7\xC2\xA0",                          // · nbsp
+        ", ",
+        ": ",
+        "(",
+        // The space that ends the escape is eaten with it; the second is text.
+        "\xE2\x80\x93 ",
+    };
+    for (size_t i = 0; i < values.size(); ++i) {
+        EXPECT_EQ(values[i].kind, ComputedStyle::Content::String) << "rule " << i;
+        EXPECT_EQ(values[i].text, expected[i]) << "rule " << i;
+    }
+}
+
+TEST(CSSParserTest, ContentStringsAreConcatenatedAndTheirEscapesDecoded) {
+    using C = ComputedStyle::Content;
+    const auto values = content_values_of(
+        "a:after{content:\"a\" \"b\"}"                 // adjacent strings join, the space between is not text
+        "b:after{content:'\\201C' \"x\" '\\201D'}"       // either quote, mixed
+        "c:after{content:\"say \\\"hi\\\"\"}"           // an escaped quote does not end the string
+        "d:after{content:'it\\'s'}"
+        "e:after{content:\"a\\\\b\"}"                   // an escaped backslash
+        "f:after{content:\"\\A\"}"                      // a newline, for layout's white-space to judge
+        "g:after{content:\"\\BB x\"}"                   // a short escape ends at the space
+        "h:after{content:\"\" \"\"}"                    // two empty strings are still empty
+        "i:after{content:\"\\2022\" / \"bullet\"}"     // alternative text is for speech
+        "j:after{content:\"/* not a comment */\"}"
+        "k:after{content:\"x\" !important}");
+    ASSERT_EQ(values.size(), 11u);
+    EXPECT_EQ(values[0].text, "ab");
+    EXPECT_EQ(values[1].text, "\xE2\x80\x9Cx\xE2\x80\x9D");
+    EXPECT_EQ(values[2].text, "say \"hi\"");
+    EXPECT_EQ(values[3].text, "it's");
+    EXPECT_EQ(values[4].text, "a\\b");
+    EXPECT_EQ(values[5].text, "\n");
+    EXPECT_EQ(values[6].text, "\xC2\xBBx");
+    EXPECT_EQ(values[7].kind, C::EmptyString);
+    EXPECT_TRUE(values[7].text.empty());
+    EXPECT_EQ(values[8].text, "\xE2\x80\xA2");
+    EXPECT_EQ(values[9].text, "/* not a comment */");
+    EXPECT_EQ(values[10].text, "x");
+    for (size_t i : {0u, 1u, 2u, 3u, 4u, 5u, 6u, 8u, 9u, 10u}) {
+        EXPECT_EQ(values[i].kind, C::String) << "rule " << i;
+    }
+}
+
+TEST(CSSParserTest, ContentKeywordsAreNotStrings) {
+    using C = ComputedStyle::Content;
+    const auto values = content_values_of(
+        "a:after{content:none} b:after{content:normal} c:after{content:NONE} d:after{content:\"normal\"}"
+        "e:after{content:inherit}");
+    ASSERT_EQ(values.size(), 5u);
+    EXPECT_EQ(values[0].kind, C::None);
+    EXPECT_EQ(values[1].kind, C::Normal);
+    EXPECT_EQ(values[2].kind, C::None);
+    EXPECT_EQ(values[3].kind, C::String);
+    EXPECT_EQ(values[3].text, "normal");
+    EXPECT_EQ(values[4].kind, C::Normal);
+}
+
+// An unsupported VALUE is more dangerous than an unsupported property: each of
+// these would otherwise leave a pseudo-element that silently shows nothing, or
+// worse, half of what was asked. Each must be `Unsupported` whole and must be
+// named in a warning.
+TEST(CSSParserTest, ContentThatIsNotAPlainStringIsUnsupportedAndWarnsNamingTheValue) {
+    testing::internal::CaptureStderr();
+    const auto values = content_values_of(
+        // novinky.cz, verbatim: the numbered-list badge.
+        ".g_d1 .c_cw .c_cx:before{align-items:center;background-color:#e0ecf9;border-radius:50%;color:#80c0ff;"
+        "content:counter(li);display:flex;flex-shrink:0;height:24px;justify-content:center;margin-bottom:8px;"
+        "margin-right:8px;width:24px;z-index:1}"
+        "a:after{content:attr(data-zz-title)}"
+        "b:after{content:url(zz-icon.png)}"
+        "c:after{content:open-quote}"
+        "d:after{content:\"(\" attr(href) \")\"}"
+        "e:after{content:counters(zz-item, \".\") \" \"}"
+        "f:after{content:zz-bogus}"
+        "g:after{content:/ \"zz-alt-only\"}"
+        "ok:after{content:\"zz-fine\"} ok2:after{content:none} ok3:after{content:\"\"}");
+    const std::string log = testing::internal::GetCapturedStderr();
+    ASSERT_EQ(values.size(), 11u);
+    for (size_t i = 0; i < 8; ++i) {
+        EXPECT_EQ(values[i].kind, ComputedStyle::Content::Unsupported) << "rule " << i;
+        EXPECT_TRUE(values[i].text.empty()) << "rule " << i << ": no half-rendered text";
+    }
+    // The warning lines exist only in a build that logs at WARN or above; CI
+    // builds at ERROR, where the classification above is all there is to check.
+#if HB_LOG_LEVEL >= 2
+    for (const char* named : {"content: counter(li)", "content: attr(data-zz-title)", "zz-icon.png",
+                              "content: open-quote", "attr(href)", "counters(zz-item", "content: zz-bogus",
+                              "zz-alt-only"}) {
+        EXPECT_NE(log.find(named), std::string::npos) << "no warning names `" << named << "`";
+    }
+    EXPECT_EQ(log.find("zz-fine"), std::string::npos) << "a string is supported and must not warn";
+#else
+    (void)log;
+#endif
 }
