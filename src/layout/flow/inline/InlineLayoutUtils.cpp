@@ -1,9 +1,14 @@
 #include "layout/flow/inline/InlineLayoutUtils.h"
 
 #include <algorithm>
+#include <cstdlib>
 #include <optional>
+#include <sstream>
 #include <string>
+#include <vector>
 
+#include "core/dom/Element.h"
+#include "core/utils/Log.h"
 #include "layout/RenderObject.h"
 #include "layout/flow/InlineLineBuilder.h"
 #include "layout/flow/TextMeasurer.h"
@@ -23,6 +28,87 @@ class IGraphicsContext;
 namespace Hummingbird::Layout::InlineLayout {
 
 namespace {
+
+// `HB_DEBUG_LINE_BREAKS=<text>`: print how the line builder broke every inline
+// group whose runs contain `<text>`, one line per line box, each run with its
+// width and a space run shown as `·`. `1` traces every group, which on a real
+// page is thousands of lines.
+//
+// Added for T-TEXT-WRAP-LEADING-SPACE-1, where the question was "where did the
+// builder break, and which run started the next line" on one paragraph of a
+// live article. Guessing at that from a screenshot is how a NBSP got suspected
+// for a defect it had nothing to do with.
+const std::string& line_break_trace_filter() {
+    static const std::string filter = [] {
+        const char* value = std::getenv("HB_DEBUG_LINE_BREAKS");
+        return value ? std::string(value) : std::string{};
+    }();
+    return filter;
+}
+
+// A run as the trace prints it: its text, a space as `·`, and a run with no
+// text (an atomic inline or a static-position placeholder) as its element and
+// class with the horizontal margins its style asks for, because a gap between
+// two boxes is one of those two numbers. The filter matches this form too, so
+// `HB_DEBUG_LINE_BREAKS=c_jF` finds the line an inline-block sits on.
+std::string describe_run_for_trace(const InlineRun& run) {
+    if (run.text == " ") {
+        return "\xC2\xB7";  // U+00B7 MIDDLE DOT
+    }
+    if (!run.text.empty() || !run.owner) {
+        return run.text;
+    }
+    std::ostringstream out;
+    const auto* element = dynamic_cast<const DOM::Element*>(run.owner->get_dom_node());
+    out << "<" << (element ? std::string(element->get_tag_name()) : std::string("anonymous"));
+    if (element) {
+        if (const auto* classes = element->find_attribute("class")) {
+            out << "." << *classes;
+        }
+    }
+    if (const auto* style = run.owner->get_computed_style()) {
+        out << " margin-l/r=" << style->margin.left << "/" << style->margin.right;
+    }
+    out << ">";
+    return out.str();
+}
+
+void trace_line_breaks_if_enabled(const std::vector<InlineLine>& lines, const std::vector<InlineRun>& runs,
+                                  const GroupLayoutContext& layout) {
+    const std::string& filter = line_break_trace_filter();
+    if (filter.empty()) {
+        return;
+    }
+    std::vector<std::string> described;
+    described.reserve(runs.size());
+    std::string joined;
+    for (const auto& run : runs) {
+        described.push_back(describe_run_for_trace(run));
+        joined += run.text.empty() ? described.back() : run.text;
+    }
+    if (filter != "1" && joined.find(filter) == std::string::npos) {
+        return;
+    }
+    HB_LOG_INFO("[line-break] group of " << runs.size() << " runs, wrap_width=" << layout.wrap_width
+                                         << " start_x=" << layout.start_x << ", " << lines.size() << " line(s)");
+    for (size_t index = 0; index < lines.size(); ++index) {
+        std::ostringstream out;
+        out << "[line-break]   line " << index << ":";
+        float end = 0.0f;
+        for (const auto& fragment : lines[index].fragments) {
+            out << " |" << described[fragment.run_index] << "|" << fragment.rect.width << "@" << fragment.rect.x;
+            end = std::max(end, fragment.rect.x + fragment.rect.width);
+        }
+        out << "  end=" << end;
+        // A removed space keeps a zero-width fragment, which is not a defect.
+        const auto& fragments = lines[index].fragments;
+        if (!fragments.empty() && runs[fragments.front().run_index].collapsible_space &&
+            fragments.front().rect.width > 0.0f) {
+            out << "  <- STARTS WITH A COLLAPSIBLE SPACE";
+        }
+        HB_LOG_INFO(out.str());
+    }
+}
 
 // The truncation itself is `TextOverflowUtils::ellipsize_text_to_width`, shared
 // with `TextBox`'s own nowrap path. This file used to carry a second copy that
@@ -256,6 +342,7 @@ InlineLayoutResult layout_inline_group(IGraphicsContext& context, std::vector<st
     if (lines.empty()) {
         return result;
     }
+    trace_line_breaks_if_enabled(lines, runs, layout);
 
     if (layout.no_wrap && layout.text_overflow_ellipsis) {
         apply_ellipsis_to_first_line(context, lines, runs, layout.content_width);

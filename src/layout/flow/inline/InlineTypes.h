@@ -39,6 +39,11 @@ struct InlineRun {
     // reader sees is a blank line under some headlines and not others, depending
     // on how the title happened to wrap (T-LAYOUT-INLINE-NOWRAP-1).
     bool no_break_before = false;
+    // A collapsible space: one ` ` token of text whose `white-space` collapses.
+    // CSS Text 3 §4.1.3 removes such a space at the start of a line and at the
+    // end of one, so the line builder has to know which runs they are; a
+    // preserved space (`pre`) is content and is never removed.
+    bool collapsible_space = false;
     // A zero-size placeholder records an out-of-flow child's position in the
     // line. It contributes neither ink, width nor baseline metrics.
     bool static_position = false;

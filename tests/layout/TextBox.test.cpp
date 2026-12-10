@@ -2,6 +2,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -9,8 +10,13 @@
 
 #include "core/ArenaAllocator.h"
 #include "core/dom/DomFactory.h"
+#include "core/dom/Element.h"
 #include "core/dom/Text.h"
+#include "layout/TreeBuilder.h"
 #include "layout/flow/TextLayoutUtils.h"
+#include "layout/flow/TextMeasurer.h"
+#include "style/compute/StyleEngine.h"
+#include "style/parser/CssParser.h"
 #include "style/types/ComputedStyle.h"
 #include "test_utils/TestGraphicsContext.h"
 
@@ -352,4 +358,223 @@ TEST(TextBoxLayoutTest, AppliesTextIndentToFirstLinePaint) {
 
     ASSERT_FALSE(context.draws.empty());
     EXPECT_GE(context.draws.front().x, 0.0f);
+}
+
+// ---------------------------------------------------------------------------
+// T-TEXT-WRAP-LEADING-SPACE-1: a wrapped line never starts with a space.
+//
+// The paragraphs are novinky.cz's, verbatim, no-break spaces included (the
+// article "Masivní a obří. Zahraniční média si všímají demonstrace na Letné",
+// 2026-11-15). The live page drew " na kritiku" and " 19:59": the line
+// builder wrapped BEFORE a space that did not fit, so the space moved to the
+// next line and pushed its first word right. CSS Text 3 §4.1.3: the space
+// hangs at the end of its line, and a collapsible space at either end of a
+// line takes no room.
+// ---------------------------------------------------------------------------
+namespace {
+
+// Lays out `<p>text</p>` through the real pipeline (CSS parser, cascade, tree
+// builder, block layout) in a viewport `width` wide and paints it.
+struct WrappedParagraph {
+    Hummingbird::Core::ArenaAllocator arena{8192};
+    Hummingbird::Core::ArenaPtr<Hummingbird::DOM::Element> body;
+    std::unique_ptr<Hummingbird::Layout::RenderObject> root;
+    DrawCaptureContext context;
+
+    WrappedParagraph(std::string_view text, std::string_view css) {
+        body = Hummingbird::DOM::DomFactory::create_element(arena, "body");
+        auto p = Hummingbird::DOM::DomFactory::create_element(arena, "p");
+        p->append_child(Hummingbird::DOM::DomFactory::create_text(arena, text));
+        body->append_child(std::move(p));
+        Hummingbird::Css::Parser parser(std::string("body, p { margin: 0; padding: 0; } ") + std::string(css));
+        auto sheet = parser.parse();
+        Hummingbird::Css::StyleEngine engine;
+        engine.apply(sheet, body.get());
+        root = Hummingbird::Layout::TreeBuilder().build(body.get());
+    }
+
+    void layout_and_paint(float width) {
+        context.draws.clear();
+        root->layout(context, Hummingbird::Layout::Rect{0, 0, width, 2000});
+        root->paint(context, {0.0f, 0.0f});
+    }
+
+    // The drawn words (spaces left out) of each line, top to bottom.
+    std::vector<std::vector<DrawCaptureContext::DrawCall>> lines() const {
+        std::vector<std::vector<DrawCaptureContext::DrawCall>> out;
+        std::vector<float> ys;
+        for (const auto& draw : context.draws) {
+            if (draw.text == " ") continue;
+            auto at = std::find(ys.begin(), ys.end(), draw.y);
+            if (at == ys.end()) {
+                ys.push_back(draw.y);
+                out.emplace_back();
+                at = ys.end() - 1;
+            }
+            out[static_cast<size_t>(at - ys.begin())].push_back(draw);
+        }
+        return out;
+    }
+
+    // Where `word` ends when drawn, by the same measurement the layout used.
+    float end_of(std::string_view word) {
+        for (const auto& draw : context.draws) {
+            if (draw.text == word) {
+                return draw.x + context.measure_text(draw.text, {}).width;
+            }
+        }
+        return -1.0f;
+    }
+};
+
+// Each line's leftmost word, and its x.
+float leftmost_word_x(const std::vector<DrawCaptureContext::DrawCall>& line) {
+    float x = line.front().x;
+    for (const auto& draw : line) x = std::min(x, draw.x);
+    return x;
+}
+
+float rightmost_word_end(const std::vector<DrawCaptureContext::DrawCall>& line, IGraphicsContext& context) {
+    float end = 0.0f;
+    for (const auto& draw : line) end = std::max(end, draw.x + context.measure_text(draw.text, {}).width);
+    return end;
+}
+
+// The novinky.cz perex, `<p data-dot="ogm-article-perex">`.
+constexpr std::string_view kNovinkyPerex =
+    "Nedělní demonstrace na podporu veřejnoprávních médií má ohlasy v\xC2\xA0zahraničí. S\xC2\xA0odkazem na "
+    "organizátory píší o\xC2\xA0statisících účastníků a\xC2\xA0poukazují na kritiku změny financování České "
+    "televize (ČT) a\xC2\xA0Českého rozhlasu (ČRo).";
+
+// The article's `<time>`, in the narrow byline column it wrapped in.
+constexpr std::string_view kNovinkyDate =
+    "Dnes 15.\xC2\xA0"
+    "11., 19:59";
+
+}  // namespace
+
+TEST(TextWrapTest, AWrappedLineOfTheNovinkyPerexStartsAtTheLeftEdge) {
+    WrappedParagraph page(kNovinkyPerex, "");
+    // Put the right edge just past "poukazují", closer than one space's width:
+    // the case where the space after it does not fit.
+    page.layout_and_paint(4000.0f);
+    const float edge = page.end_of("a\xC2\xA0poukazují") + 2.0f;
+    ASSERT_GT(edge, 2.0f) << "the perex did not paint 'a poukazují' as one word";
+
+    page.layout_and_paint(edge);
+    const auto lines = page.lines();
+    ASSERT_GE(lines.size(), 2u);
+    for (size_t i = 0; i < lines.size(); ++i) {
+        EXPECT_FLOAT_EQ(leftmost_word_x(lines[i]), 0.0f)
+            << "line " << i << " starting with '" << lines[i].front().text << "' is pushed right by a space";
+    }
+    EXPECT_EQ(lines[1].front().text, "na") << "the break is after 'poukazují'";
+}
+
+TEST(TextWrapTest, TheNovinkyDateWrapsWithoutALeadingSpace) {
+    WrappedParagraph page(kNovinkyDate, "");
+    page.layout_and_paint(4000.0f);
+    const float edge = page.end_of(
+                           "15.\xC2\xA0"
+                           "11.,") -
+                       page.end_of("Dnes") - page.context.measure_text(" ", {}).width + 2.0f;
+
+    page.layout_and_paint(edge);
+    const auto lines = page.lines();
+    ASSERT_EQ(lines.size(), 3u);
+    EXPECT_EQ(lines[2].front().text, "19:59");
+    for (size_t i = 0; i < lines.size(); ++i) {
+        EXPECT_FLOAT_EQ(leftmost_word_x(lines[i]), 0.0f) << "line " << i << " is pushed right by a space";
+    }
+}
+
+// The other end of the same rule: the space a wrapped line ends with takes no
+// room, so right-aligned text puts its last word at the edge, not a space's
+// width short of it.
+TEST(TextWrapTest, RightAlignedWrappedLinesEndAtTheEdge) {
+    WrappedParagraph page(kNovinkyPerex, "p { text-align: right; }");
+    constexpr float kWidth = 300.0f;
+    page.layout_and_paint(kWidth);
+    const auto lines = page.lines();
+    ASSERT_GE(lines.size(), 3u);
+    for (size_t i = 0; i + 1 < lines.size(); ++i) {
+        EXPECT_FLOAT_EQ(rightmost_word_end(lines[i], page.context), kWidth)
+            << "line " << i << " ends a trailing space short of the edge";
+    }
+}
+
+// T-TEXT-MISSING-SPACES-1: `letter-spacing` follows every character, the last
+// one of a word and the space included. The case is seznamzpravy.cz's author
+// line as the cascade computed it: `<span class="f_gy"><a>Radek Kedroň</a>`
+// under `.f_gx { font-size: .75rem; font-weight: 600; letter-spacing: 1.8px;
+// line-height: 1rem; text-transform: uppercase }` (the Montserrat webfont is
+// left out: the defect is in the spacing, not the face). Spacing only BETWEEN
+// a run's characters lost two of them at every word gap, 3px where Chrome has
+// 6.6px, and the live page read "RADEKKEDROŇ".
+TEST(TextBoxLayoutTest, LetterSpacingFollowsTheLastLetterOfAWordAndTheSpace) {
+    Hummingbird::Core::ArenaAllocator arena(4096);
+    auto body = Hummingbird::DOM::DomFactory::create_element(arena, "body");
+    auto div = Hummingbird::DOM::DomFactory::create_element(arena, "div");
+    div->set_attribute("class", "f_gx");
+    auto span = Hummingbird::DOM::DomFactory::create_element(arena, "span");
+    span->set_attribute("class", "f_gy");
+    auto link = Hummingbird::DOM::DomFactory::create_element(arena, "a");
+    link->append_child(Hummingbird::DOM::DomFactory::create_text(arena, "Radek Kedro\xC5\x88"));
+    span->append_child(std::move(link));
+    div->append_child(std::move(span));
+    body->append_child(std::move(div));
+
+    Hummingbird::Css::Parser parser(
+        "body, div { margin: 0; padding: 0; } "
+        ".f_gx { font-size: .75rem; font-weight: 600; letter-spacing: 1.8px; line-height: 1rem; "
+        "text-transform: uppercase; }");
+    auto sheet = parser.parse();
+    Hummingbird::Css::StyleEngine engine;
+    engine.apply(sheet, body.get());
+    auto root = Hummingbird::Layout::TreeBuilder().build(body.get());
+    ASSERT_NE(root, nullptr);
+
+    DrawCaptureContext context;
+    root->layout(context, Hummingbird::Layout::Rect{0, 0, 1280, 800});
+    root->paint(context, {0.0f, 0.0f});
+
+    // Letter-spaced text is drawn a character at a time: R A D E K, the
+    // space, K E D R O Ň.
+    ASSERT_EQ(context.draws.size(), 12u);
+    ASSERT_EQ(context.draws[4].text, "K");
+    ASSERT_EQ(context.draws[5].text, " ");
+    ASSERT_EQ(context.draws[6].text, "K");
+    Hummingbird::TextStyle twelve_px;
+    twelve_px.font_size = 12.0f;
+    const float k_width = context.measure_text("K", twelve_px).width;
+    const float space_width = context.measure_text(" ", twelve_px).width;
+    const float gap = context.draws[6].x - (context.draws[4].x + k_width);
+    EXPECT_FLOAT_EQ(gap, 1.8f + space_width + 1.8f)
+        << "the gap between the words is the spacing after K, the space, and the spacing after it";
+    // Inside a word nothing changes: one spacing between two letters.
+    EXPECT_FLOAT_EQ(context.draws[1].x - (context.draws[0].x + context.measure_text("R", twelve_px).width), 1.8f);
+}
+
+// One rule, one place: cutting text to a width and measuring the piece that was
+// cut go through the same walk, so they cannot disagree about where the letter
+// spacing goes (the rule used to live in four loops, T-REFACTOR-LETTER-SPACING-
+// WIDTH-1). The test font is 8px per BYTE at 16px, so "ň" is 16px wide; with
+// 2px spacing "aňb" advances 10 + 18 + 10.
+TEST(TextMeasurerTest, CuttingAndMeasuringAgreeAndNeverSplitACharacter) {
+    Hummingbird::Test::TestGraphicsContext context;
+    TextStyle style;
+    style.font_size = 16.0f;
+    Hummingbird::Layout::TextMeasurer measurer(context, style, 2.0f);
+    const std::string text = "a\xC5\x88" "b";
+
+    EXPECT_FLOAT_EQ(measurer.measure(text), 38.0f);
+    EXPECT_FLOAT_EQ(measurer.measure(" "), 10.0f) << "a space is followed by its spacing too";
+    EXPECT_EQ(measurer.fit_prefix(text, 9.9f), 0u);
+    EXPECT_EQ(measurer.fit_prefix(text, 10.0f), 1u);
+    EXPECT_EQ(measurer.fit_prefix(text, 27.9f), 1u) << "the two-byte character fits whole or not at all";
+    EXPECT_EQ(measurer.fit_prefix(text, 28.0f), 3u);
+    EXPECT_EQ(measurer.fit_prefix(text, 1000.0f), text.size());
+    for (float width : {0.0f, 12.0f, 30.0f, 38.0f}) {
+        EXPECT_LE(measurer.measure(text.substr(0, measurer.fit_prefix(text, width))), width);
+    }
 }
