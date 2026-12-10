@@ -1502,10 +1502,21 @@
         <div style="display: flex; width: 30px; border: 1px solid #b8c4d8; margin: 0 0 10px 0">
           <div style="word-wrap: break-word; background: #e6eefc">tři nejdelší slova</div>
         </div>
+        <p style="margin: 0 0 4px 0">4. The same 30px flex row with the property's standard name and
+          its other value, <code>overflow-wrap: anywhere</code> (green). This is the one place the two
+          values differ: here the narrowest the item can be IS one character, so it stays inside the
+          row's border and its words are cut into pieces that fit 30px.</p>
+        <div style="display: flex; width: 30px; border: 1px solid #b8c4d8; margin: 0 0 10px 0">
+          <div style="overflow-wrap: anywhere; background: #e3f4e3">tři nejdelší slova</div>
+        </div>
+        <p style="margin: 0 0 4px 0">5. The 160px box of row 2 written as
+          <code>overflow-wrap: anywhere</code>: it must look exactly like the blue box there.</p>
+        <div style="width: 160px; overflow-wrap: anywhere; background: #e3f4e3; border: 1px solid #b8c4d8; margin: 0 0 10px 0">aa Supercalifragilisticexpialidocious bb</div>
         <p class="note">Added in M10: <code>word-wrap: break-word</code> breaks inside a word only when
           the word is wider than a whole line, and does not make the box's minimum width one
-          character. Not yet: the property's standard name <code>overflow-wrap</code>, its value
-          <code>anywhere</code>, and <code>word-break</code> are not parsed.</p>
+          character. The standard name <code>overflow-wrap</code> is the same property, and its value
+          <code>anywhere</code> breaks the same way but does count for the minimum width (row 4).
+          Not yet: <code>word-break</code> is not parsed.</p>
       </div>
 
       <div class="card">
