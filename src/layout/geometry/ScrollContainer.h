@@ -91,6 +91,9 @@ inline std::optional<Rect> clip_rect_for(const Css::ComputedStyle* style, bool i
     // An absolutely-positioned descendant whose containing block is above a
     // STATIC box is not clipped by it (CSS 2.1 §11.1.1), and a push/pop clip
     // cannot express "except that subtree" — see T-PAINT-ABSOLUTE-ESCAPES-CLIP-1.
+    // The caller passes `has_escaping_absolute_descendant()`, which is exactly
+    // that and not "any absolute below": one positioned against a box inside
+    // this one stays inside the clip.
     if (style->position == Css::ComputedStyle::Position::Static && has_escaping_absolute) {
         return std::nullopt;
     }

@@ -209,8 +209,18 @@ public:
         return true;
     }
     ResourceRef background_image() const { return m_background_image; }
+    // Any out-of-flow box in this subtree, the box itself included. The WIDE
+    // question: "may something under here be painted far from where this box
+    // is?" (the off-screen cull asks it).
     void set_has_absolute_descendant(bool value) { m_has_absolute_descendant = value; }
     bool has_absolute_descendant() const { return m_has_absolute_descendant; }
+    // An `absolute` descendant whose containing block is ABOVE this box. The
+    // NARROW question, and the one a clip must ask: only such a box is exempt
+    // from this box's `overflow` (CSS 2.1 11.1.1). An absolute positioned
+    // against something inside this box is clipped with the rest of the
+    // content. Both flags are written by `apply_positioning`.
+    void set_has_escaping_absolute_descendant(bool value) { m_has_escaping_absolute_descendant = value; }
+    bool has_escaping_absolute_descendant() const { return m_has_escaping_absolute_descendant; }
 
     // How many times `layout()` has been entered since the last reset.
     //
@@ -553,5 +563,6 @@ protected:
     Rect m_visual_overflow{};
     ResourceRef m_background_image{};
     bool m_has_absolute_descendant = false;
+    bool m_has_escaping_absolute_descendant = false;
 };
 }  // namespace Hummingbird::Layout

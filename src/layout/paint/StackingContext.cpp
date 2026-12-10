@@ -242,8 +242,8 @@ std::optional<Visit> prepare(const RenderObject& node, const State& state, const
     // The box's own clip applies to its contents, never to itself: CSS clips a
     // container's CONTENT, so its border and background stay whole.
     visit.child_state.clip = state.clip;
-    if (const auto clip = Scroll::clip_rect_for(style, node.is_scroll_container(), node.has_absolute_descendant(),
-                                                absolute, viewport)) {
+    if (const auto clip = Scroll::clip_rect_for(style, node.is_scroll_container(),
+                                                node.has_escaping_absolute_descendant(), absolute, viewport)) {
         visit.child_state.clip = state.clip ? rect_intersection(*state.clip, *clip) : *clip;
     }
     // A fixed box hangs off the viewport, so an ancestor's overflow is not
