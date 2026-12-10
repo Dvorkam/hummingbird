@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -70,7 +71,15 @@ public:
     // style would dangle, a lookup through the node cannot. If that restyle
     // removed the pseudo-element, the box reads no style and lays out empty
     // until the rebuild drops it.
-    enum class GeneratedBox : uint8_t { None, Before, After };
+    //
+    // `BeforeText` / `AfterText` (T-CSS-GENERATED-CONTENT-TEXT-1) is the text
+    // run INSIDE a `::before` / `::after` box whose `content` is a string: the
+    // one child of that box, a `TextBox` with no DOM text node. Its text is
+    // the pseudo style's `content_text` and its style `content_text_style`
+    // (what a DOM text node inside the pseudo-element would compute to: the
+    // inherited properties, none of the box's padding, border or background),
+    // both read live through the originating element for the reason above.
+    enum class GeneratedBox : uint8_t { None, Before, After, BeforeText, AfterText };
     // Must run BEFORE the box is appended to a parent: `append_child` reads the
     // style to propagate the definite-width flag, and a `padding-top: 56.25%`
     // aspect box is exactly the kind of box that sets it.
@@ -79,6 +88,16 @@ public:
         m_generated = originating ? which : GeneratedBox::None;
     }
     GeneratedBox generated_box() const { return m_generated; }
+    // The string a `BeforeText` / `AfterText` box draws, white space not yet
+    // processed; null for every other box, and when a restyle without a
+    // rebuild took the pseudo-element or its string away.
+    const std::string* generated_text() const {
+        if (m_generated != GeneratedBox::BeforeText && m_generated != GeneratedBox::AfterText) {
+            return nullptr;
+        }
+        const auto* pseudo = pseudo_element_style();
+        return pseudo && pseudo->content == Css::ComputedStyle::Content::String ? &pseudo->content_text : nullptr;
+    }
     const DOM::Node* originating_element() const { return m_originating; }
 
     void append_child(std::unique_ptr<RenderObject> child) {
@@ -444,14 +463,23 @@ protected:
     // Set only on a `::before` / `::after` box; see `make_generated_box`.
     const DOM::Node* m_originating = nullptr;
     GeneratedBox m_generated = GeneratedBox::None;
-    const Css::ComputedStyle* generated_style() const {
+    // The `::before` / `::after` style this generated box (or the text in it)
+    // belongs to. The pointee is owned by the element's style, which the node
+    // keeps alive; `get_computed_style()` hands out the same kind of pointer.
+    const Css::ComputedStyle* pseudo_element_style() const {
         const auto style = m_originating->get_computed_style();
         if (!style) {
             return nullptr;
         }
-        // The pointee is owned by the element's style, which the node keeps
-        // alive; `get_computed_style()` hands out the same kind of pointer.
-        return (m_generated == GeneratedBox::Before ? style->before_style : style->after_style).get();
+        const bool before = m_generated == GeneratedBox::Before || m_generated == GeneratedBox::BeforeText;
+        return (before ? style->before_style : style->after_style).get();
+    }
+    const Css::ComputedStyle* generated_style() const {
+        const auto* pseudo = pseudo_element_style();
+        if (m_generated == GeneratedBox::Before || m_generated == GeneratedBox::After) {
+            return pseudo;
+        }
+        return pseudo ? pseudo->content_text_style.get() : nullptr;
     }
     RenderObject* m_parent = nullptr;
     std::vector<std::unique_ptr<RenderObject>> m_children;

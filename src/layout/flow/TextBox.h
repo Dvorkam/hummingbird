@@ -26,6 +26,11 @@ public:
     const std::string& rendered_text() const { return m_rendered_text; }
 
     const DOM::Text* get_dom_node() const { return static_cast<const DOM::Text*>(m_dom_node); }
+    // The text this box is made from, before white-space processing and
+    // `text-transform`: its DOM text node's, or, for the text of a `::before`
+    // / `::after` box (which has no node), the pseudo-element's `content`
+    // string. Read this, never `get_dom_node()->get_text()`.
+    const std::string& source_text() const;
 
     IInlineParticipant* as_inline_participant() override { return this; }
     const IInlineParticipant* as_inline_participant() const override { return this; }
