@@ -256,7 +256,21 @@
       .gc-fix { border: 1px solid #cbd5e1; padding: 8px; margin-top: 8px; background: #f8fafc; }
       .gc-fix::after { display: block; clear: both; height: 10px; background: #f59e0b; content: ""; }
       .gc-float { float: left; width: 60px; height: 48px; margin-right: 12px; background: #16a34a; }
-      .gc-text::before { content: "text"; }
+      .gt-crumb { border: 1px solid #cbd5e1; padding: 8px; background: #f8fafc; white-space: nowrap; }
+      .gt-crumb a:not(:last-child)::after { content: "\00BB"; display: inline-block; padding: 0 4px;
+                                            color: #64748b; }
+      .gt-tags span:not(:last-child)::after { content: " | "; color: #64748b; }
+      .gt-new::before { content: "new "; text-transform: uppercase; letter-spacing: 2px; color: #b45309;
+                        font-weight: bold; }
+      .gt-quote::before { content: "\201E"; }
+      .gt-quote::after { content: "\201C"; }
+      .gt-narrow { width: 220px; border: 1px solid #cbd5e1; padding: 8px; margin-top: 8px; background: #f8fafc; }
+      .gt-narrow span::after { content: " and these five words are generated"; color: #b45309; }
+      .gt-no-counter::before { content: counter(item); }
+      .gt-no-attr::before { content: attr(title); }
+      .gt-no-url::before { content: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12'%3E%3Crect width='12' height='12' fill='red'/%3E%3C/svg%3E"); }
+      .gt-no-quote::before { content: open-quote; }
+      .gt-no-mixed::before { content: "(" attr(title) ")"; }
       .dt-row { border: 1px solid #cbd5e1; padding: 8px; margin-top: 8px; background: #f8fafc; }
       .dt-table { display: table; border: 2px solid #6366f1; padding: 6px; background: #eef2ff; }
       .dt-float { float: left; width: 40px; height: 72px; margin-right: 8px; background: #16a34a; }
@@ -1484,12 +1498,44 @@
           <code>::after</code>: an empty 10px block with <code>clear: both</code>, so it starts below the
           float instead of beside it. (The frame would enclose the float even without it; this block
           already grows around floats.)</div>
-        <p><span class="gc-text">The word &ldquo;text&rdquo; does not appear before this sentence:</span>
-          generated TEXT is not supported yet, and a <code>::before</code> with text makes no box at all
-          rather than an empty one that looks handled.</p>
-        <p class="note">Added in M10: empty <code>::before</code> / <code>::after</code> boxes. Text,
-          counters and images in <code>content</code> are not rendered. A <code>display: table</code>
-          clearfix gets a box too now (next card).</p>
+        <p class="note">Added in M10: empty <code>::before</code> / <code>::after</code> boxes. A
+          <code>display: table</code> clearfix gets a box too (the <code>display: table</code> card), and
+          a string in <code>content</code> is drawn (next card).</p>
+      </div>
+
+      <div class="card">
+        <h2>Text in ::before and ::after</h2>
+        <p class="card-lead">A <code>::before</code> or <code>::after</code> whose <code>content</code> is
+          a string draws that string. novinky.cz and seznamzpravy.cz write their breadcrumb separators
+          this way (<code>a:not(:last-child)::after { content: "\00BB" }</code>), so the breadcrumb read
+          &ldquo;Novinky.czHistorieTank svobody&hellip;&rdquo; with nothing between the links.</p>
+        <div class="gt-crumb"><a href="#">Home</a><a href="#">History</a><a href="#">The tank that came
+          back</a></div>
+        <p>Above: three links and no text between them in the markup. The two &raquo; marks are each
+          link's <code>::after</code>, an inline-block with 4px of padding either side; the last link has
+          none.</p>
+        <p class="gt-tags"><span>Tags</span><span>separated</span><span>by</span><span>bars</span></p>
+        <p><span class="gt-new">in capitals and spaced out before this sentence is generated too:</span>
+          the string is <code>"new "</code>, and <code>text-transform</code> and
+          <code>letter-spacing</code> apply to it as to any text.
+          <span class="gt-quote">Quotation marks written as strings</span> work as well.</p>
+        <div class="gt-narrow"><span>These five words are typed</span></div>
+        <p>The amber half of the box above is one <code>::after</code> string; it wraps with the line it
+          is on.</p>
+        <p>Not supported, and each of the five words below must have NOTHING in front of it:
+          <span class="gt-no-counter">counter</span>,
+          <span class="gt-no-attr" title="TITLE">attr</span>,
+          <span class="gt-no-url">url</span>,
+          <span class="gt-no-quote">open-quote</span>,
+          <span class="gt-no-mixed" title="TITLE">mixed</span>.
+          Their <code>::before</code> asks for <code>counter(item)</code>, <code>attr(title)</code>, an
+          image, <code>open-quote</code> and <code>"(" attr(title) ")"</code>. None of those is rendered,
+          so the pseudo-element makes no box at all (and the log names the value) instead of drawing half
+          of it.</p>
+        <p class="note">Added in M10: string <code>content</code> in <code>::before</code> /
+          <code>::after</code>, with escapes (<code>"\00BB"</code>) and adjacent strings joined. Counters,
+          <code>attr()</code>, images (<code>url()</code>) and <code>open-quote</code> /
+          <code>close-quote</code> are not rendered.</p>
       </div>
 
       <div class="card">

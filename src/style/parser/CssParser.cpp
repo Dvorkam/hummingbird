@@ -2248,12 +2248,13 @@ bool Parser::consume_declaration(std::vector<Declaration>& decls) {
 
 // `content` keeps its value as SOURCE TEXT, strings re-quoted, because `Value`
 // carries a string as a bare identifier and `content: ""` must not read as
-// `content: none` or as an identifier nobody wrote. The apply hook classifies
-// the text; this only decides what to warn about. Everything but `""`,
-// `none`, `normal` and a `var()` is generated TEXT, counters or images, none of
-// which this engine renders yet, so it says so once per value: the declaration
-// is kept (it must still win the cascade over an earlier `content: ""`), but
-// the pseudo-element it styles generates no box.
+// `content: none` or as an identifier nobody wrote. The apply hook turns the
+// text into the computed value (`parse_content_value`); this only decides
+// what to warn about. Strings, `none`, `normal` and a `var()` are handled.
+// Everything else is `attr()`, a counter, an image or quotes, none of which
+// this engine renders, so it says so once per value, naming it: the
+// declaration is kept (it must still win the cascade over an earlier
+// `content: ""`), but the pseudo-element it styles generates no box.
 bool Parser::consume_content_declaration(Property property, std::vector<Declaration>& decls) {
     bool important = false;
     skip_whitespace_tokens();
@@ -2285,7 +2286,7 @@ bool Parser::consume_content_declaration(Property property, std::vector<Declarat
     if (text.empty()) {
         return true;
     }
-    if (ComputedStyle::content_from_text(text) == ComputedStyle::Content::Unsupported && !text.starts_with("var(") &&
+    if (parse_content_value(text).kind == ComputedStyle::Content::Unsupported && !text.starts_with("var(") &&
         m_unsupported_values.should_log(text)) {
         HB_LOG_WARN("[parser] Unsupported CSS value, its ::before/::after generates no box: content: " << text);
     }

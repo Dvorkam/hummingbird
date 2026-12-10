@@ -24,6 +24,15 @@ namespace Hummingbird::Layout {
 
 TextBox::TextBox(const DOM::Text* dom_node) : RenderObject(dom_node) {}
 
+const std::string& TextBox::source_text() const {
+    static const std::string kNoText;
+    if (const auto* node = get_dom_node()) {
+        return node->get_text();
+    }
+    const std::string* generated = generated_text();
+    return generated ? *generated : kNoText;
+}
+
 namespace {
 constexpr float kDefaultFontSizePx = 16.0f;
 
@@ -186,7 +195,7 @@ void TextBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
     const auto* style = get_computed_style();
     Insets insets = Metrics::compute_insets(style);
 
-    m_rendered_text = TextLayoutUtils::build_rendered_text(get_dom_node()->get_text(), style);
+    m_rendered_text = TextLayoutUtils::build_rendered_text(source_text(), style);
 
     m_lines.clear();
     m_line_widths.clear();
@@ -286,7 +295,7 @@ void TextBox::measure_inline(IGraphicsContext& context, const InlineMeasureConte
     m_inline_runs.clear();
     const auto* style = get_computed_style();
     float letter_spacing = style ? style->letter_spacing : 0.0f;
-    m_rendered_text = TextLayoutUtils::build_rendered_text(get_dom_node()->get_text(), style);
+    m_rendered_text = TextLayoutUtils::build_rendered_text(source_text(), style);
     if (style && style->whitespace == Css::ComputedStyle::WhiteSpace::Preserve) {
         layout(context, {{0.0f, 0.0f, InlineLayout::kInlineAtomicProbeWidth, 0.0f}});
         InlineRun run;

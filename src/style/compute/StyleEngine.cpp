@@ -700,16 +700,29 @@ std::shared_ptr<const ComputedStyle> compute_pseudo_element(const RuleIndex& ind
     MatchedDeclarations matched = collect_matched_properties(index, &element, pseudo);
     ComputedStyle style = finish_computed_style(build_style_from(matched, &element, &element_style, basis, pseudo),
                                                 /*is_element=*/true, &element_style, fonts, compatibility_warnings);
-    // `content: " "` in a block-level box: its line holds nothing but
-    // collapsible white space, which CSS 2.1 §16.6.1 removes, so the box is as
-    // empty as `content: ""`. In an inline box the space would show; that is
-    // text, and this slice generates no text.
-    if (style.content == ComputedStyle::Content::Whitespace && !ComputedStyle::is_inline_level(style.display) &&
-        style.whitespace != ComputedStyle::WhiteSpace::Preserve) {
+    // A string of nothing but collapsible white space (`content: " "`, the
+    // clearfix) in a box that is not `display: inline`: the box's own line
+    // holds only that white space, which CSS 2.1 §16.6.1 removes, so the box
+    // is as empty as `content: ""`. In an inline box the space joins the
+    // parent's line between two words and shows, so there it stays text.
+    if (style.content == ComputedStyle::Content::String && style.display != ComputedStyle::Display::Inline &&
+        style.whitespace != ComputedStyle::WhiteSpace::Preserve &&
+        style.content_text.find_first_not_of(" \t\n\r\f") == std::string::npos) {
         style.content = ComputedStyle::Content::EmptyString;
+        style.content_text.clear();
     }
-    if (style.content != ComputedStyle::Content::EmptyString || style.display == ComputedStyle::Display::None) {
+    const bool has_text = style.content == ComputedStyle::Content::String;
+    if ((!has_text && style.content != ComputedStyle::Content::EmptyString) ||
+        style.display == ComputedStyle::Display::None) {
         return nullptr;
+    }
+    if (has_text) {
+        // The style of the text inside the box: what a DOM text node there
+        // would get, which is the pseudo-element's inherited properties and
+        // no box properties of its own.
+        style.content_text_style = std::make_shared<const ComputedStyle>(
+            finish_computed_style(build_style_from({}, nullptr, &style, basis, PseudoElement::None),
+                                  /*is_element=*/false, &style, fonts, compatibility_warnings));
     }
     ++stats().pseudo_element_boxes;
     return std::make_shared<const ComputedStyle>(std::move(style));
