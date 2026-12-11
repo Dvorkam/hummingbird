@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "core/net/CookieJar.h"
+#include "core/net/FetchMetadata.h"
 #include "core/net/HttpCache.h"
 #include "core/net/IdentityPolicyStore.h"
 #include "core/net/RequestFilter.h"
@@ -89,7 +90,22 @@ public:
         // Full URL of the initiating document, for the Referer header. Empty for
         // a user-initiated navigation, which carries no referrer.
         std::string initiator_url;
+        // True when a user gesture in the initiating document caused this
+        // navigation (a link click, a form submit by key or button). It is what
+        // `Sec-Fetch-User: ?1` reports. Defaults to false so a future
+        // script-initiated navigation does not claim a gesture it did not
+        // have; a navigation with no initiator came from the browser's own UI
+        // and counts as user-activated regardless.
+        bool user_activated = false;
     };
+
+    // The `Accept-Language` value every request carries unless a page's own
+    // fetch() set one. Defaults to `Core::default_accept_language()`, the one
+    // owner of the value; settable so the app can apply a user setting and a
+    // test can pin it. Empty sends no header. Set it before the first request:
+    // redirect hops read it from transport threads.
+    void set_accept_language(std::string value) { accept_language_ = std::move(value); }
+    const std::string& accept_language() const { return accept_language_; }
 
     struct PendingResourceUpdate {
         ResourceType type;
@@ -248,7 +264,20 @@ private:
         // Cookie SameSite context evolves per hop; third-party filtering must
         // always remain relative to the original document.
         std::string filter_initiator_host;
+
+        // Fetch Metadata (`Sec-Fetch-Site`), accumulated over the hops so far:
+        // a chain that left the initiator's site stays cross-site even if it
+        // returns. Unset until the first hop computes it from
+        // `referrer_source`, which doubles as the initiator.
+        std::optional<Core::FetchSite> fetch_site;
+        // `Sec-Fetch-User`: this navigation came from a user gesture.
+        bool user_activated = false;
     };
+
+    // The chain a document navigation starts with. One place, because the
+    // primary request, the demo-site route and both stub fallbacks must not
+    // disagree about a navigation's method, initiator or cache policy.
+    static RedirectChain document_chain(const DocumentRequest& request);
 
     // The single choke point for network requests. `send_request`:
     //   - attaches the jar's Cookie header for `url`, recomputed per hop;
@@ -333,6 +362,7 @@ private:
     // business governing a fetch the page fires a minute later.
     std::atomic<CachePolicy> script_fetch_policy_{CachePolicy::Default};
 
+    std::string accept_language_ = Core::default_accept_language();
     RequestDeadlines deadlines_;
     // Null means the real steady clock; see set_deadline_clock.
     SteadyClock clock_;

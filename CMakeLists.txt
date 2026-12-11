@@ -121,6 +121,7 @@ add_library(Core STATIC
     src/core/BookmarkStore.cpp
     src/core/dom/DomFactory.cpp
     src/core/net/BrowserIdentity.cpp
+    src/core/net/FetchMetadata.cpp
     src/core/net/CacheControl.cpp
     src/core/net/Cookie.cpp
     src/core/net/Cors.cpp

@@ -1,6 +1,8 @@
 #pragma once
 
+#include <array>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace Hummingbird::Core {
@@ -26,6 +28,13 @@ struct IdentityHeader {
 // high-entropy `Sec-CH-UA-Full-Version-List` is withheld until an origin asks for
 // it via `Accept-CH` (T-NET-CLIENT-HINTS-1, not yet implemented).
 std::vector<IdentityHeader> identity_headers(IdentityMode mode, bool secure);
+
+// The names of the client-hint headers `identity_headers` emits on a secure
+// request. A redirect chain reuses the previous hop's header list, so a caller
+// that re-applies identity per hop removes these first: otherwise an
+// https -> http redirect carries the hints onto the insecure hop.
+inline constexpr std::array<std::string_view, 3> kClientHintHeaderNames = {"Sec-CH-UA", "Sec-CH-UA-Mobile",
+                                                                           "Sec-CH-UA-Platform"};
 
 // The honest default User-Agent (Transparent mode), for any path that needs a UA
 // outside the per-origin identity flow.

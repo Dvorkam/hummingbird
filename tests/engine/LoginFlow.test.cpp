@@ -7,10 +7,12 @@
 #include <string_view>
 
 #include "core/net/CookieJar.h"
+#include "core/net/HttpHeaders.h"
 #include "core/platform_api/INetwork.h"
 #include "core/platform_api/ResourceProviderFactory.h"
 #include "engine/forms/FormSubmission.h"
 #include "engine/resources/ResourceStore.h"
+#include "engine/tab/NavigationSource.h"
 #include "test_utils/HeadlessTabHarness.h"
 
 // Story 8.4.1 (T-HN-E2E-1): the CI-runnable end-to-end session test. A fixture
@@ -70,6 +72,8 @@ public:
     // The Cookie header the server saw for each path, so a test can prove a
     // request actually carried the session.
     std::map<std::string, std::string> received_cookie;
+    // Every request header the server saw, keyed "METHOD /path".
+    std::map<std::string, Hummingbird::Core::HttpHeaders> received_headers;
 
     void get(const std::string& url, std::function<void(NetworkResponse)> callback,
              const NetworkRequestOptions& options) override {
@@ -91,6 +95,7 @@ private:
                  std::function<void(NetworkResponse)> callback) {
         const std::string path = url_path(url);
         received_cookie[path] = std::string(options.headers.get("Cookie"));
+        received_headers[(is_post ? "POST " : "GET ") + path] = options.headers;
 
         NetworkResponse response;
         response.url = url;
@@ -234,4 +239,39 @@ TEST(LoginFlowHarnessTest, CommentPostIsRejectedWithoutASessionAndAcceptedWithOn
     EXPECT_TRUE(document_shows(*harness, "https://fixture.test/comment", "comment posted"));
     EXPECT_NE(net->received_cookie["/comment"].find("session=" + std::string(kToken)), std::string::npos)
         << "the authenticated comment POST carried the session cookie";
+}
+
+// Fetch Metadata through the real Tab (S073): the Tab is what knows whether a
+// navigation came from the browser's UI or from a gesture in the page, and the
+// server must be told the same thing either way — a search form submitted by
+// the user is `Sec-Fetch-User: ?1` from its own origin, not an anonymous POST.
+TEST(LoginFlowHarnessTest, TheServerIsToldWhereEachNavigationCameFrom) {
+    LoginFixtureNetwork* net = nullptr;
+    auto harness = make_harness(std::make_shared<CookieJar>(), &net);
+
+    // Address bar.
+    harness->navigate(kHome);
+    harness->tick();
+    const auto& typed = net->received_headers.at("GET /");
+    EXPECT_EQ(typed.get("Sec-Fetch-Site"), "none");
+    EXPECT_EQ(typed.get("Sec-Fetch-User"), "?1");
+    EXPECT_EQ(typed.get("Sec-Fetch-Mode"), "navigate");
+    EXPECT_EQ(typed.get("Sec-Fetch-Dest"), "document");
+    EXPECT_EQ(typed.get("Accept"), "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8");
+
+    // A link clicked in the loaded document.
+    harness->tab().navigate("https://fixture.test/login", Hummingbird::Engine::NavigationSource::Document);
+    harness->tick();
+    const auto& clicked = net->received_headers.at("GET /login");
+    EXPECT_EQ(clicked.get("Sec-Fetch-Site"), "same-origin");
+    EXPECT_EQ(clicked.get("Sec-Fetch-User"), "?1");
+
+    // The form on that page, submitted.
+    harness->tab().navigate(login_submission("acct=alice&pw=hunter2"));
+    harness->tick();
+    const auto& submitted = net->received_headers.at("POST /login");
+    EXPECT_EQ(submitted.get("Sec-Fetch-Site"), "same-origin");
+    EXPECT_EQ(submitted.get("Sec-Fetch-User"), "?1");
+    EXPECT_EQ(submitted.get("Sec-Fetch-Mode"), "navigate");
+    EXPECT_EQ(submitted.get("Origin"), "https://fixture.test");
 }

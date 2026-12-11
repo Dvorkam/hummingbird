@@ -679,7 +679,8 @@ TEST(FetchTest, ForbiddenRequestHeadersAreDroppedAndTheRestAreSent) {
     request.headers.set("Host", "internal.test");
     request.headers.set("Content-Length", "0");
     request.headers.set("Transfer-Encoding", "chunked");
-    request.headers.set("Sec-Fetch-Site", "same-origin");
+    request.headers.set("Sec-Fetch-Site", "none");
+    request.headers.set("Sec-Fetch-User", "?1");
     request.headers.set("Proxy-Authorization", "Basic eA==");
     request.headers.set("Cookie", "forged=1");
     request.headers.set("X-HTTP-Method-Override", "TRACE");
@@ -689,10 +690,13 @@ TEST(FetchTest, ForbiddenRequestHeadersAreDroppedAndTheRestAreSent) {
     ASSERT_EQ(got.failure, ScriptFetchFailure::None);
     ASSERT_EQ(fx.net->calls.size(), 1u);
     const auto& sent = fx.net->calls[0].headers;
-    for (const char* name : {"Host", "Content-Length", "Transfer-Encoding", "Sec-Fetch-Site", "Proxy-Authorization",
+    for (const char* name : {"Host", "Content-Length", "Transfer-Encoding", "Sec-Fetch-User", "Proxy-Authorization",
                              "Cookie", "X-HTTP-Method-Override"}) {
         EXPECT_FALSE(sent.contains(name)) << name << " reached the transport";
     }
+    // The engine writes its own Sec-Fetch-Site; the page's forged "none" (which
+    // would claim the user typed this URL) is not what goes out.
+    EXPECT_EQ(sent.get("Sec-Fetch-Site"), "same-origin");
     EXPECT_EQ(sent.get("X-Wanted"), "yes");
 }
 

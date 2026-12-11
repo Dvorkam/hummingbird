@@ -48,6 +48,7 @@ add_executable(HummingbirdTests
     core/CacheControl.test.cpp
     core/HttpCache.test.cpp
     core/BrowserIdentity.test.cpp
+    core/FetchMetadata.test.cpp
     core/IdentityPolicyStore.test.cpp
     core/Origin.test.cpp
     core/Referrer.test.cpp
@@ -115,6 +116,7 @@ add_executable(HummingbirdTests
     engine/DocumentInputController.test.cpp
     engine/DocumentPainter.test.cpp
     engine/ResourceLoader.test.cpp
+    engine/ResourceRequestHeaders.test.cpp
     engine/ScriptHost.test.cpp
     engine/ScriptController.test.cpp
     engine/TodoMvc.test.cpp
