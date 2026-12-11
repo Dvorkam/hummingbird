@@ -30,6 +30,7 @@
 #include "engine/document/DocumentModel.h"
 #include "engine/forms/FormControls.h"
 #include "engine/forms/FormSubmission.h"
+#include "test_utils/DdgChallengeCapture.h"
 
 namespace {
 using Hummingbird::DOM::Element;
@@ -90,10 +91,11 @@ private:
     DocumentModel model_;
 };
 
-constexpr std::string_view kTile0 = "image-check_80dbb8e3c60214dd0db866219aa08550";
-constexpr std::string_view kTile4 = "image-check_ff52c2d2cf8c0e166879e2805506e2c9";
-constexpr std::string_view kTile8 = "image-check_26d6dc152174a62dd26ffb51ca66a3dc";
-constexpr std::string_view kChallengeId = "0123456789abcdef0123456789abcdef";
+using Hummingbird::Test::DdgChallenge::kChallengeId;
+using Hummingbird::Test::DdgChallenge::kPageUrl;
+using Hummingbird::Test::DdgChallenge::kTile0;
+using Hummingbird::Test::DdgChallenge::kTile4;
+using Hummingbird::Test::DdgChallenge::kTile8;
 
 std::string challenge_token(Page& page) {
     const auto* ct = by_attribute(page.root(), "name", "ct");
@@ -107,7 +109,7 @@ TEST(FormDataSetDdgChallengeTest, WithNothingTickedOnlyTheTokenAndTheSubmitButto
     Page page(read_fixture("ddg/ddg_challenge.html"));
     const auto* button = by_attribute(page.root(), "name", "challenge-submit");
     ASSERT_NE(button, nullptr);
-    const auto submission = page.submit(button, "https://html.duckduckgo.com/html/");
+    const auto submission = page.submit(button, kPageUrl);
     ASSERT_TRUE(submission.has_value());
 
     EXPECT_EQ(submission->method, FormSubmitMethod::Post);
@@ -129,8 +131,7 @@ TEST(FormDataSetDdgChallengeTest, TickedTilesAreSentAsOnInTreeOrderBetweenTheTok
         ASSERT_NE(box, nullptr) << tile;
         box->set_attribute("checked", "");
     }
-    const auto submission = page.submit(by_attribute(page.root(), "name", "challenge-submit"),
-                                        "https://html.duckduckgo.com/html/");
+    const auto submission = page.submit(by_attribute(page.root(), "name", "challenge-submit"), kPageUrl);
     ASSERT_TRUE(submission.has_value());
     // The tiles have no `value`, so a ticked one is "on".
     EXPECT_EQ(submission->body, "ct=" + challenge_token(page) + "&" + std::string(kTile0) + "=on&" +
@@ -140,19 +141,15 @@ TEST(FormDataSetDdgChallengeTest, TickedTilesAreSentAsOnInTreeOrderBetweenTheTok
 
 TEST(FormDataSetDdgChallengeTest, ThePostGoesToTheFormsActionWithItsQueryKept) {
     Page page(read_fixture("ddg/ddg_challenge.html"));
-    const auto submission = page.submit(by_attribute(page.root(), "name", "challenge-submit"),
-                                        "https://html.duckduckgo.com/html/");
+    const auto submission = page.submit(by_attribute(page.root(), "name", "challenge-submit"), kPageUrl);
     ASSERT_TRUE(submission.has_value());
     // A POST keeps the action's own query (only GET replaces it): the
-    // challenge's parameters travel in the URL, the answers in the body.
-    EXPECT_EQ(submission->url.rfind("https://duckduckgo.com/anomaly.js?sv=html&cc=sre&st=1796991071&gk=", 0), 0u)
-        << submission->url;
-    EXPECT_NE(submission->url.find("&r=euw"), std::string::npos) << submission->url;
-    // Not asserted: the exact URL. The action embeds the user's query raw
-    // (`q=kachna zluta a+b&c`) and resolve_url keeps the spaces and the
-    // non-ASCII bytes as they are, where the URL Standard percent-encodes
-    // them; libcurl refuses a URL with a space (T-URL-PERCENT-ENCODE-1,
-    // Hermes). When that lands, pin the whole URL here.
+    // challenge's parameters travel in the URL, the answers in the body. The
+    // action embeds the user's search raw (`q=kachna zluta a+b&c`, with two
+    // non-ASCII letters); the URL Standard percent-encodes the spaces and the
+    // letters' UTF-8 bytes, without which libcurl refuses the URL and the
+    // answer never leaves (T-URL-PERCENT-ENCODE-1).
+    EXPECT_EQ(submission->url, Hummingbird::Test::DdgChallenge::kSubmitUrl);
 }
 
 // ---- One fixture per rule ----
