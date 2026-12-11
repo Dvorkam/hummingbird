@@ -1559,8 +1559,20 @@
             </div>
           </div>
         </div>
+        <p style="margin: 0 0 4px 0">5. Three <code>flex: 1</code> cards whose longest words differ
+          (novinky.cz's top stories): the three coloured cards are <strong>equally wide</strong>, about
+          147px each. Before the fix each card started from its own longest word, so the middle one
+          was far wider (119 / 202 / 119 here; 309.9 / 316.3 / 309.9 on the page, where Chrome has 312
+          each).</p>
+        <div class="fx-cards" style="display: flex; width: 520px; border: 1px solid #b8c4d8; margin: 0 0 10px 0">
+          <div style="flex: 1 1; margin-right: 20px; background: #f0d9a8">short</div>
+          <div style="flex: 1 1; margin: 0 20px; background: #d9c0f0"><span style="display: inline-block;
+            width: 120px; height: 10px; background: #96c"></span> a 120px word</div>
+          <div style="flex: 1 1; margin-left: 20px; background: #e6eefc">short</div>
+        </div>
         <p class="note">Added in M10: a flex item's base size is its max-content width as measured, not
-          as read back from whatever layout last touched the item.</p>
+          as read back from whatever layout last touched the item; free space is shared out from the
+          base size and an item's minimum is applied afterwards (case 5).</p>
       </div>
 
       <div class="card">
@@ -1925,11 +1937,20 @@
           yellow float is the <strong>full 150px</strong> and the text wraps inside it, not narrower
           than its own limit.</p>
         <div class="fs-row"><div class="fs-max">Wraps at the float's own max-width of 150 pixels.</div></div>
-        <p class="note">Added in M10: auto-width floats shrink to fit. Not yet: a floated
-          <code>display: grid</code> still fills its block (T-LAYOUT-GRID-FLOAT-SHRINK-TO-FIT-1), and a
-          float written in the middle of a line of text still starts a new line
-          (T-LAYOUT-FLOAT-MID-LINE-BREAK-1); and a picture with <code>max-width: 100%</code> still holds
-          a float as wide as the picture's own width (T-LAYOUT-COMPRESSIBLE-REPLACED-MIN-CONTENT-1).</p>
+        <p class="note">8. A 512px picture with <code>max-width: 100%</code> in a float, once on its
+          own and once inside a link: each yellow float is the <strong>full 330px</strong> of the grey
+          block and the picture shrinks to fit it. Before the fix each float was as wide as the
+          picture and ran out of the block, cut off at its right edge.</p>
+        <div class="fs-row"><div class="fs-long"><img src="assets/icons/hummingbird-256.png" width="512"
+          height="40" style="max-width: 100%; display: block; object-fit: cover" alt="picture in a float"></div></div>
+        <div class="fs-row"><div class="fs-long"><a href="https://example.dev/"><img
+          src="assets/icons/hummingbird-256.png" width="512" height="40" style="max-width: 100%; object-fit: cover"
+          alt="picture in a link in a float"></a></div></div>
+        <p class="note">Added in M10: auto-width floats shrink to fit, and a picture with a percentage
+          <code>width</code> or <code>max-width</code> does not hold one open (case 8; the same in a
+          table cell). Not yet: a floated <code>display: grid</code> still fills its block
+          (T-LAYOUT-GRID-FLOAT-SHRINK-TO-FIT-1), and a float written in the middle of a line of text
+          still starts a new line (T-LAYOUT-FLOAT-MID-LINE-BREAK-1).</p>
       </div>
 
       <div class="card">
