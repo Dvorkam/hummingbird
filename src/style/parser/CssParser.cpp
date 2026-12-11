@@ -2213,6 +2213,16 @@ bool Parser::consume_pending_substitution_declaration(Property property, std::st
     if (text.empty()) {
         return false;
     }
+    if (PropertyRegistry::has_legacy_keywords(property_name)) {
+        // The substituted text is re-read as the STANDARD property, which does
+        // not know the legacy keywords, so `-webkit-box-orient: var(--o)`
+        // could only ever fail. Dropped here, where it can be named.
+        const std::string dropped = std::string(property_name) + ": " + excerpt_for_log(text);
+        if (m_unsupported_values.should_log(dropped)) {
+            HB_LOG_WARN("[parser] Unsupported CSS value, declaration dropped: " << dropped);
+        }
+        return true;
+    }
     const ValueSink out{decls, important};
     for (const Property target : substitution_targets(property)) {
         out.emit(target, Value::pending_substitution(property, text));
@@ -2259,6 +2269,31 @@ bool Parser::drops_unusable_value(std::string_view property_name, const std::vec
     });
     if (!unusable) {
         return false;
+    }
+    const std::string text = std::string(property_name) + ": " + source_between(value_start, value_end);
+    if (m_unsupported_values.should_log(text)) {
+        HB_LOG_WARN("[parser] Unsupported CSS value, declaration dropped: " << text);
+    }
+    return true;
+}
+
+// A `-webkit-box-*` property the Compatibility Standard maps onto a flex
+// property (`-webkit-box-orient` onto `flex-direction`) writes its value in
+// the 2009 keywords. The property name already resolved to the flex property;
+// this turns the keyword into that property's own (`vertical` to `column`), so
+// the cascade and the appliers only ever see the standard pair. A keyword the
+// legacy property does not have makes the declaration invalid: dropped, named
+// once, and the declaration before it stands.
+bool Parser::drops_unknown_legacy_keyword(std::string_view property_name, std::vector<Value>& values,
+                                          size_t value_start, size_t value_end) {
+    if (!PropertyRegistry::has_legacy_keywords(property_name)) {
+        return false;
+    }
+    if (values.size() == 1 && values.front().type == Value::Type::Identifier) {
+        if (const auto standard = PropertyRegistry::legacy_keyword(property_name, values.front().ident)) {
+            values.front().ident = std::string(*standard);
+            return false;
+        }
     }
     const std::string text = std::string(property_name) + ": " + source_between(value_start, value_end);
     if (m_unsupported_values.should_log(text)) {
@@ -2380,6 +2415,9 @@ bool Parser::consume_declaration(std::vector<Declaration>& decls) {
         return true;
     }
     if (drops_unknown_color(property, property_name, values, value_start, value_end)) {
+        return true;
+    }
+    if (drops_unknown_legacy_keyword(property_name, values, value_start, value_end)) {
         return true;
     }
 

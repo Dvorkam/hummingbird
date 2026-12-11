@@ -76,6 +76,11 @@ static constexpr std::string_view ContentBox = "content-box";
 static constexpr std::string_view BorderBox = "border-box";
 static constexpr std::string_view Flex = "flex";
 static constexpr std::string_view InlineFlex = "inline-flex";
+// The display keywords of the Compatibility Standard (§3.4.5).
+static constexpr std::string_view WebkitFlex = "-webkit-flex";
+static constexpr std::string_view WebkitInlineFlex = "-webkit-inline-flex";
+static constexpr std::string_view WebkitBox = "-webkit-box";
+static constexpr std::string_view WebkitInlineBox = "-webkit-inline-box";
 static constexpr std::string_view Grid = "grid";
 static constexpr std::string_view Table = "table";
 static constexpr std::string_view InlineTable = "inline-table";

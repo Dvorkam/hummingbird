@@ -139,6 +139,7 @@ enum class ApplyHook : std::uint8_t {
     apply_object_fit,
     apply_noop,
     apply_content,
+    apply_line_clamp,
     Count,  // Sentinel: number of applier hooks. Keep last.
 };
 

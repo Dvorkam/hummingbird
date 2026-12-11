@@ -276,6 +276,12 @@ HB_CSS_PROPERTY(TransformOrigin, TransformOrigin, "transform-origin", "transform
                 ApplyHook::apply_noop, PropertyFlags::None)
 HB_CSS_PROPERTY(TextShadow, TextShadow, "text-shadow", "text-shadow", ParserHook::parse_box_shadow,
                 ApplyHook::apply_text_shadow, PropertyFlags::Inherited)
+// `-webkit-line-clamp` is read by ONE rule so far: a `display: -webkit-box`
+// that carries it stays a block container instead of becoming a flex container
+// (`StyleEngine`'s `legacy_box_is_line_clamp_block`). Clamping the lines is
+// T-CSS-LINE-CLAMP-1 and is not done here; the hook applies nothing.
+HB_CSS_PROPERTY(WebkitLineClamp, WebkitLineClamp, "-webkit-line-clamp", "-webkit-line-clamp",
+                ParserHook::parse_length_number, ApplyHook::apply_line_clamp, PropertyFlags::LayoutAffecting)
 
 // Alias property names that map to canonical entries
 HB_CSS_PROPERTY_ALIAS(BoxSizing, WebkitBoxSizing, "-webkit-box-sizing", "box-sizing", ParserHook::parse_identifier,
@@ -330,3 +336,47 @@ HB_CSS_PROPERTY_ALIAS(TextOverflow, OTextOverflow, "-o-text-overflow", "text-ove
                       ApplyHook::apply_text_overflow, PropertyFlags::LayoutAffecting)
 HB_CSS_PROPERTY_ALIAS(TextOverflow, MsTextOverflow, "-ms-text-overflow", "text-overflow", ParserHook::parse_identifier,
                       ApplyHook::apply_text_overflow, PropertyFlags::LayoutAffecting)
+
+// Legacy-prefixed flexbox, CSS Compatibility Standard (compat.spec.whatwg.org).
+//
+// §3.4.1 "legacy name aliases": the same property under its `-webkit-` name,
+// same grammar, one cascade slot. `-webkit-align-self` and
+// `-webkit-align-content` are in that table too and join this list when the
+// properties they name exist (T-CSS-ALIGN-SELF-1).
+HB_CSS_PROPERTY_ALIAS(Flex, WebkitFlex, "-webkit-flex", "flex", ParserHook::parse_flex_shorthand,
+                      ApplyHook::apply_flex_grow, PropertyFlags::LayoutAffecting)
+HB_CSS_PROPERTY_ALIAS(FlexBasis, WebkitFlexBasis, "-webkit-flex-basis", "flex-basis", ParserHook::parse_length_auto,
+                      ApplyHook::apply_flex_basis, PropertyFlags::LayoutAffecting)
+HB_CSS_PROPERTY_ALIAS(FlexDirection, WebkitFlexDirection, "-webkit-flex-direction", "flex-direction",
+                      ParserHook::parse_identifier, ApplyHook::apply_flex_direction, PropertyFlags::LayoutAffecting)
+HB_CSS_PROPERTY_ALIAS(FlexFlow, WebkitFlexFlow, "-webkit-flex-flow", "flex-flow", ParserHook::parse_flex_flow_shorthand,
+                      ApplyHook::apply_flex_direction, PropertyFlags::LayoutAffecting)
+HB_CSS_PROPERTY_ALIAS(FlexGrow, WebkitFlexGrow, "-webkit-flex-grow", "flex-grow", ParserHook::parse_length_number,
+                      ApplyHook::apply_flex_grow, PropertyFlags::LayoutAffecting)
+HB_CSS_PROPERTY_ALIAS(FlexShrink, WebkitFlexShrink, "-webkit-flex-shrink", "flex-shrink",
+                      ParserHook::parse_length_number, ApplyHook::apply_flex_shrink, PropertyFlags::LayoutAffecting)
+HB_CSS_PROPERTY_ALIAS(FlexWrap, WebkitFlexWrap, "-webkit-flex-wrap", "flex-wrap", ParserHook::parse_identifier,
+                      ApplyHook::apply_flex_wrap, PropertyFlags::LayoutAffecting)
+HB_CSS_PROPERTY_ALIAS(JustifyContent, WebkitJustifyContent, "-webkit-justify-content", "justify-content",
+                      ParserHook::parse_identifier, ApplyHook::apply_justify_content, PropertyFlags::LayoutAffecting)
+HB_CSS_PROPERTY_ALIAS(AlignItems, WebkitAlignItems, "-webkit-align-items", "align-items", ParserHook::parse_identifier,
+                      ApplyHook::apply_align_items, PropertyFlags::LayoutAffecting)
+HB_CSS_PROPERTY_ALIAS(Order, WebkitOrder, "-webkit-order", "order", ParserHook::parse_length_number,
+                      ApplyHook::apply_order, PropertyFlags::LayoutAffecting)
+// §3.4.4 "property mappings": the 2009 box model's properties, each mapped onto
+// the flex property that took its place. The two that take a number share the
+// target's grammar. The three that take keywords have keywords of their own
+// (`vertical`, `justify`, `start`): `PropertyRegistry::legacy_keyword` holds
+// that translation and the parser applies it, so what reaches the cascade is
+// already the standard property with a standard value.
+// `-webkit-box-direction` is not in the standard's table and stays unknown.
+HB_CSS_PROPERTY_ALIAS(FlexDirection, WebkitBoxOrient, "-webkit-box-orient", "flex-direction",
+                      ParserHook::parse_identifier, ApplyHook::apply_flex_direction, PropertyFlags::LayoutAffecting)
+HB_CSS_PROPERTY_ALIAS(JustifyContent, WebkitBoxPack, "-webkit-box-pack", "justify-content",
+                      ParserHook::parse_identifier, ApplyHook::apply_justify_content, PropertyFlags::LayoutAffecting)
+HB_CSS_PROPERTY_ALIAS(AlignItems, WebkitBoxAlign, "-webkit-box-align", "align-items", ParserHook::parse_identifier,
+                      ApplyHook::apply_align_items, PropertyFlags::LayoutAffecting)
+HB_CSS_PROPERTY_ALIAS(FlexGrow, WebkitBoxFlex, "-webkit-box-flex", "flex-grow", ParserHook::parse_length_number,
+                      ApplyHook::apply_flex_grow, PropertyFlags::LayoutAffecting)
+HB_CSS_PROPERTY_ALIAS(Order, WebkitBoxOrdinalGroup, "-webkit-box-ordinal-group", "order",
+                      ParserHook::parse_length_number, ApplyHook::apply_order, PropertyFlags::LayoutAffecting)

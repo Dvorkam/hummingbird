@@ -403,43 +403,6 @@ void apply_opacity_value(ComputedStyle& style, const Value& value) {
     style.opacity = std::clamp(opacity, 0.0f, 1.0f);
 }
 
-// Every `display` keyword this engine parses, in one table. The table family
-// is here in full (CSS 2.1 §17.2), each as a value of its own: whether a box
-// can honour `table-cell` is layout's question, and it can only ask it if the
-// cascade did not answer "block" first (T-CSS-DISPLAY-TABLE-VALUE-1).
-std::optional<ComputedStyle::Display> display_keyword(std::string_view ident) {
-    struct Keyword {
-        std::string_view name;
-        ComputedStyle::Display display;
-    };
-    static constexpr Keyword kKeywords[] = {
-        {ValueNames::None, ComputedStyle::Display::None},
-        {ValueNames::Inline, ComputedStyle::Display::Inline},
-        {ValueNames::InlineBlock, ComputedStyle::Display::InlineBlock},
-        {ValueNames::ListItem, ComputedStyle::Display::ListItem},
-        {ValueNames::Block, ComputedStyle::Display::Block},
-        {ValueNames::Flex, ComputedStyle::Display::Flex},
-        {ValueNames::InlineFlex, ComputedStyle::Display::InlineFlex},
-        {ValueNames::Grid, ComputedStyle::Display::Grid},
-        {ValueNames::Table, ComputedStyle::Display::Table},
-        {ValueNames::InlineTable, ComputedStyle::Display::InlineTable},
-        {ValueNames::TableRowGroup, ComputedStyle::Display::TableRowGroup},
-        {ValueNames::TableHeaderGroup, ComputedStyle::Display::TableHeaderGroup},
-        {ValueNames::TableFooterGroup, ComputedStyle::Display::TableFooterGroup},
-        {ValueNames::TableRow, ComputedStyle::Display::TableRow},
-        {ValueNames::TableCell, ComputedStyle::Display::TableCell},
-        {ValueNames::TableColumnGroup, ComputedStyle::Display::TableColumnGroup},
-        {ValueNames::TableColumn, ComputedStyle::Display::TableColumn},
-        {ValueNames::TableCaption, ComputedStyle::Display::TableCaption},
-    };
-    const auto* match = std::find_if(std::begin(kKeywords), std::end(kKeywords),
-                                     [&](const Keyword& keyword) { return keyword.name == ident; });
-    if (match == std::end(kKeywords)) {
-        return std::nullopt;
-    }
-    return match->display;
-}
-
 bool apply_display_value(ComputedStyle& style, const Value& value, const DOM::Element* element) {
     if (value.type != Value::Type::Identifier) {
         return false;
@@ -658,6 +621,56 @@ void apply_grid_property(Property property, ComputedStyle& style, const Value& v
 }
 
 }  // namespace
+
+// Every `display` keyword this engine parses, in one table. The table family
+// is here in full (CSS 2.1 §17.2), each as a value of its own: whether a box
+// can honour `table-cell` is layout's question, and it can only ask it if the
+// cascade did not answer "block" first (T-CSS-DISPLAY-TABLE-VALUE-1).
+std::optional<ComputedStyle::Display> display_keyword(std::string_view ident) {
+    struct Keyword {
+        std::string_view name;
+        ComputedStyle::Display display;
+    };
+    static constexpr Keyword kKeywords[] = {
+        {ValueNames::None, ComputedStyle::Display::None},
+        {ValueNames::Inline, ComputedStyle::Display::Inline},
+        {ValueNames::InlineBlock, ComputedStyle::Display::InlineBlock},
+        {ValueNames::ListItem, ComputedStyle::Display::ListItem},
+        {ValueNames::Block, ComputedStyle::Display::Block},
+        {ValueNames::Flex, ComputedStyle::Display::Flex},
+        {ValueNames::InlineFlex, ComputedStyle::Display::InlineFlex},
+        // CSS Compatibility Standard §3.4.5: the prefixed keywords current
+        // browsers still read. `-webkit-flex` is `flex` under its 2012 name.
+        // `-webkit-box` is the 2009 box model, which the standard maps onto
+        // flex as well; the one case that is NOT a flex container is decided
+        // after the cascade (`StyleEngine`'s `legacy_box_is_line_clamp_block`).
+        {ValueNames::WebkitFlex, ComputedStyle::Display::Flex},
+        {ValueNames::WebkitInlineFlex, ComputedStyle::Display::InlineFlex},
+        {ValueNames::WebkitBox, ComputedStyle::Display::Flex},
+        {ValueNames::WebkitInlineBox, ComputedStyle::Display::InlineFlex},
+        {ValueNames::Grid, ComputedStyle::Display::Grid},
+        {ValueNames::Table, ComputedStyle::Display::Table},
+        {ValueNames::InlineTable, ComputedStyle::Display::InlineTable},
+        {ValueNames::TableRowGroup, ComputedStyle::Display::TableRowGroup},
+        {ValueNames::TableHeaderGroup, ComputedStyle::Display::TableHeaderGroup},
+        {ValueNames::TableFooterGroup, ComputedStyle::Display::TableFooterGroup},
+        {ValueNames::TableRow, ComputedStyle::Display::TableRow},
+        {ValueNames::TableCell, ComputedStyle::Display::TableCell},
+        {ValueNames::TableColumnGroup, ComputedStyle::Display::TableColumnGroup},
+        {ValueNames::TableColumn, ComputedStyle::Display::TableColumn},
+        {ValueNames::TableCaption, ComputedStyle::Display::TableCaption},
+    };
+    const auto* match = std::find_if(std::begin(kKeywords), std::end(kKeywords),
+                                     [&](const Keyword& keyword) { return keyword.name == ident; });
+    if (match == std::end(kKeywords)) {
+        return std::nullopt;
+    }
+    return match->display;
+}
+
+bool is_legacy_box_keyword(std::string_view ident) {
+    return ident == ValueNames::WebkitBox || ident == ValueNames::WebkitInlineBox;
+}
 
 bool apply_layout_property(Property property, const Value& value, ComputedStyle& style,
                            StyleDefaults::StyleOverrides& overrides, Context& context) {
