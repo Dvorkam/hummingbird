@@ -46,7 +46,8 @@ std::string ResourceSecurityPolicy::build_tls_error_body(std::string_view url) {
     <p>Hummingbird could not verify the TLS certificate for:</p>
     <p><code>)HTML";
     // Escaped: this page renders as the failed URL's own document, so a URL
-    // carrying `<script>` (resolve_url does not percent-encode) ran in that
+    // carrying `<script>` (resolve_url leaves a fragment as written,
+    // T-URL-FRAGMENT-ENCODE-1) ran in that
     // origin -- any https host with a bad certificate became an XSS target
     // for whoever could get the user to click a link to it.
     body += NetworkErrorPage::escape_html(url);
