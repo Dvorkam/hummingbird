@@ -19,6 +19,7 @@
 #include "core/net/FetchMetadata.h"
 #include "core/net/HttpCache.h"
 #include "core/net/IdentityPolicyStore.h"
+#include "core/net/Referrer.h"
 #include "core/net/RequestFilter.h"
 #include "core/platform_api/IImageDecoder.h"
 #include "core/platform_api/INetwork.h"
@@ -106,6 +107,32 @@ public:
     // redirect hops read it from transport threads.
     void set_accept_language(std::string value) { accept_language_ = std::move(value); }
     const std::string& accept_language() const { return accept_language_; }
+
+    // The referrer policy of the document at `document_url`, which governs the
+    // `Referer` (and a form POST's `Origin`) of every request that document
+    // initiates: its subresources, its fetch() calls, and navigations away
+    // from it.
+    //
+    // The loader records it from the document response's `Referrer-Policy`
+    // header by itself. This setter is for the half it cannot see: a
+    // `<meta name="referrer">` in the markup, which the document layer parses
+    // (Core::parse_meta_referrer_content) and reports here BEFORE it requests
+    // the document's subresources. It replaces the header's policy, as in HTML.
+    // A URL that is not the document the loader last delivered is ignored: a
+    // late call for a page already navigated away from must not relabel the
+    // current one.
+    void set_document_referrer_policy(std::string_view document_url, Core::ReferrerPolicy policy);
+    // What applies to requests initiated by the document at `document_url`:
+    // the recorded policy when that is the document the loader last delivered,
+    // the default (`strict-origin-when-cross-origin`) for any other URL.
+    Core::ReferrerPolicy referrer_policy_for(std::string_view document_url) const;
+    // The current document changed its own URL without being replaced:
+    // `history.pushState` / `replaceState`, a popstate traversal, a fragment
+    // change. Its policy must follow it — requests name the document by the
+    // URL it has NOW, and a single-page app that pushed one route would
+    // otherwise be back on the default policy for the rest of its life. Called
+    // by the Tab wherever it moves the document's URL in place.
+    void note_same_document_url(std::string_view url);
 
     struct PendingResourceUpdate {
         ResourceType type;
@@ -208,6 +235,11 @@ private:
         // so a chain that crosses origins re-applies the referrer policy at every
         // hop instead of forwarding a stale header (parallels the Cookie recompute).
         std::string referrer_source;
+        // The initiating document's referrer policy. A redirect response that
+        // carries its own `Referrer-Policy` replaces it for the hops after it
+        // (Fetch, HTTP-redirect fetch: "set request's referrer policy on
+        // redirect").
+        Core::ReferrerPolicy referrer_policy = Core::kDefaultReferrerPolicy;
 
         // CORS state for the chain (story 9.2.3). Carried per hop for the same
         // reason the Cookie header is: a chain can cross origins, and a check
@@ -277,7 +309,15 @@ private:
     // The chain a document navigation starts with. One place, because the
     // primary request, the demo-site route and both stub fallbacks must not
     // disagree about a navigation's method, initiator or cache policy.
-    static RedirectChain document_chain(const DocumentRequest& request);
+    RedirectChain document_chain(const DocumentRequest& request) const;
+
+    // The one way a document reaches the Tab. `served_headers` are the response
+    // headers of a document a server answered with, and null for one the engine
+    // produced itself (about:bookmarks, an error page, a failed navigation).
+    // Either way the referrer-policy record is replaced: from the headers, or
+    // with the default.
+    void deliver_document(const Core::HttpHeaders* served_headers, std::string url, std::string body, bool success,
+                          std::string effective_url = {}, NetworkError error = NetworkError::None);
 
     // The single choke point for network requests. `send_request`:
     //   - attaches the jar's Cookie header for `url`, recomputed per hop;
@@ -363,6 +403,25 @@ private:
     std::atomic<CachePolicy> script_fetch_policy_{CachePolicy::Default};
 
     std::string accept_language_ = Core::default_accept_language();
+
+    // The current document and its referrer policy. Keyed by URL rather than
+    // being a bare "current policy" so that a request naming any other
+    // document as its initiator gets the default instead of a neighbour's
+    // policy. Written from transport threads (the document response) and the
+    // main thread (the meta tag), read from both.
+    struct DocumentReferrerPolicy {
+        std::string url;
+        std::string effective_url;
+        // Where a same-document navigation has since moved it (pushState ...).
+        std::string same_document_url;
+        Core::ReferrerPolicy policy = Core::kDefaultReferrerPolicy;
+
+        bool names(std::string_view key) const {
+            return key == url || key == effective_url || key == same_document_url;
+        }
+    };
+    mutable std::mutex document_policy_mutex_;
+    DocumentReferrerPolicy document_policy_;
     RequestDeadlines deadlines_;
     // Null means the real steady clock; see set_deadline_clock.
     SteadyClock clock_;

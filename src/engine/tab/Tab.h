@@ -208,6 +208,7 @@ private:
     // one. Must be called before begin_navigation_session switches the URL.
     std::string initiator_host_for(NavigationSource source) const;
     std::string initiator_url_for(NavigationSource source) const;
+    void update_same_document_url(std::string_view url);
     void consume_pending_resources(IGraphicsContext& graphics, const Layout::Rect& viewport);
     // Settles fetches whose responses arrived since the last tick (9.1.1). Runs
     // on the main thread; the transport only ever enqueues. Takes the graphics
