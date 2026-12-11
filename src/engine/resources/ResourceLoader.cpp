@@ -5,13 +5,18 @@
 #include <functional>
 #include <optional>
 #include <ostream>
+#include <string>
+#include <string_view>
 #include <utility>
 
 #include "core/BookmarkStore.h"
 #include "core/net/FetchMetadata.h"
+#include "core/net/HttpHeaders.h"
 #include "core/net/Referrer.h"
 #include "core/utils/DataUrl.h"
+#include "core/utils/EnvFlags.h"
 #include "core/utils/Log.h"
+#include "core/utils/StringUtils.h"
 #include "core/utils/Timing.h"
 #include "core/utils/Url.h"
 #include "engine/resources/NetworkErrorPage.h"
@@ -94,6 +99,44 @@ Core::RequestDestination filter_destination_for(ResourceType type) {
             break;
     }
     return Core::RequestDestination::Document;
+}
+
+// `HB_DEBUG_NETWORK_HOPS=1`: one INFO line per hop of every request chain,
+// with the status, the Location, and the NAMES of the cookies sent and set.
+// Names only: values are credentials, and a debug log is the file that gets
+// pasted into a report. Added when www.seznam.cz began bouncing us through
+// its cookie check (`/` -> `/?cwtkn=...` -> `/`) and the question was which
+// hop set what and whether it came back.
+bool network_hops_traced() {
+    static const bool enabled = Core::Utils::env_truthy("HB_DEBUG_NETWORK_HOPS");
+    return enabled;
+}
+
+// The cookie names in a Cookie header ("a=1; b=2" -> "a,b").
+std::string cookie_header_names(std::string_view header) {
+    std::string names;
+    size_t start = 0;
+    while (start < header.size()) {
+        size_t end = header.find(';', start);
+        if (end == std::string_view::npos) end = header.size();
+        const auto pair = Core::Utils::trim_ascii_whitespace(header.substr(start, end - start));
+        if (!pair.empty()) {
+            if (!names.empty()) names.push_back(',');
+            names.append(pair.substr(0, pair.find('=')));
+        }
+        start = end + 1;
+    }
+    return names;
+}
+
+// The name each Set-Cookie line sets ("sid=x; Path=/" -> "sid").
+std::string set_cookie_names(const Core::HttpHeaders& headers) {
+    std::string names;
+    for (const auto line : headers.get_all("Set-Cookie")) {
+        if (!names.empty()) names.push_back(',');
+        names.append(Core::Utils::trim_ascii_whitespace(line.substr(0, line.find('='))));
+    }
+    return names;
 }
 }  // namespace
 
@@ -597,6 +640,13 @@ void ResourceLoader::send_request(INetwork& network, const std::string& requeste
             // what makes a login 302 land authenticated.
             std::lock_guard<std::mutex> lg(cookie_mutex_);
             cookie_jar_->store_from_response(url, response.headers, Core::CookieClock::now());
+        }
+        if (network_hops_traced()) {
+            HB_LOG_INFO("[net-hop] hop=" << chain.hops << " " << chain.method << " " << url
+                                         << " status=" << response.status << (from_cache ? " (cache)" : "")
+                                         << " location=" << response.headers.get("Location") << " sent-cookies=["
+                                         << cookie_header_names(options.headers.get("Cookie")) << "] set-cookies=["
+                                         << set_cookie_names(response.headers) << "]");
         }
 
         // The CORS verdict for THIS hop, before anything else looks at the
