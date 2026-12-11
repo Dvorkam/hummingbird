@@ -692,8 +692,7 @@ void ResourceLoader::send_request(INetwork& network, const std::string& requeste
                 retry.headers.remove("If-Modified-Since");
                 RedirectChain retry_chain = chain;
                 retry_chain.revalidation_retried = true;
-                // This hop is about to be recorded again; leaving it would make
-                // the loop detector call the retry a redirect cycle.
+                // This hop is about to be recorded again; it is one hop, not two.
                 retry_chain.visited.pop_back();
                 send_request(network, url, std::move(retry), std::move(callback), context, std::move(request_body),
                              std::move(retry_chain));
@@ -776,12 +775,15 @@ void ResourceLoader::send_request(INetwork& network, const std::string& requeste
             if (callback) callback(std::move(failed));
         };
 
+        // Fetch (HTTP-redirect fetch): the ONLY end to a chain of redirects is
+        // the count, 20. Returning to a URL already visited is not an error:
+        // the state behind it may have changed, and a site's cookie check is
+        // built on exactly that. www.seznam.cz answers `/` with a 302 through
+        // `/?cwtkn=...` back to `/`, setting cookies on the way, and serves the
+        // page once they come back. A revisit check here turned that into a
+        // "redirect loop" error page. A genuine loop still ends, at the cap.
         if (chain.hops + 1 > RedirectPolicy::kMaxHops) {
             fail(NetworkError::TooManyRedirects, "redirect hop limit exceeded");
-            return;
-        }
-        if (std::find(chain.visited.begin(), chain.visited.end(), decision->url) != chain.visited.end()) {
-            fail(NetworkError::RedirectLoop, "redirect loop detected");
             return;
         }
 
@@ -1060,7 +1062,7 @@ void ResourceLoader::navigate(std::string_view url, const DocumentRequest& reque
             // not a transport hiccup: retrying it against the stub network would
             // mask a loop behind a demo page. Surface it so the tab (and 8.3.2's
             // error page) can report it.
-            if (response.error == NetworkError::TooManyRedirects || response.error == NetworkError::RedirectLoop) {
+            if (response.error == NetworkError::TooManyRedirects) {
                 HB_LOG_WARN("[network] redirect chain failed for " << url_copy << ", showing error page");
                 std::string body = NetworkErrorPage::build(url_copy, response.error);
                 deliver_document(nullptr, url_copy, std::move(body), /*success*/ true,
