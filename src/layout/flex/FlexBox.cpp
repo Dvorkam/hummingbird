@@ -29,8 +29,27 @@ using Css::ComputedStyle;
 struct FlexItem {
     RenderObject* box = nullptr;
     FlowLayout::ChildMargins margins;
-    float base_main = 0.0f;        // hypothetical main size (border-box)
-    float target_main = 0.0f;      // main size after grow/shrink
+    // The FLEX BASE SIZE (border-box), unclamped, and the HYPOTHETICAL main size,
+    // which is the base held inside the item's min and max (CSS Flexbox §9.2
+    // step 3, and §4.5 for the automatic minimum). Two values, not one: lines
+    // are broken and grow-or-shrink is decided by the hypothetical size, but
+    // free space is shared out from the BASE (§9.7). Folding the minimum into
+    // the base gave every `flex: 1` item a head start of its own longest word,
+    // so three equal cards came out 309.9 / 316.3 / 309.9 on novinky.cz where
+    // Chrome has 312 each (T-LAYOUT-COMPRESSIBLE-REPLACED-MIN-CONTENT-1).
+    float base_main = 0.0f;
+    float hypothetical_main = 0.0f;
+    float target_main = 0.0f;  // main size after grow/shrink
+    // The used max main size, when there is one.
+    std::optional<float> max_main;
+    // The used MIN main size once it has been read: the authored
+    // `min-width`/`min-height`, or else the automatic minimum, which costs a
+    // layout and is read only where it can bind (see
+    // `resolve_flexible_lengths`). Kept past the hypothetical size because
+    // flexing has to respect it too: a shrink loop that floored at a literal 0
+    // honoured `min-width: 50px` while sizing an item and ignored it while
+    // squeezing it.
+    std::optional<float> min_main;
     float cross = 0.0f;            // natural cross size (border-box)
     float baseline_ascent = 0.0f;  // border-box top -> first text baseline (row/baseline align)
     float grow = 0.0f;
@@ -53,11 +72,6 @@ struct FlexItem {
     // its whole subtree, doubling per nesting level, which is what lemonde.fr's
     // card chain was made of (T-PERF-LAYOUT-CALL-MULTIPLIER-1).
     float measured_at_width = -1.0f;
-    // An AUTHORED `min-width`/`min-height`, kept past the basis clamp because
-    // shrinking has to respect it too. It did not: the shrink loop floored at a
-    // literal 0, so `min-width: 50px` was honoured while sizing an item and
-    // then ignored while squeezing it.
-    std::optional<float> explicit_min_main;
     // Set when this item was laid out at a measuring width rather than a real
     // one, so its geometry is scratch and the final pass may not be skipped. The
     // same promise `measured_at_width = -1` makes for the column probe.
@@ -228,6 +242,13 @@ float automatic_minimum_main_size(IGraphicsContext& context, FlexItem& item, boo
     // the same used width. Definiteness is not in doubt here: an intrinsic pass
     // returned above, so the container width this resolves against is a real
     // one.
+    //
+    // Both suggestions are held under the item's own max main size (§4.5:
+    // "further clamped by the max main size if that is definite"), or the floor
+    // outranks the maximum it exists alongside: a 300px picture with
+    // `max-width: 100%` in a 200px row was floored at 300 and overflowed the row
+    // (Chrome 200).
+    float minimum = content_minimum;
     if (child_style && child_style->width.has_value()) {
         // With the percentage left out, the floor could come in UNDER the
         // padding it was supposed to protect, and `force_rect_main` then
@@ -236,9 +257,144 @@ float automatic_minimum_main_size(IGraphicsContext& context, FlexItem& item, boo
         const Metrics::Insets width_insets = Metrics::compute_insets(child_style, container_content_width);
         const float resolved = Metrics::resolve_axis_length(*child_style->width, container_content_width);
         const float specified = Metrics::resolve_border_box_width(child_style, resolved, width_insets);
-        return std::max(0.0f, std::min(content_minimum, specified));
+        minimum = std::min(minimum, specified);
     }
-    return std::max(0.0f, content_minimum);
+    if (item.max_main) {
+        minimum = std::min(minimum, *item.max_main);
+    }
+    return std::max(0.0f, minimum);
+}
+
+// CSS Flexbox §9.7, "Resolving Flexible Lengths", for one line: sets every
+// item's `target_main`. `inner_main` is the space the items share, the
+// container's inner main size less the line's gaps.
+//
+// Free space is shared out from each item's flex BASE size and the min/max are
+// applied to the result, freezing the items they clamp and sharing again,
+// until nothing more is clamped. Two things this replaced were not that:
+// - The minimum was folded into the base before sharing, so a `flex: 1` item
+//   holding a longer word started further ahead and stayed ahead: novinky.cz's
+//   three cards were 309.9 / 316.3 / 309.9 where Chrome shares 936px into 312
+//   each, and making a picture's min-content smaller (CSS Sizing 3 §5.2.2)
+//   moved them further apart (310.2 / 322.7 / 303.2), because the cards'
+//   minimums then differed more (T-LAYOUT-COMPRESSIBLE-REPLACED-MIN-CONTENT-1).
+// - Growing never looked at `max-width`, so a growing item took its share and
+//   overflowed its own maximum instead of handing the rest to its siblings.
+//
+// Clamping and freezing are what make the shares add up. Two 100px items in a
+// 150px container, the first with `min-width: 100px`: one pass gives each 75,
+// the first clamps back to 100, and the line is 175px wide inside a 150px box.
+// The 50px the first item refused to give has to come out of the second, and
+// only a second pass can move it there.
+//
+// `read_min_main` returns an item's used minimum, measuring the automatic
+// minimum on first use. It is asked only where the answer can bind, because
+// that measurement lays the item's subtree out again
+// (`automatic_minimum_main_size`): an authored `min-width`, and an automatic
+// minimum already measured for an authored basis, are always applied; any other
+// item only once its share falls BELOW its base, since a base measured from the
+// content is at least its min-content width. In practice that is a line that is
+// actually shrinking, which is the cost profile the floor was written for.
+template <typename ReadMinMain>
+void resolve_flexible_lengths(FlexItem* items, size_t count, float inner_main, bool row, ReadMinMain&& read_min_main) {
+    float sum_hypothetical = 0.0f;
+    for (size_t i = 0; i < count; ++i) {
+        sum_hypothetical += items[i].hypothetical_main + main_margins(items[i], row);
+    }
+    // Step 1: grow when the hypothetical sizes leave room, shrink otherwise.
+    const bool growing = sum_hypothetical < inner_main;
+
+    // Step 2: an item that cannot flex in that direction is frozen at its
+    // hypothetical size -- a zero factor, or a base its own min (growing) or
+    // max (shrinking) already moved the other way.
+    std::vector<bool> frozen(count, false);
+    for (size_t i = 0; i < count; ++i) {
+        FlexItem& item = items[i];
+        item.target_main = item.hypothetical_main;
+        const float factor = growing ? item.grow : item.shrink;
+        frozen[i] = factor <= 0.0f || (growing && item.base_main > item.hypothetical_main) ||
+                    (!growing && item.base_main < item.hypothetical_main);
+    }
+
+    // Step 3: frozen items count at their target, the rest at their base.
+    const auto free_space = [&] {
+        float used = 0.0f;
+        for (size_t i = 0; i < count; ++i) {
+            used += (frozen[i] ? items[i].target_main : items[i].base_main) + main_margins(items[i], row);
+        }
+        return inner_main - used;
+    };
+    const float initial_free_space = free_space();
+
+    // Step 4. Bounded by the item count: every pass that does not stop freezes
+    // at least one item.
+    std::vector<float> violation(count, 0.0f);
+    for (size_t pass = 0; pass <= count; ++pass) {
+        float sum_factors = 0.0f;
+        float sum_scaled_shrink = 0.0f;
+        bool any_unfrozen = false;
+        for (size_t i = 0; i < count; ++i) {
+            if (frozen[i]) {
+                continue;
+            }
+            any_unfrozen = true;
+            sum_factors += growing ? items[i].grow : items[i].shrink;
+            sum_scaled_shrink += items[i].shrink * items[i].base_main;
+        }
+        if (!any_unfrozen) {
+            break;
+        }
+        float remaining = free_space();
+        // Factors summing to less than one share out only that fraction.
+        if (sum_factors < 1.0f) {
+            const float fraction = initial_free_space * sum_factors;
+            if (std::abs(fraction) < std::abs(remaining)) {
+                remaining = fraction;
+            }
+        }
+
+        float total_violation = 0.0f;
+        for (size_t i = 0; i < count; ++i) {
+            violation[i] = 0.0f;
+            if (frozen[i]) {
+                continue;
+            }
+            FlexItem& item = items[i];
+            float target = item.base_main;
+            if (remaining != 0.0f) {
+                if (growing) {
+                    target += remaining * (item.grow / sum_factors);
+                } else if (sum_scaled_shrink > 0.0f) {
+                    target += remaining * (item.shrink * item.base_main / sum_scaled_shrink);
+                }
+            }
+            float clamped = target;
+            if (item.max_main) {
+                clamped = std::min(clamped, *item.max_main);
+            }
+            if (item.min_main || clamped < item.base_main) {
+                clamped = std::max(clamped, read_min_main(item));
+            }
+            clamped = std::max(0.0f, clamped);
+            item.target_main = clamped;
+            violation[i] = clamped - target;
+            total_violation += violation[i];
+        }
+
+        // Nothing clamped, or the clamps cancel: every share stands.
+        constexpr float kNoViolation = 1e-3f;
+        if (std::abs(total_violation) < kNoViolation) {
+            break;
+        }
+        // Otherwise freeze the side that won: the items held up by their
+        // minimum when the clamps added space, those held down by their
+        // maximum when they took it away.
+        for (size_t i = 0; i < count; ++i) {
+            if (!frozen[i] && (total_violation > 0.0f ? violation[i] > 0.0f : violation[i] < 0.0f)) {
+                frozen[i] = true;
+            }
+        }
+    }
 }
 
 void force_rect_main(RenderObject& box, bool row, float target) {
@@ -369,7 +525,8 @@ void FlexBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
     const float main_available =
         row ? metrics.content_width : (definite_content_height ? *definite_content_height : -1.0f);
 
-    // Pass 1: hypothetical (base) main sizes from basis -> explicit size -> content.
+    // Pass 1: flex base sizes from basis -> explicit size -> content, and the
+    // hypothetical main sizes they clamp to.
     for (auto& item : items) {
         const auto* child_style = item.box->get_computed_style();
         // Against the CONTAINER's content box: the item's own flexed size is not
@@ -449,8 +606,10 @@ void FlexBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
             }
         }
 
-        // Clamp against main-axis min/max constraints where resolvable.
-        float clamped = std::max(0.0f, *basis);
+        // The base stays as it is; the hypothetical size is the base held
+        // inside the main-axis min/max where they resolve.
+        item.base_main = std::max(0.0f, *basis);
+        float clamped = item.base_main;
         if (child_style) {
             auto resolve_constraint =
                 [&](const std::optional<ComputedStyle::LengthValue>& value) -> std::optional<float> {
@@ -475,7 +634,8 @@ void FlexBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
             if (min_main) {
                 clamped = std::max(clamped, *min_main);
             }
-            item.explicit_min_main = min_main;
+            item.max_main = max_main;
+            item.min_main = min_main;
         }
         // The automatic minimum floors the HYPOTHETICAL main size, not just the
         // shrunk one. An item with `flex-basis: 20px` around a 104px word is
@@ -491,11 +651,11 @@ void FlexBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
         item.basis_is_authored =
             child_style && (child_style->flex_basis.has_value() ||
                             (row ? child_style->width.has_value() : child_style->height.has_value()));
-        if (row && item.basis_is_authored && !item.explicit_min_main) {
-            clamped =
-                std::max(clamped, automatic_minimum_main_size(context, item, row, constraint, metrics.content_width));
+        if (row && item.basis_is_authored && !item.min_main) {
+            item.min_main = automatic_minimum_main_size(context, item, row, constraint, metrics.content_width);
+            clamped = std::max(clamped, *item.min_main);
         }
-        item.base_main = clamped;
+        item.hypothetical_main = clamped;
     }
 
     // Break items into flex lines. Wrapping needs a definite main size to wrap
@@ -511,7 +671,7 @@ void FlexBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
         size_t start = 0;
         float run = 0.0f;
         for (size_t i = 0; i < items.size(); ++i) {
-            const float outer = items[i].base_main + main_margins(items[i], row);
+            const float outer = items[i].hypothetical_main + main_margins(items[i], row);
             // The gap rides with the item that follows it: it is what an item
             // costs to ADD to a line that is already occupied, so it decides
             // wrapping as much as the item's own size does.
@@ -537,91 +697,21 @@ void FlexBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
     // target main size, then measure the line's cross extent.
     for (auto& line : lines) {
         float sum_outer = 0.0f;
-        float sum_grow = 0.0f;
-        float sum_scaled_shrink = 0.0f;
         for (size_t i = line.begin; i < line.end; ++i) {
-            FlexItem& item = items[i];
-            item.target_main = item.base_main;
-            sum_outer += item.base_main + main_margins(item, row);
-            sum_grow += item.grow;
-            sum_scaled_shrink += item.shrink * item.base_main;
+            sum_outer += items[i].hypothetical_main + main_margins(items[i], row);
         }
         const float line_gaps = gaps_between(line.end - line.begin, main_gap);
         const float container_main = main_available >= 0.0f ? main_available : sum_outer + line_gaps;
         const float free_space = container_main - sum_outer - line_gaps;
-        if (free_space > 0.0f && sum_grow > 0.0f) {
-            for (size_t i = line.begin; i < line.end; ++i) {
-                items[i].target_main = items[i].base_main + free_space * (items[i].grow / sum_grow);
+        const auto read_min_main = [&](FlexItem& item) {
+            if (!item.min_main) {
+                item.min_main = automatic_minimum_main_size(context, item, row, constraint, metrics.content_width);
             }
-        } else if (free_space < 0.0f && sum_scaled_shrink > 0.0f) {
-            // CSS Flexbox §9.7: freeze every item that hits its floor and
-            // redistribute what is left over the rest, until nothing more is
-            // clamped.
-            //
-            // Distributing once and then clamping independently does not add up.
-            // Two 100px items in a 150px container, the first with
-            // `min-width: 100px`: one pass gives each 75, the first clamps back
-            // to 100, and the line is 175px wide inside a 150px box. The 50px
-            // the first item refused to give has to come out of the second, and
-            // only a second pass can move it there.
-            //
-            // Each item's floor is read ONCE, before the loop — an authored
-            // `min-width` where there is one, otherwise the automatic minimum,
-            // which is the expensive part and is why this whole branch exists
-            // only when a line is genuinely over-full.
-            const size_t count = line.end - line.begin;
-            std::vector<float> floors(count, 0.0f);
-            std::vector<bool> frozen(count, false);
-            for (size_t offset = 0; offset < count; ++offset) {
-                FlexItem& item = items[line.begin + offset];
-                floors[offset] = item.explicit_min_main ? *item.explicit_min_main
-                                                        : automatic_minimum_main_size(context, item, row, constraint,
-                                                                                      metrics.content_width);
-                item.shrink_floor = floors[offset];
-            }
-
-            // Bounded by the item count: every iteration freezes at least one
-            // item or stops, so this cannot spin.
-            for (size_t pass = 0; pass <= count; ++pass) {
-                float frozen_outer = 0.0f;
-                float unfrozen_outer = 0.0f;
-                float unfrozen_scaled_shrink = 0.0f;
-                for (size_t offset = 0; offset < count; ++offset) {
-                    const FlexItem& item = items[line.begin + offset];
-                    const float margins = main_margins(item, row);
-                    if (frozen[offset]) {
-                        frozen_outer += item.target_main + margins;
-                    } else {
-                        unfrozen_outer += item.base_main + margins;
-                        unfrozen_scaled_shrink += item.shrink * item.base_main;
-                    }
-                }
-                const float remaining = container_main - line_gaps - frozen_outer - unfrozen_outer;
-                bool clamped_any = false;
-                for (size_t offset = 0; offset < count; ++offset) {
-                    if (frozen[offset]) {
-                        continue;
-                    }
-                    FlexItem& item = items[line.begin + offset];
-                    float target = item.base_main;
-                    if (remaining < 0.0f && unfrozen_scaled_shrink > 0.0f) {
-                        const float ratio = (item.shrink * item.base_main) / unfrozen_scaled_shrink;
-                        target = item.base_main + remaining * ratio;
-                    }
-                    target = std::max(0.0f, target);
-                    if (target < floors[offset]) {
-                        item.target_main = floors[offset];
-                        frozen[offset] = true;
-                        clamped_any = true;
-                    } else {
-                        item.target_main = target;
-                    }
-                }
-                if (!clamped_any) {
-                    break;
-                }
-            }
-        }
+            item.shrink_floor = *item.min_main;
+            return *item.min_main;
+        };
+        resolve_flexible_lengths(items.data() + line.begin, line.end - line.begin, container_main - line_gaps, row,
+                                 read_min_main);
 
         if (matches_flex_trace(*this)) {
             HB_LOG_INFO("[flex] " << Debug::describe_box_identity(*this) << " " << (row ? "row" : "column")
@@ -632,8 +722,9 @@ void FlexBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) {
                 const FlexItem& item = items[i];
                 HB_LOG_INFO("[flex]   " << Debug::describe_box_identity(*item.box)
                                         << " basis_from=" << item.basis_source << " base=" << item.base_main
-                                        << " grow=" << item.grow << " shrink=" << item.shrink
-                                        << " floor=" << item.shrink_floor << " final=" << item.target_main);
+                                        << " hypothetical=" << item.hypothetical_main << " grow=" << item.grow
+                                        << " shrink=" << item.shrink << " floor=" << item.shrink_floor
+                                        << " final=" << item.target_main);
             }
         }
 
