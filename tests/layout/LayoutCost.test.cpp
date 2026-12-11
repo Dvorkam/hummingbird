@@ -162,6 +162,16 @@ Cost measure_nesting(int depth) {
                         "block; }");
 }
 
+// The same chain with every level a FLOAT with an auto width: each is measured
+// for its shrink-to-fit width and laid out again at it (CSS 2.1 §10.3.5).
+Cost measure_float_nesting(int depth) {
+    Hummingbird::Core::ArenaAllocator arena(65536);
+    auto body = DomFactory::create_element(arena, "body");
+    body->append_child(nested_inline_blocks(arena, depth));
+    return measure_page(body.get(),
+                        "body, div, span { margin: 0; padding: 0; } .ib { float: left; } .blk { display: block; }");
+}
+
 // Nested flex ROWS, each with a taller sibling so every level stretches, and a
 // percentage length at the leaf so the stretch retry is armed all the way up.
 Hummingbird::Core::ArenaPtr<Element> nested_stretching_rows(Hummingbird::Core::ArenaAllocator& arena, int depth) {
@@ -292,6 +302,25 @@ TEST(LayoutCostTest, NestedInlineBlocksDoNotMultiplyWithDepth) {
         << "cost per box grows with nesting depth: " << shallow.boxes << " boxes / " << shallow.calls << " calls ("
         << shallow.per_box() << " per box) at depth 3, versus " << deep.boxes << " boxes / " << deep.calls << " calls ("
         << deep.per_box() << " per box) at depth 9";
+}
+
+// Auto-width floats are fitted the way inline-blocks are (CSS 2.1 §10.3.5):
+// measured, then laid out at the width chosen. Nested, that must not become an
+// exponent. It is NOT bounded per box either, and the test says so rather than
+// asserting what is not true: a float laid out inside an ancestor's measurement
+// leaves no probe record, so each level measures its own subtree once more
+// when its definite pass comes. Measured: 2.6 / 5.7 / 10.2 calls per box at
+// depths 3 / 9 / 18, linear per box (quadratic in all), where an exponent would
+// multiply by 2^9 between the last two. T-PERF-FLOAT-PROBE-REMEASURE-1.
+TEST(LayoutCostTest, NestedAutoWidthFloatsCostNoExponent) {
+    const Cost shallow = measure_float_nesting(9);
+    const Cost deep = measure_float_nesting(18);
+
+    ASSERT_GT(shallow.boxes, 0u);
+    ASSERT_GT(deep.boxes, 0u);
+    EXPECT_LT(deep.per_box(), shallow.per_box() * 2.5)
+        << shallow.boxes << " boxes / " << shallow.calls << " calls at depth 9, versus " << deep.boxes << " boxes / "
+        << deep.calls << " calls at depth 18";
 }
 
 // Flex containers measure an item for its flex basis and then lay it out at the

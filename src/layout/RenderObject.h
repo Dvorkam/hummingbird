@@ -441,6 +441,18 @@ public:
     // measured as its `<path>` child: 0px (T-LAYOUT-SVG-VIEWBOX-RATIO-1).
     virtual bool is_replaced() const { return false; }
 
+    // Whether this box, given `width: auto`, takes ALL of the width it is laid
+    // out into: a block container in normal flow (CSS 2.1 §10.3.3). False for
+    // every box that decides its own auto width whatever it is offered: an
+    // atomic inline, a `display: table` box, a table (its column algorithm), a
+    // replaced element, an inline box.
+    //
+    // Asked by a caller whose box must NOT fill the space although it is such a
+    // block: a float (§10.3.5, `FlowLayout::layout_float_child`). That caller
+    // works the shrink-to-fit width out and hands it over as the space; a box
+    // that answers false here is left to size itself as it always did.
+    virtual bool auto_width_fills_available() const { return false; }
+
     // Whether this box places its OWN children by its own height: a flex
     // container that centres or end-aligns its items, stretches them, or runs
     // down a column. Resizing such a box after it was laid out leaves its

@@ -31,6 +31,10 @@ public:
     // T-LAYOUT-DISPLAY-TABLE-FAMILY-1.
     bool is_inline_level() const override { return false; }
 
+    // An auto-width table is as wide as its columns need (CSS 2.1 §17.5.2),
+    // which `resolve_table_target_width` and the column algorithm decide.
+    bool auto_width_fills_available() const override { return false; }
+
 private:
     explicit RenderTable(const DOM::Node* dom_node) : BlockBox(dom_node) {}
 };
