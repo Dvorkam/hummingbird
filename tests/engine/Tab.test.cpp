@@ -2485,3 +2485,108 @@ TEST(EngineTabTest, SvgOnAWebPageStillPaintsADataImage) {
     ASSERT_TRUE(result.img_decoded);
     EXPECT_TRUE(result.img_painted);
 }
+
+namespace {
+// Counts image draws by handle, so a test can tell whether a frame showed a
+// store-owned image. The windowed shell paints as soon as the document is laid
+// out, which is before its images arrive; the headless path waits for the page
+// to go idle and so never sees this order.
+class ImageDrawRecordingContext final : public Hummingbird::Test::TestGraphicsContext {
+public:
+    void draw_image(Hummingbird::ResourceRef image, const Hummingbird::Layout::Rect& dest) override {
+        if (resolver_ && resolver_->resolve_image(image)) draws.push_back(dest);
+    }
+    std::vector<Hummingbird::Layout::Rect> draws;
+};
+
+struct LateImagePaint {
+    bool tick_asked_for_repaint = false;
+    size_t draws_before_arrival = 0;
+    size_t draws_after_arrival = 0;
+};
+
+// Mirrors BrowserApp::tick + RenderCoordinator::render_if_needed: paint when
+// the tab says it is dirty, with the images still on the wire; then let them
+// land and paint the frame the tab asks for.
+LateImagePaint paint_before_and_after_images_arrive(const std::string& html, const std::vector<std::string>& images) {
+    auto network = std::make_unique<DeferredNetwork>();
+    auto* network_ptr = network.get();
+    network->set_response("https://late.test/html/", html);
+    for (const auto& url : images) network->defer_response(url, "image-bytes");
+    HeadlessTabHarness harness(std::move(network), std::make_unique<DeferredNetwork>(),
+                               Hummingbird::create_resource_provider(), std::make_unique<InlineImageDecoder>());
+    harness.set_viewport({0, 0, 1024, 712});
+    harness.navigate("https://late.test/html/");
+    (void)harness.tick();
+
+    LateImagePaint result;
+    ImageDrawRecordingContext first_frame;
+    harness.tab().paint(first_frame, harness.viewport(), false);
+    result.draws_before_arrival = first_frame.draws.size();
+
+    for (const auto& url : images) network_ptr->complete(url);
+    result.tick_asked_for_repaint = harness.tick();
+    ImageDrawRecordingContext second_frame;
+    harness.tab().paint(second_frame, harness.viewport(), false);
+    result.draws_after_arrival = second_frame.draws.size();
+    return result;
+}
+}  // namespace
+
+// The user's report, 2026-12-11: html.duckduckgo.com in the windowed app shows
+// neither the logo nor the search button's magnifier until the search field is
+// clicked. Markup is the page's own; the declarations are the ones its
+// stylesheet applies to these two elements at a 1024px viewport. Neither image
+// can resize a box, so the arrival skips the relayout — and the relayout was
+// the only thing dropping the display list recorded while they were missing.
+// The field is autofocused, so the button's image is whichever of the two
+// loupes the `:focus~` rule leaves it with; both are held back.
+TEST(EngineTabTest, BackgroundImagesArrivingAfterTheFirstPaintAreDrawnOnTheNextFrame) {
+    const std::string html = R"HTML(<!DOCTYPE html>
+<html><head><style>
+.logo_homepage{background-position:50% 50%;background-repeat:no-repeat;background-size:100%;color:rgba(0,0,0,0);text-indent:-9999px;font-size:0px}
+.logo_homepage{width:205px;height:200px;display:block;position:relative;margin:0 auto;background-image:url("/assets/logo_homepage.normal.v109.svg")}
+.search{position:relative;display:block;height:2.8em}
+.search__button{width:1em;display:block;cursor:pointer;background:rgba(0,0,0,0);text-align:center;border:none;height:2.45em;line-height:2.45em;position:absolute;top:0;bottom:0;right:2px;left:auto;margin:auto;z-index:2;outline:none}
+.search__button--hero,.search__button{min-width:26px;color:#999;font-size:1.25em;padding:0 .64em;height:auto;min-height:1.8em;margin-top:-1px;margin-bottom:-1px;margin-right:-3px;line-height:1.5;background-color:rgba(0,0,0,0);background-position:50% 50%;background-repeat:no-repeat}
+.search__button.search__button--html{background-image:url(/assets/loupe_gray.png)}
+.search__button.search__button--html:hover,.search__button.search__button--html:focus,.search:hover .search__button.search__button--html,.search:hover .search__button.search__button--html:focus,.search__input:hover~.search__button.search__button--html,.search__input:focus~.search__button.search__button--html{background-image:url(/assets/loupe_white.png)}
+</style></head>
+<body class="body--home body--html">
+  <div id="content_wrapper_homepage" class="content-wrap--home">
+  <div id="content_homepage" class="content--home">
+    <div class="logo-wrap--home">
+    <a title="About DuckDuckGo" class="logo_homepage" href="//duckduckgo.com/about.html">About DuckDuckGo</a>
+    </div>
+    <div class="search-wrap--home">
+        <form name="x" id="search_form_homepage" class="search" action="/html/" method="post">
+          <input name="q" autocomplete="off" id="search_form_input_homepage" class="search__input" type="text" autofocus />
+          <input name="b" id="search_button_homepage" class="search__button search__button--html" value="" title="Search" alt="Search" type="submit" />
+        </form>
+    </div>
+  </div>
+  </div>
+</body></html>)HTML";
+    const auto result = paint_before_and_after_images_arrive(
+        html, {"https://late.test/assets/logo_homepage.normal.v109.svg", "https://late.test/assets/loupe_gray.png",
+               "https://late.test/assets/loupe_white.png"});
+
+    EXPECT_EQ(result.draws_before_arrival, 0u) << "control: the first frame is painted before the images exist";
+    EXPECT_TRUE(result.tick_asked_for_repaint);
+    EXPECT_EQ(result.draws_after_arrival, 2u) << "the logo and the magnifier must both be on the frame after arrival";
+}
+
+// The same order for an <img>. This one is a GUARD, not a reproduction: an
+// <img>'s first pixels always count as an intrinsic-size change (even here,
+// where the box is already the decoder's 2x2), so the arrival relays out and
+// the relayout drops the list. It pins that the placeholder recorded on the
+// first frame is not what the next frame replays, whichever branch is taken.
+TEST(EngineTabTest, ImgArrivingAfterTheFirstPaintIsDrawnOnTheNextFrame) {
+    const std::string html =
+        R"(<html><body><img src="https://late.test/a.png" width="2" height="2"></body></html>)";
+    const auto result = paint_before_and_after_images_arrive(html, {"https://late.test/a.png"});
+
+    EXPECT_EQ(result.draws_before_arrival, 0u) << "control: the first frame is painted before the image exists";
+    EXPECT_TRUE(result.tick_asked_for_repaint);
+    EXPECT_EQ(result.draws_after_arrival, 1u);
+}
