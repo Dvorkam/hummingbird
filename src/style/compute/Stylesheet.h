@@ -263,9 +263,8 @@ struct SelectorPart {
         // (T-CSS-HAS-SELECTOR-1).
         Has,
 
-        // A checked checkbox or radio. Modelled on the `checked` ATTRIBUTE,
-        // which is where this engine already keeps the state: the input painter
-        // reads it, and the script host sets and clears it. `:checked` is what
+        // A checked checkbox or radio: the element's checkedness
+        // (`Element::checkedness`), not its `checked` attribute. `:checked` is what
         // makes `:has()` useful rather than decorative — the CSS-only
         // disclosure that motivated the relational selector is
         // `.panel:has(> input:checked)`, and half of it is no help.
