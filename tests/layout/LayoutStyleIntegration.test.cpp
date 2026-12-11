@@ -2128,3 +2128,35 @@ TEST_F(FlexSharesFromTheBaseTest, FreeSpaceIsSharedFromTheBaseAndClampedAfterwar
     EXPECT_FLOAT_EQ(width("zr8i"), 100.0f);
     EXPECT_FLOAT_EQ(width("zr8b"), 100.0f);
 }
+
+// T-LAYOUT-COMPRESSIBLE-REPLACED-MIN-CONTENT-1: a picture with a percentage
+// `width` or `max-width` contributes only its insets to a min-content
+// measurement (CSS Sizing 3 §5.2.2), so the box around it fits the space it is
+// given and the picture fits the box. The reported case verbatim (ids added),
+// in a 200px block: Chrome 200, was 300 and overflowing (zr1). The picture
+// inside a link, which the first attempt missed: 200, was 300 (zr2). Beside an
+// 80px word, wrapping under it: 200 (zr6). In an auto-width table: 200, was 304
+// (zr3; the picture 196 here and 194 in Chrome, whose cells have a 1px UA
+// padding). And the control: a plain `width=300` picture is not compressible
+// and still holds its float open, 300 in both (zr7).
+TEST_F(FloatIntrinsicReviewTest, APercentageMaxWidthPictureDoesNotHoldItsBoxOpen) {
+    build_probe(
+        host(200, "<div id=zr1 style=float:left><img id=zr1i width=300 style='max-width:100%;display:block'></div>") +
+        host(200, "<div id=zr2 style=float:left><a href=#><img id=zr2i width=300 style='max-width:100%'></a></div>") +
+        host(200, "<div id=zr6 style=float:left>" + w(80) +
+                      "<img id=zr6i width=300 height=10 style='max-width:100%;vertical-align:top'></div>") +
+        host(200, "<table id=zr3><tr><td><img id=zr3i width=300 style='max-width:100%;display:block'></td></tr></table>") +
+        host(200, "<div id=zr7 style=float:left><img id=zr7i width=300 height=10 style='display:block'></div>"));
+
+    EXPECT_FLOAT_EQ(width("zr1"), 200.0f);
+    EXPECT_FLOAT_EQ(width("zr1i"), 200.0f);
+    EXPECT_FLOAT_EQ(width("zr2"), 200.0f);
+    EXPECT_FLOAT_EQ(width("zr2i"), 200.0f);
+    EXPECT_FLOAT_EQ(width("zr6"), 200.0f);
+    EXPECT_FLOAT_EQ(width("zr6i"), 200.0f);
+    EXPECT_GT(y("zr6i"), 0.0f) << "the picture wraps under the word";
+    EXPECT_FLOAT_EQ(width("zr3"), 200.0f);
+    EXPECT_LE(width("zr3i"), 200.0f);
+    EXPECT_FLOAT_EQ(width("zr7"), 300.0f);
+    EXPECT_FLOAT_EQ(width("zr7i"), 300.0f);
+}
