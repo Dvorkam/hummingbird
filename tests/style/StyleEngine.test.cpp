@@ -5279,12 +5279,68 @@ TEST(StyleEngineTest, AVarFallbackNestedPastTheNestingLimitIsInvalidRatherThanFa
 //   [style] Unsupported CSS display value, element keeps its default:
 //   -webkit-flex on <div> class='anomaly-modal__mask'
 // and the same on `anomaly-modal__modal  is-ie` and `anomaly-modal__puzzle`.
-// The class names (and the doubled space) are the reported ones. The page's
-// stylesheet had not been captured when this was written, so the declarations
-// are the prefix ladder such sheets carry, with `-webkit-flex` LAST: it has to
-// be the winning declaration for the log line above to name it.
 // ---------------------------------------------------------------------------
-TEST(StyleEngineTest, TheDuckDuckGoChallengeBoxesAreFlexContainersUnderTheirPrefixedNames) {
+
+// The page's own rules and markup, from Gutenberg's capture of 2026-12-11
+// (`lc.e4363f4c4e05cdc2a4be.css`): the four rules that lay the tiles out, each
+// declaration list verbatim, and the element chain down to one tile with its
+// class attributes as served (the doubled space included). Each rule writes
+// the standard declaration FIRST and the prefixed one after it, so the prefixed
+// one is the declaration that wins: unsupported, it used to take the standard
+// one down with it.
+TEST(StyleEngineTest, TheDuckDuckGoChallengeTilesAreLaidOutByFlex) {
+    PseudoFixture page(
+        "<html><body><div class=\"anomaly-modal__mask\" id=\"mask\">"
+        "<div class=\"anomaly-modal__modal  is-ie\" data-testid=\"anomaly-modal\" id=\"modal\">"
+        "<div class=\"anomaly-modal__puzzle-margins\"><div class=\"anomaly-modal__puzzle\" id=\"puzzle\">"
+        "<div class=\"anomaly-modal__box\" data-index=\"0\" id=\"box\">"
+        "<label class=\"\" for=\"image-check_80dbb8e3c60214dd0db866219aa08550\">"
+        "<input type=\"checkbox\" class=\"anomaly-modal__check\" "
+        "name=\"image-check_80dbb8e3c60214dd0db866219aa08550\" id=\"image-check_80dbb8e3c60214dd0db866219aa08550\">"
+        "<img class=\"anomaly-modal__image\" alt=\" \" id=\"image-80dbb8e3c60214dd0db866219aa08550\">"
+        "</label></div></div></div></div></div></body></html>",
+        ".anomaly-modal__mask{position:absolute;top:0;right:0;left:0;width:100vw;min-height:100vh;z-index:15;"
+        "display:flex;display:-webkit-flex;justify-content:center;align-items:center;-webkit-align-items:center;"
+        "background:#ddd}"
+        ".anomaly-modal__modal{width:424px;max-width:75vw;min-height:540px;"
+        "background:var(--sds-color-background-container-01, white);border-radius:12px;-webkit-border-radius:12px;"
+        "-moz-border-radius:12px;-webkit-appearance:none;-moz-appearance:none;appearance:none;"
+        "box-shadow:0 0 15px -3px rgba(0,0,0,.35);display:flex;display:-webkit-flex;flex-direction:column;"
+        "-webkit-flex-direction:column;align-items:center;-webkit-align-items:center;padding:29px 29px 0 29px}"
+        ".anomaly-modal__puzzle{display:flex;display:-webkit-flex;flex-direction:row;-webkit-flex-direction:row;"
+        "flex-wrap:wrap;-webkit-flex-wrap:wrap;margin:0 -2.5px}"
+        ".anomaly-modal__box{position:relative;flex-grow:1;-webkit-flex-grow:1;width:100px;height:100px;"
+        "flex-basis:30%;-webkit-flex-basis:30%;box-sizing:border-box;-webkit-box-sizing:border-box;overflow:hidden;"
+        "padding:1px}");
+
+    const auto mask = page.style("mask");
+    ASSERT_TRUE(mask);
+    EXPECT_EQ(mask->display, ComputedStyle::Display::Flex);
+    EXPECT_EQ(mask->justify_content, ComputedStyle::JustifyContent::Center);
+    EXPECT_EQ(mask->align_items, ComputedStyle::AlignItems::Center);
+
+    const auto modal = page.style("modal");
+    ASSERT_TRUE(modal);
+    EXPECT_EQ(modal->display, ComputedStyle::Display::Flex);
+    EXPECT_EQ(modal->flex_direction, ComputedStyle::FlexDirection::Column);
+    EXPECT_EQ(modal->align_items, ComputedStyle::AlignItems::Center);
+
+    const auto puzzle = page.style("puzzle");
+    ASSERT_TRUE(puzzle);
+    EXPECT_EQ(puzzle->display, ComputedStyle::Display::Flex);
+    EXPECT_EQ(puzzle->flex_direction, ComputedStyle::FlexDirection::Row);
+    EXPECT_EQ(puzzle->flex_wrap, ComputedStyle::FlexWrap::Wrap);
+
+    const auto box = page.style("box");
+    ASSERT_TRUE(box);
+    EXPECT_FLOAT_EQ(box->flex_grow, 1.0f);
+    ASSERT_TRUE(box->flex_basis.has_value());
+    EXPECT_TRUE(box->has_percent_flex_basis());
+}
+
+// The same three boxes with ONLY prefixed declarations, and the rest of the
+// §3.4.1 aliases, which the page above does not happen to use.
+TEST(StyleEngineTest, EveryPrefixedFlexNameReachesItsProperty) {
     PseudoFixture page(
         "<html><body><div class=\"anomaly-modal__mask\" id=\"mask\">"
         "<div class=\"anomaly-modal__modal  is-ie\" id=\"modal\">"
@@ -5492,4 +5548,97 @@ TEST(StyleEngineTest, AWebkitBoxIsAFlexContainerExceptAsALineClamp) {
     EXPECT_EQ(display_of("#subject{display:-webkit-box;display:flex;-webkit-box-orient:vertical;"
                          "-webkit-line-clamp:3}"),
               Display::Flex);
+}
+
+// The `:checked` rules DuckDuckGo's bot-check page styles a ticked tile with
+// (Gutenberg's capture of 2026-12-11, declaration lists verbatim, markup as
+// served), through the three shapes such pages use: the control itself, its
+// next sibling (`+`), a later sibling (`~`), and `:not(:checked)`.
+//
+// The state is toggled and the SAME document restyled, because the question is
+// not only whether a ticked box matches but whether everything that depended
+// on it comes back when it is unticked.
+//
+// Today the state is the `checked` attribute. When checkedness becomes element
+// state (S078), `set_checked` below changes to the DOM's setter and nothing
+// else in this test should.
+TEST(StyleEngineTest, TheDuckDuckGoCheckedRulesFollowTheBoxThroughATickAndBack) {
+    Hummingbird::Core::ArenaAllocator arena{1 << 16};
+    Hummingbird::Html::Parser html_parser(
+        arena,
+        "<html><body>"
+        "<div class=\"anomaly-modal__box\" data-index=\"0\">"
+        "<label class=\"\" for=\"image-check_80dbb8e3c60214dd0db866219aa08550\">"
+        "<input type=\"checkbox\" class=\"anomaly-modal__check\" "
+        "name=\"image-check_80dbb8e3c60214dd0db866219aa08550\" id=\"image-check_80dbb8e3c60214dd0db866219aa08550\">"
+        "<img class=\"anomaly-modal__image\" alt=\" \" id=\"image-80dbb8e3c60214dd0db866219aa08550\">"
+        "</label></div>"
+        "<input class=\"feedback-toggle\" type=\"checkbox\" id=\"feedback\" unchecked />"
+        "<label for=\"feedback\" class=\"feedback-text\" id=\"text\">Images not loading?</label>"
+        "<div class=\"feedback-content\" id=\"content\"><p class=\"feedback-instructions\">Code: 0000</p></div>"
+        "<p class=\"probe\" id=\"probe\">x</p>"
+        "</body></html>");
+    auto parsed = html_parser.parse();
+    Parser css_parser(
+        ".anomaly-modal__check{display:none;top:12px;left:12px}"
+        ".anomaly-modal__check:checked{position:absolute;display:block}"
+        ".anomaly-modal__check:checked+img{-webkit-box-shadow:0 0 0 3px #3969ef;box-shadow:0 0 0 3px #3969ef;"
+        "-webkit-transition:-webkit-box-shadow .11s;transition:-webkit-box-shadow .11s;"
+        "-o-transition:box-shadow .11s;transition:box-shadow .11s;"
+        "transition:box-shadow .11s,-webkit-box-shadow .11s}"
+        ".feedback-toggle{display:none}"
+        ".feedback-content{max-height:0;display:none;transition:all 2s}"
+        ".feedback-toggle:checked~.feedback-content{max-height:100vh;margin:10px;display:block;transition:all 2s}"
+        ".feedback-toggle:checked+.feedback-text{color:#3969ef}"
+        // Not the page's: the complement, which tile pickers also write.
+        ".feedback-toggle:not(:checked)~.probe{width:7px}");
+    const auto sheet = css_parser.parse();
+
+    const auto set_checked = [&](std::string_view id, bool checked) {
+        auto* element = const_cast<Element*>(find_element_by_id(parsed.dom.get(), id));
+        ASSERT_NE(element, nullptr) << id;
+        if (checked) {
+            element->set_attribute("checked", "");
+        } else {
+            element->remove_attribute("checked");
+        }
+    };
+    const auto style = [&](std::string_view id) {
+        const auto* element = find_element_by_id(parsed.dom.get(), id);
+        EXPECT_NE(element, nullptr) << id;
+        return element ? element->get_computed_style() : nullptr;
+    };
+    const auto expect_unticked = [&](const char* when) {
+        SCOPED_TRACE(when);
+        StyleEngine engine;
+        engine.apply(sheet, parsed.dom.get());
+        EXPECT_EQ(style("image-check_80dbb8e3c60214dd0db866219aa08550")->display, ComputedStyle::Display::None);
+        EXPECT_FALSE(style("image-80dbb8e3c60214dd0db866219aa08550")->box_shadow.has_value());
+        EXPECT_EQ(style("content")->display, ComputedStyle::Display::None);
+        EXPECT_EQ(style("text")->color.b, 0) << "the label is not the page's blue until the box is ticked";
+        ASSERT_TRUE(style("probe")->width.has_value());
+        EXPECT_FLOAT_EQ(style("probe")->width->px, 7.0f);
+    };
+    const auto expect_ticked = [&](const char* when) {
+        SCOPED_TRACE(when);
+        StyleEngine engine;
+        engine.apply(sheet, parsed.dom.get());
+        const auto box = style("image-check_80dbb8e3c60214dd0db866219aa08550");
+        EXPECT_EQ(box->display, ComputedStyle::Display::Block);
+        EXPECT_EQ(box->position, ComputedStyle::Position::Absolute);
+        EXPECT_TRUE(style("image-80dbb8e3c60214dd0db866219aa08550")->box_shadow.has_value());
+        EXPECT_EQ(style("content")->display, ComputedStyle::Display::Block);
+        EXPECT_FLOAT_EQ(style("content")->margin.left, 10.0f);
+        EXPECT_EQ(style("text")->color.b, 0xef);
+        EXPECT_FALSE(style("probe")->width.has_value());
+    };
+
+    // `unchecked` is not an attribute HTML knows: the box starts unticked.
+    expect_unticked("as served");
+    set_checked("image-check_80dbb8e3c60214dd0db866219aa08550", true);
+    set_checked("feedback", true);
+    expect_ticked("after a tick");
+    set_checked("image-check_80dbb8e3c60214dd0db866219aa08550", false);
+    set_checked("feedback", false);
+    expect_unticked("after the tick is taken back");
 }
