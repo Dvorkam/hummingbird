@@ -1041,6 +1041,20 @@ void Tab::handle_image_ready(IGraphicsContext& graphics, const Layout::Rect& vie
     if (needs_layout) {
         document_pipeline_->relayout(graphics, viewport);
         update_layout_state(viewport, "handle_image_ready:relayout");
+    } else {
+        // Skipping the relayout must not skip what the relayout did for PAINT:
+        // it was the only thing dropping the retained display list. That list
+        // is recorded from what is decoded at the time — a background image
+        // that has not arrived records no command at all (its destination rect
+        // needs the intrinsic size), and an <img> records its placeholder — so
+        // replaying it after the pixels land redraws the frame without them,
+        // however often `mark_dirty` asks. A window paints as soon as the
+        // document is laid out, so a CSS background, which can never resize a
+        // box, stayed invisible until something unrelated rebuilt the tree
+        // (html.duckduckgo.com: no logo until the search field was clicked).
+        // Headless output never showed it, because it paints once, after the
+        // page has gone idle.
+        document_pipeline_->invalidate_display_list();
     }
     const auto image_update_end = Core::Clock::now();
     HB_LOG_INFO("[perf] image update ms=" << Core::duration_ms(image_update_start, image_update_end)
