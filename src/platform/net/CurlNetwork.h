@@ -38,6 +38,13 @@ public:
     static std::vector<std::string> request_header_lines(std::string_view content_type,
                                                          const Core::HttpHeaders& headers);
 
+    // The URL handed to libcurl for |url|: without its fragment (HTTP never
+    // sends one, and libcurl refuses the whole URL over a space in it; the
+    // engine leaves fragments as the page wrote them, T-URL-FRAGMENT-ENCODE-1)
+    // and without credentials (a backstop: ResourceLoader strips them first,
+    // and libcurl would turn them into Basic auth).
+    static std::string transport_url(std::string_view url);
+
     bool ok() const { return m_initialized.load(std::memory_order_relaxed); }
 
 private:

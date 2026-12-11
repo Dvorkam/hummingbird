@@ -3,6 +3,9 @@
 #include <stddef.h>
 
 #include <algorithm>
+#include <initializer_list>
+#include <string>
+#include <string_view>
 
 #include "core/utils/ParseUtils.h"
 #include "core/utils/StringUtils.h"
@@ -146,6 +149,133 @@ std::optional<size_t> userinfo_end(std::string_view url, const AuthoritySpan& sp
     return at + 1;
 }
 
+// --- URL Standard percent-encoding (T-URL-PERCENT-ENCODE-1) -----------------
+//
+// The URL parser percent-encodes each component with its own set (URL
+// Standard 1.3): a space, a non-ASCII byte (the UTF-8 of a code point above
+// U+007E), a C0 control and the few ASCII characters a component cannot hold
+// raw. '%' is in no set, so an existing `%XX` stays as written and so does an
+// invalid one (`%zz`, a lone `%`): the parser never decodes, and never repairs
+// what it cannot read. Encoding is therefore idempotent, which is what lets an
+// already-serialised URL (a base, a redirect target) pass through again.
+enum class PercentEncodeSet { Query, SpecialQuery, Path, Userinfo };
+
+bool in_c0_control_percent_encode_set(unsigned char c) {
+    return c < 0x20 || c > 0x7E;
+}
+
+bool in_query_percent_encode_set(unsigned char c) {
+    return in_c0_control_percent_encode_set(c) || c == ' ' || c == '"' || c == '#' || c == '<' || c == '>';
+}
+
+bool in_path_percent_encode_set(unsigned char c) {
+    return in_query_percent_encode_set(c) || c == '?' || c == '^' || c == '`' || c == '{' || c == '}';
+}
+
+bool in_percent_encode_set(unsigned char c, PercentEncodeSet set) {
+    switch (set) {
+        case PercentEncodeSet::Query:
+            return in_query_percent_encode_set(c);
+        case PercentEncodeSet::SpecialQuery:
+            return in_query_percent_encode_set(c) || c == '\'';
+        case PercentEncodeSet::Path:
+            return in_path_percent_encode_set(c);
+        case PercentEncodeSet::Userinfo:
+            return in_path_percent_encode_set(c) || c == '/' || c == ':' || c == ';' || c == '=' || c == '@' ||
+                   (c >= '[' && c <= '^') || c == '|';
+    }
+    return false;
+}
+
+void append_percent_encoded(std::string& out, std::string_view text, PercentEncodeSet set) {
+    static constexpr char kHex[] = "0123456789ABCDEF";
+    for (const char ch : text) {
+        const auto c = static_cast<unsigned char>(ch);
+        if (!in_percent_encode_set(c, set)) {
+            out.push_back(ch);
+            continue;
+        }
+        out.push_back('%');
+        out.push_back(kHex[c >> 4]);
+        out.push_back(kHex[c & 0x0F]);
+    }
+}
+
+// The schemes the URL Standard calls special. Their query adds the apostrophe
+// to its percent-encode set.
+bool is_special_scheme(std::string_view scheme) {
+    for (std::string_view special : {"http", "https", "ws", "wss", "ftp", "file"}) {
+        if (Utils::equals_ignore_case(scheme, special)) return true;
+    }
+    return false;
+}
+
+// URL Standard, basic URL parser, first steps: leading and trailing C0
+// controls and spaces are dropped, and every ASCII tab or newline anywhere in
+// the input is removed (an href wrapped across lines in the markup is one URL).
+std::string without_tab_or_newline(std::string_view input) {
+    while (!input.empty() && static_cast<unsigned char>(input.front()) <= 0x20) input.remove_prefix(1);
+    while (!input.empty() && static_cast<unsigned char>(input.back()) <= 0x20) input.remove_suffix(1);
+    std::string out;
+    out.reserve(input.size());
+    for (const char c : input) {
+        if (c != '\t' && c != '\n' && c != '\r') out.push_back(c);
+    }
+    return out;
+}
+
+// |url| (an absolute `scheme://` URL) with each component percent-encoded by
+// its own set: userinfo, path, query. Scheme, host and port are kept as
+// written. A URL without `://` (javascript:, mailto:, data:, a reference that
+// could not be resolved) is returned unchanged: none of those reaches the
+// transport.
+//
+// The FRAGMENT is left as written for now (T-URL-FRAGMENT-ENCODE-1): applying
+// the fragment set needs the element-id lookup behind `#anchor` scrolling to
+// percent-decode first, or `href="#sekce-ž"` would stop finding `id="sekce-ž"`.
+// It never reaches the network either way: the transport drops it
+// (`CurlNetwork::transport_url`), as HTTP never sends a fragment.
+std::string serialize_url(std::string_view url) {
+    const auto span = authority_span(url);
+    if (!span) return std::string(url);
+
+    std::string out;
+    out.reserve(url.size() + url.size() / 4);
+    out.append(url.substr(0, span->begin));
+    const bool special = is_special_scheme(url.substr(0, span->begin - 3));
+
+    size_t host_begin = span->begin;
+    if (const auto end = userinfo_end(url, *span)) {
+        // Username and password split at the FIRST ':'; a later ':' and every
+        // '@' but the last are data, and encoded.
+        const std::string_view userinfo = url.substr(span->begin, *end - 1 - span->begin);
+        const size_t colon = userinfo.find(':');
+        append_percent_encoded(out, userinfo.substr(0, colon), PercentEncodeSet::Userinfo);
+        if (colon != std::string_view::npos) {
+            out.push_back(':');
+            append_percent_encoded(out, userinfo.substr(colon + 1), PercentEncodeSet::Userinfo);
+        }
+        out.push_back('@');
+        host_begin = *end;
+    }
+    out.append(url.substr(host_begin, span->end - host_begin));
+
+    const std::string_view rest = url.substr(span->end);
+    const size_t hash = rest.find('#');
+    const std::string_view before_fragment = rest.substr(0, hash);
+    const size_t question = before_fragment.find('?');
+    append_percent_encoded(out, before_fragment.substr(0, question), PercentEncodeSet::Path);
+    if (question != std::string_view::npos) {
+        out.push_back('?');
+        append_percent_encoded(out, before_fragment.substr(question + 1),
+                               special ? PercentEncodeSet::SpecialQuery : PercentEncodeSet::Query);
+    }
+    if (hash != std::string_view::npos) {
+        out.append(rest.substr(hash));
+    }
+    return out;
+}
+
 }  // namespace
 
 std::optional<UrlParts> parse_absolute_url(std::string_view url) {
@@ -210,8 +340,9 @@ bool url_has_credentials(std::string_view url) {
     return span && userinfo_end(url, *span).has_value();
 }
 
-std::string normalize_input_url(std::string_view input) {
-    input = Utils::trim_ascii_whitespace(input);
+std::string normalize_input_url(std::string_view raw_input) {
+    const std::string cleaned = without_tab_or_newline(raw_input);
+    const std::string_view input = cleaned;
     if (input.empty()) return {};
 
     // Opaque pseudo-schemes (about:bookmarks, mailto:, ...) are kept verbatim
@@ -222,24 +353,23 @@ std::string normalize_input_url(std::string_view input) {
 
     // Credentials are dropped here, so the address bar, history and the
     // document's own URL never hold them (browsers display a URL without them).
+    // Then the URL is serialised exactly as a page's link would be.
+    std::string normalized;
     if (input.rfind("//", 0) == 0) {
-        std::string normalized("https:");
-        normalized.append(input);
-        return strip_url_credentials(normalized);
+        normalized = "https:";
+    } else if (!has_scheme(input)) {
+        // A bare host/path defaults to https.
+        normalized = "https://";
     }
-
-    if (has_scheme(input)) {
-        return strip_url_credentials(input);
-    }
-
-    // If it's a bare host/path, default to https.
-    std::string normalized("https://");
     normalized.append(input);
-    return strip_url_credentials(normalized);
+    return serialize_url(strip_url_credentials(normalized));
 }
 
-std::string resolve_url(std::string_view base_url, std::string_view href) {
-    href = Utils::trim_ascii_whitespace(href);
+namespace {
+
+// resolve_url before serialisation: |href| is already free of tabs, newlines
+// and surrounding whitespace.
+std::string resolve_reference(std::string_view base_url, std::string_view href) {
     if (href.empty()) return {};
 
     // Opaque pseudo-schemes (javascript:, mailto:, ...) are not resolved against
@@ -301,6 +431,12 @@ std::string resolve_url(std::string_view base_url, std::string_view href) {
     }
     resolved += path.empty() ? "/" : path;
     return resolved;
+}
+
+}  // namespace
+
+std::string resolve_url(std::string_view base_url, std::string_view href) {
+    return serialize_url(resolve_reference(base_url, without_tab_or_newline(href)));
 }
 
 std::string_view url_fragment(std::string_view url) {
