@@ -1669,3 +1669,344 @@ TEST_F(FlexItemBaseSizeTest, TheNovinkyBylineIsMeasuredFromItsItemsProbesNotThei
     EXPECT_LE(names->get_rect().height, 20.0f) << "one line";
     EXPECT_LAYOUT_INVARIANTS(*root, viewport);
 }
+
+// T-LAYOUT-FLOAT-SHRINK-TO-FIT-1 (and T-LAYOUT-FLOAT-EMPTY-PSEUDO-WIDTH-1, the
+// report that made it a release stop). CSS 2.1 §10.3.5: a float with `width:
+// auto` is shrink-to-fit, min(max(preferred minimum, available), preferred).
+// Every auto-width float that is a block container used to be as wide as its
+// containing block. The expected numbers are Chrome's for the same markup
+// (headless, 2026-12-11) wherever they do not depend on a font.
+namespace {
+class FloatShrinkToFitTest : public GeneratedBoxTest {
+protected:
+    // `.p` is the 200px containing block, `.f` the float, `.ib` a 60x20 word.
+    void build_case(std::string_view body, const std::string& extra_css = {}) {
+        build(body, "body,div,ul,li,p{margin:0;padding:0}"
+                    ".p{width:200px}"
+                    ".f{float:left}"
+                    ".ib{display:inline-block;width:60px;height:20px;vertical-align:top}" +
+                        extra_css);
+    }
+    float x(std::string_view id) { return box(id)->get_rect().x; }
+    float y(std::string_view id) { return box(id)->get_rect().y; }
+    float width(std::string_view id) { return box(id)->get_rect().width; }
+    float height(std::string_view id) { return box(id)->get_rect().height; }
+};
+}  // namespace
+
+// The reported case: DuckDuckGo's bot-check page, captured 2026-12-11. Two of
+// its nine tiles as served, and every rule that reaches them, verbatim. The
+// tile is made square by an EMPTY float whose `padding-top: 100%` is the
+// tile's width; the float must be 0 wide, or the `<label>` holding the picture
+// has no room beside it, drops below it, and `overflow: hidden` on the 100px
+// tile cuts the picture off. Reported (Albers, `HB_DEBUG_LAYOUT_DUMP`):
+// `<::before> rect=(3,3 99x99) float=1 width=auto`, `<label> rect=(3,102 ...)`.
+TEST_F(FloatShrinkToFitTest, TheDuckDuckGoTileFloatIsZeroWideAndThePictureStaysInTheTile) {
+    build("<div class=\"anomaly-modal__puzzle-margins\"><div class=\"anomaly-modal__puzzle\">"
+          "<div class=\"anomaly-modal__box\" id=\"t0\" data-index=\"0\">"
+          "<label class=\"\" id=\"l0\" for=\"image-check_80dbb8e3c60214dd0db866219aa08550\" "
+          "data-testid=\"anomaly-modal-tile-0\">"
+          "<input type=\"checkbox\" class=\"anomaly-modal__check\" "
+          "name=\"image-check_80dbb8e3c60214dd0db866219aa08550\" id=\"image-check_80dbb8e3c60214dd0db866219aa08550\">"
+          "<img class=\"anomaly-modal__image\" alt=\" \" id=\"i0\" "
+          "src=\"../assets/anomaly/images/challenge/80dbb8e3c60214dd0db866219aa08550.jpg\" "
+          "data-id=\"80dbb8e3c60214dd0db866219aa08550.jpg\" data-testid=\"anomaly-modal-image-0\"></img>"
+          "</label></div>"
+          "<div class=\"anomaly-modal__box\" id=\"t1\" data-index=\"1\">"
+          "<label class=\"\" id=\"l1\" for=\"image-check_b264fb3be3d9c41eb2f49e653a8b27e7\" "
+          "data-testid=\"anomaly-modal-tile-1\">"
+          "<input type=\"checkbox\" class=\"anomaly-modal__check\" "
+          "name=\"image-check_b264fb3be3d9c41eb2f49e653a8b27e7\" id=\"image-check_b264fb3be3d9c41eb2f49e653a8b27e7\">"
+          "<img class=\"anomaly-modal__image\" alt=\" \" id=\"i1\" "
+          "src=\"../assets/anomaly/images/challenge/b264fb3be3d9c41eb2f49e653a8b27e7.jpg\" "
+          "data-id=\"b264fb3be3d9c41eb2f49e653a8b27e7.jpg\" data-testid=\"anomaly-modal-image-1\"></img>"
+          "</label></div>"
+          "</div></div>",
+          "body{margin:0}"
+          ".anomaly-modal__puzzle{display:flex;display:-webkit-flex;flex-direction:row;-webkit-flex-direction:row;"
+          "flex-wrap:wrap;-webkit-flex-wrap:wrap;margin:0 -2.5px}"
+          ".anomaly-modal__puzzle-margins{max-width:310px;margin:14px auto 20px auto}"
+          ".anomaly-modal__puzzle-margins{width:310px}"
+          ".anomaly-modal__box{position:relative;flex-grow:1;-webkit-flex-grow:1;width:100px;height:100px;"
+          "flex-basis:30%;-webkit-flex-basis:30%;box-sizing:border-box;-webkit-box-sizing:border-box;"
+          "overflow:hidden;padding:1px}"
+          ".anomaly-modal__box{padding:3px}"
+          ".anomaly-modal__box:before{content:\"\";display:block;padding-top:100%;float:left}"
+          ".anomaly-modal__box label::before{display:block;content:\"\\2588\";font-size:1000px;position:absolute;"
+          "color:rgba(0,0,0,0)}"
+          ".anomaly-modal__image{width:100%;height:100%;background-size:cover;-webkit-background-size:cover;"
+          "background-position:center;border-radius:8px;padding:0;flex-grow:1;max-width:100%;z-index:-1}"
+          ".anomaly-modal__check{display:none;top:12px;left:12px}");
+
+    for (const char* id : {"t0", "t1"}) {
+        const RenderObject* tile = box(id);
+        ASSERT_NE(tile, nullptr);
+        const auto generated = generated_children(tile);
+        ASSERT_EQ(generated.size(), 1u) << id;
+        const Rect square = generated[0]->get_rect();
+        // The tile's content width, whichever way the row sized the tile: the
+        // tile is 100px wide as a block and wider as a flex item, and this test
+        // is about the float inside it either way.
+        const float content_width = tile->get_rect().width - 6.0f;
+        EXPECT_FLOAT_EQ(square.width, 0.0f) << id << ": an empty float is as wide as its content, which is nothing";
+        EXPECT_FLOAT_EQ(square.height, content_width) << id << ": padding-top 100% of the tile's content width";
+        EXPECT_FLOAT_EQ(square.x, 3.0f) << id;
+        EXPECT_FLOAT_EQ(square.y, 3.0f) << id;
+    }
+    for (const char* id : {"l0", "l1"}) {
+        ASSERT_NE(box(id), nullptr);
+        EXPECT_FLOAT_EQ(y(id), 3.0f) << id << ": the label starts beside the float, at the top of the tile";
+        EXPECT_FLOAT_EQ(x(id), 3.0f) << id;
+    }
+    for (const char* id : {"i0", "i1"}) {
+        ASSERT_NE(box(id), nullptr);
+        EXPECT_GT(width(id), 90.0f) << id << ": the picture fills the tile";
+        EXPECT_FLOAT_EQ(y(id), 0.0f) << id << ": on the label's first line, inside the tile's 100px";
+    }
+    EXPECT_LAYOUT_INVARIANTS(*root, viewport);
+}
+
+// The shape the ticket was filed with (Albers, 2026-12-10): `::before {
+// content: "F"; float: left }` was 195px wide in a 200px block, "the same as
+// a DOM float". One 8px character in the test font (Chrome: 8.8px in its own),
+// and the text after it starts beside it on the same line.
+TEST_F(FloatShrinkToFitTest, AFloatedLetterIsOneLetterWideGeneratedOrNot) {
+    build_case("<div class=\"p pf\" id=\"pf\">text after</div>"
+               "<div class=\"p\" id=\"dom\"><div class=\"f\" id=\"f\">F</div>after</div>",
+               ".pf::before{content:\"F\";float:left}");
+
+    const auto generated = generated_children(box("pf"));
+    ASSERT_EQ(generated.size(), 1u);
+    EXPECT_FLOAT_EQ(generated[0]->get_rect().width, 8.0f) << "the generated float";
+    EXPECT_FLOAT_EQ(height("pf"), 16.0f) << "one line: the text sits beside the float, not under it";
+    EXPECT_FLOAT_EQ(width("f"), 8.0f) << "the DOM float";
+    EXPECT_FLOAT_EQ(height("dom"), 16.0f);
+    EXPECT_LAYOUT_INVARIANTS(*root, viewport);
+}
+
+// The oldest float idiom there is: `li { float: left }` for a horizontal menu.
+// Chrome: three 60px items at x = 0, 60, 120 on one row. Each used to be 200px
+// wide, so the menu was a column.
+TEST_F(FloatShrinkToFitTest, FloatedListItemsSitSideBySide) {
+    build_case("<ul class=\"p\" style=\"list-style:none\">"
+               "<li class=\"f\" id=\"a\"><i class=\"ib\"></i></li>"
+               "<li class=\"f\" id=\"b\"><i class=\"ib\"></i></li>"
+               "<li class=\"f\" id=\"c\"><i class=\"ib\"></i></li></ul>");
+
+    EXPECT_FLOAT_EQ(width("a"), 60.0f);
+    EXPECT_FLOAT_EQ(width("b"), 60.0f);
+    EXPECT_FLOAT_EQ(width("c"), 60.0f);
+    EXPECT_FLOAT_EQ(x("b") - x("a"), 60.0f);
+    EXPECT_FLOAT_EQ(x("c") - x("a"), 120.0f);
+    EXPECT_FLOAT_EQ(y("b"), y("a")) << "one row";
+    EXPECT_FLOAT_EQ(y("c"), y("a"));
+    EXPECT_LAYOUT_INVARIANTS(*root, viewport);
+}
+
+// `float: right` with an auto width goes to the right edge only if it is
+// narrower than the block. Chrome: x = 140.
+TEST_F(FloatShrinkToFitTest, ARightFloatReachesTheRightEdge) {
+    build_case("<div class=\"p\"><div class=\"f\" id=\"r\" style=\"float:right\"><i class=\"ib\"></i></div></div>");
+
+    EXPECT_FLOAT_EQ(width("r"), 60.0f);
+    EXPECT_FLOAT_EQ(x("r"), 140.0f);
+}
+
+// The three terms of min(max(preferred minimum, available), preferred), one
+// float each. Chrome: 120 (content fits: preferred), 200 with two lines
+// (content does not fit: available, and it wraps inside), 260 (an unbreakable
+// 260px word: the preferred minimum, overflowing the block).
+TEST_F(FloatShrinkToFitTest, TheWidthIsPreferredThenAvailableThenPreferredMinimum) {
+    build_case("<div class=\"p\"><div class=\"f\" id=\"fits\"><i class=\"ib\"></i><i class=\"ib\"></i></div></div>"
+               "<div class=\"p\"><div class=\"f\" id=\"wraps\"><i class=\"ib\"></i><i class=\"ib\"></i>"
+               "<i class=\"ib\"></i><i class=\"ib\"></i><i class=\"ib\"></i></div></div>"
+               "<div class=\"p\"><div class=\"f\" id=\"wide\"><i class=\"ib\" style=\"width:260px\"></i></div></div>");
+
+    EXPECT_FLOAT_EQ(width("fits"), 120.0f);
+    EXPECT_FLOAT_EQ(height("fits"), 20.0f);
+    EXPECT_FLOAT_EQ(width("wraps"), 200.0f);
+    EXPECT_FLOAT_EQ(height("wraps"), 40.0f) << "three words on the first line, two on the second";
+    EXPECT_FLOAT_EQ(width("wide"), 260.0f);
+    EXPECT_LAYOUT_INVARIANTS(*root, viewport);
+}
+
+// The fitted width is a border-box width with the float's own padding and
+// border in it, its margins come out of the available width, and min-/max-width
+// clamp it. Chrome: 84, 180 at x = 10, 150, 50, and 80 for a `padding-left:
+// 10%` float (10% of the 200px block, which the probes cannot see).
+TEST_F(FloatShrinkToFitTest, PaddingBorderMarginAndMinMaxWidthAllCount) {
+    build_case("<div class=\"p\"><div class=\"f\" id=\"pb\" style=\"padding:10px;border:2px solid #333\">"
+               "<i class=\"ib\"></i></div></div>"
+               "<div class=\"p\"><div class=\"f\" id=\"m\" style=\"margin:0 10px\"><i class=\"ib\"></i>"
+               "<i class=\"ib\"></i><i class=\"ib\"></i><i class=\"ib\"></i></div></div>"
+               "<div class=\"p\"><div class=\"f\" id=\"min\" style=\"min-width:150px\"><i class=\"ib\"></i></div></div>"
+               "<div class=\"p\"><div class=\"f\" id=\"max\" style=\"max-width:50px\"><i class=\"ib\"></i></div></div>"
+               "<div class=\"p\"><div class=\"f\" id=\"pct\" style=\"padding-left:10%\"><i class=\"ib\"></i></div></div>");
+
+    EXPECT_FLOAT_EQ(width("pb"), 84.0f);
+    EXPECT_FLOAT_EQ(width("m"), 180.0f);
+    EXPECT_FLOAT_EQ(x("m"), 10.0f);
+    EXPECT_FLOAT_EQ(width("min"), 150.0f);
+    EXPECT_FLOAT_EQ(width("max"), 50.0f);
+    EXPECT_FLOAT_EQ(width("pct"), 80.0f);
+}
+
+// What is INSIDE the float is laid out at the fitted width, not at the width
+// the float was measured at: a block child fills it (Chrome: 120, the wider
+// sibling's two words), a `width: 50%` child is half of it (30 of 60), and a
+// floated flex row is the sum of its items (100).
+TEST_F(FloatShrinkToFitTest, TheContentIsLaidOutAtTheFittedWidth) {
+    build_case("<div class=\"p\"><div class=\"f\" id=\"blocks\"><div id=\"one\"><i class=\"ib\"></i></div>"
+               "<div id=\"two\"><i class=\"ib\"></i><i class=\"ib\"></i></div></div></div>"
+               "<div class=\"p\"><div class=\"f\" id=\"half\"><div id=\"inner\" style=\"width:50%;height:10px\"></div>"
+               "<i class=\"ib\"></i></div></div>"
+               "<div class=\"p\"><div class=\"f\" id=\"row\" style=\"display:flex\">"
+               "<div style=\"width:50px;height:20px\"></div><div style=\"width:50px;height:20px\"></div></div></div>");
+
+    EXPECT_FLOAT_EQ(width("blocks"), 120.0f);
+    EXPECT_FLOAT_EQ(width("one"), 120.0f);
+    EXPECT_FLOAT_EQ(width("two"), 120.0f);
+    EXPECT_FLOAT_EQ(width("half"), 60.0f);
+    EXPECT_FLOAT_EQ(width("inner"), 30.0f);
+    EXPECT_FLOAT_EQ(width("row"), 100.0f);
+    EXPECT_LAYOUT_INVARIANTS(*root, viewport);
+}
+
+// A width somebody stated is not fitted: Chrome 70 and 100 (50% of 200), as
+// before. And several auto floats in a row wrap as floats do: three fit in
+// 200px, the fourth goes under the first.
+TEST_F(FloatShrinkToFitTest, AStatedWidthStandsAndFittedFloatsWrapAsFloats) {
+    build_case("<div class=\"p\"><div class=\"f\" id=\"px\" style=\"width:70px\"><i class=\"ib\"></i></div></div>"
+               "<div class=\"p\"><div class=\"f\" id=\"pc\" style=\"width:50%\"><i class=\"ib\"></i></div></div>"
+               "<div class=\"p\"><div class=\"f\" id=\"a\"><i class=\"ib\"></i></div>"
+               "<div class=\"f\" id=\"b\"><i class=\"ib\"></i></div><div class=\"f\" id=\"c\"><i class=\"ib\"></i></div>"
+               "<div class=\"f\" id=\"d\"><i class=\"ib\"></i></div></div>");
+
+    EXPECT_FLOAT_EQ(width("px"), 70.0f);
+    EXPECT_FLOAT_EQ(width("pc"), 100.0f);
+    EXPECT_FLOAT_EQ(x("b"), 60.0f);
+    EXPECT_FLOAT_EQ(x("c"), 120.0f);
+    EXPECT_FLOAT_EQ(y("c"), y("a"));
+    EXPECT_FLOAT_EQ(x("d"), 0.0f);
+    EXPECT_FLOAT_EQ(y("d") - y("a"), 20.0f);
+}
+
+// S084, Albers's review of the change above: three shapes it made worse, and
+// the same defects where they were already wrong. Built from his probe page
+// verbatim (`albers-fl-probe/gen.py`): each case sits in a `.host` of the
+// stated width, words are fixed-width inline-blocks so no number depends on a
+// font, and the expected numbers are headless Chrome's for that page.
+namespace {
+class FloatIntrinsicReviewTest : public FloatShrinkToFitTest {
+protected:
+    // `<i>` word `px` wide and 10 tall, as `w()` in the generator.
+    static std::string w(int px) {
+        return "<i style=\"display:inline-block;width:" + std::to_string(px) + "px;height:10px;background:#48c\"></i>";
+    }
+    static std::string host(int width, const std::string& html) {
+        return "<div class=host style=\"width:" + std::to_string(width) + "px\">" + html + "</div>";
+    }
+    void build_probe(const std::string& body) {
+        build(body,
+              "body{margin:0;font:16px/1 sans-serif} .host{margin:0 0 30px "
+              "0;background:#f4f4f4;overflow:hidden;display:flow-root}"
+              ".f{float:left;background:rgba(0,128,0,.25)} i{vertical-align:top}");
+    }
+};
+}  // namespace
+
+// Must-fix 1. Floats inside an auto-width float sit side by side, so the outer
+// float's max-content is their SUM; it was the widest one, and the menu was
+// laid out as a column at that width. Chrome: 180 with the items at 0/60/120 on
+// one row (zq10); 110 for a float beside a 70px word (zq11); the Cat page's
+// `ul#footer-icons` shape, a right float holding two left floats, 200 at
+// x = 200 with the items at 0 and 100 (zq40); a right float beside the word,
+// 110 (zq41); a left and a right float, 90 (zq47). And where they do NOT sit
+// side by side, they do not add: a block after two floats, 80 (zq43), and a
+// cleared float, 40 (zq44).
+TEST_F(FloatIntrinsicReviewTest, FloatsInsideAFloatAreSummedWhereTheySitSideBySide) {
+    build_probe(
+        host(400, "<div id=zq10 class=f><div id=zq10a class=f>" + w(60) + "</div><div id=zq10b class=f>" + w(60) +
+                      "</div><div id=zq10c class=f>" + w(60) + "</div></div>") +
+        host(400, "<div id=zq11 class=f><div class=f>" + w(40) + "</div>" + w(70) + "</div>") +
+        host(400,
+             "<ul id=zq40 class=f style=\"float:right;list-style:none;margin:0;padding:0\"><li id=zq40a "
+             "class=f>" +
+                 w(100) + "</li><li id=zq40b class=f>" + w(100) + "</li></ul>") +
+        host(400, "<div id=zq41 class=f><div class=f style=\"float:right\">" + w(40) + "</div>" + w(70) + "</div>") +
+        host(400, "<div id=zq47 class=f><div class=f>" + w(40) + "</div><div class=f style=\"float:right\">" + w(50) +
+                      "</div></div>") +
+        host(400, "<div id=zq43 class=f><div class=f>" + w(40) + "</div><div class=f>" + w(40) + "</div><div>" + w(50) +
+                      "</div></div>") +
+        host(400, "<div id=zq44 class=f><div class=f>" + w(40) + "</div><div class=f style=\"clear:left\">" + w(40) +
+                      "</div></div>"));
+
+    EXPECT_FLOAT_EQ(width("zq10"), 180.0f);
+    EXPECT_FLOAT_EQ(x("zq10a"), 0.0f);
+    EXPECT_FLOAT_EQ(x("zq10b"), 60.0f);
+    EXPECT_FLOAT_EQ(x("zq10c"), 120.0f);
+    EXPECT_FLOAT_EQ(y("zq10c"), y("zq10a")) << "one row";
+    EXPECT_FLOAT_EQ(width("zq11"), 110.0f);
+    EXPECT_FLOAT_EQ(width("zq40"), 200.0f);
+    EXPECT_FLOAT_EQ(x("zq40"), 200.0f);
+    EXPECT_FLOAT_EQ(x("zq40a"), 0.0f);
+    EXPECT_FLOAT_EQ(x("zq40b"), 100.0f);
+    EXPECT_FLOAT_EQ(y("zq40b"), y("zq40a")) << "side by side, not stacked";
+    EXPECT_FLOAT_EQ(width("zq41"), 110.0f);
+    EXPECT_FLOAT_EQ(width("zq47"), 90.0f);
+    EXPECT_FLOAT_EQ(width("zq43"), 80.0f);
+    EXPECT_FLOAT_EQ(width("zq44"), 40.0f);
+    EXPECT_LAYOUT_INVARIANTS(*root, viewport);
+}
+
+// The same sum, measured for an inline-block and a table cell, where it was
+// already wrong before floats were fitted: the inline float filled the probe and
+// the word went under it. Chrome: an inline-block holding a float of 80 and a
+// 30px word, 110 (zq12h); a right float in a cell beside the word, cell 110 with
+// the float at x = 30 (zq13); an inline-block holding two 40px floats, 80
+// (zq28).
+TEST_F(FloatIntrinsicReviewTest, FloatsInsideAnInlineBlockOrATableCellAreSummed) {
+    build_probe(host(400, "<span id=zq12h style=\"display:inline-block;background:#eee\"><div id=zq12 class=f>" +
+                              w(80) + "</div>" + w(30) + "</span>") +
+                host(400,
+                     "<table id=zq13t style=\"border-collapse:collapse\"><tr><td style=\"padding:0\"><div id=zq13 "
+                     "class=f style=\"float:right\">" +
+                         w(80) + "</div>" + w(30) + "</td></tr></table>") +
+                host(400, "<span id=zq28 style=\"display:inline-block;background:#eee\"><span class=f>" + w(40) +
+                              "</span><span class=f>" + w(40) + "</span></span>"));
+
+    EXPECT_FLOAT_EQ(width("zq12h"), 110.0f);
+    EXPECT_FLOAT_EQ(width("zq12"), 80.0f);
+    EXPECT_FLOAT_EQ(width("zq13t"), 110.0f);
+    EXPECT_FLOAT_EQ(x("zq13"), 30.0f);
+    EXPECT_FLOAT_EQ(width("zq28"), 80.0f);
+    EXPECT_LAYOUT_INVARIANTS(*root, viewport);
+}
+
+// Must-fix 2. A box's own `max-width` clamps its measured width; it must not
+// make the content wrap before it is measured. Chrome: a `max-width: 80px`
+// float around 50+50, 80 (zq31); `min-width: 50px; max-width: 150px` around
+// three 60px words, 150 (zq32); border-box, `padding: 0 20px`, `max-width:
+// 100px` around 50+50, 100 as a float (zq6), an inline-block (zq29) and a
+// `display: table` box (zq30). The words wrap INSIDE that width: two lines.
+TEST_F(FloatIntrinsicReviewTest, MaxWidthClampsTheMeasuredWidthNotTheContentItIsMeasuredFrom) {
+    const std::string two = w(50) + w(50);
+    const std::string bb = "box-sizing:border-box;padding:0 20px;max-width:100px";
+    build_probe(
+        host(400, "<div id=zq31 class=f style=\"max-width:80px\">" + two + "</div>") +
+        host(400, "<div id=zq32 class=f style=\"min-width:50px;max-width:150px\">" + w(60) + " " + w(60) + " " + w(60) +
+                      "</div>") +
+        host(400, "<div id=zq6 class=f style=\"" + bb + "\">" + two + "</div>") +
+        host(400, "<span id=zq29 style=\"display:inline-block;" + bb + ";background:#cfc\">" + two + "</span>") +
+        host(400, "<div id=zq30 style=\"display:table;" + bb + ";background:#cfc\">" + two + "</div>"));
+
+    EXPECT_FLOAT_EQ(width("zq31"), 80.0f);
+    EXPECT_FLOAT_EQ(width("zq32"), 150.0f);
+    EXPECT_FLOAT_EQ(width("zq6"), 100.0f);
+    EXPECT_FLOAT_EQ(width("zq29"), 100.0f);
+    EXPECT_FLOAT_EQ(width("zq30"), 100.0f);
+    for (const char* id : {"zq31", "zq6", "zq29", "zq30"}) {
+        EXPECT_GE(height(id), 20.0f) << id << ": the two words wrap inside the clamped width";
+    }
+    EXPECT_LAYOUT_INVARIANTS(*root, viewport);
+}

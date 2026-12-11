@@ -1,5 +1,7 @@
 #include "layout/geometry/metrics/IntrinsicProbe.h"
 
+#include <algorithm>
+#include <optional>
 #include <unordered_map>
 
 #include "layout/RenderObject.h"
@@ -269,6 +271,27 @@ ProbeResult probe_max_content(IGraphicsContext& context, RenderObject& box) {
     const Entry entry{{box.get_rect().width, box.get_rect().height, max_content_width(box)}, provisional};
     cache().entries.emplace(&box, entry);
     return entry.size;
+}
+
+std::optional<float> shrink_to_fit_width(IGraphicsContext& context, RenderObject& box, const LayoutInput& input) {
+    if (input.constraint == SizeConstraint::MinContent || input.imposed_width.has_value()) {
+        return std::nullopt;
+    }
+    const auto* style = box.get_computed_style();
+    const std::optional<float> percent_basis = definite_percent_basis(input);
+    if (style && style->width.has_value() && (!style->width->has_percent || percent_basis.has_value())) {
+        return std::nullopt;
+    }
+    const float available = input.bounds.width;
+    const float percent_padding = percent_basis ? percent_padding_inline(style, *percent_basis) : 0.0f;
+    ProvisionalGeometryScope provisional(true);
+    // The CONTRIBUTION, not the probe's rect: a block laid out at the probe is
+    // as wide as the probe.
+    float used = probe_max_content(context, box).max_content_width + percent_padding;
+    if (used > available) {
+        used = std::max(probe_min_content(context, box) + percent_padding, available);
+    }
+    return used;
 }
 
 }  // namespace Hummingbird::Layout::Metrics

@@ -1,8 +1,14 @@
 #include "layout/flow/FlowLayoutUtils.h"
 
 #include <algorithm>
+#include <cstdlib>
+#include <string>
 
+#include "core/utils/Log.h"
+#include "layout/debug/BoxDescription.h"
 #include "layout/geometry/PositioningUtils.h"
+#include "layout/geometry/metrics/IntrinsicProbe.h"
+#include "style/types/ComputedStyleNames.h"
 
 namespace Hummingbird::Layout::FlowLayout {
 
@@ -39,27 +45,6 @@ ChildMargins compute_child_margins(const Css::ComputedStyle* style, bool allow_a
         margins.right_auto = style->margin_right_auto;
     }
     return margins;
-}
-
-Css::ComputedStyle::Float resolve_float_type(RenderObject& child, bool ignore_absolute) {
-    const auto* style = child.get_computed_style();
-    if (ignore_absolute && Positioning::is_out_of_flow(style)) {
-        return Css::ComputedStyle::Float::None;
-    }
-    if (style && style->float_type != Css::ComputedStyle::Float::None) {
-        return style->float_type;
-    }
-    if (!child.Inline()) {
-        return Css::ComputedStyle::Float::None;
-    }
-    if (child.get_children().size() != 1) {
-        return Css::ComputedStyle::Float::None;
-    }
-    const auto* grand_style = child.get_children()[0]->get_computed_style();
-    if (grand_style && grand_style->float_type != Css::ComputedStyle::Float::None) {
-        return grand_style->float_type;
-    }
-    return Css::ComputedStyle::Float::None;
 }
 
 void flush_line(LineCursor& cursor, float cursor_left) {
@@ -157,6 +142,78 @@ void layout_block_child(IGraphicsContext& context, RenderObject& child, const Ch
     cursor.y = child_y + child.get_rect().height + margins.bottom;
 }
 
+namespace {
+
+// The width an auto-width float is laid out at, when the float is a box that
+// would otherwise FILL the space it is handed.
+//
+// CSS 2.1 §10.3.5: a float with `width: auto` is shrink-to-fit. A block box
+// resolves an auto width by filling `bounds.width` (§10.3.3, the rule for a
+// block in normal flow), and for a long time this caller handed a float the
+// whole content box as that space, so every auto-width float was as wide as
+// its containing block: `li { float: left }` menus stacked one item per row,
+// a `float: right` link sat at the left edge, and an empty `::before {
+// float: left; padding-top: 100% }`, the square-tile idiom, took the whole
+// tile and pushed the tile's picture out below it (DuckDuckGo's bot-check
+// page, T-LAYOUT-FLOAT-EMPTY-PSEUDO-WIDTH-1).
+//
+// Nothing for a box that sizes itself (a table, a replaced element, a control
+// that is not a block box), which keeps the width it always worked out.
+//
+// Nothing for a GRID either, and that one is a gap, not a rule: a grid's
+// max-content width is not measured yet (`intrinsic_content_right` reports
+// its widest item, T-LAYOUT-GRID-INTRINSIC-WIDTH-1), so fitting a floated grid
+// to it would turn a grid that is too wide into one that is too narrow for its
+// own tracks. It keeps filling the space until that exists
+// (T-LAYOUT-GRID-FLOAT-SHRINK-TO-FIT-1).
+std::optional<float> float_shrink_to_fit_width(IGraphicsContext& context, RenderObject& child,
+                                               const LayoutInput& input) {
+    if (!child.auto_width_fills_available()) {
+        return std::nullopt;
+    }
+    const auto* style = child.get_computed_style();
+    if (style && style->display == Css::ComputedStyle::Display::Grid) {
+        return std::nullopt;
+    }
+    return Metrics::shrink_to_fit_width(context, child, input);
+}
+
+// `HB_DEBUG_FLOATS=1`: one line per float laid out in a definite pass, with the
+// three numbers its width was decided from -- the available width, the fitted
+// width when the float was fitted (`-` when it sized itself or its width was
+// stated), and the width it ended up with.
+//
+// A dump of the finished tree shows only the last of the three, and "why is
+// this float this wide" is a question about the other two: is it filling the
+// block because its content is that wide, or because nothing fitted it? Used
+// to list every float whose width T-LAYOUT-FLOAT-SHRINK-TO-FIT-1 changed on
+// seven real pages: the changed ones are those whose used width is not the
+// available one.
+bool float_trace_enabled() {
+    static const bool enabled = [] {
+        const char* value = std::getenv("HB_DEBUG_FLOATS");
+        return value != nullptr && value[0] != 0;
+    }();
+    return enabled;
+}
+
+void trace_float(const RenderObject& child, float available, std::optional<float> fitted) {
+    std::string name = Debug::describe_box_identity(child);
+    const auto* origin = dynamic_cast<const DOM::Element*>(child.originating_element());
+    if (origin && !child.get_dom_node()) {
+        name += " of <" + std::string(origin->get_tag_name()) + ">";
+        if (const auto* classes = origin->find_attribute("class")) {
+            name += " class='" + *classes + "'";
+        }
+    }
+    const auto* style = child.get_computed_style();
+    HB_LOG_INFO("[float] " << name << " display=" << (style ? Css::Names::display(style->display) : "?")
+                           << " available=" << available << " fitted=" << (fitted ? std::to_string(*fitted) : "-")
+                           << " used=" << child.get_rect().width << "x" << child.get_rect().height);
+}
+
+}  // namespace
+
 void layout_float_child(IGraphicsContext& context, RenderObject& child, const ChildMargins& margins, LineCursor& cursor,
                         Css::ComputedStyle::Float float_type, std::vector<FloatLayout::FloatBox>& floats,
                         float& max_float_bottom, float content_left, float content_right, SizeConstraint constraint,
@@ -172,7 +229,15 @@ void layout_float_child(IGraphicsContext& context, RenderObject& child, const Ch
     // is a fraction of the containing block, so the basis is the full content box.
     // A float's containing block is the block's content box, so its percentage
     // height resolves against the same basis a block child's does.
-    child.layout(context, {child_bounds, constraint, content_right - content_left, height_basis});
+    LayoutInput input{child_bounds, constraint, content_right - content_left, height_basis};
+    const std::optional<float> fitted = float_shrink_to_fit_width(context, child, input);
+    if (fitted) {
+        input.bounds.width = *fitted;
+    }
+    child.layout(context, input);
+    if (float_trace_enabled() && !is_intrinsic_measurement(constraint)) {
+        trace_float(child, available_width, fitted);
+    }
 
     FloatLayout::FloatPlacement placement =
         FloatLayout::place_float(floats, float_type, cursor.y, child.get_rect().width, child.get_rect().height,

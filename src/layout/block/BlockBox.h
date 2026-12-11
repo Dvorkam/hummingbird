@@ -26,6 +26,8 @@ public:
 
     void layout_impl(IGraphicsContext& context, const LayoutInput& input) override;
 
+    bool auto_width_fills_available() const override { return true; }
+
 protected:
     explicit BlockBox(const DOM::Node* dom_node) : RenderObject(dom_node) {}
 
@@ -73,6 +75,9 @@ public:
     }
 
     void layout_impl(IGraphicsContext& context, const LayoutInput& input) override;
+
+    // It fits itself, in `layout_impl`.
+    bool auto_width_fills_available() const override { return false; }
 
 private:
     explicit ShrinkToFitBlockBox(const DOM::Node* dom_node) : BlockBox(dom_node) {}

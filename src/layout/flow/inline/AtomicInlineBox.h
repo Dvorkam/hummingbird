@@ -42,6 +42,9 @@ public:
     IInlineParticipant* as_inline_participant() override { return this; }
     const IInlineParticipant* as_inline_participant() const override { return this; }
 
+    // An atomic inline shrink-to-fits itself (`apply_atomic_inline_sizing`).
+    bool auto_width_fills_available() const override { return false; }
+
 protected:
     explicit AtomicInlineBox(const DOM::Node* dom_node) : Base(dom_node) {}
 

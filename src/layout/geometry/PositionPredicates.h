@@ -1,5 +1,6 @@
 #pragma once
 
+#include "layout/RenderObject.h"
 #include "style/types/ComputedStyle.h"
 
 // The "where does this box sit in the flow" questions, on their own.
@@ -43,6 +44,39 @@ inline bool is_sticky(const Css::ComputedStyle* style) {
 // deliberately not here: it keeps its flow space and only shifts when painted.
 inline bool is_out_of_flow(const Css::ComputedStyle* style) {
     return is_absolute(style) || is_fixed(style);
+}
+
+// The side a block container's child FLOATS to, or `None` when it is in flow.
+//
+// An inline wrapper whose only child floats is laid out as that float, which is
+// why this is a question about the box and not only about its style.
+// `ignore_absolute`: an out-of-flow box with a `float` is not a float (CSS 2.1
+// §9.7); `RenderListItem` asks without it.
+//
+// Here rather than in `FlowLayout`, which lays the floats out, because the
+// intrinsic measurement has to ask the same question about the same children
+// (`Metrics::intrinsic_content_right` sums floats that sit side by side), and
+// a measurement that disagrees with the layout about which children float
+// describes a layout that never happens.
+inline Css::ComputedStyle::Float resolve_float_type(RenderObject& child, bool ignore_absolute) {
+    const auto* style = child.get_computed_style();
+    if (ignore_absolute && is_out_of_flow(style)) {
+        return Css::ComputedStyle::Float::None;
+    }
+    if (style && style->float_type != Css::ComputedStyle::Float::None) {
+        return style->float_type;
+    }
+    if (!child.Inline()) {
+        return Css::ComputedStyle::Float::None;
+    }
+    if (child.get_children().size() != 1) {
+        return Css::ComputedStyle::Float::None;
+    }
+    const auto* grand_style = child.get_children()[0]->get_computed_style();
+    if (grand_style && grand_style->float_type != Css::ComputedStyle::Float::None) {
+        return grand_style->float_type;
+    }
+    return Css::ComputedStyle::Float::None;
 }
 
 }  // namespace Hummingbird::Layout::Positioning

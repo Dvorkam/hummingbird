@@ -1874,6 +1874,65 @@
       </div>
 
       <div class="card">
+        <h2>A float is as wide as its content</h2>
+        <p class="card-lead">A float with no <code>width</code> takes the width its content needs,
+          and only wraps when that is more than the space it has (CSS 2.1 &sect;10.3.5). Every
+          such float used to be as wide as its whole block.</p>
+        <style>
+          .fs-row { width: 330px; background: #eee; margin: 0 0 10px 0; overflow: hidden; }
+          .fs-tile { position: relative; float: left; width: 100px; height: 100px; margin-right: 10px;
+                     box-sizing: border-box; overflow: hidden; padding: 3px; background: #ccd; }
+          .fs-tile:before { content: ""; display: block; padding-top: 100%; float: left; }
+          .fs-pic { display: inline-block; width: 94px; height: 94px; border-radius: 8px; }
+          .fs-menu { list-style: none; margin: 0; padding: 0; }
+          .fs-menu li { float: left; padding: 4px 10px; margin-right: 4px; background: #369; color: #fff; }
+          .fs-badge { float: right; padding: 2px 8px; background: #c60; color: #fff; }
+          .fs-cap:before { content: "F"; float: left; font-size: 32px; line-height: 32px;
+                           padding-right: 4px; color: #c60; }
+          .fs-long { float: left; background: #fc6; }
+          .fs-nav { float: left; background: #9bd; padding: 4px; }
+          .fs-max { float: left; max-width: 150px; background: #fc6; }
+        </style>
+        <p class="note">1. Square tiles made by an empty float with <code>padding-top: 100%</code>
+          (DuckDuckGo's picture check): each coloured square sits <strong>inside</strong> its grey
+          tile. Before, the float took the whole tile and pushed the picture out of it.</p>
+        <div class="fs-row">
+          <div class="fs-tile"><span class="fs-pic" style="background:#396"></span></div>
+          <div class="fs-tile"><span class="fs-pic" style="background:#936"></span></div>
+          <div class="fs-tile"><span class="fs-pic" style="background:#369"></span></div>
+        </div>
+        <p class="note">2. <code>li { float: left }</code>, the classic menu: four items on
+          <strong>one row</strong>, not a column.</p>
+        <div class="fs-row"><ul class="fs-menu"><li>Home</li><li>News</li><li>Sport</li><li>Mail</li></ul></div>
+        <p class="note">3. <code>float: right</code> with no width: the orange badge is at the
+          <strong>right</strong> edge, the text at the left.</p>
+        <div class="fs-row"><span class="fs-badge">new</span>Text at the left</div>
+        <p class="note">4. A floated first letter from <code>::before</code>: the big orange F is
+          one letter wide and the text runs <strong>beside</strong> it.</p>
+        <div class="fs-row fs-cap">loated letter, and the sentence goes on beside it on the same
+          lines as the letter.</div>
+        <p class="note">5. Content longer than the space: the yellow float is as wide as the grey
+          block and its text wraps inside it.</p>
+        <div class="fs-row"><div class="fs-long">A floated paragraph whose text is far longer than
+          the 330 pixels it has, so it takes all of them and wraps.</div></div>
+        <p class="note">6. The same menu inside a floated block (a nav bar floated left): the
+          light-blue float is <strong>as wide as the four items</strong> and they stay in one row.
+          Before the fix the float filled the block; with the first fix alone it shrank to one item
+          and the menu became a column.</p>
+        <div class="fs-row"><div class="fs-nav"><ul class="fs-menu"><li>Home</li><li>News</li>
+          <li>Sport</li><li>Mail</li></ul></div></div>
+        <p class="note">7. A float with <code>max-width: 150px</code> around a longer sentence: the
+          yellow float is the <strong>full 150px</strong> and the text wraps inside it, not narrower
+          than its own limit.</p>
+        <div class="fs-row"><div class="fs-max">Wraps at the float's own max-width of 150 pixels.</div></div>
+        <p class="note">Added in M10: auto-width floats shrink to fit. Not yet: a floated
+          <code>display: grid</code> still fills its block (T-LAYOUT-GRID-FLOAT-SHRINK-TO-FIT-1), and a
+          float written in the middle of a line of text still starts a new line
+          (T-LAYOUT-FLOAT-MID-LINE-BREAK-1); and a picture with <code>max-width: 100%</code> still holds
+          a float as wide as the picture's own width (T-LAYOUT-COMPRESSIBLE-REPLACED-MIN-CONTENT-1).</p>
+      </div>
+
+      <div class="card">
         <h2>Gaps and grid tracks in rem; auto-fill grids</h2>
         <p class="card-lead">A <code>gap</code> or a grid track written in any unit but <code>px</code> or
           <code>em</code> was read as that many pixels, so <code>gap: 1.5rem</code> was a 1.5px gap. And

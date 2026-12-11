@@ -15,6 +15,7 @@
 #include "layout/flow/TextStyleUtils.h"
 #include "layout/flow/inline/InlineRef.h"
 #include "layout/geometry/Geometry.h"
+#include "layout/geometry/PositionPredicates.h"
 #include "layout/geometry/metrics/LayoutMetricsUtils.h"
 #include "style/types/ComputedStyle.h"
 
@@ -140,7 +141,7 @@ void RenderListItem::layout_impl(IGraphicsContext& context, const LayoutInput& i
         FlowLayout::ChildMargins margins =
             FlowLayout::compute_child_margins(child_style, false, metrics.content_width, constraint);
 
-        Css::ComputedStyle::Float float_type = FlowLayout::resolve_float_type(*child, false);
+        Css::ComputedStyle::Float float_type = Positioning::resolve_float_type(*child, false);
         if (float_type != Css::ComputedStyle::Float::None) {
             FlowLayout::layout_float_child(context, *child, margins, cursor, float_type, floats, max_float_bottom,
                                            metrics.insets.left + marker_offset,

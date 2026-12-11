@@ -16,6 +16,7 @@
 #include "layout/controls/RenderRule.h"
 #include "layout/flow/InlineBox.h"
 #include "layout/flow/TextBox.h"
+#include "layout/flow/inline/InlineLayoutUtils.h"
 #include "layout/replaced/ObjectFitUtils.h"
 #include "layout/replaced/RenderImage.h"
 #include "layout/replaced/ReplacedSizingUtils.h"
@@ -130,12 +131,17 @@ TEST(BlockBoxLayoutTest, InlineBlockShrinksToContent) {
     auto inline_block = InlineBlockBox::create(span.get());
     inline_block->append_child(TextBox::create(dynamic_cast<Text*>(span->get_children()[0].get())));
 
+    // Through the entry point every line uses: an atomic inline is
+    // shrink-to-fit by being MEASURED (`measure_atomic_inline`). A definite pass
+    // handed a width keeps it, as every box does (S084: re-shrinking there
+    // closed a wrapped `max-width` inline-block over its first line).
     Hummingbird::Test::TestGraphicsContext context;
-    Rect bounds{0, 0, 300, 0};
-    inline_block->layout(context, bounds);
+    const float available = 300.0f;
+    const auto size = InlineLayout::measure_atomic_inline(context, *inline_block, available);
 
-    EXPECT_LT(inline_block->get_rect().width, bounds.width);
-    EXPECT_GT(inline_block->get_rect().width, 0.0f);
+    EXPECT_LT(size.width, available);
+    EXPECT_GT(size.width, 0.0f);
+    EXPECT_FLOAT_EQ(inline_block->get_rect().width, size.width);
 }
 
 TEST(BlockBoxLayoutTest, BlockDescendantDoesNotBalloonInlineBlockShrinkToFitWidth) {

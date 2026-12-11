@@ -2,6 +2,8 @@
 
 #include <optional>
 
+#include "layout/geometry/SizeConstraint.h"
+
 namespace Hummingbird {
 class IGraphicsContext;
 namespace Layout {
@@ -172,6 +174,41 @@ bool has_probe_geometry(const RenderObject& box);
 // leaves the subtree holding measuring geometry the caller must overwrite. A
 // cache hit touches nothing.
 float probe_min_content(IGraphicsContext& context, RenderObject& box, bool* laid_out = nullptr);
+
+// The SHRINK-TO-FIT width of `box` in the pass `input` describes: CSS 2.1
+// §10.3.5's min(max(preferred minimum, available), preferred), as a border-box
+// width. `input.bounds.width` is the available width (the caller has taken the
+// box's margins out of it), `input.percent_basis` the containing block.
+//
+// Nothing when there is nothing to fit: the width is somebody's decision
+// already (`imposed_width`, or an authored `width` that resolves in this pass),
+// or the pass is a MIN-content measurement, where the box is laid out at the
+// narrowest width anyway and its measurer reads the widest unbreakable unit.
+//
+// A MAX-content pass does fit, and the formula gives the box's own max-content
+// there because the available width is the probe. That is what lets a measuring
+// ancestor see floats side by side: filling the probe instead, each float of a
+// `li { float: left }` menu inside a float took a 100000px row of its own, and
+// the menu was measured, and then laid out, as a column (S084).
+//
+// The max-content size alone is NOT the answer when it does not fit: content
+// wider than the space takes all of the space and wraps inside it, and the
+// widest wrapped line is narrower than the box it wrapped in. Min-content is
+// only measured in that case, since it can only matter there.
+//
+// Both probes are cached for the pass, so an ancestor that measures this box
+// too pays for the subtree once. Both leave MEASURING geometry under the box:
+// the caller lays the box out at the returned width afterwards, which is what
+// the provisional scope held here promises the boxes inside. The probes resolve
+// a percentage padding to zero (no containing block), so it is added back, as
+// `measure_atomic_inline` does.
+//
+// One function for the two boxes §10.3.5 names that are block containers here:
+// a `display: table` box (`ShrinkToFitBlockBox`) and a float
+// (`FlowLayout::layout_float_child`). It was written for the first; floats went
+// on filling their containing block until the second called it
+// (T-LAYOUT-FLOAT-SHRINK-TO-FIT-1).
+std::optional<float> shrink_to_fit_width(IGraphicsContext& context, RenderObject& box, const LayoutInput& input);
 
 // A TABLE CELL's intrinsic widths, memoized for the pass — min and max, because
 // a table's column algorithm needs both and they are separate measurements at
