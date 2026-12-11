@@ -2,7 +2,11 @@
 
 #include <gtest/gtest.h>
 
+#include <cstddef>
+#include <fstream>
 #include <functional>
+#include <iterator>
+#include <set>
 #include <string>
 
 #include "core/dom/DomDepthLimit.h"
@@ -883,4 +887,39 @@ TEST(HtmlParserTest, AnOptionStartTagClosesTheOpenOption) {
     const auto* after = element_by_id(result.dom.get(), "after");
     ASSERT_NE(after, nullptr);
     EXPECT_EQ(after->get_parent(), body_of(result));
+}
+
+// DuckDuckGo's bot-check page as our browser received it on 2026-12-11
+// (tests/fixtures/ddg/ddg_challenge.html) holds two elements this engine does
+// not know, and no others. `<center id="lite_wrapper">` wraps the page: a block
+// today, but not centring (T-HTML-PRESENTATIONAL-TAGS-1); the challenge dialog
+// inside it is an absolutely positioned flex box and does not depend on it.
+// `<iframe name="ifr">` is empty and zero-sized: it is the `target` of
+// `#img-form`, an empty form only a script submits, so the challenge form
+// (which has no `target`) works without it. `<label>`, which each of the nine
+// tiles is, is known since it gained its activation behaviour (S078) and must
+// not be reported as unsupported.
+TEST(HtmlParserTest, TheDuckDuckGoChallengePageUsesNoUnknownTagButCenterAndIframe) {
+    std::ifstream file(std::string(HB_TEST_FIXTURE_DIR) + "/ddg/ddg_challenge.html", std::ios::binary);
+    ASSERT_TRUE(file.good());
+    const std::string html((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    Hummingbird::Core::ArenaAllocator arena(1 << 20);
+    Parser parser(arena, html);
+    auto result = parser.parse();
+    ASSERT_NE(result.dom, nullptr);
+
+    std::set<std::string> unknown;
+    std::size_t labels = 0;
+    const std::function<void(const Hummingbird::DOM::Node*)> walk = [&](const Hummingbird::DOM::Node* node) {
+        if (const auto* element = dynamic_cast<const Hummingbird::DOM::Element*>(node)) {
+            const std::string& tag = element->get_tag_name();
+            if (tag == TagNames::Label) ++labels;
+            if (tag != TagNames::Root && !TagMetadata::is_supported_tag(tag)) unknown.insert(tag);
+        }
+        for (const auto& child : node->get_children()) walk(child.get());
+    };
+    walk(result.dom.get());
+
+    EXPECT_EQ(labels, 12u) << "nine tiles, the feedback toggle and two instruction labels";
+    EXPECT_EQ(unknown, (std::set<std::string>{"center", "iframe"}));
 }

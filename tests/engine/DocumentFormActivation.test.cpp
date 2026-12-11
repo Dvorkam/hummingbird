@@ -29,6 +29,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 #include "core/dom/Element.h"
 #include "core/dom/Node.h"
@@ -43,6 +44,7 @@
 #include "layout/RenderObject.h"
 #include "layout/paint/StackingContext.h"
 #include "style/types/ComputedStyle.h"
+#include "test_utils/DdgChallengeCapture.h"
 #include "test_utils/HeadlessTabHarness.h"
 #include "test_utils/TestGraphicsContext.h"
 
@@ -114,33 +116,49 @@ Hummingbird::InputEvent key(Hummingbird::EventType type, Hummingbird::Key which)
 // The captured DuckDuckGo challenge page, through the real Tab.
 // ---------------------------------------------------------------------------
 
-const std::string kChallengeUrl = "https://html.duckduckgo.com/html/";
+using Hummingbird::Test::DdgChallenge::kChallengeId;
+using Hummingbird::Test::DdgChallenge::kPageUrl;
+using Hummingbird::Test::DdgChallenge::kQuery;
+using Hummingbird::Test::DdgChallenge::kSubmitUrl;
+using Hummingbird::Test::DdgChallenge::kTile0;
+using Hummingbird::Test::DdgChallenge::kTile4;
+using Hummingbird::Test::DdgChallenge::kTile8;
 const std::string kSheetL = "https://duckduckgo.com/dist/l.4db20359cb90b7c3b91a.css";
 const std::string kSheetLc = "https://duckduckgo.com/dist/lc.e4363f4c4e05cdc2a4be.css";
-constexpr std::string_view kTile0 = "image-check_80dbb8e3c60214dd0db866219aa08550";
-constexpr std::string_view kTile4 = "image-check_ff52c2d2cf8c0e166879e2805506e2c9";
-constexpr std::string_view kTile8 = "image-check_26d6dc152174a62dd26ffb51ca66a3dc";
-constexpr std::string_view kChallengeId = "0123456789abcdef0123456789abcdef";
 
-// T-LAYOUT-FLOAT-EMPTY-PSEUDO-WIDTH-1 (Euclid, open): the page's
-//   .anomaly-modal__box:before{content:"";display:block;padding-top:100%;float:left}
-// is laid out container-wide instead of 0 wide, which pushes each label and
-// its image out of the 100px `overflow:hidden` tile, where no click reaches
-// them. Appended to the captured sheet, this one declaration gives that float
-// the width it should compute to and changes nothing else. It is here so that
-// everything of THIS unit can be asserted on the captured page today; the
-// DISABLED_ test below is the same assertions with the sheet as served, to be
-// enabled (and this constant deleted) when the layout fix lands.
-constexpr std::string_view kFloatWidthForTheTestOnly = "\n.anomaly-modal__box:before{width:0}\n";
+// One POST as the transport received it.
+struct PostedRequest {
+    std::string url;
+    std::string body;
+    std::string content_type;
+};
 
 class FixtureNetwork final : public Hummingbird::INetwork {
 public:
     void get(const std::string& url, std::function<void(NetworkResponse)> callback,
              const NetworkRequestOptions&) override {
+        respond(pages, url, std::move(callback));
+    }
+    void post(const std::string& url, std::string_view body, std::function<void(NetworkResponse)> callback,
+              const NetworkRequestOptions& options) override {
+        posted.push_back({url, std::string(body), options.content_type});
+        respond(post_pages.count(url) ? post_pages : pages, url, std::move(callback));
+    }
+    void shutdown() override {}
+
+    // url -> (content type, body); a POST to a url missing from `post_pages`
+    // is answered from `pages`.
+    std::map<std::string, std::pair<std::string, std::string>> pages;
+    std::map<std::string, std::pair<std::string, std::string>> post_pages;
+    std::vector<PostedRequest> posted;
+
+private:
+    static void respond(const std::map<std::string, std::pair<std::string, std::string>>& from, const std::string& url,
+                        std::function<void(NetworkResponse)> callback) {
         NetworkResponse response;
         response.url = url;
         response.effective_url = url;
-        if (const auto found = pages.find(url); found != pages.end()) {
+        if (const auto found = from.find(url); found != from.end()) {
             response.status = 200;
             response.headers.add("Content-Type", found->second.first);
             response.body = found->second.second;
@@ -151,30 +169,22 @@ public:
         }
         if (callback) callback(std::move(response));
     }
-    void post(const std::string& url, std::string_view, std::function<void(NetworkResponse)> callback,
-              const NetworkRequestOptions& options) override {
-        get(url, std::move(callback), options);
-    }
-    void shutdown() override {}
-
-    // url -> (content type, body)
-    std::map<std::string, std::pair<std::string, std::string>> pages;
 };
 
 class ChallengePage {
 public:
-    explicit ChallengePage(std::string_view appended_css)
-        : harness_(make_network(appended_css), nullptr, Hummingbird::create_resource_provider(),
-                   Hummingbird::create_image_decoder()) {
-        // Tall enough for the whole dialog: a click must be inside the viewport.
-        harness_.set_viewport({0.0f, 0.0f, 1024.0f, 1600.0f});
-        harness_.navigate(kChallengeUrl);
-        for (int i = 0; i < 8; ++i) harness_.tick();
-    }
+    // How the challenge is reached: `Direct` serves it at kPageUrl on GET, as
+    // the capture was saved; `BySearch` serves DuckDuckGo's HTML search form
+    // there instead, and the challenge only as the answer to its POST, which
+    // is how a person meets it.
+    enum class Arrival { Direct, BySearch };
+
+    explicit ChallengePage(Arrival arrival = Arrival::Direct) : ChallengePage(make_network(arrival)) {}
 
     Node* root() { return dom_root(harness_.tab().render_root()); }
     Element* id(std::string_view value) { return by_attribute(root(), "id", value); }
     std::optional<Rect> box(const Element* element) { return box_of(harness_.tab().render_root(), element); }
+    const std::vector<PostedRequest>& posted() const { return network_->posted; }
 
     // The tile whose checkbox has this id: the `.anomaly-modal__box` around it.
     Element* tile(std::string_view checkbox_id) {
@@ -195,10 +205,28 @@ public:
         return ::testing::AssertionSuccess();
     }
 
+    // The submission a click on Submit makes, not yet sent.
     std::optional<Hummingbird::Engine::FormSubmission> press_submit() {
         const auto rect = box(by_attribute(root(), "name", "challenge-submit"));
         if (!rect) return std::nullopt;
         return harness_.tab().submit_form_at(centre(*rect), harness_.viewport());
+    }
+
+    // Types into the focused field and presses Enter, then sends what that
+    // submits.
+    ::testing::AssertionResult type_and_press_enter(std::string_view text) {
+        if (!harness_.tab().has_focused_input()) return ::testing::AssertionFailure() << "no field has focus";
+        harness_.tab().handle_text_input(text);
+        auto result = harness_.tab().handle_key_down(key(Hummingbird::EventType::KeyDown, Hummingbird::Key::Enter));
+        if (!result.submitted_form) return ::testing::AssertionFailure() << "Enter submitted nothing";
+        return send(*result.submitted_form);
+    }
+
+    // Clicks Submit and sends what that submits.
+    ::testing::AssertionResult press_submit_and_send() {
+        const auto submission = press_submit();
+        if (!submission) return ::testing::AssertionFailure() << "the click hit no submit button";
+        return send(*submission);
     }
 
     std::string token() {
@@ -207,18 +235,58 @@ public:
     }
 
 private:
-    static std::unique_ptr<FixtureNetwork> make_network(std::string_view appended_css) {
+    explicit ChallengePage(std::unique_ptr<FixtureNetwork> network)
+        : network_(network.get()),
+          harness_(std::move(network), nullptr, Hummingbird::create_resource_provider(),
+                   Hummingbird::create_image_decoder()) {
+        // Tall enough for the whole dialog: a click must be inside the viewport.
+        harness_.set_viewport({0.0f, 0.0f, 1024.0f, 1600.0f});
+        harness_.navigate(kPageUrl);
+        settle();
+    }
+
+    static std::unique_ptr<FixtureNetwork> make_network(Arrival arrival) {
         auto network = std::make_unique<FixtureNetwork>();
-        network->pages[kChallengeUrl] = {"text/html; charset=UTF-8", read_fixture("ddg/ddg_challenge.html")};
+        const std::pair<std::string, std::string> challenge{"text/html; charset=UTF-8",
+                                                            read_fixture("ddg/ddg_challenge.html")};
+        if (arrival == Arrival::BySearch) {
+            network->pages[std::string(kPageUrl)] = {"text/html; charset=UTF-8", read_fixture("ddg/ddg_home.html")};
+            network->post_pages[std::string(kPageUrl)] = challenge;
+        } else {
+            network->pages[std::string(kPageUrl)] = challenge;
+        }
         network->pages[kSheetL] = {"text/css", read_fixture("ddg/ddg_challenge_l.css")};
-        network->pages[kSheetLc] = {"text/css", read_fixture("ddg/ddg_challenge_lc.css") + std::string(appended_css)};
+        network->pages[kSheetLc] = {"text/css", read_fixture("ddg/ddg_challenge_lc.css")};
         return network;
     }
 
+    void settle() {
+        for (int i = 0; i < 8; ++i) harness_.tick();
+    }
+
+    // What the app's router does with a submission
+    // (DocumentEventRouter::submit_or_navigate): the DOM `submit` event, then
+    // the navigation.
+    ::testing::AssertionResult send(const Hummingbird::Engine::FormSubmission& submission) {
+        if (harness_.tab().dispatch_submit(submission.form_element).default_prevented) {
+            return ::testing::AssertionFailure() << "the page cancelled the submit";
+        }
+        harness_.tab().navigate(submission);
+        settle();
+        return ::testing::AssertionSuccess();
+    }
+
+    FixtureNetwork* network_;  // owned by the Tab in `harness_`
     HeadlessTabHarness harness_;
 };
 
-void tick_three_tiles_and_submit(ChallengePage& page) {
+// On the sheet exactly as served. Until the float fix of S084 this needed
+// `.anomaly-modal__box:before{width:0}` appended to the sheet: the page's
+// `.anomaly-modal__box:before{content:"";display:block;padding-top:100%;float:left}`
+// was laid out container-wide and pushed each label out of its 100px
+// `overflow:hidden` tile, where no click reached it.
+TEST(FormActivationDdgChallengeTest, TilesTickOnThePageExactlyAsServed) {
+    ChallengePage page;
     for (const auto tile_id : {kTile0, kTile4, kTile8}) {
         auto* checkbox = page.id(tile_id);
         ASSERT_NE(checkbox, nullptr);
@@ -263,16 +331,39 @@ void tick_three_tiles_and_submit(ChallengePage& page) {
                                     "=on&challenge-submit=" + std::string(kChallengeId));
 }
 
-TEST(FormActivationDdgChallengeTest, TilesTickThroughTheirLabelsAndOnlyTickedOnesArePosted) {
-    ChallengePage page(kFloatWidthForTheTestOnly);
-    tick_three_tiles_and_submit(page);
-}
+// The errand from end to end, the way a person meets it: a search with spaces
+// and accented letters on DuckDuckGo's HTML search form is answered with the
+// challenge; three tiles are ticked through their labels; Submit is pressed and
+// sent the way the app's router sends it. What reaches the transport is the
+// challenge form's action, percent-encoded, as a POST carrying exactly the
+// three tiles. The transport is a fixture: that libcurl accepts the encoded
+// URL and refuses the raw one is CurlNetwork.test.cpp's (S085).
+TEST(FormActivationDdgChallengeTest, ASearchWithAccentsIsChallengedAndTheTickedTilesArePosted) {
+    ChallengePage page(ChallengePage::Arrival::BySearch);
+    ASSERT_EQ(page.id(kTile0), nullptr) << "the search form comes first";
 
-// The same, on the sheet exactly as served. Blocked by
-// T-LAYOUT-FLOAT-EMPTY-PSEUDO-WIDTH-1 only (see the constant above).
-TEST(FormActivationDdgChallengeTest, DISABLED_TilesTickOnThePageExactlyAsServed) {
-    ChallengePage page("");
-    tick_three_tiles_and_submit(page);
+    // The search box is autofocused.
+    ASSERT_TRUE(page.type_and_press_enter(kQuery));
+    ASSERT_EQ(page.posted().size(), 1u);
+    EXPECT_EQ(page.posted()[0].url, kPageUrl);
+    EXPECT_EQ(page.posted()[0].content_type, "application/x-www-form-urlencoded");
+    EXPECT_EQ(page.posted()[0].body, "q=kachna+%C5%BElut%C3%A1+a%2Bb%26c&b=");
+
+    for (const auto tile_id : {kTile0, kTile4, kTile8}) {
+        ASSERT_NE(page.id(tile_id), nullptr) << "the answer to the search is the challenge";
+        ASSERT_TRUE(page.click(page.tile(tile_id))) << tile_id;
+        ASSERT_TRUE(page.id(tile_id)->checkedness()) << tile_id;
+    }
+    const std::string token = page.token();
+    ASSERT_EQ(token.size(), 840u);
+
+    ASSERT_TRUE(page.press_submit_and_send());
+    ASSERT_EQ(page.posted().size(), 2u);
+    const auto& answer = page.posted()[1];
+    EXPECT_EQ(answer.url, kSubmitUrl);
+    EXPECT_EQ(answer.content_type, "application/x-www-form-urlencoded");
+    EXPECT_EQ(answer.body, "ct=" + token + "&" + std::string(kTile0) + "=on&" + std::string(kTile4) + "=on&" +
+                               std::string(kTile8) + "=on&challenge-submit=" + std::string(kChallengeId));
 }
 
 // "Images not loading?" is `<input class="feedback-toggle" type="checkbox"
@@ -281,7 +372,7 @@ TEST(FormActivationDdgChallengeTest, DISABLED_TilesTickOnThePageExactlyAsServed)
 // `.feedback-toggle:checked~.feedback-content{...display:block}`: a label next
 // to its hidden checkbox, on the sheet exactly as served.
 TEST(FormActivationDdgChallengeTest, TheFeedbackLabelTicksItsHiddenCheckboxAndOpensTheHelp) {
-    ChallengePage page("");
+    ChallengePage page;
     auto* toggle = page.id("feedback");
     auto* label = by_attribute(page.root(), "for", "feedback");
     auto* help = find_if(page.root(), [](const Element& e) { return e.class_contains("feedback-content"); });

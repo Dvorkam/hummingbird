@@ -5558,10 +5558,6 @@ TEST(StyleEngineTest, AWebkitBoxIsAFlexContainerExceptAsALineClamp) {
 // The state is toggled and the SAME document restyled, because the question is
 // not only whether a ticked box matches but whether everything that depended
 // on it comes back when it is unticked.
-//
-// Today the state is the `checked` attribute. When checkedness becomes element
-// state (S078), `set_checked` below changes to the DOM's setter and nothing
-// else in this test should.
 TEST(StyleEngineTest, TheDuckDuckGoCheckedRulesFollowTheBoxThroughATickAndBack) {
     Hummingbird::Core::ArenaAllocator arena{1 << 16};
     Hummingbird::Html::Parser html_parser(
@@ -5597,11 +5593,7 @@ TEST(StyleEngineTest, TheDuckDuckGoCheckedRulesFollowTheBoxThroughATickAndBack) 
     const auto set_checked = [&](std::string_view id, bool checked) {
         auto* element = const_cast<Element*>(find_element_by_id(parsed.dom.get(), id));
         ASSERT_NE(element, nullptr) << id;
-        if (checked) {
-            element->set_attribute("checked", "");
-        } else {
-            element->remove_attribute("checked");
-        }
+        element->set_checkedness(checked);
     };
     const auto style = [&](std::string_view id) {
         const auto* element = find_element_by_id(parsed.dom.get(), id);
