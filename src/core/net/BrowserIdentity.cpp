@@ -1,5 +1,7 @@
 #include "core/net/BrowserIdentity.h"
 
+#include <string_view>
+
 #include "core/Version.h"
 
 namespace Hummingbird::Core {
@@ -25,9 +27,18 @@ constexpr const char* kPlatform = "\"Unknown\"";
 #endif
 
 // The truthful client-hint brand list, identical in both modes. "Not_A Brand" is
-// the GREASE placeholder real browsers include; we deliberately do NOT list
-// "Chromium", because Hummingbird is not Chromium.
-constexpr const char* kSecChUa = "\"Hummingbird\";v=\"0\", \"Not_A Brand\";v=\"99\"";
+// the GREASE entry UA Client Hints §3.3 asks every browser to include (an
+// arbitrary brand, so servers cannot hard-code the list); it claims nothing.
+// We deliberately do NOT list "Chromium", because Hummingbird is not Chromium.
+//
+// The brand version is the "significant" (major) version, taken from
+// HB_VERSION_STRING so it cannot go stale: it used to be a literal "0", which
+// was true for 0.x and would have kept saying 0 after 1.0.
+std::string sec_ch_ua() {
+    const std::string_view version = HB_VERSION_STRING;
+    const std::string_view major = version.substr(0, version.find('.'));
+    return "\"Hummingbird\";v=\"" + std::string(major) + "\", \"Not_A Brand\";v=\"99\"";
+}
 
 std::string compatibility_user_agent() {
     return std::string("Mozilla/5.0 (") + kOsToken +
@@ -49,9 +60,9 @@ std::vector<IdentityHeader> identity_headers(IdentityMode mode, bool secure) {
     // Client hints ride only on secure requests, exactly as a real browser sends
     // them. The brand list is truthful regardless of the UA-string mode.
     if (secure) {
-        headers.push_back({"Sec-CH-UA", kSecChUa});
-        headers.push_back({"Sec-CH-UA-Mobile", "?0"});
-        headers.push_back({"Sec-CH-UA-Platform", kPlatform});
+        headers.push_back({std::string(kClientHintHeaderNames[0]), sec_ch_ua()});
+        headers.push_back({std::string(kClientHintHeaderNames[1]), "?0"});
+        headers.push_back({std::string(kClientHintHeaderNames[2]), kPlatform});
     }
     return headers;
 }

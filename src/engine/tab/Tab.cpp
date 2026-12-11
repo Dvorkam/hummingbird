@@ -309,6 +309,9 @@ void Tab::navigate_with_cache_policy(std::string_view url, NavigationSource sour
     ResourceLoader::DocumentRequest request{};
     request.initiator_host = initiator_host_for(source);
     request.initiator_url = initiator_url_for(source);
+    // Every document-sourced navigation today is a link the user clicked
+    // (scripts cannot navigate yet); this is what Sec-Fetch-User reports.
+    request.user_activated = source == NavigationSource::Document;
     request.cache_policy = cache_policy;
 
     begin_navigation_session(url);
@@ -375,6 +378,9 @@ void Tab::navigate(const FormSubmission& submission) {
     // session switches to the target URL.
     request.initiator_host = initiator_host_for(NavigationSource::Document);
     request.initiator_url = initiator_url_for(NavigationSource::Document);
+    // Submissions reach here only from a key press or a click on a submit
+    // control (DocumentEventRouter); there is no script-driven submit().
+    request.user_activated = true;
 
     begin_navigation_session(submission.url);
     if (!in_history_navigation_) {

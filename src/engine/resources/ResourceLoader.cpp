@@ -8,6 +8,7 @@
 #include <utility>
 
 #include "core/BookmarkStore.h"
+#include "core/net/FetchMetadata.h"
 #include "core/net/Referrer.h"
 #include "core/utils/DataUrl.h"
 #include "core/utils/Log.h"
@@ -499,9 +500,32 @@ void ResourceLoader::send_request(INetwork& network, const std::string& requeste
     if (auto target = Core::Origin::parse(url)) {
         const auto mode = identity_store_ ? identity_store_->mode_for(*target) : Core::IdentityMode::Transparent;
         const bool secure = target->scheme() == "https";
+        // The hints are for secure requests only, and `options` still holds the
+        // previous hop's headers: without this an https -> http redirect sent
+        // them in the clear on the second hop.
+        for (std::string_view name : Core::kClientHintHeaderNames) {
+            options.headers.remove(name);
+        }
         for (const auto& header : Core::identity_headers(mode, secure)) {
             options.headers.set(header.name, header.value);
         }
+    }
+
+    // What the request is for and where it came from: Accept, Accept-Language
+    // and Sec-Fetch-* (core/net/FetchMetadata.h). Per hop like everything above
+    // — Sec-Fetch-Site widens as a chain crosses sites, and the whole Sec-Fetch
+    // set is dropped on a hop that is not potentially trustworthy. Before the
+    // cache lookup below, because a response may `Vary` on any of them.
+    {
+        const Core::FetchSite hop_site = Core::fetch_site_for_hop(chain.referrer_source, url);
+        chain.fetch_site = chain.fetch_site ? Core::widen_fetch_site(*chain.fetch_site, hop_site) : hop_site;
+        Core::RequestMetadata metadata;
+        metadata.destination = chain.destination;
+        metadata.url = url;
+        metadata.site = *chain.fetch_site;
+        metadata.user_activated = chain.user_activated;
+        metadata.accept_language = accept_language_;
+        Core::apply_request_metadata(options.headers, metadata);
     }
     chain.visited.push_back(url);
 
@@ -808,6 +832,17 @@ void ResourceLoader::navigate(std::string_view url) {
     navigate(url, {});
 }
 
+ResourceLoader::RedirectChain ResourceLoader::document_chain(const DocumentRequest& request) {
+    RedirectChain chain;
+    chain.method = request.method == DocumentRequest::Method::Post ? "POST" : "GET";
+    chain.referrer_source = request.initiator_url;
+    chain.cache_policy = request.cache_policy;
+    // No initiator means the browser's own UI (address bar, bookmark, history,
+    // reload), which is a user gesture by definition.
+    chain.user_activated = request.user_activated || request.initiator_url.empty();
+    return chain;
+}
+
 void ResourceLoader::navigate(std::string_view url, const DocumentRequest& request) {
     const uint64_t id = ++nav_counter_;
     active_nav_.store(id, std::memory_order_release);
@@ -868,13 +903,9 @@ void ResourceLoader::navigate(std::string_view url, const DocumentRequest& reque
         NetworkRequestOptions options{};
         options.content_type = request.content_type;
         const bool is_post = request.method == DocumentRequest::Method::Post;
-        RedirectChain chain;
-        chain.method = is_post ? "POST" : "GET";
-        chain.referrer_source = request.initiator_url;
-        chain.cache_policy = request.cache_policy;
         send_request(*fallback_network_, url_copy, options, std::move(callback),
                      document_cookie_context(is_post, request.initiator_host),
-                     is_post ? std::optional<std::string>(request.body) : std::nullopt, std::move(chain));
+                     is_post ? std::optional<std::string>(request.body) : std::nullopt, document_chain(request));
         return;
     }
 
@@ -890,13 +921,9 @@ void ResourceLoader::navigate(std::string_view url, const DocumentRequest& reque
             NetworkRequestOptions options{};
             options.content_type = request.content_type;
             const bool is_post = request.method == DocumentRequest::Method::Post;
-            RedirectChain chain;
-            chain.method = is_post ? "POST" : "GET";
-            chain.referrer_source = request.initiator_url;
-            chain.cache_policy = request.cache_policy;
             send_request(*fallback_network_, url_copy, options, std::move(callback),
                          document_cookie_context(is_post, request.initiator_host),
-                         is_post ? std::optional<std::string>(request.body) : std::nullopt, std::move(chain));
+                         is_post ? std::optional<std::string>(request.body) : std::nullopt, document_chain(request));
         } else {
             enqueue_resource_update(ResourceType::Document, url_copy, {}, false);
         }
@@ -907,10 +934,7 @@ void ResourceLoader::navigate(std::string_view url, const DocumentRequest& reque
     options.allow_insecure = is_insecure_allowed_for_url(url_copy);
     options.content_type = request.content_type;
 
-    auto callback = [this, id, url_copy, request_method = request.method, post_body = request.body,
-                     post_content_type = request.content_type, initiator_host = request.initiator_host,
-                     initiator_url = request.initiator_url,
-                     cache_policy = request.cache_policy](NetworkResponse response) {
+    auto callback = [this, id, url_copy, request](NetworkResponse response) {
         if (id != active_nav_.load(std::memory_order_acquire)) return;
 
         if (response.body.empty()) {
@@ -945,11 +969,8 @@ void ResourceLoader::navigate(std::string_view url, const DocumentRequest& reque
                     return;
                 }
                 NetworkRequestOptions fallback_options{};
-                fallback_options.content_type = post_content_type;
-                RedirectChain fallback_chain;
-                fallback_chain.method = request_method == DocumentRequest::Method::Post ? "POST" : "GET";
-                fallback_chain.referrer_source = initiator_url;
-                fallback_chain.cache_policy = cache_policy;
+                fallback_options.content_type = request.content_type;
+                const bool fallback_is_post = request.method == DocumentRequest::Method::Post;
                 send_request(
                     *fallback_network_, url_copy, fallback_options,
                     [this, id, url_copy, original_error](NetworkResponse fallback) {
@@ -964,10 +985,9 @@ void ResourceLoader::navigate(std::string_view url, const DocumentRequest& reque
                         enqueue_resource_update(ResourceType::Document, url_copy, std::move(fallback.body),
                                                 /*success*/ true, std::move(fallback.effective_url), fallback.error);
                     },
-                    document_cookie_context(request_method == DocumentRequest::Method::Post, initiator_host),
-                    request_method == DocumentRequest::Method::Post ? std::optional<std::string>(post_body)
-                                                                    : std::nullopt,
-                    std::move(fallback_chain));
+                    document_cookie_context(fallback_is_post, request.initiator_host),
+                    fallback_is_post ? std::optional<std::string>(request.body) : std::nullopt,
+                    document_chain(request));
             }
             return;
         }
@@ -978,13 +998,9 @@ void ResourceLoader::navigate(std::string_view url, const DocumentRequest& reque
     };
 
     const bool is_post = request.method == DocumentRequest::Method::Post;
-    RedirectChain chain;
-    chain.method = is_post ? "POST" : "GET";
-    chain.referrer_source = request.initiator_url;
-    chain.cache_policy = request.cache_policy;
     send_request(*network_, url_copy, options, std::move(callback),
                  document_cookie_context(is_post, request.initiator_host),
-                 is_post ? std::optional<std::string>(request.body) : std::nullopt, std::move(chain));
+                 is_post ? std::optional<std::string>(request.body) : std::nullopt, document_chain(request));
 }
 
 void ResourceLoader::allow_insecure_host(std::string_view host) {
