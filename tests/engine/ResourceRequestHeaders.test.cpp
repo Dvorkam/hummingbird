@@ -16,6 +16,7 @@
 
 #include "core/net/BrowserIdentity.h"
 #include "core/net/HttpHeaders.h"
+#include "core/net/Referrer.h"
 #include "core/platform_api/INetwork.h"
 #include "core/platform_api/ScriptFetch.h"
 #include "engine/resources/ResourceLoader.h"
@@ -45,6 +46,10 @@ public:
         redirects_[from] = {to, status};
     }
     void set_response_headers(Hummingbird::Core::HttpHeaders headers) { response_headers_ = std::move(headers); }
+    // Headers one URL answers with, in place of the shared ones.
+    void set_response_headers_for(const std::string& url, Hummingbird::Core::HttpHeaders headers) {
+        headers_for_[url] = std::move(headers);
+    }
 
     void get(const std::string& url, std::function<void(NetworkResponse)> callback,
              const NetworkRequestOptions& options = {}) override {
@@ -67,7 +72,8 @@ public:
         NetworkResponse response;
         response.url = url;
         response.effective_url = url;
-        response.headers = response_headers_;
+        const auto own = headers_for_.find(url);
+        response.headers = own != headers_for_.end() ? own->second : response_headers_;
         if (auto hop = redirects_.find(url); hop != redirects_.end()) {
             response.status = hop->second.second;
             response.headers.add("Location", hop->second.first);
@@ -84,7 +90,14 @@ public:
 private:
     std::unordered_map<std::string, std::pair<std::string, long>> redirects_;
     Hummingbird::Core::HttpHeaders response_headers_;
+    std::unordered_map<std::string, Hummingbird::Core::HttpHeaders> headers_for_;
 };
+
+Hummingbird::Core::HttpHeaders referrer_policy(std::string_view value) {
+    Hummingbird::Core::HttpHeaders headers;
+    headers.add("Referrer-Policy", value);
+    return headers;
+}
 
 struct Fixture {
     RecordingNetwork* network = nullptr;
@@ -449,4 +462,216 @@ TEST(ResourceRequestHeadersTest, ALoaderStartsWithTheProcessDefaultLanguage) {
     ASSERT_EQ(network->requests.size(), 1u);
     EXPECT_EQ(network->requests[0].headers.at("Accept-Language"), Hummingbird::Core::default_accept_language());
     EXPECT_FALSE(Hummingbird::Core::default_accept_language().empty());
+}
+
+// --- Referrer-Policy (S073, unit 2) ---------------------------------------------
+//
+// The reported page: https://html.duckduckgo.com/html/ answers with
+// `Referrer-Policy: origin`. Every request that document then initiates may
+// name its origin and nothing more — including a same-origin one, which under
+// the default policy would carry the full URL.
+
+namespace {
+constexpr const char* kDdg = "https://html.duckduckgo.com/html/";
+
+// Loads the DuckDuckGo page with the policy header it really sends.
+void load_ddg(Fixture& fx) {
+    fx.network->set_response_headers_for(kDdg, referrer_policy("origin"));
+    fx.loader->navigate(kDdg);
+    fx.network->requests.clear();
+}
+
+ResourceLoader::DocumentRequest search_post() {
+    ResourceLoader::DocumentRequest request{};
+    request.method = ResourceLoader::DocumentRequest::Method::Post;
+    request.body = "q=kachna+%C5%BElut%C3%A1+a%2Bb%26c&b=";
+    request.content_type = "application/x-www-form-urlencoded";
+    request.initiator_host = "html.duckduckgo.com";
+    request.initiator_url = kDdg;
+    request.user_activated = true;
+    return request;
+}
+}  // namespace
+
+TEST(ReferrerPolicyLoaderTest, TheSearchPostFromAnOriginPolicyPageNamesOnlyTheOrigin) {
+    Fixture fx;
+    load_ddg(fx);
+    fx.loader->navigate(kDdg, search_post());
+
+    ASSERT_EQ(fx.network->requests.size(), 1u);
+    EXPECT_EQ(fx.network->requests[0].method, "POST");
+    EXPECT_EQ(fx.network->requests[0].headers.at("Referer"), "https://html.duckduckgo.com/");
+    EXPECT_EQ(fx.network->requests[0].headers.at("Origin"), "https://html.duckduckgo.com");
+}
+
+TEST(ReferrerPolicyLoaderTest, SubresourcesAndFetchesOfThatPageFollowItsPolicy) {
+    Fixture fx;
+    load_ddg(fx);
+    fx.loader->request_stylesheets({"/dist/h.css"}, kDdg);
+    fx.loader->request_images({"https://duckduckgo.com/assets/loupe_white.png"}, kDdg);
+    ScriptFetchRequest request;
+    request.url = "https://html.duckduckgo.com/api";
+    fx.loader->fetch_for_script(request, kDdg, [](ScriptFetchResponse) {});
+
+    ASSERT_EQ(fx.network->requests.size(), 3u);
+    for (const auto& sent : fx.network->requests) {
+        EXPECT_EQ(sent.headers.at("Referer"), "https://html.duckduckgo.com/") << sent.url;
+    }
+}
+
+// The policy is the DOCUMENT's: the next page, which states none, is back on
+// the default and its same-origin requests carry the full URL again.
+TEST(ReferrerPolicyLoaderTest, ThePolicyDoesNotOutliveItsDocument) {
+    Fixture fx;
+    load_ddg(fx);
+    fx.loader->navigate("https://example.test/plain");
+    fx.network->requests.clear();
+
+    fx.loader->request_stylesheets({"/style.css"}, "https://example.test/plain");
+    ASSERT_EQ(fx.network->requests.size(), 1u);
+    EXPECT_EQ(fx.network->requests[0].headers.at("Referer"), "https://example.test/plain");
+}
+
+// A request naming some other document as its initiator gets the default, not
+// the current document's policy: `unsafe-url` on one page must not make
+// another page's requests reveal their full URL cross-origin.
+TEST(ReferrerPolicyLoaderTest, APolicyAppliesOnlyToRequestsFromItsOwnDocument) {
+    Fixture fx;
+    fx.network->set_response_headers_for("https://loose.test/page?secret=1", referrer_policy("unsafe-url"));
+    fx.loader->navigate("https://loose.test/page?secret=1");
+    fx.network->requests.clear();
+
+    fx.loader->request_images({"https://other.test/a.png"}, "https://loose.test/page?secret=1");
+    fx.loader->request_images({"https://other.test/b.png"}, "https://elsewhere.test/page?secret=2");
+    ASSERT_EQ(fx.network->requests.size(), 2u);
+    EXPECT_EQ(fx.network->requests[0].headers.at("Referer"), "https://loose.test/page?secret=1");
+    EXPECT_EQ(fx.network->requests[1].headers.at("Referer"), "https://elsewhere.test/");
+}
+
+TEST(ReferrerPolicyLoaderTest, ANoReferrerPageSendsNoRefererAndANullOrigin) {
+    Fixture fx;
+    fx.network->set_response_headers_for("https://private.test/form", referrer_policy("no-referrer"));
+    fx.loader->navigate("https://private.test/form");
+    fx.network->requests.clear();
+
+    ResourceLoader::DocumentRequest request{};
+    request.method = ResourceLoader::DocumentRequest::Method::Post;
+    request.body = "a=1";
+    request.content_type = "application/x-www-form-urlencoded";
+    request.initiator_host = "private.test";
+    request.initiator_url = "https://private.test/form";
+    // The page's own image first: the POST below replaces the document.
+    fx.loader->request_images({"/pixel.png"}, "https://private.test/form");
+    fx.loader->navigate("https://other.test/submit", request);
+
+    ASSERT_EQ(fx.network->requests.size(), 2u);
+    EXPECT_EQ(fx.network->requests[0].headers.count("Referer"), 0u);
+    EXPECT_EQ(fx.network->requests[1].method, "POST");
+    EXPECT_EQ(fx.network->requests[1].headers.count("Referer"), 0u);
+    EXPECT_EQ(fx.network->requests[1].headers.at("Origin"), "null");
+}
+
+// The document a redirect chain ENDS on states the policy, whichever URL the
+// navigation started at.
+TEST(ReferrerPolicyLoaderTest, ThePolicyOfARedirectedDocumentIsFoundUnderBothUrls) {
+    Fixture fx;
+    fx.network->redirect("https://duckduckgo.com/html", kDdg, 301);
+    fx.network->set_response_headers_for(kDdg, referrer_policy("origin"));
+    fx.loader->navigate("https://duckduckgo.com/html");
+    fx.network->requests.clear();
+
+    fx.loader->request_stylesheets({"https://html.duckduckgo.com/a.css"}, "https://duckduckgo.com/html");
+    fx.loader->request_stylesheets({"https://html.duckduckgo.com/b.css"}, kDdg);
+    ASSERT_EQ(fx.network->requests.size(), 2u);
+    EXPECT_EQ(fx.network->requests[0].headers.at("Referer"), "https://duckduckgo.com/");
+    EXPECT_EQ(fx.network->requests[1].headers.at("Referer"), "https://html.duckduckgo.com/");
+}
+
+// Fetch, HTTP-redirect fetch: a redirect response's own Referrer-Policy governs
+// the hops after it.
+TEST(ReferrerPolicyLoaderTest, ARedirectCanWithdrawTheRefererForTheRestOfTheChain) {
+    Fixture fx;
+    fx.network->redirect("https://example.test/out", "https://example.test/landed");
+    fx.network->set_response_headers_for("https://example.test/out", referrer_policy("no-referrer"));
+    ResourceLoader::DocumentRequest request{};
+    request.initiator_host = "example.test";
+    request.initiator_url = "https://example.test/page";
+    fx.loader->navigate("https://example.test/out", request);
+
+    ASSERT_EQ(fx.network->requests.size(), 2u);
+    EXPECT_EQ(fx.network->requests[0].headers.at("Referer"), "https://example.test/page");
+    EXPECT_EQ(fx.network->requests[1].headers.count("Referer"), 0u);
+}
+
+// The seam for `<meta name="referrer">`: the document layer reports what it
+// parsed, and it replaces the header's policy for that document only.
+TEST(ReferrerPolicyLoaderTest, AMetaPolicyReportedForTheCurrentDocumentApplies) {
+    Fixture fx;
+    fx.loader->navigate("https://example.test/page");
+    fx.network->requests.clear();
+
+    fx.loader->set_document_referrer_policy("https://stale.test/earlier", Hummingbird::Core::ReferrerPolicy::UnsafeUrl);
+    EXPECT_EQ(fx.loader->referrer_policy_for("https://example.test/page"), Hummingbird::Core::kDefaultReferrerPolicy);
+
+    fx.loader->set_document_referrer_policy("https://example.test/page#top", Hummingbird::Core::ReferrerPolicy::Origin);
+    fx.loader->request_images({"/a.png"}, "https://example.test/page");
+    ASSERT_EQ(fx.network->requests.size(), 1u);
+    EXPECT_EQ(fx.network->requests[0].headers.at("Referer"), "https://example.test/");
+}
+
+// A script's request is a CORS request, and its Origin is how the server
+// decides: the referrer policy withholds the Referer, never that.
+TEST(ReferrerPolicyLoaderTest, AScriptRequestKeepsItsOriginUnderNoReferrer) {
+    Fixture fx;
+    fx.network->set_response_headers_for("https://private.test/app", referrer_policy("no-referrer"));
+    fx.loader->navigate("https://private.test/app");
+    fx.network->requests.clear();
+
+    Hummingbird::Core::HttpHeaders allow;
+    allow.add("Access-Control-Allow-Origin", "https://private.test");
+    allow.add("Access-Control-Allow-Methods", "DELETE");
+    fx.network->set_response_headers(allow);
+
+    ScriptFetchRequest same_origin;
+    same_origin.url = "https://private.test/api/items";
+    same_origin.method = "POST";
+    same_origin.has_body = true;
+    same_origin.body = "x";
+    fx.loader->fetch_for_script(same_origin, "https://private.test/app", [](ScriptFetchResponse) {});
+
+    ScriptFetchRequest cross_origin;
+    cross_origin.url = "https://api.other.test/items/1";
+    cross_origin.method = "DELETE";
+    fx.loader->fetch_for_script(cross_origin, "https://private.test/app", [](ScriptFetchResponse) {});
+
+    ASSERT_EQ(fx.network->requests.size(), 3u);
+    EXPECT_EQ(fx.network->requests[0].method, "POST");
+    EXPECT_EQ(fx.network->requests[1].method, "OPTIONS");
+    EXPECT_EQ(fx.network->requests[2].method, "DELETE");
+    for (const auto& sent : fx.network->requests) {
+        EXPECT_EQ(sent.headers.count("Referer"), 0u) << sent.method;
+        EXPECT_EQ(sent.headers.at("Origin"), "https://private.test") << sent.method;
+    }
+}
+
+// Found while giving Origin a second rule: a script POST that a 307 sends to
+// another origin is tainted and must present `Origin: null` there (story
+// 9.2.3). The form-POST rule ran after the CORS one and put the real origin
+// back.
+TEST(ReferrerPolicyLoaderTest, ATaintedScriptPostPresentsANullOriginOnTheNextHop) {
+    Fixture fx;
+    fx.network->redirect("https://example.test/api", "https://other.test/api", 307);
+    ScriptFetchRequest request;
+    request.url = "https://example.test/api";
+    request.method = "POST";
+    request.has_body = true;
+    request.body = "x";
+    request.headers.add("Content-Type", "text/plain");
+    fx.loader->fetch_for_script(request, "https://example.test/index.html", [](ScriptFetchResponse) {});
+
+    ASSERT_EQ(fx.network->requests.size(), 2u);
+    EXPECT_EQ(fx.network->requests[0].headers.at("Origin"), "https://example.test");
+    EXPECT_EQ(fx.network->requests[1].url, "https://other.test/api");
+    EXPECT_EQ(fx.network->requests[1].method, "POST");
+    EXPECT_EQ(fx.network->requests[1].headers.at("Origin"), "null");
 }
