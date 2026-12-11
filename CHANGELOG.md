@@ -14,6 +14,9 @@ All notable changes to this project will be documented in this file.
   `assets/config` is not migrated, so **you start signed out with default
   bookmarks**. To keep it, copy `cookies.tsv`, `bookmarks.tsv`, `identity.tsv`
   and the `storage` folder into the new folder before first launch.
+- **Addresses are stored percent-encoded.** A bookmark saved earlier with raw
+  spaces or accented letters in its address may appear a second time if you
+  bookmark the same page again; the old entry still opens.
 
 ## [0.9.0] - 2026-08-02
 
