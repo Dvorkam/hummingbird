@@ -2,9 +2,9 @@
 
 #include "core/dom/Element.h"
 #include "core/utils/Log.h"
-#include "core/utils/StringUtils.h"
 #include "engine/document/DocumentModel.h"
 #include "engine/document/HitTestUtils.h"
+#include "engine/forms/FormControls.h"
 #include "engine/resources/ResourceUrl.h"
 #include "html/HtmlAttributeNames.h"
 #include "html/HtmlTagNames.h"
@@ -31,30 +31,14 @@ std::optional<std::string> resolve_anchor_href(const DOM::Node* node, std::strin
     return std::nullopt;
 }
 
+// The submit button a click on `node` activates: the node itself or the
+// nearest ancestor that is one (a click on the text inside a <button>).
 const DOM::Element* resolve_submit_element(const DOM::Node* node) {
-    const DOM::Node* current = node;
-    while (current) {
+    for (const DOM::Node* current = node; current; current = current->get_parent()) {
         auto* element = dynamic_cast<const DOM::Element*>(current);
-        if (element) {
-            const auto& tag = element->get_tag_name();
-            if (tag == Hummingbird::Html::TagNames::Button) {
-                if (const auto* type = element->find_attribute(Hummingbird::Html::AttributeNames::Type)) {
-                    if (!type->empty() && !Core::Utils::equals_ignore_case(*type, "submit")) {
-                        current = current->get_parent();
-                        continue;
-                    }
-                }
-                return element;
-            }
-            if (tag == Hummingbird::Html::TagNames::Input) {
-                if (const auto* type = element->find_attribute(Hummingbird::Html::AttributeNames::Type)) {
-                    if (Core::Utils::equals_ignore_case(*type, "submit")) {
-                        return element;
-                    }
-                }
-            }
+        if (element && Forms::is_submit_button(*element)) {
+            return element;
         }
-        current = current->get_parent();
     }
     return nullptr;
 }

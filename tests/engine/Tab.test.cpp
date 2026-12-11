@@ -703,6 +703,7 @@ TEST(EngineTabTest, SubmitsFocusedFormAsGet) {
     <form action="/search" method="GET">
       <input name="q">
       <input name="lang" value="en">
+      <button>Search</button>
     </form>
   </body>
 </html>
@@ -983,7 +984,8 @@ TEST(EngineTabTest, TextareaNewlineStaysInFormPayloadUntilSubmitControlIsClicked
     ASSERT_TRUE(submitted.has_value());
     EXPECT_EQ(submitted->url, "https://example.dev/comment");
     EXPECT_EQ(submitted->method, Hummingbird::Engine::FormSubmitMethod::Post);
-    EXPECT_EQ(submitted->body, "text=first+line%0Asecond+line");
+    // A line break is submitted as CRLF (HTML "create an entry").
+    EXPECT_EQ(submitted->body, "text=first+line%0D%0Asecond+line");
 }
 
 // An edit form arrives with the draft already in the textarea's content. It must
