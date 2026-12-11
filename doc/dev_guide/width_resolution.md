@@ -128,11 +128,13 @@ found by asking questions the map's own structure poses.
   answer (`intrinsic_width`, `apply_atomic_inline_sizing`); an atomic inline
   whose max-width may bite takes the definite pass in `measure_atomic_inline`,
   and that pass no longer shrinks the box to its wrapped lines.
-* **A compressible replaced element inside an inline wrapper.** An `<img>` with
-  a percentage `width`/`max-width` contributes only its insets to a min-content
-  measurement (CSS Sizing 3 §5.2.2, `compressible_min_content`), but only as a
-  direct child of the box measured. Inside `<a>` the `InlineBox` reports its
-  laid-out width, which holds the picture's natural width.
+* **A compressible replaced element contributes its natural width to a
+  min-content measurement.** An `<img>` with a percentage `width`/`max-width`
+  should contribute only its insets (CSS Sizing 3 §5.2.2): a 300px
+  `max-width: 100%` picture makes a float in a 200px block 300 wide where
+  Chrome makes it 200. Tried in S084 and withdrawn, because it moved a flex
+  row on novinky.cz further from Chrome for a reason not yet found
+  (`T-LAYOUT-COMPRESSIBLE-REPLACED-MIN-CONTENT-1`).
 
 ## Before you add a width read
 

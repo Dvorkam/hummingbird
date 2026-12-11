@@ -106,16 +106,12 @@ namespace {
 // the answer from the table instead of re-deriving it is what keeps that walk
 // linear rather than quadratic.
 //
-// The short-circuits mirror `intrinsic_width` exactly, and have to: a
-// compressible replaced element contributes its insets alone, and a box laid
-// out to an explicit width, or one that sizes itself rather than stretching, is
-// its own answer and is never entered in the table.
+// The two short-circuits mirror `intrinsic_width` exactly, and have to: a box
+// laid out to an explicit width, or one that sizes itself rather than
+// stretching, is its own answer and is never entered in the table.
 float cached_child_min_content(RenderObject& child, IntrinsicSize which) {
     if (which != IntrinsicSize::MinContent) {
         return intrinsic_width(child, which);
-    }
-    if (const auto compressible = compressible_min_content(child)) {
-        return *compressible;
     }
     const auto* style = child.get_computed_style();
     if (style && style->width.has_value() && !style->width->has_percent) {

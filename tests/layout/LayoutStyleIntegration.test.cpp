@@ -2010,27 +2010,3 @@ TEST_F(FloatIntrinsicReviewTest, MaxWidthClampsTheMeasuredWidthNotTheContentItIs
     }
     EXPECT_LAYOUT_INVARIANTS(*root, viewport);
 }
-
-// Should-fix 3. A replaced element with a percentage `max-width` is
-// COMPRESSIBLE: its min-content contribution is zero (CSS Sizing 3 §5.2.2), so
-// a 300px picture in a 200px column does not hold the box around it open.
-// Chrome: 200 and 200, as a block (zq9) and inline (zq45) in a float, and in an
-// auto-width table cell (zq46).
-TEST_F(FloatIntrinsicReviewTest, APercentageMaxWidthImageDoesNotHoldItsBoxOpen) {
-    const std::string png =
-        "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+"
-        "M9QDwADhgGAWjR9awAAAAABJRU5ErkJggg==";
-    build_probe(host(200, "<div id=zq9 class=f><img id=zq9i src=\"" + png +
-                              "\" width=300 height=20 style=\"max-width:100%;display:block\"></div>") +
-                host(200, "<div id=zq45 class=f><img id=zq45i src=\"" + png +
-                              "\" width=300 height=20 style=\"max-width:100%;vertical-align:top\"></div>") +
-                host(200,
-                     "<table id=zq46 style=\"border-collapse:collapse\"><tr><td style=\"padding:0\"><img id=zq46i "
-                     "src=\"" +
-                         png + "\" width=300 height=20 style=\"max-width:100%;display:block\"></td></tr></table>"));
-
-    for (const char* id : {"zq9", "zq9i", "zq45", "zq45i", "zq46", "zq46i"}) {
-        EXPECT_FLOAT_EQ(width(id), 200.0f) << id;
-    }
-    EXPECT_LAYOUT_INVARIANTS(*root, viewport);
-}

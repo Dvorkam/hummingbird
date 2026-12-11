@@ -539,42 +539,7 @@ inline float intrinsic_content_right(RenderObject& box, const Insets& insets,
 // boxes (inline, inline-block, replaced, text) are already sized to their own
 // content, so their width is trusted; only block-level boxes are derived from
 // their children, and an empty block collapses to its own insets.
-// The MIN-content contribution of a COMPRESSIBLE replaced element, or nothing
-// when `box` is not one: a replaced box whose `width` or `max-width` is a
-// percentage. CSS Sizing 3 §5.2.2: for this contribution the percentage
-// resolves against ZERO, so the content box contributes nothing and the box
-// only its padding and border (and a fixed `min-width`, which still applies).
-//
-// This is the responsive image: `img { max-width: 100% }` in a box that is
-// itself sized from its content. Measured at its natural width instead, a 300px
-// picture made the float around it 300 in a 200px column and overflowed it,
-// where Chrome fits the float to the column and the picture to the float
-// (S084). Its MAX-content contribution is still the natural width, so where
-// there is room the picture is shown at its own size.
-//
-// Asked first by every min-content reader of a child, the memoised one in
-// `IntrinsicProbe.cpp` included, because both answer for the same children.
-inline std::optional<float> compressible_min_content(RenderObject& box) {
-    const auto* style = box.get_computed_style();
-    if (!style || !box.is_replaced()) {
-        return std::nullopt;
-    }
-    const auto is_percent = [](const std::optional<Css::ComputedStyle::LengthValue>& length) {
-        return length.has_value() && length->has_percent;
-    };
-    if (!is_percent(style->width) && !is_percent(style->max_width)) {
-        return std::nullopt;
-    }
-    const Insets insets = compute_insets(style);
-    return clamp_border_box_width_to_min_max(style, insets, insets.left + insets.right, std::nullopt);
-}
-
 inline float intrinsic_width(RenderObject& box, IntrinsicSize which) {
-    if (which == IntrinsicSize::MinContent) {
-        if (const auto compressible = compressible_min_content(box)) {
-            return *compressible;
-        }
-    }
     const auto* style = box.get_computed_style();
     // An explicit, non-percentage width is authoritative; the box was laid out to it.
     if (style && style->width.has_value() && !style->width->has_percent) {
