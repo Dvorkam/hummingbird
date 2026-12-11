@@ -44,8 +44,16 @@ bool ResourceStore::mark_loading(std::string_view url, ResourceType type) {
     // Blocked is in this list because it is a definitive answer, not a pending
     // one: re-requesting a filtered URL would only run the gate again and block
     // it again, once per layout pass.
+    //
+    // Failed is in it for the same reason. The Tab asks for a document's images
+    // and fonts again on EVERY rebuild and relies on this function to make
+    // that a no-op; while Failed was let through, a 404 image was fetched again
+    // each time the user clicked or focused something (S073: DuckDuckGo's two
+    // missing icons went out two to three times per page view). A failed
+    // resource is retried the way a browser retries it: by loading the document
+    // again, which clears the store.
     if (it->second.state == ResourceState::Loading || it->second.state == ResourceState::Ready ||
-        it->second.state == ResourceState::Blocked) {
+        it->second.state == ResourceState::Blocked || it->second.state == ResourceState::Failed) {
         return false;
     }
     it->second.state = ResourceState::Loading;

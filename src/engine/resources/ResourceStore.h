@@ -31,6 +31,7 @@ enum class ResourceState : uint8_t {
     Loading,
     Ready,
     // The request was attempted and did not produce a usable resource.
+    // Terminal until the store is cleared: `begin_request` refuses it.
     Failed,
     // A declarative filter rule refused the request before it was sent (story
     // 9.4.1). Deliberately NOT Failed: nothing went wrong, and code that treats
@@ -75,6 +76,11 @@ public:
     // payload, exactly like mark_failed — a blocked resource has nothing to show
     // — but leaves the entry distinguishable from one that was tried and broke.
     bool mark_blocked(std::string_view url, ResourceType type);
+    // Starts tracking `url` and returns true when the caller should now fetch
+    // it. False means there is already an answer or one is on its way —
+    // Loading, Ready, Blocked or Failed — and nothing is to be sent. Callers
+    // may therefore ask for the same URL on every rebuild; only `clear` makes
+    // a URL requestable again.
     bool begin_request(std::string_view url, ResourceType type);
     bool set_image(std::string_view url, ResourceType type, ImageBitmap image);
     bool set_animation(std::string_view url, ResourceType type, AnimatedImage image);
