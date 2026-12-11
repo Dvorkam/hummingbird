@@ -112,6 +112,7 @@ add_executable(HummingbirdTests
     style/StylesheetSource.test.cpp
     layout/LayoutStyleIntegration.test.cpp
     engine/DocumentDebugDump.test.cpp
+    engine/DocumentFormActivation.test.cpp
     engine/DocumentFormDataSet.test.cpp
     engine/DocumentPipeline.test.cpp
     engine/DocumentFontFaceLocalFile.test.cpp

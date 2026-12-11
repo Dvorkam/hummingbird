@@ -53,6 +53,34 @@ const DOM::Element* form_owner(const DOM::Node* document, const DOM::Element& co
 // form's descendants.
 std::vector<const DOM::Element*> form_controls(const DOM::Node* document, const DOM::Element& form);
 
+// Is this checkbox or radio ticked? Its checkedness STATE (DOM::Element::
+// checkedness), which follows the `checked` attribute only until the user or
+// a script changes it. False for anything that is not a checkbox or radio.
+bool is_checked(const DOM::Element& element);
+
+// Sets a checkbox's or radio's checkedness. Checking a radio unchecks every
+// other radio of its group (HTML 4.10.5.1.16: same form owner, or none for
+// all of them, and the same non-empty name, in the same tree). Returns true
+// when any element's checkedness changed.
+bool set_checkedness(DOM::Element& control, bool checked);
+// The checked radio of `radio`'s group other than `radio` itself, if any.
+DOM::Element* checked_radio_in_group(DOM::Element& radio);
+
+// HTML "labeled control" of a <label>: the element whose id its `for`
+// attribute names, when that element is labelable (and nothing when it is
+// not, or no element has the id); without `for`, the label's first labelable
+// descendant in tree order. Labelable: button, input (not hidden), select,
+// textarea, meter, output, progress.
+DOM::Element* labeled_control(DOM::Element& label);
+
+// The element whose activation behaviour a click on `target` runs (DOM
+// "activation target"): `target` itself or its nearest ancestor that has one:
+// a link, a button, an input that is not hidden, a select, a textarea, a
+// label. A click on an <img> inside a <label> therefore activates the label;
+// a click on a link or a field inside a label activates that and NOT the
+// label, which is how a label avoids toggling its checkbox twice.
+DOM::Element* activation_target(DOM::Node* target);
+
 // The options of a <select> in tree order (direct children and children of
 // its <optgroup>s), and the ones whose selectedness is true. Selectedness is
 // derived from the `selected` attributes as HTML's "selectedness setting

@@ -261,6 +261,7 @@ add_library(Engine STATIC
     src/engine/document/FormSubmissionBuilder.cpp
     src/engine/document/DocumentInputPainter.cpp
     src/engine/document/DocumentDebugDump.cpp
+    src/engine/forms/FormActivation.cpp
     src/engine/forms/FormControls.cpp
     src/engine/document/DocumentInputUtils.cpp
     src/engine/document/DocumentNavigation.cpp

@@ -74,7 +74,7 @@ std::optional<FormSubmission> DocumentNavigation::submit_form_at(const Layout::R
                                                                  const Layout::Point& point,
                                                                  const Layout::Rect& viewport, float scroll_y,
                                                                  std::string_view base_url) const {
-    return HitTest::hit_test_z_order<FormSubmission>(
+    auto direct = HitTest::hit_test_z_order<FormSubmission>(
         render_tree, point, viewport,
         [&](const Layout::RenderObject& node, const Layout::Rect&) -> std::optional<FormSubmission> {
             const auto* submit = resolve_submit_element(node.get_dom_node());
@@ -85,6 +85,20 @@ std::optional<FormSubmission> DocumentNavigation::submit_form_at(const Layout::R
                                                           << ") hit=" << describe_submit_target(submit));
             return model_.build_form_submission(*submit, base_url);
         });
+    if (direct) {
+        return direct;
+    }
+    // A click on a <label> is a click on its control: `<label for="go">` with
+    // a submit button submits that button's form.
+    auto* target = Forms::activation_target(HitTest::topmost_dom_node(render_tree, point, viewport));
+    if (!target || target->get_tag_name() != Hummingbird::Html::TagNames::Label) {
+        return std::nullopt;
+    }
+    const auto* control = Forms::labeled_control(*target);
+    if (!control || !Forms::is_submit_button(*control)) {
+        return std::nullopt;
+    }
+    return model_.build_form_submission(*control, base_url);
 }
 
 }  // namespace Hummingbird::Engine

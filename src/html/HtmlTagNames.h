@@ -12,6 +12,7 @@ static constexpr std::string_view Title = "title";
 static constexpr std::string_view Select = "select";
 static constexpr std::string_view Option = "option";
 static constexpr std::string_view OptGroup = "optgroup";
+static constexpr std::string_view Label = "label";
 static constexpr std::string_view Style = "style";
 static constexpr std::string_view Script = "script";
 static constexpr std::string_view Meta = "meta";

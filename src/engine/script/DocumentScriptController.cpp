@@ -7,7 +7,6 @@
 #include "core/dom/Element.h"
 #include "core/dom/Node.h"
 #include "core/utils/Log.h"
-#include "engine/document/DocumentInputUtils.h"
 #include "engine/document/HitTestUtils.h"
 #include "html/HtmlTagNames.h"
 #include "layout/RenderObject.h"
@@ -257,44 +256,24 @@ DocumentScriptController::ScriptDispatchResult DocumentScriptController::dispatc
         return {};
     }
 
-    // The event target is the topmost DOM node under the cursor.
-    auto target = HitTest::hit_test_z_order<DOM::Node*>(
-        render_tree, point, viewport,
-        [](const Layout::RenderObject& node, const Layout::Rect&) -> std::optional<DOM::Node*> {
-            if (const auto* dom = node.get_dom_node()) {
-                return const_cast<DOM::Node*>(dom);
-            }
-            return std::nullopt;
-        });
+    // The event target is the topmost DOM node under the cursor. What the
+    // click then DOES to a form control (a checkbox ticking before the event
+    // and un-ticking when it is cancelled, `input`/`change`, a label passing
+    // the click on) is not decided here: DocumentPipeline::dispatch_click
+    // wraps this call in a Forms::ClickActivation, so that it also happens on
+    // a page with no script.
+    DOM::Node* target = HitTest::topmost_dom_node(render_tree, point, viewport);
 
     bool default_prevented = false;
     if (target && script_engine_) {
-        // Checkbox pre-click activation: flip checkedness before the click event
-        // fires, so listeners observe the post-toggle state (matches real UAs).
-        // If the click is cancelled, the toggle is reverted below.
-        bool is_checkbox = is_checkbox_input_element(dynamic_cast<DOM::Element*>(*target));
-        bool checked_before_click = is_checkbox && script_host_.get_checked(*target);
-        if (is_checkbox) {
-            script_host_.set_checked(*target, !checked_before_click);
-        }
-
         // A real DOM click (bubbling, cancelable): addEventListener('click') runs
         // through the full capture/target/bubble pipeline; preventDefault cancels
         // the default action (link navigation, handled by the caller).
-        if (!script_engine_->dispatch_dom_event(*target, ScriptDomEvent{"click", true, true, "", ""})) {
+        if (!script_engine_->dispatch_dom_event(target, ScriptDomEvent{"click", true, true, "", ""})) {
             default_prevented = true;
         }
         if (click_count >= 2) {
-            script_engine_->dispatch_dom_event(*target, ScriptDomEvent{"dblclick", true, true, "", ""});
-        }
-
-        if (is_checkbox) {
-            if (default_prevented) {
-                script_host_.set_checked(*target, checked_before_click);
-            } else {
-                script_engine_->dispatch_dom_event(*target, ScriptDomEvent{"input", true, false, "", ""});
-                script_engine_->dispatch_dom_event(*target, ScriptDomEvent{"change", true, false, "", ""});
-            }
+            script_engine_->dispatch_dom_event(target, ScriptDomEvent{"dblclick", true, true, "", ""});
         }
     }
 

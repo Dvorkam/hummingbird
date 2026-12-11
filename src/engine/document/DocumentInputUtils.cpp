@@ -2,6 +2,7 @@
 
 #include "core/dom/Element.h"
 #include "core/utils/StringUtils.h"
+#include "engine/forms/FormControls.h"
 #include "html/HtmlAttributeNames.h"
 #include "html/HtmlTagMetadata.h"
 #include "html/HtmlTagNames.h"
@@ -47,16 +48,11 @@ bool is_editable_input_element(const DOM::Element* element) {
            !Core::Utils::equals_ignore_case(*type, "hidden") && !Core::Utils::equals_ignore_case(*type, "image");
 }
 
-bool is_checkbox_input_element(const DOM::Element* element) {
-    if (!is_input_element(element)) {
-        return false;
+bool is_focusable_control_element(const DOM::Element* element) {
+    if (is_editable_input_element(element)) {
+        return true;
     }
-    const auto* type = element->find_attribute(Hummingbird::Html::AttributeNames::Type);
-    return type && Core::Utils::equals_ignore_case(*type, "checkbox");
-}
-
-bool is_checkbox_checked(const DOM::Element& element) {
-    return element.find_attribute("checked") != nullptr;
+    return element && Forms::is_checkable(*element) && !Forms::is_disabled(*element);
 }
 
 bool is_autofocus_input_element(const DOM::Element* element) {

@@ -3,6 +3,7 @@
 #include <optional>
 #include <utility>
 
+#include "core/dom/Node.h"
 #include "layout/RenderObject.h"
 #include "layout/geometry/GeometryUtils.h"
 #include "layout/paint/StackingContext.h"
@@ -59,6 +60,28 @@ std::optional<ResultT> hit_test_z_order(const Layout::RenderObject* render_tree,
         }
     }
     return std::nullopt;
+}
+
+// The DOM node a click at `point` targets: that of the topmost box there, or
+// nullptr. One definition, because the click event and the activation that
+// follows it (a checkbox ticking, a label passing the click on) must agree on
+// the target. A `::before`/`::after` box has no node of its own; a click on
+// one targets its originating element, as in every browser (it used to fall
+// through to whatever lay behind the generated content).
+inline DOM::Node* topmost_dom_node(const Layout::RenderObject* render_tree, const Layout::Point& point,
+                                   const Layout::Rect& viewport) {
+    auto target = hit_test_z_order<DOM::Node*>(
+        render_tree, point, viewport,
+        [](const Layout::RenderObject& node, const Layout::Rect&) -> std::optional<DOM::Node*> {
+            if (const auto* dom = node.get_dom_node()) {
+                return const_cast<DOM::Node*>(dom);
+            }
+            if (const auto* originating = node.originating_element()) {
+                return const_cast<DOM::Node*>(originating);
+            }
+            return std::nullopt;
+        });
+    return target.value_or(nullptr);
 }
 
 }  // namespace Hummingbird::Engine::HitTest

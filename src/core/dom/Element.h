@@ -101,6 +101,36 @@ public:
         return true;
     }
 
+    // --- checkedness (HTML 4.10.5.4, checkbox and radio inputs) ---
+    // Checkedness is STATE, not the `checked` content attribute. The attribute
+    // only gives the default: the state follows it until the user or a script
+    // sets the checkedness, which raises the "dirty checkedness flag", and
+    // from then on adding or removing the attribute changes nothing.
+    //
+    // The attribute used to BE the state here (a click rewrote it), so
+    // `[checked]` matched a box the user had ticked and `removeAttribute`
+    // unticked it, neither of which a browser does. Everything that asks "is
+    // it ticked" (`:checked`, the painter, form submission, the script
+    // `checked` property) must read this and not the attribute.
+    //
+    // Meaningful for <input type=checkbox|radio> only; the element does not
+    // check its own type, callers do (Forms::is_checkable). Setting a radio
+    // must also clear the rest of its group: use Forms::set_checkedness.
+    bool checkedness() const { return dirty_checkedness_ ? checkedness_ : has_attribute("checked"); }
+    bool has_dirty_checkedness() const { return dirty_checkedness_; }
+    // Returns true when the checkedness changed.
+    bool set_checkedness(bool checked) {
+        const bool before = checkedness();
+        checkedness_ = checked;
+        dirty_checkedness_ = true;
+        return before != checked;
+    }
+    // Form reset: back to following the attribute.
+    void reset_checkedness() {
+        dirty_checkedness_ = false;
+        checkedness_ = false;
+    }
+
     std::optional<std::string_view> get_accessibility_role() const {
         if (const auto* explicit_role = find_attribute("role"); explicit_role && !explicit_role->empty()) {
             return std::string_view(*explicit_role);
@@ -177,6 +207,8 @@ private:
     bool pseudo_active_ = false;
     bool pseudo_focus_ = false;
     bool pseudo_visited_ = false;
+    bool checkedness_ = false;
+    bool dirty_checkedness_ = false;
 };
 
 }  // namespace Hummingbird::DOM

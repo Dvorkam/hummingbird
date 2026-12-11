@@ -12,7 +12,6 @@
 #include "core/utils/StringUtils.h"
 #include "core/utils/Url.h"
 #include "core/utils/UrlEncoding.h"
-#include "engine/document/DocumentInputUtils.h"
 #include "engine/forms/FormControls.h"
 #include "html/HtmlAttributeNames.h"
 #include "html/HtmlTagNames.h"
@@ -83,7 +82,7 @@ void append_control_entries(const DOM::Element& control, const DOM::Element* sub
     }
     const bool is_input = control.get_tag_name() == Tag::Input;
     const std::string type = is_input ? Forms::input_type(control) : std::string{};
-    if (is_input && Forms::is_checkable(control) && !is_checkbox_checked(control)) {
+    if (is_input && Forms::is_checkable(control) && !Forms::is_checked(control)) {
         return;
     }
     const std::string_view name = attribute_or_empty(control, Attr::Name);

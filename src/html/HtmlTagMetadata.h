@@ -109,7 +109,7 @@ inline bool is_supported_tag(std::string_view name) {
         Hummingbird::Html::TagNames::Tfoot,      Hummingbird::Html::TagNames::Tr,
         Hummingbird::Html::TagNames::Td,         Hummingbird::Html::TagNames::Th,
         Hummingbird::Html::TagNames::Select,     Hummingbird::Html::TagNames::Option,
-        Hummingbird::Html::TagNames::OptGroup};
+        Hummingbird::Html::TagNames::OptGroup,   Hummingbird::Html::TagNames::Label};
     for (auto tag : kKnownTags) {
         if (tag == name) return true;
     }
