@@ -15,6 +15,7 @@
 #include "core/utils/Log.h"
 #include "core/utils/PathEncoding.h"
 #include "core/utils/Url.h"
+#include "engine/document/DocumentDebugDump.h"
 #include "engine/resources/ResourceRequestPlanner.h"
 #include "engine/resources/ResourceStore.h"
 #include "engine/resources/ResourceUrl.h"
@@ -214,6 +215,9 @@ std::string DocumentResources::build_css_source(std::string_view base_url, const
         }
         if (view->state == ResourceState::Ready) {
             link_sources.emplace_back(view->body);
+            if (auto* dump = DebugDump::active()) {
+                dump->write_stylesheet(key, view->body);
+            }
             ++ready_count;
         } else if (view->state == ResourceState::Loading || view->state == ResourceState::Requested) {
             ++loading_count;

@@ -9,6 +9,7 @@
 #include "core/dom/Text.h"
 #include "core/utils/Log.h"
 #include "core/utils/StringUtils.h"
+#include "engine/forms/FormControls.h"
 #include "html/HtmlAttributeNames.h"
 #include "html/HtmlParser.h"
 #include "html/HtmlTagMetadata.h"
@@ -465,20 +466,20 @@ void DocumentScriptHost::set_value(DOM::Node* node, std::string_view value) {
 }
 
 bool DocumentScriptHost::get_checked(DOM::Node* node) {
+    // The `checked` IDL attribute is the checkedness STATE; the content
+    // attribute is `defaultChecked` (HTML 4.10.5.4).
     auto* element = dynamic_cast<DOM::Element*>(node);
-    // MVP: checkedness is reflected by the presence of the `checked` attribute.
-    return element && element->has_attribute("checked");
+    return element && element->checkedness();
 }
 
 void DocumentScriptHost::set_checked(DOM::Node* node, bool checked) {
     auto* element = dynamic_cast<DOM::Element*>(node);
     if (!element) return;
-    if (checked) {
-        element->set_attribute("checked", "");
-    } else {
-        element->remove_attribute("checked");
+    // Sets the state and its dirty flag, and unchecks the rest of a radio's
+    // group; the `checked` attribute is left as the page wrote it.
+    if (Forms::set_checkedness(*element, checked)) {
+        mutated_ = true;
     }
-    mutated_ = true;
 }
 
 bool DocumentScriptHost::get_disabled(DOM::Node* node) {

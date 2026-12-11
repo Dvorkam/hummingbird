@@ -6,6 +6,8 @@
 #include "engine/document/DocumentInputPainter.h"
 #include "engine/document/DocumentInputUtils.h"
 #include "engine/document/HitTestUtils.h"
+#include "engine/forms/FormControls.h"
+#include "html/HtmlTagNames.h"
 #include "layout/RenderObject.h"
 #include "layout/paint/RenderTreeTraversal.h"
 #include "layout/paint/StackingContext.h"
@@ -13,18 +15,48 @@
 namespace Hummingbird::Engine {
 
 namespace {
+bool is_rendered(const Layout::RenderObject& render_tree, const DOM::Element& element) {
+    bool found = false;
+    Layout::Point offset{0.0f, 0.0f};
+    Layout::Traversal::traverse_render_tree(
+        render_tree, offset,
+        [&](const Layout::RenderObject& node, const Layout::Rect& /*absolute*/, const Layout::Point& /*local_offset*/) {
+            if (node.get_dom_node() != &element) {
+                return Layout::Traversal::TraverseAction::Continue;
+            }
+            found = true;
+            return Layout::Traversal::TraverseAction::Stop;
+        });
+    return found;
+}
+
+// The control a click at `point` focuses: a focusable control under the
+// point, or the one a <label> under the point stands for. A click on a label
+// focuses its control in every browser; a control that is not rendered
+// (`display: none`) cannot hold focus, so a label for one focuses nothing.
 DOM::Element* hit_test_input(const Layout::RenderObject* render_tree, const Layout::Point& point,
                              const Layout::Rect& viewport, float scroll_y) {
     auto hit = HitTest::hit_test_z_order<DOM::Element*>(
         render_tree, point, viewport,
         [&](const Layout::RenderObject& node, const Layout::Rect&) -> std::optional<DOM::Element*> {
             auto* element = dynamic_cast<const DOM::Element*>(node.get_dom_node());
-            if (!is_editable_input_element(element)) {
+            if (!is_focusable_control_element(element)) {
                 return std::nullopt;
             }
             return const_cast<DOM::Element*>(element);
         });
-    return hit.value_or(nullptr);
+    if (hit) {
+        return *hit;
+    }
+    auto* target = Forms::activation_target(HitTest::topmost_dom_node(render_tree, point, viewport));
+    if (!target || target->get_tag_name() != Hummingbird::Html::TagNames::Label) {
+        return nullptr;
+    }
+    auto* control = Forms::labeled_control(*target);
+    if (!is_focusable_control_element(control) || !render_tree || !is_rendered(*render_tree, *control)) {
+        return nullptr;
+    }
+    return control;
 }
 
 DOM::Element* hit_test_interactive_control(const Layout::RenderObject* render_tree, const Layout::Point& point,
@@ -126,9 +158,10 @@ bool DocumentInputController::focus_element(DOM::Element* element) {
     if (element == focused_input_) {
         return false;
     }
-    // A non-editable focus target (button, checkbox, ...) is not a caret target;
-    // drop any existing text focus so typing does not leak into a stale field.
-    if (!is_editable_input_element(element)) {
+    // A target that cannot hold focus here (a button, a link, ...) is not a
+    // key target; drop any existing focus so typing does not leak into a stale
+    // field.
+    if (!is_focusable_control_element(element)) {
         return clear_focus();
     }
     if (focused_input_) {
@@ -163,7 +196,8 @@ bool DocumentInputController::focused_is_multiline() const {
 
 DocumentInputController::EditResult DocumentInputController::handle_text_input(std::string_view text) {
     EditResult result;
-    if (!focused_input_ || text.empty()) return result;
+    // A focused checkbox or radio takes keys, not text.
+    if (!focused_input_ || text.empty() || !is_editable_input_element(focused_input_)) return result;
 
     std::string value = input_value(*focused_input_);
     if (Core::Utils::TextEditBuffer::insert_text(value, caret_, text)) {
@@ -179,7 +213,7 @@ DocumentInputController::EditResult DocumentInputController::handle_text_input(s
 
 DocumentInputController::EditResult DocumentInputController::handle_key_down(const InputEvent& event) {
     EditResult result;
-    if (!focused_input_) return result;
+    if (!focused_input_ || !is_editable_input_element(focused_input_)) return result;
 
     std::string value = input_value(*focused_input_);
 

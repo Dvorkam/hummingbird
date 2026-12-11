@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 
+#include <functional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -45,7 +46,10 @@ constexpr Hummingbird::Color kMarkerColor{1, 2, 3, 255};
 class StructuralSelectorTest : public ::testing::Test {
 protected:
     // Returns the ids of the elements the rule matched, in document order.
-    std::vector<std::string> matched(std::string_view selector, std::string_view body_html) {
+    // `before_style`, when given, runs on the parsed tree before it is styled
+    // (to put an element into a state markup cannot express).
+    std::vector<std::string> matched(std::string_view selector, std::string_view body_html,
+                                     const std::function<void(Node*)>& before_style = {}) {
         // Order matters: the previous document's nodes live IN the previous
         // arena, so they have to be torn down before it is. Replacing the arena
         // first freed the memory out from under the old DOM's destructor and
@@ -59,6 +63,7 @@ protected:
         Hummingbird::Html::Parser html_parser(*m_arena, html);
         m_parsed = html_parser.parse();
         EXPECT_TRUE(m_parsed.dom != nullptr);
+        if (before_style && m_parsed.dom) before_style(m_parsed.dom.get());
 
         const std::string css = std::string(selector) + " { " + kMarker + " }";
         Parser css_parser(css);
@@ -352,11 +357,31 @@ TEST_F(StructuralSelectorTest, HasStopsMatchingWhenTheArgumentIsAbsent) {
     EXPECT_TRUE(matched(".card:has(.badge)", "<div class='card' id='a'><p>no badge here</p></div>").empty());
 }
 
-// `:checked` reads the `checked` ATTRIBUTE, which is where this engine keeps the
-// state — the input painter reads it and the script host writes it.
+// `:checked` reads the element's checkedness; with no user or script change that
+// is the `checked` attribute.
 TEST_F(StructuralSelectorTest, CheckedMatchesACheckedInput) {
     EXPECT_EQ(matched("input:checked", "<input id='on' type='checkbox' checked><input id='off' type='checkbox'>"),
               (std::vector<std::string>{"on"}));
+}
+
+// The difference between the two: once the user or a script has set the
+// checkedness, `:checked` follows that and `[checked]` still follows the
+// markup (HTML 4.10.5.4, the dirty checkedness flag).
+TEST_F(StructuralSelectorTest, CheckedFollowsTheCheckednessAndNotTheAttribute) {
+    const char* html = "<input id='unticked' type='checkbox' checked><input id='ticked' type='checkbox'>";
+    const auto set_state = [](Node* root) {
+        const std::function<void(Node*)> visit = [&](Node* node) {
+            if (auto* element = dynamic_cast<Element*>(node)) {
+                const auto* id = element->find_attribute("id");
+                if (id && *id == "unticked") element->set_checkedness(false);
+                if (id && *id == "ticked") element->set_checkedness(true);
+            }
+            for (const auto& child : node->get_children()) visit(child.get());
+        };
+        visit(root);
+    };
+    EXPECT_EQ(matched("input:checked", html, set_state), (std::vector<std::string>{"ticked"}));
+    EXPECT_EQ(matched("input[checked]", html, set_state), (std::vector<std::string>{"unticked"}));
 }
 
 // ...but only on the elements that HAVE a checkedness: a checkbox, a radio, a

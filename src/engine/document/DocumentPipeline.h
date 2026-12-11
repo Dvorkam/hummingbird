@@ -275,12 +275,20 @@ private:
     KeyDispatchResult dispatch_key_event(const char* type, const InputEvent& event);
     // Dispatches a fieldless DOM event (`type`) to `target` (input/change/focus/blur).
     KeyDispatchResult dispatch_element_event(DOM::Node* target, const char* type, bool bubbles, bool cancelable);
+    // The same for Forms::ClickActivation: true when a listener cancelled the
+    // event; `mutated` collects whether one changed the DOM.
+    bool dispatch_activation_event(DOM::Element& target, std::string_view type, bool bubbles, bool cancelable,
+                                   bool& mutated);
     // On a focus move `before`→`after` (either may be null): fires `change` on
     // `before` when its value changed since focus, then `blur` on `before` and
     // `focus` on `after`, snapshotting the newly-focused value.
     bool fire_focus_transition(DOM::Element* before, DOM::Element* after);
 
     std::string focus_snapshot_value_;  // focused input's value when it gained focus
+    // The checkbox or radio that took a Space keydown and will be clicked by
+    // the matching keyup (HTML: a control is activated on key RELEASE, and
+    // not at all when the keydown was cancelled).
+    const DOM::Element* space_armed_control_ = nullptr;
 
     ResourceStore* resource_store_ = nullptr;
     std::unique_ptr<DocumentResources> resources_;

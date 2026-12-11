@@ -159,9 +159,7 @@ std::optional<SelectorPart::Pseudo> lookup_plain_pseudo(std::string_view name) {
     if (name == "visited") return simple(PseudoClass::Visited);
     if (name == "link") return simple(PseudoClass::Link);
     if (name == "root") return simple(PseudoClass::Root);
-    // The state lives on the `checked` attribute, which is where the input
-    // painter reads it and the script host writes it, so there is nothing new to
-    // track — only a selector that can ask.
+    // Matches the element's checkedness, which the DOM owns (`Element::checkedness`).
     if (name == "checked") return simple(PseudoClass::Checked);
 
     if (name == "first-child") return positional(PseudoClass::NthChild);

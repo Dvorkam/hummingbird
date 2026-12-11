@@ -25,14 +25,15 @@ bool has_relative_match(const DOM::Element& subject, const SelectorPart& argumen
 namespace {
 // `:checked` (Selectors 4 §14.3.4) is defined for a checked checkbox or radio
 // and a selected option — nothing else, so `<div checked>` and a text input
-// carrying a stray `checked` do not match. The attribute IS the state here:
-// the input painter reads it and the script host writes it, so a `checked`
-// property set from JavaScript and a `checked` attribute in the markup are
-// the same thing to this selector, which is what a page expects.
+// carrying a stray `checked` do not match. For an input this is its
+// CHECKEDNESS (HTML 4.10.5.4), which follows the `checked` attribute only
+// until the user or a script sets it; `[checked]` is the selector for the
+// attribute. An option still reads `selected`, until options have a
+// selectedness of their own.
 bool is_checked_control(const DOM::Element& element) {
     const auto& tag = element.get_tag_name();
     if (tag == Hummingbird::Html::TagNames::Input) {
-        return StyleDefaults::input_type_is_toggle(element) && element.find_attribute("checked") != nullptr;
+        return StyleDefaults::input_type_is_toggle(element) && element.checkedness();
     }
     if (tag == Hummingbird::Html::TagNames::Option) {
         return element.find_attribute("selected") != nullptr;
