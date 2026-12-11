@@ -209,7 +209,14 @@ float probe_min_content(IGraphicsContext& context, RenderObject& box, bool* laid
     // and each unbreakable unit lands on its own line; the widest line is then
     // the min-content size. Zero would mean "never wrap" and return the widest.
     constexpr float kMinContentMeasureWidth = 1.0f;
-    box.layout(context, {Rect{0.0f, 0.0f, kMinContentMeasureWidth, 0.0f}, SizeConstraint::MinContent});
+    // Except a REPLACED box asked about itself (a picture that is a flex item):
+    // its own min-content size is its natural size (CSS Sizing 3 §5.1). The
+    // min-content pass sizes a picture with a percentage width or max-width to
+    // nothing, because that is its CONTRIBUTION to the box around it (§5.2.2,
+    // `ReplacedSizing::percent_bases`); here there is no box around it, and the
+    // two passes otherwise size a replaced box alike.
+    const SizeConstraint measure_pass = box.is_replaced() ? SizeConstraint::MaxContent : SizeConstraint::MinContent;
+    box.layout(context, {Rect{0.0f, 0.0f, kMinContentMeasureWidth, 0.0f}, measure_pass});
     if (laid_out) {
         *laid_out = true;
     }

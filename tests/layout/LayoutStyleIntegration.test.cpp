@@ -2010,3 +2010,153 @@ TEST_F(FloatIntrinsicReviewTest, MaxWidthClampsTheMeasuredWidthNotTheContentItIs
     }
     EXPECT_LAYOUT_INVARIANTS(*root, viewport);
 }
+
+// T-LAYOUT-COMPRESSIBLE-REPLACED-MIN-CONTENT-1, the flex half: free space is
+// shared out from each item's flex BASE size, and the min/max clamp the result
+// (CSS Flexbox §9.7). The minimum used to be folded into the base first, so an
+// item holding a longer word started ahead and stayed ahead.
+//
+// The reported case: novinky.cz's top-stories row, `.f_kZ > *` (scripts off,
+// 2026-12-11), with every rule that sizes the row and its cards as served
+// (`.r_kt` at the computed `width: 12.5rem` its `min-width: 541px` media rule
+// gives at 1280). The headlines are fixed-width words: the cards' minimums,
+// printed by `HB_DEBUG_FLEX=f_kZ` on the page, were 100 / 106.4 / 100, the 100s
+// being the picture (`width: 100%` taken as 100px in a measurement). Before:
+// 309.9 / 316.3 / 309.9; Chrome 312 each, (1016 - 80) / 3.
+namespace {
+class FlexSharesFromTheBaseTest : public FloatIntrinsicReviewTest {
+protected:
+    FlexSharesFromTheBaseTest() { viewport = Rect{0, 0, 1280, 800}; }
+};
+
+std::string novinky_card(const std::string& headline) {
+    return "<article class=\"r_kg r_kz f_k3 f_k5\"><div class=\"r_kv\"><a class=\"c_N r_ku\" href=\"#\">"
+           "<div class=\"c_T r_kt\"><div class=\"c_bw\" role=\"button\">"
+           "<img height=\"480\" width=\"720\" class=\"c_t c_r c_l\"></div></div></a></div>"
+           "<div class=\"r_ko\"><h3 class=\"c_br c_bu r_ki\"><a class=\"c_N\" href=\"#\">" +
+           headline + "</a></h3></div></article>";
+}
+}  // namespace
+
+TEST_F(FlexSharesFromTheBaseTest, NovinkyTopStoryCardsShareTheRowEqually) {
+    build("<div class=\"ogm-container\" style=\"width:1016px\"><div class=\"f_kY f_kZ f_k-\" id=\"row\">"
+          "<article class=\"r_kg r_k6 f_k3 f_k5 f_k4\" id=\"lead\"><div class=\"r_ko\">lead</div></article>" +
+              novinky_card(w(80)) + novinky_card(w(106)) + novinky_card(w(80)) + "</div></div>",
+          "body{margin:0;font:16px/1 sans-serif} i{vertical-align:top}"
+          ".f_kY{display:flex;flex-flow:row wrap;margin-bottom:1.5rem}"
+          ".f_kY>*{flex:1 1 100%}"
+          ".f_kZ>*{flex:1 1;margin:0 1.25rem}"
+          ".f_kZ>:first-child{flex:1 1 100%;margin:0 0 2.5rem}"
+          ".f_kZ>:nth-child(2){margin-left:0}"
+          ".f_kZ>:last-child{margin-right:0}"
+          ".f_kZ .r_kg,.f_kZ .r_kg .r_ko{padding:0}"
+          ".r_kg{display:flex;flex-direction:row;padding:.75rem}"
+          ".r_kA,.r_kz{border:0;padding:.75rem 0}"
+          ".r_kz{flex-direction:column;padding-top:0}"
+          ".r_kt{flex-shrink:0;margin-right:.75rem;width:12.5rem}"
+          ".r_kA .r_kt,.r_kz .r_kt{margin-right:0;width:100%}"
+          ".r_kz .r_kt{margin-bottom:.75rem}"
+          ".r_kv{align-self:baseline;position:relative}"
+          ".r_kA .r_kv,.r_kz .r_kv{align-self:stretch}"
+          ".r_ku{display:block}"
+          ".c_T{position:relative}"
+          ".c_t{display:block;object-fit:fill}"
+          ".c_r{height:auto}"
+          ".c_r,.c_s{width:100%}"
+          ".r_ko{display:flex;flex-direction:column;flex-grow:1;line-height:1;min-width:1px}");
+
+    const auto* row = box("row");
+    ASSERT_NE(row, nullptr);
+    ASSERT_EQ(row->get_children().size(), 4u);
+    EXPECT_FLOAT_EQ(row->get_children()[0]->get_rect().width, 1016.0f) << "the lead story has a line of its own";
+    for (size_t i = 1; i < 4; ++i) {
+        EXPECT_NEAR(row->get_children()[i]->get_rect().width, 312.0f, 0.01f) << "card " << i;
+    }
+    EXPECT_LAYOUT_INVARIANTS(*root, viewport);
+}
+
+// The same rule on Euclid's probe page (`euclid-cr-probe/gen.py`), headless
+// Chrome's numbers. Basis 0 with `min-width: 300px` beside a plain item in
+// 600: 300 / 300, was 449.5 / 150.5 (zf2); `min-width: 400px`: 400 / 200, was
+// 499.5 / 100.5 (zf3); `flex: 1 1 20px` around a 104px word beside a 10px one
+// in 400: 200 / 200, was 242 / 158 (zf8); the 20px basis with no grow still
+// holds its word: 104 / 296 (zf7). Growing respects `max-width`, handing the
+// rest on: 100 / 500, was 300 / 300 (zf4). Grow factors summing to 0.5 share
+// half the space: 300, was 600 (zf5). Shrinking from a 500px basis held at
+// `max-width: 200px` beside a 200px basis in 300: 200 / 100, was 150 / 150
+// (zf6). And the automatic minimum stays under the item's own `max-width`: a
+// 300px picture with `max-width: 100%` in a 200px row is 200 with its 300px
+// sibling squeezed to 0, was 300, overflowing (zr9; the test has no pixels, so
+// the picture is the 300px placeholder where Chrome's had a 300px PNG). With a
+// `width=300` attribute instead, the picture has no content floor of its own
+// and both shrink alike: 100 / 100, was 80 / 120 (zr8).
+TEST_F(FlexSharesFromTheBaseTest, FreeSpaceIsSharedFromTheBaseAndClampedAfterwards) {
+    const auto pair = [](const std::string& id, const std::string& a, const std::string& b, const std::string& ca = {},
+                         const std::string& cb = {}) {
+        return "<div style=display:flex><div id=" + id + "a style='" + a + "'>" + ca + "</div><div id=" + id +
+               "b style='" + b + "'>" + cb + "</div></div>";
+    };
+    build_probe(host(600, pair("zf2", "flex:1 1 0;min-width:300px;height:10px", "flex:1 1 0;height:10px")) +
+                host(600, pair("zf3", "flex:1 1 0;min-width:400px;height:10px", "flex:1 1 0;height:10px")) +
+                host(400, pair("zf8", "flex:1 1 20px", "flex:1 1 20px", w(104), w(10))) +
+                host(400, pair("zf7", "flex-basis:20px", "flex:1 1 0", w(104), w(10))) +
+                host(600, pair("zf4", "flex-grow:1;max-width:100px", "flex-grow:1", w(50), w(50))) +
+                host(600, "<div style=display:flex><div id=zf5a style='flex:0.5 1 0;height:10px'></div></div>") +
+                host(300, pair("zf6", "flex:0 1 500px;max-width:200px;height:10px", "flex:0 1 200px;height:10px")) +
+                host(200,
+                     "<div id=zr9 style='display:flex;width:200px'><img id=zr9i style='max-width:100%'>"
+                     "<div id=zr9b style='width:300px;height:10px'></div></div>") +
+                host(200,
+                     "<div id=zr8 style='display:flex;width:200px'><img id=zr8i width=300 height=10 "
+                     "style='max-width:100%'><div id=zr8b style='width:300px;height:10px'></div></div>"));
+
+    EXPECT_FLOAT_EQ(width("zf2a"), 300.0f);
+    EXPECT_FLOAT_EQ(width("zf2b"), 300.0f);
+    EXPECT_FLOAT_EQ(width("zf3a"), 400.0f);
+    EXPECT_FLOAT_EQ(width("zf3b"), 200.0f);
+    EXPECT_FLOAT_EQ(width("zf8a"), 200.0f);
+    EXPECT_FLOAT_EQ(width("zf8b"), 200.0f);
+    EXPECT_FLOAT_EQ(width("zf7a"), 104.0f);
+    EXPECT_FLOAT_EQ(width("zf7b"), 296.0f);
+    EXPECT_FLOAT_EQ(width("zf4a"), 100.0f);
+    EXPECT_FLOAT_EQ(width("zf4b"), 500.0f);
+    EXPECT_FLOAT_EQ(width("zf5a"), 300.0f);
+    EXPECT_FLOAT_EQ(width("zf6a"), 200.0f);
+    EXPECT_FLOAT_EQ(width("zf6b"), 100.0f);
+    EXPECT_FLOAT_EQ(width("zr9i"), 200.0f);
+    EXPECT_FLOAT_EQ(width("zr9b"), 0.0f);
+    EXPECT_FLOAT_EQ(width("zr8i"), 100.0f);
+    EXPECT_FLOAT_EQ(width("zr8b"), 100.0f);
+}
+
+// T-LAYOUT-COMPRESSIBLE-REPLACED-MIN-CONTENT-1: a picture with a percentage
+// `width` or `max-width` contributes only its insets to a min-content
+// measurement (CSS Sizing 3 §5.2.2), so the box around it fits the space it is
+// given and the picture fits the box. The reported case verbatim (ids added),
+// in a 200px block: Chrome 200, was 300 and overflowing (zr1). The picture
+// inside a link, which the first attempt missed: 200, was 300 (zr2). Beside an
+// 80px word, wrapping under it: 200 (zr6). In an auto-width table: 200, was 304
+// (zr3; the picture 196 here and 194 in Chrome, whose cells have a 1px UA
+// padding). And the control: a plain `width=300` picture is not compressible
+// and still holds its float open, 300 in both (zr7).
+TEST_F(FloatIntrinsicReviewTest, APercentageMaxWidthPictureDoesNotHoldItsBoxOpen) {
+    build_probe(
+        host(200, "<div id=zr1 style=float:left><img id=zr1i width=300 style='max-width:100%;display:block'></div>") +
+        host(200, "<div id=zr2 style=float:left><a href=#><img id=zr2i width=300 style='max-width:100%'></a></div>") +
+        host(200, "<div id=zr6 style=float:left>" + w(80) +
+                      "<img id=zr6i width=300 height=10 style='max-width:100%;vertical-align:top'></div>") +
+        host(200, "<table id=zr3><tr><td><img id=zr3i width=300 style='max-width:100%;display:block'></td></tr></table>") +
+        host(200, "<div id=zr7 style=float:left><img id=zr7i width=300 height=10 style='display:block'></div>"));
+
+    EXPECT_FLOAT_EQ(width("zr1"), 200.0f);
+    EXPECT_FLOAT_EQ(width("zr1i"), 200.0f);
+    EXPECT_FLOAT_EQ(width("zr2"), 200.0f);
+    EXPECT_FLOAT_EQ(width("zr2i"), 200.0f);
+    EXPECT_FLOAT_EQ(width("zr6"), 200.0f);
+    EXPECT_FLOAT_EQ(width("zr6i"), 200.0f);
+    EXPECT_GT(y("zr6i"), 0.0f) << "the picture wraps under the word";
+    EXPECT_FLOAT_EQ(width("zr3"), 200.0f);
+    EXPECT_LE(width("zr3i"), 200.0f);
+    EXPECT_FLOAT_EQ(width("zr7"), 300.0f);
+    EXPECT_FLOAT_EQ(width("zr7i"), 300.0f);
+}

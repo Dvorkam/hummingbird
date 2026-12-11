@@ -128,13 +128,25 @@ found by asking questions the map's own structure poses.
   answer (`intrinsic_width`, `apply_atomic_inline_sizing`); an atomic inline
   whose max-width may bite takes the definite pass in `measure_atomic_inline`,
   and that pass no longer shrinks the box to its wrapped lines.
-* **A compressible replaced element contributes its natural width to a
-  min-content measurement.** An `<img>` with a percentage `width`/`max-width`
-  should contribute only its insets (CSS Sizing 3 §5.2.2): a 300px
-  `max-width: 100%` picture makes a float in a 200px block 300 wide where
-  Chrome makes it 200. Tried in S084 and withdrawn, because it moved a flex
-  row on novinky.cz further from Chrome for a reason not yet found
-  (`T-LAYOUT-COMPRESSIBLE-REPLACED-MIN-CONTENT-1`).
+* *(Fixed 2026-12-12, `T-LAYOUT-COMPRESSIBLE-REPLACED-MIN-CONTENT-1`.)* A
+  compressible replaced element contributed its natural width to a
+  min-content measurement. An `<img>`/`<svg>` with a percentage
+  `width`/`max-width` contributes only its insets (CSS Sizing 3 §5.2.2): a
+  300px `max-width: 100%` picture made a float in a 200px block 300 wide
+  (milestone/10 before the float fix gave 200; Chrome 200). Answered where the
+  picture is sized, `ReplacedSizing::percent_bases`: in a min-content pass its
+  percentage resolves against zero, so every reader of that pass (float, table
+  cell, a line inside an `<a>`) sees it. A picture asked for its OWN
+  min-content (a flex item's automatic minimum) is measured at its natural
+  size, `probe_min_content`. The first attempt (S084, withdrawn) moved
+  novinky.cz's `flex: 1` cards further from Chrome; the cause was in flex, not
+  here: free space was shared from the items' minimums instead of their base
+  sizes, so any change to a minimum moved the cards (fixed in the same unit).
+  Still open: an inline-block is sized to its max-content width without
+  fitting the available width (`T-LAYOUT-INLINE-BLOCK-FIT-AVAILABLE-1`), so a
+  picture in an `inline-block` still holds it open; and a percentage `width`
+  in a MAX-content pass is still its bare number (`width: 100%` measures
+  100px, Chrome measures the natural width).
 
 ## Before you add a width read
 

@@ -91,37 +91,12 @@ ReplacedSizing::IntrinsicSize RenderSvg::intrinsic_size() const {
 
 void RenderSvg::layout_impl(IGraphicsContext& /*context*/, const LayoutInput& input) {
     const Rect& bounds = input.bounds;
-    const SizeConstraint constraint = input.constraint;
     auto* element = static_cast<const DOM::Element*>(get_dom_node());
     const auto* style = get_computed_style();
     const ReplacedSizing::IntrinsicSize intrinsic = intrinsic_size();
-    // Resolve percentage dimensions against the containing block (story 8.5.1);
-    // a non-positive extent is indefinite -> percentage treated as auto.
-    // During an intrinsic pass `bounds` is a measurement probe, not a containing
-    // block, so there is no basis to resolve a percentage against — say so
-    // rather than handing down a number downstream has to second-guess.
-    const bool definite = !is_intrinsic_measurement(constraint);
-    // The containing block, not `bounds.width` -- that is the space left for
-    // this box once its own margins came out, and sizing against it disagreed
-    // with the padding this same box records and paints. Taken as given rather
-    // than second-guessed when it is zero: a zero-width containing block is a
-    // real one, a percentage of it really is nothing, and substituting whatever
-    // bounds were available resolved against the wrong box entirely.
-    // A collapsed containing block is INDEFINITE for the dimensions -- see
-    // `SizeOptions::percent_padding_basis` for why the padding does not agree.
-    const std::optional<float> cb_w =
-        definite && input.percent_basis.value_or(0.0f) > 0.0f ? input.percent_basis : std::nullopt;
-    const std::optional<float> padding_basis =
-        definite ? std::optional<float>(input.percent_basis.value_or(0.0f)) : std::nullopt;
-    // The containing block's HEIGHT, which only the caller can state: it is not
-    // in `bounds`, which carries the space this box was handed rather than the
-    // block it sits in (story 10.4.2). Absent means indefinite, and an
-    // indefinite height on a replaced element means `auto` -- the intrinsic
-    // ratio derives it from the used width, which is how a 44x100 icon asked to
-    // be `height: 100%` in a 44px slot came out 100px tall.
-    const std::optional<float> cb_h = definite ? input.percent_height_basis : std::nullopt;
+    // The same bases `RenderImage` uses (`ReplacedSizing::percent_bases`).
     ReplacedElementUtils::LayoutSize size = ReplacedSizing::compute_layout_size(
-        *element, style, kDefaultSvgWidth, kDefaultSvgHeight, intrinsic, cb_w, cb_h, padding_basis);
+        *element, style, kDefaultSvgWidth, kDefaultSvgHeight, intrinsic, ReplacedSizing::percent_bases(style, input));
 
     m_rect.x = bounds.x;
     m_rect.y = bounds.y;
@@ -180,11 +155,9 @@ void RenderSvg::measure_inline(IGraphicsContext& /*context*/, const InlineMeasur
     auto* element = static_cast<const DOM::Element*>(get_dom_node());
     const auto* style = get_computed_style();
     const ReplacedSizing::IntrinsicSize intrinsic = intrinsic_size();
-    // Same containing block the block path gets — see RenderImage::measure_inline
-    // for why measuring without one made `display` change an image's size.
-    ReplacedElementUtils::LayoutSize size =
-        ReplacedSizing::compute_layout_size(*element, style, kDefaultSvgWidth, kDefaultSvgHeight, intrinsic,
-                                            measure.percent_basis, measure.percent_height_basis, measure.percent_basis);
+    // Same containing block the block path gets (`ReplacedSizing::percent_bases`).
+    ReplacedElementUtils::LayoutSize size = ReplacedSizing::compute_layout_size(
+        *element, style, kDefaultSvgWidth, kDefaultSvgHeight, intrinsic, ReplacedSizing::percent_bases(style, measure));
     m_inline_measured_width = size.width;
     m_inline_measured_height = size.height;
     m_inline_margins = InlineLayout::resolve_atomic_inline_margins(style, measure);
