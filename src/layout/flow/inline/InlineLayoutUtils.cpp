@@ -267,8 +267,15 @@ AtomicInlineSize measure_atomic_inline(IGraphicsContext& context, RenderObject& 
     const bool needs_containing_block =
         (percent_basis.has_value() && (own_percent_width || box.subtree_needs_definite_width())) ||
         (percent_height_basis.has_value() && box.subtree_needs_definite_height());
+    // And so does a box whose own `max-width` may clamp an auto width. The probe
+    // lays the content out UNCLAMPED, since a max-content measurement must not
+    // wrap at the box's own limit (`compute_box_metrics_with_insets`), so when
+    // the limit bites, the content sits on one line wider than the box and has
+    // to be laid out again at the width the clamp chose.
+    const bool own_max_width_may_clamp = box_style && !box_style->width.has_value() &&
+                                         box_style->max_width.has_value() && !box_style->max_width->has_percent;
     const bool definite_pass_follows =
-        (has_block_child || needs_containing_block) && !Metrics::geometry_is_provisional();
+        (has_block_child || needs_containing_block || own_max_width_may_clamp) && !Metrics::geometry_is_provisional();
 
     Metrics::ProbeResult probe;
     {

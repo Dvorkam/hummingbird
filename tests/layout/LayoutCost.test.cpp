@@ -307,11 +307,15 @@ TEST(LayoutCostTest, NestedInlineBlocksDoNotMultiplyWithDepth) {
 // Auto-width floats are fitted the way inline-blocks are (CSS 2.1 §10.3.5):
 // measured, then laid out at the width chosen. Nested, that must not become an
 // exponent. It is NOT bounded per box either, and the test says so rather than
-// asserting what is not true: a float laid out inside an ancestor's measurement
-// leaves no probe record, so each level measures its own subtree once more
-// when its definite pass comes. Measured: 2.6 / 5.7 / 10.2 calls per box at
-// depths 3 / 9 / 18, linear per box (quadratic in all), where an exponent would
-// multiply by 2^9 between the last two. T-PERF-FLOAT-PROBE-REMEASURE-1.
+// asserting what is not true. Inside an ancestor's max-content probe a float is
+// fitted too (S084: so that floats side by side are measured side by side),
+// which means probing it and then laying its subtree out again at the fitted
+// width, and every level below does the same: each level's subtree is laid out
+// once per level above it. Measured: 2.6 / 5.7 / 10.2 calls per box at depths
+// 3 / 9 / 18, linear per box (quadratic in all), where an exponent would
+// multiply by 2^9 between the last two. The same numbers as before S084, when
+// the probe filled instead and the re-measure came in the definite pass; the
+// quadratic term moved, it did not grow. T-PERF-FLOAT-PROBE-REMEASURE-1.
 TEST(LayoutCostTest, NestedAutoWidthFloatsCostNoExponent) {
     const Cost shallow = measure_float_nesting(9);
     const Cost deep = measure_float_nesting(18);

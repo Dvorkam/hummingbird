@@ -118,7 +118,7 @@ void BlockBox::layout_impl(IGraphicsContext& context, const LayoutInput& input) 
             cursor.y += cleared - effective_bottom;
         }
 
-        Css::ComputedStyle::Float float_type = FlowLayout::resolve_float_type(*child, true);
+        Css::ComputedStyle::Float float_type = Positioning::resolve_float_type(*child, true);
         if (float_type != Css::ComputedStyle::Float::None) {
             FlowLayout::layout_float_child(context, *child, margins, cursor, float_type, floats, max_float_bottom,
                                            metrics.insets.left, metrics.insets.left + metrics.content_width, constraint,
@@ -297,8 +297,18 @@ void apply_atomic_inline_sizing(RenderObject& box, const LayoutInput& input) {
     // the box's own layout resolved its percentages against the shrunk width
     // it was handed, because repeating that wrong basis here would only have
     // repeated the defect (T-LAYOUT-PERCENT-WIDTH-BASIS-1 fixed the basis).
-    rect.width =
-        Metrics::clamp_border_box_width_to_min_max(style, insets, std::min(rect.width, required_width), percent_basis);
+    //
+    // Shrunk to the content only while MEASURING. In a definite pass the width
+    // in the rect was already decided -- `measure_atomic_inline` lays the box
+    // out again at its clamped max-content width -- and content that wrapped
+    // inside it does not make the box narrower (§10.3.5: the widest wrapped line
+    // is not the shrink-to-fit width). Shrinking again here made a
+    // `padding: 0 20px; max-width: 100px` inline-block around two 50px words 90
+    // wide: the words wrapped at 60 and the box closed over the first (Chrome
+    // 100, S084).
+    const float tentative =
+        is_intrinsic_measurement(input.constraint) ? std::min(rect.width, required_width) : rect.width;
+    rect.width = Metrics::clamp_border_box_width_to_min_max(style, insets, tentative, percent_basis);
 
     box.set_rect(rect);
     enforce_min_input_content_box(box, insets);

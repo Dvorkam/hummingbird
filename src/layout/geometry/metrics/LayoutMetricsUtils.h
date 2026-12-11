@@ -390,7 +390,44 @@ inline float intrinsic_content_right(RenderObject& box, const Insets& insets,
     const bool row_flex = flex && (box_style->flex_direction == Css::ComputedStyle::FlexDirection::Row ||
                                    box_style->flex_direction == Css::ComputedStyle::FlexDirection::RowReverse);
 
+    // FLOATS that sit side by side add up, in a max-content measurement of a
+    // block container (CSS 2.1 §10.3.5 with CSS Sizing 3 §5.1: a float's
+    // max-content contribution adds along the line its siblings share; its
+    // min-content is the widest single one, which the plain max below already
+    // gives). A float's laid-out x is NOT read for it: a right float sits
+    // against the probe's far edge, ~100000px out, and a float that sizes
+    // itself by filling (a floated grid) stretched to the probe. Its WIDTH is
+    // summed instead, per side, in the order `BlockBox` places them:
+    //
+    // - consecutive floats accumulate, left and right separately;
+    // - an in-flow block child, and a float with `clear`, start a new row, so
+    //   the row so far is settled (its total compared with the widest) and the
+    //   sums restart -- `clear` settles both sides, which overstates nothing:
+    //   it only makes a row end earlier;
+    // - inline content beside the floats already starts after the LEFT ones
+    //   (its x is a running sum from the band's left edge), so only the right
+    //   floats are added to it.
+    //
+    // Before this, the floats of a `li { float: left }` menu inside a float, an
+    // inline-block or a table cell were measured as the widest one, and the box
+    // they were measured for came out a column wide: the menu stacked
+    // (T-LAYOUT-FLOAT-INTRINSIC-SUM-1, S084). Approximations, both on the
+    // narrow side of Blink's: a block child that is a formatting-context root
+    // and sits BESIDE the floats is not added to them, and inline content
+    // before a float in the same block is not either, because this engine's
+    // layout ends the line there and puts the float below
+    // (`FlowLayout::layout_float_child` flushes the line).
+    const bool sums_floats =
+        which == IntrinsicSize::MaxContent && !flex && display != Css::ComputedStyle::Display::Grid;
+    float left_floats = 0.0f;
+    float right_floats = 0.0f;
+
     float content_right = insets.left;
+    const auto settle_floats = [&] {
+        content_right = std::max(content_right, insets.left + left_floats + right_floats);
+        left_floats = 0.0f;
+        right_floats = 0.0f;
+    };
     // The main-axis sum, for a row flex container. Items sit side by side and
     // never stack, so its max-content main size is the sum of their outer sizes
     // — where a block's is the widest child. Taking the max here would fix the
@@ -422,6 +459,21 @@ inline float intrinsic_content_right(RenderObject& box, const Insets& insets,
         const float child_width = child_width_fn ? child_width_fn(*child, which) : intrinsic_width(*child, which);
         const float margin_left = (child_style && !child_style->margin_left_auto) ? child_style->margin.left : 0.0f;
 
+        if (sums_floats) {
+            const auto side = Positioning::resolve_float_type(*child, /*ignore_absolute=*/true);
+            if (side != Css::ComputedStyle::Float::None) {
+                if (child_style && child_style->clear != Css::ComputedStyle::Clear::None) {
+                    settle_floats();
+                }
+                (side == Css::ComputedStyle::Float::Left ? left_floats : right_floats) +=
+                    margin_left + child_width + margin_right;
+                continue;
+            }
+            if (!static_cast<bool>(child->Inline()) && !Positioning::is_out_of_flow(child_style)) {
+                settle_floats();
+            }
+        }
+
         // A child's laid-out x is trusted ONLY where it encodes a running sum:
         // inline siblings advancing along an unwrapped line during a max-content
         // pass. A block child's x is a placement made against the measurement
@@ -431,8 +483,11 @@ inline float intrinsic_content_right(RenderObject& box, const Insets& insets,
         const bool position_is_meaningful =
             which == IntrinsicSize::MaxContent && static_cast<bool>(child->Inline()) && advances_children_along_a_line;
         const float child_left = position_is_meaningful ? child->get_rect().x : insets.left + margin_left;
+        // Right floats share the line with inline content; a block child
+        // settled them above, so this adds nothing for one.
+        const float beside = position_is_meaningful ? right_floats : 0.0f;
 
-        content_right = std::max(content_right, child_left + child_width + margin_right);
+        content_right = std::max(content_right, child_left + child_width + margin_right + beside);
 
         // An item's CONTRIBUTION, which is not its laid-out width. `flex-grow`
         // and `flex-shrink` resize an item against the space available, and in
@@ -455,6 +510,7 @@ inline float intrinsic_content_right(RenderObject& box, const Insets& insets,
         row_sum += margin_left + contribution + margin_right;
         ++item_count;
     }
+    settle_floats();
     // Gutters are part of the main size, so a measurement that leaves them out
     // describes a narrower row than the one that will be drawn — and the box
     // gets shrink-wrapped to a width its own contents overflow. This is why
@@ -483,7 +539,42 @@ inline float intrinsic_content_right(RenderObject& box, const Insets& insets,
 // boxes (inline, inline-block, replaced, text) are already sized to their own
 // content, so their width is trusted; only block-level boxes are derived from
 // their children, and an empty block collapses to its own insets.
+// The MIN-content contribution of a COMPRESSIBLE replaced element, or nothing
+// when `box` is not one: a replaced box whose `width` or `max-width` is a
+// percentage. CSS Sizing 3 §5.2.2: for this contribution the percentage
+// resolves against ZERO, so the content box contributes nothing and the box
+// only its padding and border (and a fixed `min-width`, which still applies).
+//
+// This is the responsive image: `img { max-width: 100% }` in a box that is
+// itself sized from its content. Measured at its natural width instead, a 300px
+// picture made the float around it 300 in a 200px column and overflowed it,
+// where Chrome fits the float to the column and the picture to the float
+// (S084). Its MAX-content contribution is still the natural width, so where
+// there is room the picture is shown at its own size.
+//
+// Asked first by every min-content reader of a child, the memoised one in
+// `IntrinsicProbe.cpp` included, because both answer for the same children.
+inline std::optional<float> compressible_min_content(RenderObject& box) {
+    const auto* style = box.get_computed_style();
+    if (!style || !box.is_replaced()) {
+        return std::nullopt;
+    }
+    const auto is_percent = [](const std::optional<Css::ComputedStyle::LengthValue>& length) {
+        return length.has_value() && length->has_percent;
+    };
+    if (!is_percent(style->width) && !is_percent(style->max_width)) {
+        return std::nullopt;
+    }
+    const Insets insets = compute_insets(style);
+    return clamp_border_box_width_to_min_max(style, insets, insets.left + insets.right, std::nullopt);
+}
+
 inline float intrinsic_width(RenderObject& box, IntrinsicSize which) {
+    if (which == IntrinsicSize::MinContent) {
+        if (const auto compressible = compressible_min_content(box)) {
+            return *compressible;
+        }
+    }
     const auto* style = box.get_computed_style();
     // An explicit, non-percentage width is authoritative; the box was laid out to it.
     if (style && style->width.has_value() && !style->width->has_percent) {
@@ -593,9 +684,24 @@ inline BoxMetrics compute_box_metrics_with_insets(const Css::ComputedStyle* styl
 
     // §10.4: max-width, then min-width, in that order (see the helper), against
     // the same basis.
+    //
+    // Except `max-width` on an AUTO width in a MAX-CONTENT pass. That pass asks
+    // how wide the content is when nothing wraps, and §10.4 clamps the answer,
+    // not the content it is measured from: laid out at its own max-width, the
+    // content wrapped first and the box reported its wrapped lines, so a
+    // `max-width: 80px` float around two 50px words was fitted to 50 (Chrome
+    // 80), and an inline-block or `display: table` box with `padding: 0 20px;
+    // max-width: 100px` to 90 (Chrome 100) (S084). Every reader of a
+    // max-content measurement clamps the contribution afterwards
+    // (`intrinsic_width`, `apply_atomic_inline_sizing`), and an atomic inline
+    // whose max-width bit is laid out again at the clamped width
+    // (`measure_atomic_inline`). A STATED width is the used width and is
+    // clamped as always: the box is that wide in every pass.
+    const bool measuring_auto_width = input.constraint == SizeConstraint::MaxContent && !constrained;
     if (width_policy != BoxWidthPolicy::Ignore) {
-        if (const auto clamped = clamp_to_min_max_width(style, target_width, percent_basis,
-                                                        width_policy == BoxWidthPolicy::WidthAndMax)) {
+        if (const auto clamped =
+                clamp_to_min_max_width(style, target_width, percent_basis,
+                                       width_policy == BoxWidthPolicy::WidthAndMax && !measuring_auto_width)) {
             target_width = *clamped;
             constrained = true;
         }

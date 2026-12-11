@@ -121,11 +121,18 @@ found by asking questions the map's own structure poses.
   inline-level descendant with a percentage width still takes no definite
   pass, so that descendant's percentage stays unresolved. That case is cyclic
   in CSS anyway (the percentage is of a width the content decides).
-* **A `max-width` child's max-content contribution is measured already
-  wrapped.** The probe lays the child out AT its max-width, so wrappable text
-  reports its wrapped width, not its max-content clamped to the max-width: a
-  `max-width: 100px` child holding 192px of wrappable text contributes 80px
-  instead of 100px. The clamp fixes the unbreakable case only.
+* *(Fixed 2026-12-11, S084.)* A `max-width` box's max-content contribution
+  used to be measured already wrapped: the probe laid it out AT its max-width.
+  In a max-content pass `compute_box_metrics` now leaves `max-width` off an
+  AUTO width, so the content is measured unwrapped and the readers clamp the
+  answer (`intrinsic_width`, `apply_atomic_inline_sizing`); an atomic inline
+  whose max-width may bite takes the definite pass in `measure_atomic_inline`,
+  and that pass no longer shrinks the box to its wrapped lines.
+* **A compressible replaced element inside an inline wrapper.** An `<img>` with
+  a percentage `width`/`max-width` contributes only its insets to a min-content
+  measurement (CSS Sizing 3 §5.2.2, `compressible_min_content`), but only as a
+  direct child of the box measured. Inside `<a>` the `InlineBox` reports its
+  laid-out width, which holds the picture's natural width.
 
 ## Before you add a width read
 

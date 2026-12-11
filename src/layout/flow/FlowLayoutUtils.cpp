@@ -47,27 +47,6 @@ ChildMargins compute_child_margins(const Css::ComputedStyle* style, bool allow_a
     return margins;
 }
 
-Css::ComputedStyle::Float resolve_float_type(RenderObject& child, bool ignore_absolute) {
-    const auto* style = child.get_computed_style();
-    if (ignore_absolute && Positioning::is_out_of_flow(style)) {
-        return Css::ComputedStyle::Float::None;
-    }
-    if (style && style->float_type != Css::ComputedStyle::Float::None) {
-        return style->float_type;
-    }
-    if (!child.Inline()) {
-        return Css::ComputedStyle::Float::None;
-    }
-    if (child.get_children().size() != 1) {
-        return Css::ComputedStyle::Float::None;
-    }
-    const auto* grand_style = child.get_children()[0]->get_computed_style();
-    if (grand_style && grand_style->float_type != Css::ComputedStyle::Float::None) {
-        return grand_style->float_type;
-    }
-    return Css::ComputedStyle::Float::None;
-}
-
 void flush_line(LineCursor& cursor, float cursor_left) {
     cursor.y += cursor.line_height;
     cursor.x = cursor_left;

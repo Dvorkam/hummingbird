@@ -1890,3 +1890,147 @@ TEST_F(FloatShrinkToFitTest, AStatedWidthStandsAndFittedFloatsWrapAsFloats) {
     EXPECT_FLOAT_EQ(x("d"), 0.0f);
     EXPECT_FLOAT_EQ(y("d") - y("a"), 20.0f);
 }
+
+// S084, Albers's review of the change above: three shapes it made worse, and
+// the same defects where they were already wrong. Built from his probe page
+// verbatim (`albers-fl-probe/gen.py`): each case sits in a `.host` of the
+// stated width, words are fixed-width inline-blocks so no number depends on a
+// font, and the expected numbers are headless Chrome's for that page.
+namespace {
+class FloatIntrinsicReviewTest : public FloatShrinkToFitTest {
+protected:
+    // `<i>` word `px` wide and 10 tall, as `w()` in the generator.
+    static std::string w(int px) {
+        return "<i style=\"display:inline-block;width:" + std::to_string(px) + "px;height:10px;background:#48c\"></i>";
+    }
+    static std::string host(int width, const std::string& html) {
+        return "<div class=host style=\"width:" + std::to_string(width) + "px\">" + html + "</div>";
+    }
+    void build_probe(const std::string& body) {
+        build(body,
+              "body{margin:0;font:16px/1 sans-serif} .host{margin:0 0 30px "
+              "0;background:#f4f4f4;overflow:hidden;display:flow-root}"
+              ".f{float:left;background:rgba(0,128,0,.25)} i{vertical-align:top}");
+    }
+};
+}  // namespace
+
+// Must-fix 1. Floats inside an auto-width float sit side by side, so the outer
+// float's max-content is their SUM; it was the widest one, and the menu was
+// laid out as a column at that width. Chrome: 180 with the items at 0/60/120 on
+// one row (zq10); 110 for a float beside a 70px word (zq11); the Cat page's
+// `ul#footer-icons` shape, a right float holding two left floats, 200 at
+// x = 200 with the items at 0 and 100 (zq40); a right float beside the word,
+// 110 (zq41); a left and a right float, 90 (zq47). And where they do NOT sit
+// side by side, they do not add: a block after two floats, 80 (zq43), and a
+// cleared float, 40 (zq44).
+TEST_F(FloatIntrinsicReviewTest, FloatsInsideAFloatAreSummedWhereTheySitSideBySide) {
+    build_probe(
+        host(400, "<div id=zq10 class=f><div id=zq10a class=f>" + w(60) + "</div><div id=zq10b class=f>" + w(60) +
+                      "</div><div id=zq10c class=f>" + w(60) + "</div></div>") +
+        host(400, "<div id=zq11 class=f><div class=f>" + w(40) + "</div>" + w(70) + "</div>") +
+        host(400,
+             "<ul id=zq40 class=f style=\"float:right;list-style:none;margin:0;padding:0\"><li id=zq40a "
+             "class=f>" +
+                 w(100) + "</li><li id=zq40b class=f>" + w(100) + "</li></ul>") +
+        host(400, "<div id=zq41 class=f><div class=f style=\"float:right\">" + w(40) + "</div>" + w(70) + "</div>") +
+        host(400, "<div id=zq47 class=f><div class=f>" + w(40) + "</div><div class=f style=\"float:right\">" + w(50) +
+                      "</div></div>") +
+        host(400, "<div id=zq43 class=f><div class=f>" + w(40) + "</div><div class=f>" + w(40) + "</div><div>" + w(50) +
+                      "</div></div>") +
+        host(400, "<div id=zq44 class=f><div class=f>" + w(40) + "</div><div class=f style=\"clear:left\">" + w(40) +
+                      "</div></div>"));
+
+    EXPECT_FLOAT_EQ(width("zq10"), 180.0f);
+    EXPECT_FLOAT_EQ(x("zq10a"), 0.0f);
+    EXPECT_FLOAT_EQ(x("zq10b"), 60.0f);
+    EXPECT_FLOAT_EQ(x("zq10c"), 120.0f);
+    EXPECT_FLOAT_EQ(y("zq10c"), y("zq10a")) << "one row";
+    EXPECT_FLOAT_EQ(width("zq11"), 110.0f);
+    EXPECT_FLOAT_EQ(width("zq40"), 200.0f);
+    EXPECT_FLOAT_EQ(x("zq40"), 200.0f);
+    EXPECT_FLOAT_EQ(x("zq40a"), 0.0f);
+    EXPECT_FLOAT_EQ(x("zq40b"), 100.0f);
+    EXPECT_FLOAT_EQ(y("zq40b"), y("zq40a")) << "side by side, not stacked";
+    EXPECT_FLOAT_EQ(width("zq41"), 110.0f);
+    EXPECT_FLOAT_EQ(width("zq47"), 90.0f);
+    EXPECT_FLOAT_EQ(width("zq43"), 80.0f);
+    EXPECT_FLOAT_EQ(width("zq44"), 40.0f);
+    EXPECT_LAYOUT_INVARIANTS(*root, viewport);
+}
+
+// The same sum, measured for an inline-block and a table cell, where it was
+// already wrong before floats were fitted: the inline float filled the probe and
+// the word went under it. Chrome: an inline-block holding a float of 80 and a
+// 30px word, 110 (zq12h); a right float in a cell beside the word, cell 110 with
+// the float at x = 30 (zq13); an inline-block holding two 40px floats, 80
+// (zq28).
+TEST_F(FloatIntrinsicReviewTest, FloatsInsideAnInlineBlockOrATableCellAreSummed) {
+    build_probe(host(400, "<span id=zq12h style=\"display:inline-block;background:#eee\"><div id=zq12 class=f>" +
+                              w(80) + "</div>" + w(30) + "</span>") +
+                host(400,
+                     "<table id=zq13t style=\"border-collapse:collapse\"><tr><td style=\"padding:0\"><div id=zq13 "
+                     "class=f style=\"float:right\">" +
+                         w(80) + "</div>" + w(30) + "</td></tr></table>") +
+                host(400, "<span id=zq28 style=\"display:inline-block;background:#eee\"><span class=f>" + w(40) +
+                              "</span><span class=f>" + w(40) + "</span></span>"));
+
+    EXPECT_FLOAT_EQ(width("zq12h"), 110.0f);
+    EXPECT_FLOAT_EQ(width("zq12"), 80.0f);
+    EXPECT_FLOAT_EQ(width("zq13t"), 110.0f);
+    EXPECT_FLOAT_EQ(x("zq13"), 30.0f);
+    EXPECT_FLOAT_EQ(width("zq28"), 80.0f);
+    EXPECT_LAYOUT_INVARIANTS(*root, viewport);
+}
+
+// Must-fix 2. A box's own `max-width` clamps its measured width; it must not
+// make the content wrap before it is measured. Chrome: a `max-width: 80px`
+// float around 50+50, 80 (zq31); `min-width: 50px; max-width: 150px` around
+// three 60px words, 150 (zq32); border-box, `padding: 0 20px`, `max-width:
+// 100px` around 50+50, 100 as a float (zq6), an inline-block (zq29) and a
+// `display: table` box (zq30). The words wrap INSIDE that width: two lines.
+TEST_F(FloatIntrinsicReviewTest, MaxWidthClampsTheMeasuredWidthNotTheContentItIsMeasuredFrom) {
+    const std::string two = w(50) + w(50);
+    const std::string bb = "box-sizing:border-box;padding:0 20px;max-width:100px";
+    build_probe(
+        host(400, "<div id=zq31 class=f style=\"max-width:80px\">" + two + "</div>") +
+        host(400, "<div id=zq32 class=f style=\"min-width:50px;max-width:150px\">" + w(60) + " " + w(60) + " " + w(60) +
+                      "</div>") +
+        host(400, "<div id=zq6 class=f style=\"" + bb + "\">" + two + "</div>") +
+        host(400, "<span id=zq29 style=\"display:inline-block;" + bb + ";background:#cfc\">" + two + "</span>") +
+        host(400, "<div id=zq30 style=\"display:table;" + bb + ";background:#cfc\">" + two + "</div>"));
+
+    EXPECT_FLOAT_EQ(width("zq31"), 80.0f);
+    EXPECT_FLOAT_EQ(width("zq32"), 150.0f);
+    EXPECT_FLOAT_EQ(width("zq6"), 100.0f);
+    EXPECT_FLOAT_EQ(width("zq29"), 100.0f);
+    EXPECT_FLOAT_EQ(width("zq30"), 100.0f);
+    for (const char* id : {"zq31", "zq6", "zq29", "zq30"}) {
+        EXPECT_GE(height(id), 20.0f) << id << ": the two words wrap inside the clamped width";
+    }
+    EXPECT_LAYOUT_INVARIANTS(*root, viewport);
+}
+
+// Should-fix 3. A replaced element with a percentage `max-width` is
+// COMPRESSIBLE: its min-content contribution is zero (CSS Sizing 3 §5.2.2), so
+// a 300px picture in a 200px column does not hold the box around it open.
+// Chrome: 200 and 200, as a block (zq9) and inline (zq45) in a float, and in an
+// auto-width table cell (zq46).
+TEST_F(FloatIntrinsicReviewTest, APercentageMaxWidthImageDoesNotHoldItsBoxOpen) {
+    const std::string png =
+        "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+"
+        "M9QDwADhgGAWjR9awAAAAABJRU5ErkJggg==";
+    build_probe(host(200, "<div id=zq9 class=f><img id=zq9i src=\"" + png +
+                              "\" width=300 height=20 style=\"max-width:100%;display:block\"></div>") +
+                host(200, "<div id=zq45 class=f><img id=zq45i src=\"" + png +
+                              "\" width=300 height=20 style=\"max-width:100%;vertical-align:top\"></div>") +
+                host(200,
+                     "<table id=zq46 style=\"border-collapse:collapse\"><tr><td style=\"padding:0\"><img id=zq46i "
+                     "src=\"" +
+                         png + "\" width=300 height=20 style=\"max-width:100%;display:block\"></td></tr></table>"));
+
+    for (const char* id : {"zq9", "zq9i", "zq45", "zq45i", "zq46", "zq46i"}) {
+        EXPECT_FLOAT_EQ(width(id), 200.0f) << id;
+    }
+    EXPECT_LAYOUT_INVARIANTS(*root, viewport);
+}

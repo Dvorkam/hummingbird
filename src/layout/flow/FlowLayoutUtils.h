@@ -153,7 +153,6 @@ struct ChildMargins {
 // of an indefinite width contributes nothing.
 ChildMargins compute_child_margins(const Css::ComputedStyle* style, bool allow_auto, float percent_basis = 0.0f,
                                    SizeConstraint constraint = SizeConstraint::Definite);
-Css::ComputedStyle::Float resolve_float_type(RenderObject& child, bool ignore_absolute);
 void flush_line(LineCursor& cursor, float cursor_left);
 
 // `constraint` is the pass the PARENT is being laid out in, and it is handed

@@ -175,16 +175,21 @@ bool has_probe_geometry(const RenderObject& box);
 // cache hit touches nothing.
 float probe_min_content(IGraphicsContext& context, RenderObject& box, bool* laid_out = nullptr);
 
-// The SHRINK-TO-FIT width of `box` in the definite pass `input` describes: CSS
-// 2.1 §10.3.5's min(max(preferred minimum, available), preferred), as a
-// border-box width. `input.bounds.width` is the available width (the caller has
-// taken the box's margins out of it), `input.percent_basis` the containing
-// block.
+// The SHRINK-TO-FIT width of `box` in the pass `input` describes: CSS 2.1
+// §10.3.5's min(max(preferred minimum, available), preferred), as a border-box
+// width. `input.bounds.width` is the available width (the caller has taken the
+// box's margins out of it), `input.percent_basis` the containing block.
 //
 // Nothing when there is nothing to fit: the width is somebody's decision
 // already (`imposed_width`, or an authored `width` that resolves in this pass),
-// or the pass is an intrinsic measurement, where a box reports its content and
-// its measurer does the fitting.
+// or the pass is a MIN-content measurement, where the box is laid out at the
+// narrowest width anyway and its measurer reads the widest unbreakable unit.
+//
+// A MAX-content pass does fit, and the formula gives the box's own max-content
+// there because the available width is the probe. That is what lets a measuring
+// ancestor see floats side by side: filling the probe instead, each float of a
+// `li { float: left }` menu inside a float took a 100000px row of its own, and
+// the menu was measured, and then laid out, as a column (S084).
 //
 // The max-content size alone is NOT the answer when it does not fit: content
 // wider than the space takes all of the space and wraps inside it, and the
