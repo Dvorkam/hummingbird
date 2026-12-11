@@ -96,6 +96,8 @@ private:
     bool consume_declaration(std::vector<Declaration>& decls);
     bool drops_unusable_value(std::string_view property_name, const std::vector<Value>& values, size_t value_start,
                               size_t value_end);
+    bool drops_unknown_legacy_keyword(std::string_view property_name, std::vector<Value>& values, size_t value_start,
+                                      size_t value_end);
     bool drops_unknown_color(Property property, std::string_view property_name, std::vector<Value>& values,
                              size_t value_start, size_t value_end);
     void handle_at_rule(Stylesheet& sheet, const std::optional<MediaCondition>& enclosing_media);

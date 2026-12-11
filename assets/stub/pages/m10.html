@@ -1947,6 +1947,108 @@
       </div>
 
       <div class="card">
+        <h2>Flexbox under its old <code>-webkit-</code> names</h2>
+        <p class="card-lead">Stylesheets written for older browsers say <code>display: -webkit-flex</code>
+          or <code>display: -webkit-box</code> and prefix every flex property. Browsers still read those
+          names; here they were unknown, so the box stayed a plain block and its items stacked.
+          DuckDuckGo's bot-check page lays out its nine picture tiles this way. In each pair below the
+          blue box uses only the old names and the yellow box the standard ones: they must look the
+          same.</p>
+        <p style="margin: 0 0 4px 0">1. Nine 60px tiles in a 190px box, three to a row
+          (<code>display: -webkit-flex; -webkit-flex-flow: row wrap</code>, tiles
+          <code>-webkit-flex: 0 0 60px</code>).</p>
+        <div style="display: -webkit-flex; -webkit-flex-flow: row wrap; width: 190px; border: 1px solid #b8c4d8; margin: 0 0 4px 0">
+          <div style="-webkit-flex: 0 0 60px; height: 20px; background: #e6eefc">1</div>
+          <div style="-webkit-flex: 0 0 60px; height: 20px; background: #cfdcf5">2</div>
+          <div style="-webkit-flex: 0 0 60px; height: 20px; background: #e6eefc">3</div>
+          <div style="-webkit-flex: 0 0 60px; height: 20px; background: #cfdcf5">4</div>
+          <div style="-webkit-flex: 0 0 60px; height: 20px; background: #e6eefc">5</div>
+          <div style="-webkit-flex: 0 0 60px; height: 20px; background: #cfdcf5">6</div>
+          <div style="-webkit-flex: 0 0 60px; height: 20px; background: #e6eefc">7</div>
+          <div style="-webkit-flex: 0 0 60px; height: 20px; background: #cfdcf5">8</div>
+          <div style="-webkit-flex: 0 0 60px; height: 20px; background: #e6eefc">9</div>
+        </div>
+        <div style="display: flex; flex-flow: row wrap; width: 190px; border: 1px solid #b8c4d8; margin: 0 0 10px 0">
+          <div style="flex: 0 0 60px; height: 20px; background: #f0d9a8">1</div>
+          <div style="flex: 0 0 60px; height: 20px; background: #e5c98c">2</div>
+          <div style="flex: 0 0 60px; height: 20px; background: #f0d9a8">3</div>
+          <div style="flex: 0 0 60px; height: 20px; background: #e5c98c">4</div>
+          <div style="flex: 0 0 60px; height: 20px; background: #f0d9a8">5</div>
+          <div style="flex: 0 0 60px; height: 20px; background: #e5c98c">6</div>
+          <div style="flex: 0 0 60px; height: 20px; background: #f0d9a8">7</div>
+          <div style="flex: 0 0 60px; height: 20px; background: #e5c98c">8</div>
+          <div style="flex: 0 0 60px; height: 20px; background: #f0d9a8">9</div>
+        </div>
+        <p style="margin: 0 0 4px 0">2. <code>-webkit-justify-content: space-between</code> and
+          <code>-webkit-align-items: center</code> in a 300px by 40px box: one box at each end and one in
+          the middle, all centred vertically.</p>
+        <div style="display: -webkit-flex; -webkit-justify-content: space-between; -webkit-align-items: center; width: 300px; height: 40px; border: 1px solid #b8c4d8; margin: 0 0 4px 0">
+          <div style="width: 50px; height: 20px; background: #e6eefc">a</div>
+          <div style="width: 50px; height: 20px; background: #cfdcf5">b</div>
+          <div style="width: 50px; height: 20px; background: #e6eefc">c</div>
+        </div>
+        <div style="display: flex; justify-content: space-between; align-items: center; width: 300px; height: 40px; border: 1px solid #b8c4d8; margin: 0 0 10px 0">
+          <div style="width: 50px; height: 20px; background: #f0d9a8">a</div>
+          <div style="width: 50px; height: 20px; background: #e5c98c">b</div>
+          <div style="width: 50px; height: 20px; background: #f0d9a8">c</div>
+        </div>
+        <p style="margin: 0 0 4px 0">3. The 2009 model: <code>display: -webkit-box</code> with
+          <code>-webkit-box-flex: 1</code> on the middle item, which takes the room the two 50px items
+          leave in a 300px box.</p>
+        <div style="display: -webkit-box; width: 300px; border: 1px solid #b8c4d8; margin: 0 0 4px 0">
+          <div style="width: 50px; height: 20px; background: #e6eefc">a</div>
+          <div style="-webkit-box-flex: 1; height: 20px; background: #cfdcf5">grows</div>
+          <div style="width: 50px; height: 20px; background: #e6eefc">c</div>
+        </div>
+        <div style="display: flex; width: 300px; border: 1px solid #b8c4d8; margin: 0 0 10px 0">
+          <div style="width: 50px; height: 20px; background: #f0d9a8">a</div>
+          <div style="flex-grow: 1; height: 20px; background: #e5c98c">grows</div>
+          <div style="width: 50px; height: 20px; background: #f0d9a8">c</div>
+        </div>
+        <p style="margin: 0 0 4px 0">4. <code>-webkit-box-orient: vertical</code>,
+          <code>-webkit-box-pack: end</code> and <code>-webkit-box-align: center</code> in a 300px by
+          70px box: the two items are stacked at the bottom and centred across.</p>
+        <div style="display: -webkit-box; -webkit-box-orient: vertical; -webkit-box-pack: end; -webkit-box-align: center; width: 300px; height: 70px; border: 1px solid #b8c4d8; margin: 0 0 4px 0">
+          <div style="width: 80px; height: 20px; background: #e6eefc">first</div>
+          <div style="width: 80px; height: 20px; background: #cfdcf5">second</div>
+        </div>
+        <div style="display: flex; flex-direction: column; justify-content: flex-end; align-items: center; width: 300px; height: 70px; border: 1px solid #b8c4d8; margin: 0 0 10px 0">
+          <div style="width: 80px; height: 20px; background: #f0d9a8">first</div>
+          <div style="width: 80px; height: 20px; background: #e5c98c">second</div>
+        </div>
+        <p style="margin: 0 0 4px 0">5. A fallback ladder that ends in a name this engine does not
+          know: <code>display: -webkit-flex; display: -ms-flexbox</code>. The last name it does know
+          wins, so the three boxes are in a row. Before, the unknown last name won and they were
+          stacked.</p>
+        <div style="display: -webkit-flex; display: -ms-flexbox; width: 300px; border: 1px solid #b8c4d8; margin: 0 0 10px 0">
+          <div style="width: 50px; height: 20px; background: #e6eefc">a</div>
+          <div style="width: 50px; height: 20px; background: #cfdcf5">b</div>
+          <div style="width: 50px; height: 20px; background: #e6eefc">c</div>
+        </div>
+        <p style="margin: 0 0 4px 0">6. Not yet: the line clamp. <code>display: -webkit-box</code> with
+          <code>-webkit-box-orient: vertical</code> and <code>-webkit-line-clamp: 2</code> should cut
+          this text after two lines and end it with an ellipsis. Here it is laid out as an ordinary
+          paragraph and shown in full, with the link inside the sentence where it belongs.</p>
+        <div style="display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; width: 300px; border: 1px solid #b8c4d8; margin: 0 0 10px 0">A
+          teaser that runs on for <a href="#">more than two lines</a> of a three hundred pixel box, so
+          that a browser with the line clamp shows only its first two lines and three dots where the
+          rest was cut away.</div>
+        <p class="note">Added in M10: the prefixed flexbox names of the CSS Compatibility Standard.
+          <code>display: -webkit-flex</code>, <code>-webkit-inline-flex</code>, <code>-webkit-box</code>
+          and <code>-webkit-inline-box</code>; the properties <code>-webkit-flex</code>,
+          <code>-webkit-flex-direction</code>, <code>-wrap</code>, <code>-flow</code>,
+          <code>-grow</code>, <code>-shrink</code>, <code>-basis</code>,
+          <code>-webkit-justify-content</code>, <code>-webkit-align-items</code>,
+          <code>-webkit-order</code>; and <code>-webkit-box-orient</code>, <code>-box-pack</code>,
+          <code>-box-align</code>, <code>-box-flex</code>, <code>-box-ordinal-group</code>. An old name
+          and its standard property are one property, so the later of the two wins. A
+          <code>display</code> value the engine does not know no longer overrides one it does. Not
+          yet: <code>-webkit-line-clamp</code> (case 6), <code>-webkit-align-self</code> and
+          <code>-webkit-align-content</code> (the standard properties are missing too),
+          <code>-webkit-box-direction</code>, and the <code>-ms-</code> names.</p>
+      </div>
+
+      <div class="card">
         <h2>Home, End, PageUp and PageDown</h2>
         <p class="card-lead">The wheel was the only way to move a long page, and this one is long
           on purpose. <kbd>End</kbd> should land on this card, <kbd>Home</kbd> on the title,

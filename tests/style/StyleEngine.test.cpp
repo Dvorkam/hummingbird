@@ -5271,3 +5271,225 @@ TEST(StyleEngineTest, AVarFallbackNestedPastTheNestingLimitIsInvalidRatherThanFa
     EXPECT_FALSE(page.style("over")->width.has_value());
     EXPECT_FALSE(page.style("far")->width.has_value());
 }
+
+// ---------------------------------------------------------------------------
+// Legacy-prefixed flexbox (CSS Compatibility Standard §3.4.1, §3.4.4, §3.4.5).
+//
+// The report: DuckDuckGo's bot-check page, logged as
+//   [style] Unsupported CSS display value, element keeps its default:
+//   -webkit-flex on <div> class='anomaly-modal__mask'
+// and the same on `anomaly-modal__modal  is-ie` and `anomaly-modal__puzzle`.
+// The class names (and the doubled space) are the reported ones. The page's
+// stylesheet had not been captured when this was written, so the declarations
+// are the prefix ladder such sheets carry, with `-webkit-flex` LAST: it has to
+// be the winning declaration for the log line above to name it.
+// ---------------------------------------------------------------------------
+TEST(StyleEngineTest, TheDuckDuckGoChallengeBoxesAreFlexContainersUnderTheirPrefixedNames) {
+    PseudoFixture page(
+        "<html><body><div class=\"anomaly-modal__mask\" id=\"mask\">"
+        "<div class=\"anomaly-modal__modal  is-ie\" id=\"modal\">"
+        "<div class=\"anomaly-modal__puzzle\" id=\"puzzle\">"
+        "<div class=\"anomaly-modal__image\" id=\"tile\"></div>"
+        "<span class=\"anomaly-modal__inline\" id=\"inline\"></span>"
+        "</div></div></div></body></html>",
+        ".anomaly-modal__mask{display:-webkit-box;display:-ms-flexbox;display:-webkit-flex;"
+        "-webkit-align-items:center;-webkit-justify-content:center}"
+        ".anomaly-modal__modal{display:-ms-flexbox;display:-webkit-flex;-webkit-flex-direction:column}"
+        ".anomaly-modal__puzzle{display:-webkit-flex;-webkit-flex-flow:row wrap}"
+        ".anomaly-modal__image{-webkit-flex:0 0 120px;-webkit-order:2}"
+        ".anomaly-modal__inline{display:-webkit-inline-flex;-webkit-flex-grow:3;-webkit-flex-shrink:0;"
+        "-webkit-flex-basis:40px;-webkit-flex-wrap:wrap}");
+
+    const auto mask = page.style("mask");
+    ASSERT_TRUE(mask);
+    EXPECT_EQ(mask->display, ComputedStyle::Display::Flex);
+    EXPECT_EQ(mask->align_items, ComputedStyle::AlignItems::Center);
+    EXPECT_EQ(mask->justify_content, ComputedStyle::JustifyContent::Center);
+
+    const auto modal = page.style("modal");
+    ASSERT_TRUE(modal);
+    EXPECT_EQ(modal->display, ComputedStyle::Display::Flex);
+    EXPECT_EQ(modal->flex_direction, ComputedStyle::FlexDirection::Column);
+
+    const auto puzzle = page.style("puzzle");
+    ASSERT_TRUE(puzzle);
+    EXPECT_EQ(puzzle->display, ComputedStyle::Display::Flex);
+    EXPECT_EQ(puzzle->flex_direction, ComputedStyle::FlexDirection::Row);
+    EXPECT_EQ(puzzle->flex_wrap, ComputedStyle::FlexWrap::Wrap);
+
+    const auto tile = page.style("tile");
+    ASSERT_TRUE(tile);
+    EXPECT_FLOAT_EQ(tile->flex_grow, 0.0f);
+    EXPECT_FLOAT_EQ(tile->flex_shrink, 0.0f);
+    ASSERT_TRUE(tile->flex_basis.has_value());
+    EXPECT_FLOAT_EQ(tile->flex_basis->px, 120.0f);
+    EXPECT_EQ(tile->order, 2);
+
+    // An inline-level flex container that is itself a flex item is blockified;
+    // what the keyword computed to is what `blockified_from` remembers.
+    const auto inline_box = page.style("inline");
+    ASSERT_TRUE(inline_box);
+    EXPECT_EQ(inline_box->static_position_display(), ComputedStyle::Display::InlineFlex);
+    EXPECT_FLOAT_EQ(inline_box->flex_grow, 3.0f);
+    EXPECT_FLOAT_EQ(inline_box->flex_shrink, 0.0f);
+    ASSERT_TRUE(inline_box->flex_basis.has_value());
+    EXPECT_FLOAT_EQ(inline_box->flex_basis->px, 40.0f);
+    EXPECT_EQ(inline_box->flex_wrap, ComputedStyle::FlexWrap::Wrap);
+}
+
+namespace {
+ComputedStyle::Display display_of(const std::string& css, const char* body = "<div id=\"subject\" class=\"a b\">x</div>") {
+    const std::string html = std::string("<html><body>") + body + "</body></html>";
+    PseudoFixture page(html.c_str(), css.c_str());
+    const auto style = page.style("subject");
+    return style ? style->display : ComputedStyle::Display::None;
+}
+}  // namespace
+
+// A `display` keyword a browser does not support is an invalid declaration:
+// the supported one written before it applies. An unsupported keyword used to
+// win the cascade and then set nothing, which lost the fallback with it.
+TEST(StyleEngineTest, TheLastSupportedDisplayWins) {
+    using Display = ComputedStyle::Display;
+    // The ladder as autoprefixer writes it, and the same ladder cut short.
+    EXPECT_EQ(display_of("#subject{display:-webkit-box;display:-webkit-flex;display:-ms-flexbox;display:flex}"),
+              Display::Flex);
+    EXPECT_EQ(display_of("#subject{display:-webkit-box;display:-webkit-flex;display:-ms-flexbox}"), Display::Flex);
+    EXPECT_EQ(display_of("#subject{display:inline-flex;display:-ms-inline-flexbox}"), Display::InlineFlex);
+    EXPECT_EQ(display_of("#subject{display:grid;display:-ms-grid}"), Display::Grid);
+    // Not only inside one block: a more specific rule, and `!important`.
+    EXPECT_EQ(display_of(".a{display:flex}.a.b{display:-ms-flexbox}"), Display::Flex);
+    EXPECT_EQ(display_of(".a{display:flex}#subject{display:-ms-flexbox !important}"), Display::Flex);
+    // The dangerous direction: an unsupported keyword must not un-hide a box.
+    EXPECT_EQ(display_of("#subject{display:none;display:-ms-flexbox}"), Display::None);
+    // Nothing supported at all: the element's own default, as before.
+    EXPECT_EQ(display_of("#subject{display:-ms-flexbox}"), Display::Block);
+    EXPECT_EQ(display_of("#subject{display:-ms-flexbox}", "<span id=\"subject\">x</span>"), Display::Inline);
+    // ...and the UA's `display` rules are that default, so they still apply:
+    // they used to be skipped for any element an author `display` matched,
+    // supported or not.
+    EXPECT_EQ(display_of("#subject{display:-ms-flexbox}", "<div id=\"subject\" hidden>x</div>"), Display::None);
+    EXPECT_EQ(display_of("#subject{display:-ms-flexbox}", "<ul><li id=\"subject\">x</li></ul>"), Display::ListItem);
+    // The CSS-wide keywords are not display values but are not "unsupported"
+    // either: `initial` after `none` must not bring the `none` back.
+    EXPECT_NE(display_of("#subject{display:none;display:initial}"), Display::None);
+    EXPECT_NE(display_of("#subject{display:none;display:unset}"), Display::None);
+}
+
+// A legacy name alias and its standard property are ONE property to the
+// cascade: whichever declaration is later, more specific or important wins,
+// under either name.
+TEST(StyleEngineTest, APrefixedFlexAliasAndItsStandardPropertyCascadeAsOne) {
+    using Direction = ComputedStyle::FlexDirection;
+    using Justify = ComputedStyle::JustifyContent;
+    const auto style_of = [](const std::string& css) {
+        PseudoFixture page("<html><body><div id=\"subject\" class=\"a\">x</div></body></html>", css.c_str());
+        return page.style("subject");
+    };
+    EXPECT_EQ(style_of("#subject{-webkit-flex-direction:column;flex-direction:row}")->flex_direction, Direction::Row);
+    EXPECT_EQ(style_of("#subject{flex-direction:row;-webkit-flex-direction:column}")->flex_direction,
+              Direction::Column);
+    EXPECT_EQ(style_of("#subject{-webkit-justify-content:center}.a{justify-content:flex-end}")->justify_content,
+              Justify::Center);
+    EXPECT_EQ(style_of(".a{-webkit-justify-content:center !important}#subject{justify-content:flex-end}")
+                  ->justify_content,
+              Justify::Center);
+    EXPECT_EQ(style_of("#subject{-webkit-align-items:center;align-items:flex-end}")->align_items,
+              ComputedStyle::AlignItems::FlexEnd);
+    // A shorthand under its prefixed name resets the longhands like the
+    // standard one, and a later standard longhand overrides it.
+    const auto flex = style_of("#subject{flex-grow:5;-webkit-flex:1 0 10px;flex-shrink:4}");
+    EXPECT_FLOAT_EQ(flex->flex_grow, 1.0f);
+    EXPECT_FLOAT_EQ(flex->flex_shrink, 4.0f);
+    ASSERT_TRUE(flex->flex_basis.has_value());
+    EXPECT_FLOAT_EQ(flex->flex_basis->px, 10.0f);
+    EXPECT_EQ(style_of("#subject{order:1;-webkit-order:7}")->order, 7);
+}
+
+// The 2009 box model's properties, which the Compatibility Standard maps onto
+// flex properties (§3.4.4). Their keywords are their own, so the declaration is
+// translated, and it competes with the flex property it maps to.
+TEST(StyleEngineTest, TheLegacyBoxPropertiesMapOntoFlexProperties) {
+    using Direction = ComputedStyle::FlexDirection;
+    using Justify = ComputedStyle::JustifyContent;
+    using Align = ComputedStyle::AlignItems;
+    const auto style_of = [](const std::string& declarations) {
+        const std::string css = "#subject{" + declarations + "}";
+        PseudoFixture page("<html><body><div id=\"subject\">x</div></body></html>", css.c_str());
+        return page.style("subject");
+    };
+    EXPECT_EQ(style_of("-webkit-box-orient:vertical")->flex_direction, Direction::Column);
+    EXPECT_EQ(style_of("-webkit-box-orient:block-axis")->flex_direction, Direction::Column);
+    EXPECT_EQ(style_of("flex-direction:column;-webkit-box-orient:horizontal")->flex_direction, Direction::Row);
+    EXPECT_EQ(style_of("flex-direction:column;-webkit-box-orient:inline-axis")->flex_direction, Direction::Row);
+    // The ladder autoprefixer writes for `flex-direction: column`.
+    EXPECT_EQ(style_of("-webkit-box-orient:vertical;-webkit-box-direction:normal;-ms-flex-direction:column;"
+                       "flex-direction:column")
+                  ->flex_direction,
+              Direction::Column);
+    EXPECT_EQ(style_of("-webkit-box-orient:vertical;flex-direction:row")->flex_direction, Direction::Row);
+
+    EXPECT_EQ(style_of("-webkit-box-pack:justify")->justify_content, Justify::SpaceBetween);
+    EXPECT_EQ(style_of("-webkit-box-pack:center")->justify_content, Justify::Center);
+    EXPECT_EQ(style_of("-webkit-box-pack:end")->justify_content, Justify::FlexEnd);
+    EXPECT_EQ(style_of("justify-content:center;-webkit-box-pack:start")->justify_content, Justify::FlexStart);
+
+    EXPECT_EQ(style_of("-webkit-box-align:center")->align_items, Align::Center);
+    EXPECT_EQ(style_of("-webkit-box-align:start")->align_items, Align::FlexStart);
+    EXPECT_EQ(style_of("-webkit-box-align:end")->align_items, Align::FlexEnd);
+    EXPECT_EQ(style_of("-webkit-box-align:baseline")->align_items, Align::Baseline);
+    EXPECT_EQ(style_of("align-items:center;-webkit-box-align:stretch")->align_items, Align::Stretch);
+
+    EXPECT_FLOAT_EQ(style_of("-webkit-box-flex:1")->flex_grow, 1.0f);
+    EXPECT_FLOAT_EQ(style_of("-webkit-box-flex:1;flex:0 0 auto")->flex_grow, 0.0f);
+    EXPECT_EQ(style_of("-webkit-box-ordinal-group:3")->order, 3);
+
+    // A keyword the legacy property does not have is an invalid declaration,
+    // INCLUDING the flex property's own keyword: the one before it stands.
+    EXPECT_EQ(style_of("flex-direction:column;-webkit-box-orient:sideways")->flex_direction, Direction::Column);
+    EXPECT_EQ(style_of("flex-direction:column;-webkit-box-orient:row")->flex_direction, Direction::Column);
+    EXPECT_EQ(style_of("justify-content:center;-webkit-box-pack:space-between")->justify_content, Justify::Center);
+    EXPECT_EQ(style_of("--o:vertical;flex-direction:row;-webkit-box-orient:var(--o)")->flex_direction,
+              Direction::Row);
+}
+
+// `display: -webkit-box` is a flex container, except in the one shape most
+// pages write it for, the line clamp, where browsers lay out a block container.
+// It stays the block it was before this change; clamping is T-CSS-LINE-CLAMP-1.
+TEST(StyleEngineTest, AWebkitBoxIsAFlexContainerExceptAsALineClamp) {
+    using Display = ComputedStyle::Display;
+    EXPECT_EQ(display_of("#subject{display:-webkit-box}"), Display::Flex);
+    EXPECT_EQ(display_of("#subject{display:-webkit-box;-webkit-box-orient:vertical}"), Display::Flex);
+    {
+        PseudoFixture page("<html><body><p><span id=\"subject\">x</span></p></body></html>",
+                           "#subject{display:-webkit-inline-box}");
+        EXPECT_EQ(page.style("subject")->display, Display::InlineFlex);
+    }
+
+    // The idiom, as seznam.cz and lemonde.fr write it, and in the other order.
+    EXPECT_EQ(display_of("#subject{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;"
+                         "overflow:hidden}"),
+              Display::Block);
+    EXPECT_EQ(display_of("#subject{overflow:hidden;-webkit-line-clamp:2;-webkit-box-orient:vertical;"
+                         "display:-webkit-box}"),
+              Display::Block);
+    // Split over rules, as utility classes do.
+    EXPECT_EQ(display_of(".a{display:-webkit-box;-webkit-box-orient:vertical}.b{-webkit-line-clamp:2}"),
+              Display::Block);
+    EXPECT_EQ(display_of("#subject{--lines:2;display:-webkit-box;-webkit-box-orient:vertical;"
+                         "-webkit-line-clamp:var(--lines)}"),
+              Display::Block);
+    {
+        PseudoFixture page("<html><body><p><span id=\"subject\">x</span></p></body></html>",
+                           "#subject{display:-webkit-inline-box;-webkit-box-orient:vertical;-webkit-line-clamp:2}");
+        EXPECT_EQ(page.style("subject")->display, Display::InlineBlock);
+    }
+
+    // Not the idiom: no clamp, a horizontal box, or a real flex container.
+    EXPECT_EQ(display_of("#subject{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:none}"),
+              Display::Flex);
+    EXPECT_EQ(display_of("#subject{display:-webkit-box;-webkit-line-clamp:3}"), Display::Flex);
+    EXPECT_EQ(display_of("#subject{display:-webkit-box;display:flex;-webkit-box-orient:vertical;"
+                         "-webkit-line-clamp:3}"),
+              Display::Flex);
+}

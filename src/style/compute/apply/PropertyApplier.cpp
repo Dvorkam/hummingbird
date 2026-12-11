@@ -258,6 +258,11 @@ void apply_property(Property property, const Value& value, ComputedStyle& style,
         case ApplyHook::apply_flex_basis:
             (void)apply_layout_property(Property::FlexBasis, value, style, overrides, context);
             return;
+        case ApplyHook::apply_line_clamp:
+            // Nothing to compute yet: the cascade reads the DECLARATION for the
+            // legacy-box rule (`legacy_box_is_line_clamp_block`), and clamping
+            // lines is T-CSS-LINE-CLAMP-1.
+            return;
         case ApplyHook::apply_order:
             (void)apply_layout_property(Property::Order, value, style, overrides, context);
             return;

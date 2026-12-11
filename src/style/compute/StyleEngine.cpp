@@ -24,11 +24,14 @@
 #include "style/compute/StyleValueUtils.h"
 #include "style/compute/Stylesheet.h"
 #include "style/compute/apply/ApplyColorUtils.h"
+#include "style/compute/apply/ApplyLayout.h"
 #include "style/compute/apply/PropertyApplier.h"
 #include "style/parser/CssParser.h"
 #include "style/registry/CssPropertyRegistry.h"
+#include "style/registry/CssValueNames.h"
 #include "style/selector/SelectorMatcher.h"
 #include "style/types/ComputedStyle.h"
+#include "style/types/UnsupportedDisplay.h"
 
 namespace Hummingbird::Css {
 
@@ -63,7 +66,38 @@ using CustomPropertyMap = std::unordered_map<std::string, MatchedProperty>;
 struct MatchedDeclarations {
     PropertyMap properties;
     CustomPropertyMap custom_properties;
+    // The strongest `display` declaration whose keyword this engine does not
+    // support. It never competes (see `merge_declarations`); it is kept so the
+    // element it would have styled can be named in a warning.
+    std::optional<MatchedProperty> unsupported_display;
 };
+
+// A `display` declaration whose keyword is not a display value here
+// (`flow-root`, `contents`, `-ms-flexbox`). To a browser that does not support
+// a keyword the declaration is invalid and is dropped by the parser, so the
+// supported declaration it was written after is the one that applies:
+//
+//     display: -webkit-box; display: -webkit-flex; display: -ms-flexbox;
+//
+// Kept in the cascade, the last of those three won it and then set nothing, so
+// the two before it were lost with it. It is taken out HERE rather than in the
+// parser because the warning is only worth having with the element on it
+// (`warn_unsupported_display`), and the parser has no element.
+//
+// The CSS-wide keywords are not display values either and are deliberately not
+// caught: `display: initial` over an earlier `display: none` must not bring the
+// `none` back. They go on to the applier as before.
+bool is_unsupported_display(const Declaration& decl) {
+    if (decl.property != Property::Display || decl.value.type != Value::Type::Identifier) {
+        return false;
+    }
+    const std::string& ident = decl.value.ident;
+    static constexpr std::string_view kCssWide[] = {"inherit", "initial", "unset", "revert", "revert-layer"};
+    if (std::find(std::begin(kCssWide), std::end(kCssWide), ident) != std::end(kCssWide)) {
+        return false;
+    }
+    return !Apply::display_keyword(ident);
+}
 
 // A single (rule, selector) pair, tagged with its document-order sequence so
 // candidates gathered from several buckets can be re-sorted into cascade order.
@@ -191,12 +225,67 @@ void merge_declarations(const std::vector<Declaration>& declarations, int specif
             ++order;
             continue;
         }
+        if (is_unsupported_display(decl)) {
+            if (!matched.unsupported_display ||
+                declaration_wins(decl.important, specificity, order, *matched.unsupported_display)) {
+                matched.unsupported_display = MatchedProperty{specificity, order, decl.value, decl.important};
+            }
+            ++order;
+            continue;
+        }
         auto it = matched.properties.find(decl.property);
         if (it == matched.properties.end() || declaration_wins(decl.important, specificity, order, it->second)) {
             matched.properties[decl.property] = {specificity, order, decl.value, decl.important};
         }
         ++order;
     }
+}
+
+// Says which element asked for a `display` it did not get. Only when the
+// unsupported declaration would have WON: `display: -ms-flexbox; display: flex`
+// asks for nothing this engine fails to give.
+void warn_if_unsupported_display_would_win(const MatchedDeclarations& matched, const DOM::Element* element) {
+    if (!matched.unsupported_display) {
+        return;
+    }
+    const MatchedProperty& unsupported = *matched.unsupported_display;
+    const auto winner = matched.properties.find(Property::Display);
+    if (winner == matched.properties.end()) {
+        warn_unsupported_display("style", unsupported.value.ident, element, "element keeps its default");
+    } else if (declaration_wins(unsupported.important, unsupported.specificity, unsupported.order, winner->second)) {
+        warn_unsupported_display("style", unsupported.value.ident, element,
+                                 "the declaration before it applies (" + winner->second.value.ident + ")");
+    }
+}
+
+// `display: -webkit-box` is a flex container (Compatibility Standard §3.4.5)
+// with one exception, which is the only reason most pages still write it:
+//
+//     display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3;
+//
+// That box holds running text to be cut after N lines. Both Blink and Gecko lay
+// it out as a BLOCK container, and it has to be one: as a flex container every
+// inline child (a link, a `<b>`) would become a flex item of its own, stacked
+// in a column, and the paragraph would fall apart.
+//
+// So it stays the block it has been here all along, and says so, because the
+// clamp itself is not implemented (T-CSS-LINE-CLAMP-1): the text is shown in
+// full. Read from the winning DECLARATIONS, which is all a rule about what the
+// author wrote can be read from; a `var()` in the clamp counts as a clamp.
+bool legacy_box_is_line_clamp_block(const MatchedDeclarations& matched, const ComputedStyle& style) {
+    const auto display = matched.properties.find(Property::Display);
+    if (display == matched.properties.end() || display->second.value.type != Value::Type::Identifier ||
+        !Apply::is_legacy_box_keyword(display->second.value.ident)) {
+        return false;
+    }
+    const auto clamp = matched.properties.find(Property::WebkitLineClamp);
+    if (clamp == matched.properties.end()) {
+        return false;
+    }
+    const Value& lines = clamp->second.value;
+    const bool clamps =
+        lines.type == Value::Type::PendingSubstitution || (lines.type == Value::Type::Number && lines.number > 0.0f);
+    return clamps && style.is_column_flex_container();
 }
 
 // `pseudo` selects the cascade: an element's own (`None`), or that of its
@@ -467,6 +556,13 @@ StyleResult build_style_from(const MatchedDeclarations& matched, const DOM::Node
     float parent_font_size = parent_style ? parent_style->font_size : style.font_size;
     apply_properties_to_style(matched.properties, style, result.overrides, display_set, parent_font_size, basis,
                               parent_style, element);
+    warn_if_unsupported_display_would_win(matched, element);
+    if (legacy_box_is_line_clamp_block(matched, style)) {
+        const bool inline_level = style.display == ComputedStyle::Display::InlineFlex;
+        style.display = inline_level ? ComputedStyle::Display::InlineBlock : ComputedStyle::Display::Block;
+        warn_unsupported_display("style", matched.properties.at(Property::Display).value.ident, element,
+                                 "-webkit-line-clamp is not applied, laid out as a block with its text in full");
+    }
 
     // `visible` cannot sit opposite a non-visible value: it computes to `auto`
     // (css-overflow-3 §3). A box cannot let content spill on one axis while
