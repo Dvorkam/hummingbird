@@ -227,8 +227,9 @@ private:
         // a 20-hop chain could spend the per-call limit twenty times over.
         // Default-constructed (epoch) means "not started yet".
         std::chrono::steady_clock::time_point deadline{};
-        // Every URL visited so far, so an A->B->A cycle is reported as a loop
-        // rather than silently burning the hop budget.
+        // Every URL requested so far in this chain, in order; front() is the
+        // URL the caller asked for, which every failure reports. Revisiting
+        // one is NOT an error (Fetch caps redirects at 20 and nothing else).
         std::vector<std::string> visited;
         // The initiating document's URL, constant across the whole chain. The
         // Referer header is recomputed per hop from this against each hop's URL,

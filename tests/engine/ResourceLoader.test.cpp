@@ -872,7 +872,7 @@ TEST(NetworkErrorPageTest, TheTlsFailurePageEscapesTheUrlToo) {
 }
 
 TEST(NetworkErrorPageTest, DistinguishesRedirectFailuresFromUnreachable) {
-    auto loop = Hummingbird::Engine::NetworkErrorPage::build("https://x/", Hummingbird::NetworkError::RedirectLoop);
+    auto loop = Hummingbird::Engine::NetworkErrorPage::build("https://x/", Hummingbird::NetworkError::TooManyRedirects);
     auto down = Hummingbird::Engine::NetworkErrorPage::build("https://x/", Hummingbird::NetworkError::CurlError);
     EXPECT_NE(loop.find("redirect"), std::string::npos);
     EXPECT_NE(down.find("offline"), std::string::npos);

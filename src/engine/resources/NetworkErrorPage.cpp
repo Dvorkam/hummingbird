@@ -46,9 +46,6 @@ Reason reason_for(NetworkError error) {
         case NetworkError::TooManyRedirects:
             return {"This page isn&rsquo;t working",
                     "The site redirected too many times, so Hummingbird stopped to avoid looping forever."};
-        case NetworkError::RedirectLoop:
-            return {"This page isn&rsquo;t working",
-                    "The site got stuck redirecting to itself, so the request could not complete."};
         case NetworkError::TlsVerificationFailed:
             return {"Secure connection failed", "Hummingbird could not verify this site&rsquo;s security certificate."};
         case NetworkError::Timeout:
