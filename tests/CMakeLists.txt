@@ -117,6 +117,7 @@ add_executable(HummingbirdTests
     engine/DocumentPainter.test.cpp
     engine/ResourceLoader.test.cpp
     engine/ResourceRequestHeaders.test.cpp
+    engine/ResourceRetry.test.cpp
     engine/ScriptHost.test.cpp
     engine/ScriptController.test.cpp
     engine/TodoMvc.test.cpp
