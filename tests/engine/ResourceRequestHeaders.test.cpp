@@ -5,21 +5,30 @@
 // header set, so a header that appears or disappears fails a test by name.
 #include <gtest/gtest.h>
 
+#include <fstream>
 #include <functional>
 #include <map>
 #include <memory>
+#include <optional>
+#include <sstream>
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
+#include "core/dom/Element.h"
 #include "core/net/BrowserIdentity.h"
 #include "core/net/HttpHeaders.h"
 #include "core/net/Referrer.h"
 #include "core/platform_api/INetwork.h"
+#include "core/platform_api/ResourceProviderFactory.h"
 #include "core/platform_api/ScriptFetch.h"
 #include "engine/resources/ResourceLoader.h"
+#include "engine/tab/NavigationSource.h"
+#include "layout/RenderObject.h"
+#include "test_utils/HeadlessTabHarness.h"
 
 namespace {
 using Hummingbird::NetworkRequestOptions;
@@ -50,6 +59,10 @@ public:
     void set_response_headers_for(const std::string& url, Hummingbird::Core::HttpHeaders headers) {
         headers_for_[url] = std::move(headers);
     }
+    // The body one URL answers with, in place of "ok".
+    void set_body_for(const std::string& url, std::string body) { bodies_[url] = std::move(body); }
+    // From now on the transport cannot reach this URL at all.
+    void fail(const std::string& url) { unreachable_.insert(url); }
 
     void get(const std::string& url, std::function<void(NetworkResponse)> callback,
              const NetworkRequestOptions& options = {}) override {
@@ -72,6 +85,11 @@ public:
         NetworkResponse response;
         response.url = url;
         response.effective_url = url;
+        if (unreachable_.count(url) != 0) {
+            response.error = Hummingbird::NetworkError::CurlError;
+            if (callback) callback(std::move(response));
+            return;
+        }
         const auto own = headers_for_.find(url);
         response.headers = own != headers_for_.end() ? own->second : response_headers_;
         if (auto hop = redirects_.find(url); hop != redirects_.end()) {
@@ -79,7 +97,8 @@ public:
             response.headers.add("Location", hop->second.first);
         } else {
             response.status = 200;
-            response.body = "ok";
+            const auto body = bodies_.find(url);
+            response.body = body != bodies_.end() ? body->second : "ok";
         }
         if (callback) callback(std::move(response));
     }
@@ -91,6 +110,8 @@ private:
     std::unordered_map<std::string, std::pair<std::string, long>> redirects_;
     Hummingbird::Core::HttpHeaders response_headers_;
     std::unordered_map<std::string, Hummingbird::Core::HttpHeaders> headers_for_;
+    std::unordered_map<std::string, std::string> bodies_;
+    std::unordered_set<std::string> unreachable_;
 };
 
 Hummingbird::Core::HttpHeaders referrer_policy(std::string_view value) {
@@ -674,4 +695,154 @@ TEST(ReferrerPolicyLoaderTest, ATaintedScriptPostPresentsANullOriginOnTheNextHop
     EXPECT_EQ(fx.network->requests[1].url, "https://other.test/api");
     EXPECT_EQ(fx.network->requests[1].method, "POST");
     EXPECT_EQ(fx.network->requests[1].headers.at("Origin"), "null");
+}
+
+// --- the policy follows its document (S076#2) -------------------------------------
+//
+// Brunel's probe: the repo's single-page fixture served with
+// `Referrer-Policy: no-referrer`. The click on "go-detail" calls
+// `history.pushState(…, "/spa/detail/2")`; the Tab then names the document by
+// that URL, the record was keyed by the URL it was loaded under, and a
+// cross-origin link navigation sent `Referer: https://app.test/`.
+
+namespace {
+std::string read_fixture(const std::string& name) {
+    std::ifstream file(std::string(HB_TEST_FIXTURE_DIR) + "/" + name, std::ios::binary);
+    std::ostringstream buffer;
+    buffer << file.rdbuf();
+    return buffer.str();
+}
+
+std::optional<Hummingbird::Layout::Point> center_of_element(const Hummingbird::Layout::RenderObject* node,
+                                                            std::string_view id, float ox = 0.0f, float oy = 0.0f) {
+    if (!node) return std::nullopt;
+    Hummingbird::Layout::Rect rect = node->get_rect();
+    rect.x += ox;
+    rect.y += oy;
+    if (const auto* element = dynamic_cast<const Hummingbird::DOM::Element*>(node->get_dom_node())) {
+        if (const auto* value = element->find_attribute("id"); value && *value == id) {
+            return Hummingbird::Layout::Point{rect.x + rect.width * 0.5f, rect.y + rect.height * 0.5f};
+        }
+    }
+    for (const auto& child : node->get_children()) {
+        if (auto found = center_of_element(child.get(), id, rect.x, rect.y)) return found;
+    }
+    return std::nullopt;
+}
+
+const RecordingNetwork::Request* last_request_to(const RecordingNetwork& network, std::string_view url) {
+    for (auto it = network.requests.rbegin(); it != network.requests.rend(); ++it) {
+        if (it->url == url) return &*it;
+    }
+    return nullptr;
+}
+}  // namespace
+
+TEST(ReferrerPolicyLoaderTest, ThePolicySurvivesPushStateInARealTab) {
+    using Hummingbird::Engine::NavigationSource;
+    const std::string spa = "https://app.test/spa";
+    auto owned = std::make_unique<RecordingNetwork>();
+    auto* network = owned.get();
+    network->set_body_for(spa, read_fixture("api_render/spa.html"));
+    network->set_response_headers_for(spa, referrer_policy("no-referrer"));
+    network->set_body_for("https://app.test/api/news",
+                          R"JSON([{"id":2,"title":"A promise that settles","points":95}])JSON");
+    Hummingbird::Test::HeadlessTabHarness harness(std::move(owned), /*fallback=*/nullptr,
+                                                  Hummingbird::create_resource_provider());
+    const auto pump = [&] {
+        for (int i = 0; i < 8; ++i) harness.tick();
+    };
+
+    harness.navigate(spa);
+    pump();
+    // The page's own fetch on load: no Referer, as the page asked.
+    const auto* api = last_request_to(*network, "https://app.test/api/news");
+    ASSERT_NE(api, nullptr);
+    EXPECT_EQ(api->headers.count("Referer"), 0u);
+
+    // The route change.
+    const auto button = center_of_element(harness.tab().render_root(), "go-detail");
+    ASSERT_TRUE(button.has_value());
+    (void)harness.dispatch_click(*button);
+    pump();
+    ASSERT_EQ(std::string(harness.tab().requested_url()), "https://app.test/spa/detail/2");
+
+    // A link to another site, clicked on the pushed route.
+    harness.tab().navigate("https://other.test/landing", NavigationSource::Document);
+    pump();
+    const auto* cross = last_request_to(*network, "https://other.test/landing");
+    ASSERT_NE(cross, nullptr);
+    EXPECT_EQ(cross->headers.count("Referer"), 0u) << "the page said no-referrer; pushState must not undo that";
+}
+
+// The same rule at the loader, for the requests a pushed route makes itself:
+// its subresources and its fetches, and for popping back.
+TEST(ReferrerPolicyLoaderTest, ASameDocumentUrlChangeKeepsThePolicyForSubresourcesAndFetches) {
+    Fixture fx;
+    const std::string spa = "https://app.test/spa";
+    const std::string route = "https://app.test/spa/detail/2";
+    fx.network->set_response_headers_for(spa, referrer_policy("origin"));
+    fx.loader->navigate(spa);
+    fx.network->requests.clear();
+
+    fx.loader->note_same_document_url(route);
+    fx.loader->request_images({"/a.png"}, route);
+    ScriptFetchRequest request;
+    request.url = "https://app.test/api/item/2";
+    fx.loader->fetch_for_script(request, route, [](ScriptFetchResponse) {});
+    // popstate back to the URL it was loaded under.
+    fx.loader->note_same_document_url(spa);
+    fx.loader->request_images({"/b.png"}, spa);
+
+    ASSERT_EQ(fx.network->requests.size(), 3u);
+    for (const auto& sent : fx.network->requests) {
+        EXPECT_EQ(sent.headers.at("Referer"), "https://app.test/") << sent.url;
+    }
+
+    // The next document does not inherit a route of the previous one.
+    fx.loader->navigate("https://app.test/other");
+    fx.network->requests.clear();
+    fx.loader->request_images({"/c.png"}, route);
+    ASSERT_EQ(fx.network->requests.size(), 1u);
+    EXPECT_EQ(fx.network->requests[0].headers.at("Referer"), route);
+}
+
+// A document the engine produced itself has the default policy, and takes the
+// record over like any other document: the previous page's policy must not
+// stay attached to its URL once that page is gone.
+TEST(ReferrerPolicyLoaderTest, TheBookmarksPageReplacesThePreviousDocumentsPolicy) {
+    Fixture fx;
+    const std::string loose = "https://loose.test/page?secret=1";
+    fx.network->set_response_headers_for(loose, referrer_policy("unsafe-url"));
+    fx.loader->navigate(loose);
+    ASSERT_EQ(fx.loader->referrer_policy_for(loose), Hummingbird::Core::ReferrerPolicy::UnsafeUrl);
+
+    fx.loader->navigate("about:bookmarks");
+    EXPECT_EQ(fx.loader->referrer_policy_for(loose), Hummingbird::Core::kDefaultReferrerPolicy);
+}
+
+TEST(ReferrerPolicyLoaderTest, AnErrorPageReplacesThePreviousDocumentsPolicy) {
+    Fixture fx;
+    const std::string loose = "https://loose.test/page?secret=1";
+    fx.network->set_response_headers_for(loose, referrer_policy("unsafe-url"));
+    fx.loader->navigate(loose);
+    ASSERT_EQ(fx.loader->referrer_policy_for(loose), Hummingbird::Core::ReferrerPolicy::UnsafeUrl);
+
+    // Reload, and this time the server is gone: the engine's own error page is
+    // now the document at that URL.
+    fx.network->fail(loose);
+    fx.loader->navigate(loose);
+    auto batch = fx.loader->consume_pending_updates();
+    ASSERT_NE(batch.document_error, Hummingbird::NetworkError::None);
+    EXPECT_EQ(fx.loader->referrer_policy_for(loose), Hummingbird::Core::kDefaultReferrerPolicy);
+
+    // The link on the error page goes cross-origin with the default, not with
+    // the full URL the vanished page had allowed.
+    fx.network->requests.clear();
+    ResourceLoader::DocumentRequest request{};
+    request.initiator_host = "loose.test";
+    request.initiator_url = loose;
+    fx.loader->navigate("https://other.test/", request);
+    ASSERT_EQ(fx.network->requests.size(), 1u);
+    EXPECT_EQ(fx.network->requests[0].headers.at("Referer"), "https://loose.test/");
 }

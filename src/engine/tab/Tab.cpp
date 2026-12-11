@@ -277,6 +277,16 @@ std::string Tab::initiator_url_for(NavigationSource source) const {
     return std::string(navigation_lifecycle_.requested_url());
 }
 
+// The loaded document changed its URL in place (pushState/replaceState,
+// popstate, a fragment change). One place, because the loader keys the
+// document's referrer policy by its URL and must hear of every such move: a
+// call site that only told the lifecycle left a single-page app on the default
+// policy after its first route change (S076).
+void Tab::update_same_document_url(std::string_view url) {
+    navigation_lifecycle_.update_same_document_url(url);
+    resource_loader_->note_same_document_url(navigation_lifecycle_.requested_url());
+}
+
 void Tab::navigate(std::string_view url, NavigationSource source) {
     navigate_with_cache_policy(url, source, ResourceLoader::CachePolicy::Default);
 }
@@ -360,7 +370,7 @@ void Tab::navigate_history_entry(const NavigationHistory::Entry& entry, IGraphic
 // built, which is the observable contract of the History API.
 void Tab::apply_history_state(const NavigationHistory::Entry& entry, IGraphicsContext& graphics,
                               const Layout::Rect& viewport) {
-    navigation_lifecycle_.update_same_document_url(entry.url);
+    update_same_document_url(entry.url);
     document_pipeline_->set_history_length(history_.size());
     auto result = document_pipeline_->apply_popstate(entry.url, entry.state);
     if (result.mutated) {
@@ -555,7 +565,7 @@ Tab::LoadProgress Tab::load_progress() const {
 // document that stays loaded.
 void Tab::process_script_history_change() {
     while (auto change = document_pipeline_->consume_history_change()) {
-        navigation_lifecycle_.update_same_document_url(change->url);
+        update_same_document_url(change->url);
         if (change->replace) {
             history_.replace_current(change->url, change->state, document_generation_);
         } else {
@@ -586,7 +596,7 @@ void Tab::process_script_url_change() {
     // A script assigned location.hash (7.7.3): reflect it in the tab's requested
     // URL in place (no reload) and queue the URL-bar text for the app.
     if (auto url = document_pipeline_->consume_location_change()) {
-        navigation_lifecycle_.update_same_document_url(*url);
+        update_same_document_url(*url);
         if (!in_history_navigation_) {
             history_.push(*url, document_generation_);  // JS hash routing is an entry too (7.6.1)
         }
@@ -702,7 +712,7 @@ Tab::FragmentResult Tab::navigate_fragment(std::string_view url, IGraphicsContex
         // Same-document fragment nav: keep the tab's requested URL in sync so
         // back/forward history and the URL bar reflect it (7.7.3 mirror of the
         // click path's URL-bar update).
-        navigation_lifecycle_.update_same_document_url(url);
+        update_same_document_url(url);
         if (!in_history_navigation_) {
             history_.push(std::string(url), document_generation_);  // fragment routes are entries too (7.6.1)
         }

@@ -126,6 +126,13 @@ public:
     // the recorded policy when that is the document the loader last delivered,
     // the default (`strict-origin-when-cross-origin`) for any other URL.
     Core::ReferrerPolicy referrer_policy_for(std::string_view document_url) const;
+    // The current document changed its own URL without being replaced:
+    // `history.pushState` / `replaceState`, a popstate traversal, a fragment
+    // change. Its policy must follow it — requests name the document by the
+    // URL it has NOW, and a single-page app that pushed one route would
+    // otherwise be back on the default policy for the rest of its life. Called
+    // by the Tab wherever it moves the document's URL in place.
+    void note_same_document_url(std::string_view url);
 
     struct PendingResourceUpdate {
         ResourceType type;
@@ -304,13 +311,13 @@ private:
     // disagree about a navigation's method, initiator or cache policy.
     RedirectChain document_chain(const DocumentRequest& request) const;
 
-    // Records the policy the served document at `url` (delivered as
-    // `effective_url` after redirects) states in its response headers, or the
-    // default when it states none. Called for documents a server answered with;
-    // the engine's own error pages leave the record alone, which only matters
-    // for the page at the SAME url and is harmless there.
-    void record_document_referrer_policy(std::string_view url, std::string_view effective_url,
-                                         const Core::HttpHeaders& response_headers);
+    // The one way a document reaches the Tab. `served_headers` are the response
+    // headers of a document a server answered with, and null for one the engine
+    // produced itself (about:bookmarks, an error page, a failed navigation).
+    // Either way the referrer-policy record is replaced: from the headers, or
+    // with the default.
+    void deliver_document(const Core::HttpHeaders* served_headers, std::string url, std::string body, bool success,
+                          std::string effective_url = {}, NetworkError error = NetworkError::None);
 
     // The single choke point for network requests. `send_request`:
     //   - attaches the jar's Cookie header for `url`, recomputed per hop;
@@ -405,7 +412,13 @@ private:
     struct DocumentReferrerPolicy {
         std::string url;
         std::string effective_url;
+        // Where a same-document navigation has since moved it (pushState ...).
+        std::string same_document_url;
         Core::ReferrerPolicy policy = Core::kDefaultReferrerPolicy;
+
+        bool names(std::string_view key) const {
+            return key == url || key == effective_url || key == same_document_url;
+        }
     };
     mutable std::mutex document_policy_mutex_;
     DocumentReferrerPolicy document_policy_;
