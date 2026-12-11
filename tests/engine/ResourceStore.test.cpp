@@ -31,6 +31,14 @@ TEST(ResourceStoreTest, TracksStateTransitions) {
     EXPECT_EQ(view->state, ResourceState::Failed);
     EXPECT_TRUE(view->body.empty());
 
+    // Failed is an answer: asking again does not start another request...
+    EXPECT_FALSE(store.begin_request("https://example.dev", ResourceType::Document));
+    view = store.view("https://example.dev", ResourceType::Document);
+    ASSERT_TRUE(view.has_value());
+    EXPECT_EQ(view->state, ResourceState::Failed);
+
+    // ...until the store is cleared, which is what a navigation or reload does.
+    store.clear();
     EXPECT_TRUE(store.begin_request("https://example.dev", ResourceType::Document));
     view = store.view("https://example.dev", ResourceType::Document);
     ASSERT_TRUE(view.has_value());
@@ -43,8 +51,12 @@ TEST(ResourceStoreTest, DedupesRequestsByUrlAndType) {
     EXPECT_TRUE(store.begin_request("https://example.dev/style.css", ResourceType::Stylesheet));
     EXPECT_FALSE(store.begin_request("https://example.dev/style.css", ResourceType::Stylesheet));
 
+    // This test used to assert the opposite — that a failed URL may be requested
+    // again — and that was the defect: discovery re-runs on every rebuild.
     EXPECT_TRUE(store.mark_failed("https://example.dev/style.css", ResourceType::Stylesheet));
-    EXPECT_TRUE(store.begin_request("https://example.dev/style.css", ResourceType::Stylesheet));
+    EXPECT_FALSE(store.begin_request("https://example.dev/style.css", ResourceType::Stylesheet));
+    // The same URL as another type is another resource.
+    EXPECT_TRUE(store.begin_request("https://example.dev/style.css", ResourceType::Image));
 }
 
 TEST(ResourceStoreTest, AdvancesAnimatedImageFrames) {
