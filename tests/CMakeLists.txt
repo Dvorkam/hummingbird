@@ -111,6 +111,7 @@ add_executable(HummingbirdTests
     style/SelectorMatchingCost.test.cpp
     style/StylesheetSource.test.cpp
     layout/LayoutStyleIntegration.test.cpp
+    engine/DocumentDebugDump.test.cpp
     engine/DocumentPipeline.test.cpp
     engine/DocumentFontFaceLocalFile.test.cpp
     engine/DocumentInputController.test.cpp

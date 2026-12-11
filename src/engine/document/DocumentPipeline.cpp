@@ -13,6 +13,7 @@
 #include "core/platform_api/InputEvent.h"
 #include "core/utils/Log.h"
 #include "core/utils/Url.h"
+#include "engine/document/DocumentDebugDump.h"
 #include "engine/document/DocumentInputUtils.h"
 #include "engine/document/DocumentInteraction.h"
 #include "engine/document/DocumentModel.h"
@@ -290,6 +291,9 @@ bool DocumentPipeline::parse_html(std::string_view html) {
     // would restore a previous page's offsets onto whatever happened to reuse
     // the same node addresses (T-SCROLL-REBUILD-RESET-1).
     preserved_scroll_offsets_.clear();
+    if (auto* dump = DebugDump::active()) {
+        dump->write_document(html);
+    }
     auto result = model_->parse_html(html);
     if (!result.ok && result.arena_failed) {
         reset();
@@ -353,6 +357,9 @@ void DocumentPipeline::apply_styles_and_layout(IGraphicsContext& graphics, const
                                                std::string_view base_url) {
     bind_resource_resolver(graphics);
     current_document_url_ = base_url;
+    if (auto* dump = DebugDump::active()) {
+        dump->note_document_url(base_url);
+    }
     const Css::MediaContext media{viewport.width, viewport.height};
     // Flag anchors whose target has been visited before styling, so `:visited`
     // and the vlink color resolve during this apply (T-HIST-1).

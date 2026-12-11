@@ -260,6 +260,7 @@ add_library(Engine STATIC
     src/engine/document/DocumentLinkDiscovery.cpp
     src/engine/document/FormSubmissionBuilder.cpp
     src/engine/document/DocumentInputPainter.cpp
+    src/engine/document/DocumentDebugDump.cpp
     src/engine/document/DocumentInputUtils.cpp
     src/engine/document/DocumentNavigation.cpp
     src/engine/document/DocumentResources.cpp
