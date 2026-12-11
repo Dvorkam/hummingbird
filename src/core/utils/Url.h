@@ -28,10 +28,20 @@ std::string strip_url_credentials(std::string_view url);
 bool url_has_credentials(std::string_view url);
 
 // Address-bar input to a navigable URL. Credentials are dropped, as browsers
-// display a URL without them.
+// display a URL without them. Serialised like resolve_url's result.
 std::string normalize_input_url(std::string_view input);
 
-// Resolve |href| relative to |base_url|. If |href| is absolute, returns it unchanged.
+// Resolve |href| relative to |base_url| (an absolute |href| keeps its own
+// scheme and host) and serialise the result as the URL Standard's parser
+// does: tabs and newlines removed, and the userinfo, path and query
+// percent-encoded with their own sets, so a space is `%20` and a non-ASCII
+// letter its UTF-8 bytes (`ž` is `%C5%BE`); an existing `%XX` is kept, and an
+// invalid one is left as written. The fragment is left as written
+// (T-URL-FRAGMENT-ENCODE-1). This is THE parse every page URL takes on its
+// way to the transport: href, src, form action, Location, fetch(), XHR,
+// location. A URL it returns is one libcurl accepts, once the transport has
+// dropped the fragment. Opaque URLs (javascript:, mailto:, data:) come back
+// unencoded.
 std::string resolve_url(std::string_view base_url, std::string_view href);
 
 // The fragment of |url| including the leading '#' (matching JS `location.hash`),

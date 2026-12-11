@@ -382,16 +382,24 @@ TEST(DocumentScriptHostTest, FormControlSurfaceReflectsState) {
     EXPECT_EQ(host.get_value(field), "hello");
     EXPECT_EQ(host.get_attribute(field, "value"), "hello");
 
-    // checked <-> presence of the checked attribute (MVP)
+    // `checked` is the checkedness STATE (HTML 4.10.5.4). The content
+    // attribute is only the default: it decides until the property is set,
+    // and setting the property never writes it.
     auto* box = host.create_element("input");
     host.set_attribute(box, "type", "checkbox");
     host.append_child(root.get(), box);
     EXPECT_FALSE(host.get_checked(box));
+    host.set_attribute(box, "checked", "");
+    EXPECT_TRUE(host.get_checked(box)) << "not dirty yet: the attribute decides";
+    host.remove_attribute(box, "checked");
+    EXPECT_FALSE(host.get_checked(box));
     host.set_checked(box, true);
     EXPECT_TRUE(host.get_checked(box));
-    EXPECT_TRUE(host.has_attribute(box, "checked"));
-    host.set_checked(box, false);
     EXPECT_FALSE(host.has_attribute(box, "checked"));
+    host.set_attribute(box, "checked", "");
+    host.set_checked(box, false);
+    EXPECT_FALSE(host.get_checked(box)) << "dirty: the attribute no longer decides";
+    EXPECT_TRUE(host.has_attribute(box, "checked"));
 
     // disabled
     host.set_disabled(field, true);

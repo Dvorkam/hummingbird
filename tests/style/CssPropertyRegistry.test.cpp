@@ -128,3 +128,42 @@ TEST(CssPropertyRegistryTest, OpacityUsesDedicatedHooks) {
     EXPECT_EQ(PropertyRegistry::parser_hook(Property::Opacity), PropertyRegistry::ParserHook::parse_opacity);
     EXPECT_EQ(PropertyRegistry::applier_hook(Property::Opacity), PropertyRegistry::ApplyHook::apply_opacity);
 }
+
+// CSS Compatibility Standard §3.4.1 (legacy name aliases) and §3.4.4 (property
+// mappings), the flexbox rows whose target property exists here.
+TEST(CssPropertyRegistryTest, AliasesLegacyPrefixedFlexbox) {
+    struct Row {
+        std::string_view legacy;
+        Property property;
+    };
+    const Row rows[] = {
+        {"-webkit-flex", Property::Flex},
+        {"-webkit-flex-basis", Property::FlexBasis},
+        {"-webkit-flex-direction", Property::FlexDirection},
+        {"-webkit-flex-flow", Property::FlexFlow},
+        {"-webkit-flex-grow", Property::FlexGrow},
+        {"-webkit-flex-shrink", Property::FlexShrink},
+        {"-webkit-flex-wrap", Property::FlexWrap},
+        {"-webkit-justify-content", Property::JustifyContent},
+        {"-webkit-align-items", Property::AlignItems},
+        {"-webkit-order", Property::Order},
+        {"-webkit-box-orient", Property::FlexDirection},
+        {"-webkit-box-pack", Property::JustifyContent},
+        {"-webkit-box-align", Property::AlignItems},
+        {"-webkit-box-flex", Property::FlexGrow},
+        {"-webkit-box-ordinal-group", Property::Order},
+    };
+    for (const auto& row : rows) {
+        EXPECT_EQ(PropertyRegistry::parse_property_name(row.legacy), row.property) << row.legacy;
+    }
+    // Not in the standard's table, so not an alias of anything.
+    EXPECT_EQ(PropertyRegistry::parse_property_name("-webkit-box-direction"), Property::Unknown);
+
+    EXPECT_TRUE(PropertyRegistry::has_legacy_keywords("-webkit-box-orient"));
+    EXPECT_FALSE(PropertyRegistry::has_legacy_keywords("-webkit-flex-direction"));
+    EXPECT_FALSE(PropertyRegistry::has_legacy_keywords("flex-direction"));
+    EXPECT_EQ(PropertyRegistry::legacy_keyword("-webkit-box-orient", "vertical"), std::string_view("column"));
+    EXPECT_EQ(PropertyRegistry::legacy_keyword("-webkit-box-pack", "justify"), std::string_view("space-between"));
+    EXPECT_FALSE(PropertyRegistry::legacy_keyword("-webkit-box-orient", "column").has_value());
+    EXPECT_FALSE(PropertyRegistry::legacy_keyword("flex-direction", "vertical").has_value());
+}

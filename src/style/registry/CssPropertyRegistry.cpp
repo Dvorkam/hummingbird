@@ -1,6 +1,8 @@
 #include "style/registry/CssPropertyRegistry.h"
 
 #include "style/registry/CssPropertyList.h"
+#include "style/registry/CssPropertyNames.h"
+#include "style/registry/CssValueNames.h"
 
 namespace Hummingbird::Css::PropertyRegistry {
 
@@ -30,6 +32,52 @@ bool is_supported_property(std::string_view name) {
 bool is_vendor_prefixed_name(std::string_view name) {
     return name.starts_with("-webkit-") || name.starts_with("-moz-") || name.starts_with("-ms-") ||
            name.starts_with("-o-") || name.starts_with("-khtml-");
+}
+
+namespace {
+
+struct LegacyKeyword {
+    std::string_view property_name;
+    std::string_view legacy;
+    std::string_view standard;
+};
+
+// The 2009 box model's keywords (the `-webkit-box-*` properties as WebKit
+// shipped them) beside the flex keyword each one means.
+constexpr LegacyKeyword kLegacyKeywords[] = {
+    {PropertyNames::WebkitBoxOrient, "horizontal", ValueNames::Row},
+    {PropertyNames::WebkitBoxOrient, "inline-axis", ValueNames::Row},
+    {PropertyNames::WebkitBoxOrient, "vertical", ValueNames::Column},
+    {PropertyNames::WebkitBoxOrient, "block-axis", ValueNames::Column},
+    {PropertyNames::WebkitBoxPack, "start", ValueNames::FlexStart},
+    {PropertyNames::WebkitBoxPack, "end", ValueNames::FlexEnd},
+    {PropertyNames::WebkitBoxPack, "center", ValueNames::Center},
+    {PropertyNames::WebkitBoxPack, "justify", ValueNames::SpaceBetween},
+    {PropertyNames::WebkitBoxAlign, "start", ValueNames::FlexStart},
+    {PropertyNames::WebkitBoxAlign, "end", ValueNames::FlexEnd},
+    {PropertyNames::WebkitBoxAlign, "center", ValueNames::Center},
+    {PropertyNames::WebkitBoxAlign, "baseline", ValueNames::Baseline},
+    {PropertyNames::WebkitBoxAlign, "stretch", ValueNames::Stretch},
+};
+
+}  // namespace
+
+bool has_legacy_keywords(std::string_view property_name) {
+    for (const auto& entry : kLegacyKeywords) {
+        if (entry.property_name == property_name) {
+            return true;
+        }
+    }
+    return false;
+}
+
+std::optional<std::string_view> legacy_keyword(std::string_view property_name, std::string_view keyword) {
+    for (const auto& entry : kLegacyKeywords) {
+        if (entry.property_name == property_name && entry.legacy == keyword) {
+            return entry.standard;
+        }
+    }
+    return std::nullopt;
 }
 
 std::span<const PropertyEntry> entries() {

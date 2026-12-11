@@ -13,6 +13,7 @@
 #include "core/platform_api/InputEvent.h"
 #include "core/utils/Log.h"
 #include "core/utils/Url.h"
+#include "engine/document/DocumentDebugDump.h"
 #include "engine/document/DocumentInputUtils.h"
 #include "engine/document/DocumentInteraction.h"
 #include "engine/document/DocumentModel.h"
@@ -20,6 +21,9 @@
 #include "engine/document/DocumentResources.h"
 #include "engine/document/DocumentScripting.h"
 #include "engine/document/DocumentStyleCoordinator.h"
+#include "engine/document/HitTestUtils.h"
+#include "engine/forms/FormActivation.h"
+#include "engine/forms/FormControls.h"
 #include "engine/resources/ResourceStore.h"
 #include "layout/RenderObject.h"
 
@@ -279,6 +283,7 @@ void DocumentPipeline::reset() {
     // and neutralizes JS wrappers before model_->reset() frees the arena.
     scripting_->reset();
     interaction_->reset();
+    space_armed_control_ = nullptr;
     model_->reset();
     preserved_scroll_offsets_.clear();
     renderer_->reset();
@@ -290,6 +295,9 @@ bool DocumentPipeline::parse_html(std::string_view html) {
     // would restore a previous page's offsets onto whatever happened to reuse
     // the same node addresses (T-SCROLL-REBUILD-RESET-1).
     preserved_scroll_offsets_.clear();
+    if (auto* dump = DebugDump::active()) {
+        dump->write_document(html);
+    }
     auto result = model_->parse_html(html);
     if (!result.ok && result.arena_failed) {
         reset();
@@ -332,10 +340,35 @@ void DocumentPipeline::set_extension_style_blocks(const std::vector<std::string>
     style_coordinator_->set_extension_style_blocks(style_blocks);
 }
 
+// Fires one activation event (`input`, `change`, a label's click at its
+// control) through the script layer for Forms::ClickActivation. Returns true
+// when a listener cancelled it; `mutated` collects whether one changed the DOM.
+bool DocumentPipeline::dispatch_activation_event(DOM::Element& target, std::string_view type, bool bubbles,
+                                                 bool cancelable, bool& mutated) {
+    const std::string name(type);
+    const auto result = dispatch_element_event(&target, name.c_str(), bubbles, cancelable);
+    mutated |= result.mutated;
+    return result.default_prevented;
+}
+
 DocumentPipeline::ScriptDispatchResult DocumentPipeline::dispatch_click(const HitTestContext& context) {
+    // The click's effect on form controls brackets the click EVENT (see
+    // Forms::ClickActivation): tick before, un-tick if a listener cancels,
+    // `input`/`change` or a label's hand-over after. Done here and not in the
+    // script layer so a page without script still ticks its boxes.
+    Forms::ClickActivation activation(
+        HitTest::topmost_dom_node(model_->render_tree(), context.point, context.viewport));
     auto result =
         scripting_->dispatch_click(*model_, context.viewport, context.point, context.scroll_y, context.click_count);
-    return {result.handled, result.mutated, result.default_prevented};
+    bool mutated = result.mutated;
+    const bool checkedness_changed =
+        activation.finish(result.default_prevented,
+                          [this, &mutated](DOM::Element& target, std::string_view type, bool bubbles, bool cancelable) {
+                              return dispatch_activation_event(target, type, bubbles, cancelable, mutated);
+                          });
+    // A changed checkedness restyles (`:checked`) and repaints exactly as a
+    // DOM mutation does, so it is reported as one.
+    return {result.handled, mutated || checkedness_changed, result.default_prevented};
 }
 
 DocumentPipeline::ScriptDispatchResult DocumentPipeline::dispatch_load() {
@@ -353,6 +386,9 @@ void DocumentPipeline::apply_styles_and_layout(IGraphicsContext& graphics, const
                                                std::string_view base_url) {
     bind_resource_resolver(graphics);
     current_document_url_ = base_url;
+    if (auto* dump = DebugDump::active()) {
+        dump->note_document_url(base_url);
+    }
     const Css::MediaContext media{viewport.width, viewport.height};
     // Flag anchors whose target has been visited before styling, so `:visited`
     // and the vlink color resolve during this apply (T-HIST-1).
@@ -545,10 +581,17 @@ DocumentPipeline::InputEditResult DocumentPipeline::handle_key_down(const InputE
     // Fire the DOM keydown first; preventDefault suppresses the engine's default
     // key handling (text-edit / Enter-to-submit).
     auto dom = dispatch_key_event("keydown", event);
+    space_armed_control_ = nullptr;
     if (dom.default_prevented) {
         return {/*handled*/ true, /*needs_repaint*/ dom.mutated, /*mutated*/ dom.mutated, std::nullopt};
     }
     const DOM::Element* focused = interaction_->input_controller().focused_element();
+    // Space on a focused checkbox or radio: the key is taken here and the
+    // control is clicked when the key comes back up (handle_key_up).
+    if (event.key.key == Key::Space && focused && Forms::is_checkable(*focused) && !Forms::is_disabled(*focused)) {
+        space_armed_control_ = focused;
+        return {/*handled*/ true, /*needs_repaint*/ dom.mutated, /*mutated*/ dom.mutated, std::nullopt};
+    }
     std::string before = focused ? input_value(*focused) : std::string{};
     auto result = interaction_->handle_key_down(event, base_url);
     bool mutated = dom.mutated;
@@ -564,7 +607,20 @@ DocumentPipeline::InputEditResult DocumentPipeline::handle_key_down(const InputE
 
 DocumentPipeline::InputEditResult DocumentPipeline::handle_key_up(const InputEvent& event) {
     auto dom = dispatch_key_event("keyup", event);
-    return {dom.mutated, dom.mutated, dom.mutated, std::nullopt};
+    bool mutated = dom.mutated;
+    const DOM::Element* armed = space_armed_control_;
+    space_armed_control_ = nullptr;
+    if (event.key.key == Key::Space && armed && armed == interaction_->input_controller().focused_element()) {
+        // Exactly a click on the control: pre-activation, a `click` event a
+        // listener can cancel, then `input` and `change`.
+        const bool changed = Forms::ClickActivation::click(
+            *const_cast<DOM::Element*>(armed),
+            [this, &mutated](DOM::Element& target, std::string_view type, bool bubbles, bool cancelable) {
+                return dispatch_activation_event(target, type, bubbles, cancelable, mutated);
+            });
+        mutated |= changed;
+    }
+    return {mutated, mutated, mutated, std::nullopt};
 }
 
 void DocumentPipeline::set_location(std::string_view url) {

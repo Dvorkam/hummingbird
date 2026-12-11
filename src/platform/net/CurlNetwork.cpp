@@ -66,11 +66,9 @@ int abort_when_stopping(void* clientp, curl_off_t, curl_off_t, curl_off_t, curl_
 void apply_common_curl_options(CURL* curl, const std::string& url, std::string& body_buffer,
                                Core::HttpHeaders& header_buffer, const NetworkRequestOptions& options,
                                const std::atomic<bool>* stopping) {
-    // ResourceLoader strips credentials from every URL it sends; this is the
-    // backstop for a direct INetwork user, since libcurl turns `user:pass@` in
-    // the URL into Basic auth. Hummingbird never sends URL credentials.
-    // CURLOPT_URL copies the string, so the temporary is enough.
-    curl_easy_setopt(curl, CURLOPT_URL, Core::strip_url_credentials(url).c_str());
+    // Without fragment and credentials (CurlNetwork::transport_url). CURLOPT_URL
+    // copies the string, so the temporary is enough.
+    curl_easy_setopt(curl, CURLOPT_URL, CurlNetwork::transport_url(url).c_str());
     // The ENGINE follows redirects, not curl (story 8.3.1). Letting curl do it
     // hides intermediate hops, so their Set-Cookie headers never reach the jar
     // and no per-hop cookie/method policy is possible. A 3xx is therefore
@@ -185,6 +183,10 @@ CurlResponseMeta collect_response_meta(CURL* curl) {
     return meta;
 }
 }  // namespace
+
+std::string CurlNetwork::transport_url(std::string_view url) {
+    return Core::strip_url_credentials(Core::url_without_fragment(url));
+}
 
 std::vector<std::string> CurlNetwork::request_header_lines(std::string_view content_type,
                                                            const Core::HttpHeaders& headers) {

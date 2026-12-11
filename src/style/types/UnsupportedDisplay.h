@@ -14,7 +14,9 @@ namespace Hummingbird::Css {
 // two sides that meet one:
 //
 //   * the CASCADE, for a value it does not parse at all (`flow-root`,
-//     `contents`, `-webkit-box`): `apply_display_value`;
+//     `contents`, `-ms-flexbox`): `StyleEngine`, which keeps such a declaration
+//     out of the cascade and names the element it would have styled, and
+//     `apply_display_value` for one that arrives through a `var()`;
 //   * LAYOUT, for a value it parses but has no box of its own for yet (the
 //     table-internal values until T-LAYOUT-DISPLAY-TABLE-FAMILY-1):
 //     `TreeBuilder`'s display-to-box decision.
