@@ -2,7 +2,9 @@ name: CI
 
 on:
   push:
-    branches: [ master ]
+    # Milestone branches too: GCC and Clang reject code MSVC accepts, and a
+    # milestone used to meet those compilers only at its release PR.
+    branches: [ master, "milestone/**" ]
     paths-ignore:
       - "doc/**"
       - "**.md"
@@ -48,6 +50,33 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: ./scripts/update_public_suffix_list.ps1 -Check
+
+  # Same contract as the job above, for HTML's named character reference table.
+  # Pinned by CONTENT HASH rather than an upstream commit: entities.json is a
+  # spec artifact with no git path to pin, and WHATWG has closed the table to
+  # new additions, so a change in the hash is a thing to read rather than a
+  # routine refresh -- the script fails on one instead of quietly adopting it.
+  html_entities:
+    name: Check HTML Entity Data
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Verify generated table matches its pinned upstream content
+        shell: pwsh
+        run: ./scripts/update_html_entities.ps1 -Check
+
+  # Pinned by Unicode VERSION (published UCD files are immutable) plus content
+  # hash. Feeds text-transform's case mapping (T-TEXT-TRANSFORM-UNICODE-1).
+  unicode_case:
+    name: Check Unicode Case Data
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Verify generated table matches its pinned Unicode version
+        shell: pwsh
+        run: ./scripts/update_unicode_case.ps1 -Check
 
   # JOB 3: Build & Test
   build:
@@ -152,7 +181,7 @@ jobs:
           HB_HEADLESS: "1"
           SDL_RENDER_DRIVER: "software"
 
-  # JOB 3: Parser Fuzzing (short, coverage-guided) — story 7.5.3.
+  # JOB 4: Parser Fuzzing (short, coverage-guided) — story 7.5.3.
   # Builds the libFuzzer targets with clang (ASan + coverage) and runs each for a
   # bounded time seeded from tests/fuzz/corpus. A crash fails the job and its
   # reproducer is uploaded so it can be checked into the corpus (fix-forward).

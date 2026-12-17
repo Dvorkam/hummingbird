@@ -58,6 +58,21 @@ opaque `Node*` handles and calls `IScriptHost`.
   child of the parent.
 - Re-parenting removes the node from its previous parent first (DOM move
   semantics).
+- Before an insertion or replacement takes ownership, the host checks the
+  proposed parent and the entire incoming subtree against the shared DOM depth
+  budget (`core/dom/DomDepthLimit.h`). Depth counts nodes, including text and
+  the parser's synthetic root; a rejected operation returns null, logs the
+  limit, and leaves both ownership and parent links unchanged. The same policy
+  applies to detached trees built from script and to `innerHTML` fragments.
+  `innerHTML` checks every fragment child before detaching the old children;
+  `textContent` checks before adding a text child. The low-level `Node` move
+  helpers transfer ownership and assume callers have performed this preflight.
+
+The HTML parser enforces the same budget as it constructs the tree. It omits an
+over-limit start tag and its subtree, then resumes at the matching end tag or
+an end tag closing an accepted ancestor in malformed input;
+text beyond the limit is omitted. It logs one warning per parse. Parser and
+script host are the two production entry points for DOM child insertion.
 
 ## Wrapper identity
 

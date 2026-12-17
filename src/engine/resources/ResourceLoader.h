@@ -16,8 +16,10 @@
 #include <vector>
 
 #include "core/net/CookieJar.h"
+#include "core/net/FetchMetadata.h"
 #include "core/net/HttpCache.h"
 #include "core/net/IdentityPolicyStore.h"
+#include "core/net/Referrer.h"
 #include "core/net/RequestFilter.h"
 #include "core/platform_api/IImageDecoder.h"
 #include "core/platform_api/INetwork.h"
@@ -89,7 +91,48 @@ public:
         // Full URL of the initiating document, for the Referer header. Empty for
         // a user-initiated navigation, which carries no referrer.
         std::string initiator_url;
+        // True when a user gesture in the initiating document caused this
+        // navigation (a link click, a form submit by key or button). It is what
+        // `Sec-Fetch-User: ?1` reports. Defaults to false so a future
+        // script-initiated navigation does not claim a gesture it did not
+        // have; a navigation with no initiator came from the browser's own UI
+        // and counts as user-activated regardless.
+        bool user_activated = false;
     };
+
+    // The `Accept-Language` value every request carries unless a page's own
+    // fetch() set one. Defaults to `Core::default_accept_language()`, the one
+    // owner of the value; settable so the app can apply a user setting and a
+    // test can pin it. Empty sends no header. Set it before the first request:
+    // redirect hops read it from transport threads.
+    void set_accept_language(std::string value) { accept_language_ = std::move(value); }
+    const std::string& accept_language() const { return accept_language_; }
+
+    // The referrer policy of the document at `document_url`, which governs the
+    // `Referer` (and a form POST's `Origin`) of every request that document
+    // initiates: its subresources, its fetch() calls, and navigations away
+    // from it.
+    //
+    // The loader records it from the document response's `Referrer-Policy`
+    // header by itself. This setter is for the half it cannot see: a
+    // `<meta name="referrer">` in the markup, which the document layer parses
+    // (Core::parse_meta_referrer_content) and reports here BEFORE it requests
+    // the document's subresources. It replaces the header's policy, as in HTML.
+    // A URL that is not the document the loader last delivered is ignored: a
+    // late call for a page already navigated away from must not relabel the
+    // current one.
+    void set_document_referrer_policy(std::string_view document_url, Core::ReferrerPolicy policy);
+    // What applies to requests initiated by the document at `document_url`:
+    // the recorded policy when that is the document the loader last delivered,
+    // the default (`strict-origin-when-cross-origin`) for any other URL.
+    Core::ReferrerPolicy referrer_policy_for(std::string_view document_url) const;
+    // The current document changed its own URL without being replaced:
+    // `history.pushState` / `replaceState`, a popstate traversal, a fragment
+    // change. Its policy must follow it — requests name the document by the
+    // URL it has NOW, and a single-page app that pushed one route would
+    // otherwise be back on the default policy for the rest of its life. Called
+    // by the Tab wherever it moves the document's URL in place.
+    void note_same_document_url(std::string_view url);
 
     struct PendingResourceUpdate {
         ResourceType type;
@@ -184,14 +227,20 @@ private:
         // a 20-hop chain could spend the per-call limit twenty times over.
         // Default-constructed (epoch) means "not started yet".
         std::chrono::steady_clock::time_point deadline{};
-        // Every URL visited so far, so an A->B->A cycle is reported as a loop
-        // rather than silently burning the hop budget.
+        // Every URL requested so far in this chain, in order; front() is the
+        // URL the caller asked for, which every failure reports. Revisiting
+        // one is NOT an error (Fetch caps redirects at 20 and nothing else).
         std::vector<std::string> visited;
         // The initiating document's URL, constant across the whole chain. The
         // Referer header is recomputed per hop from this against each hop's URL,
         // so a chain that crosses origins re-applies the referrer policy at every
         // hop instead of forwarding a stale header (parallels the Cookie recompute).
         std::string referrer_source;
+        // The initiating document's referrer policy. A redirect response that
+        // carries its own `Referrer-Policy` replaces it for the hops after it
+        // (Fetch, HTTP-redirect fetch: "set request's referrer policy on
+        // redirect").
+        Core::ReferrerPolicy referrer_policy = Core::kDefaultReferrerPolicy;
 
         // CORS state for the chain (story 9.2.3). Carried per hop for the same
         // reason the Cookie header is: a chain can cross origins, and a check
@@ -248,14 +297,37 @@ private:
         // Cookie SameSite context evolves per hop; third-party filtering must
         // always remain relative to the original document.
         std::string filter_initiator_host;
+
+        // Fetch Metadata (`Sec-Fetch-Site`), accumulated over the hops so far:
+        // a chain that left the initiator's site stays cross-site even if it
+        // returns. Unset until the first hop computes it from
+        // `referrer_source`, which doubles as the initiator.
+        std::optional<Core::FetchSite> fetch_site;
+        // `Sec-Fetch-User`: this navigation came from a user gesture.
+        bool user_activated = false;
     };
+
+    // The chain a document navigation starts with. One place, because the
+    // primary request, the demo-site route and both stub fallbacks must not
+    // disagree about a navigation's method, initiator or cache policy.
+    RedirectChain document_chain(const DocumentRequest& request) const;
+
+    // The one way a document reaches the Tab. `served_headers` are the response
+    // headers of a document a server answered with, and null for one the engine
+    // produced itself (about:bookmarks, an error page, a failed navigation).
+    // Either way the referrer-policy record is replaced: from the headers, or
+    // with the default.
+    void deliver_document(const Core::HttpHeaders* served_headers, std::string url, std::string body, bool success,
+                          std::string effective_url = {}, NetworkError error = NetworkError::None);
 
     // The single choke point for network requests. `send_request`:
     //   - attaches the jar's Cookie header for `url`, recomputed per hop;
     //   - wraps `callback` so the response's Set-Cookie headers land in the jar
     //     before anything else sees the response;
     //   - follows redirects itself, applying hop/loop limits and RFC 9110
-    //     method semantics.
+    //     method semantics;
+    //   - strips credentials embedded in `requested_url` (`user:pass@`) before
+    //     anything else sees it, so they are never sent (T-URL-CREDENTIALS-1).
     // Every request (document, subresource, POST, and the stub fallbacks) goes
     // through it, so no call site can silently skip any of that. `context` tells
     // the jar who is asking, which SameSite needs (8.1.2).
@@ -267,7 +339,7 @@ private:
     // initializers, and the standard forbids using those in a default argument of
     // the enclosing class's own member (GCC enforces this; MSVC does not). Every
     // caller passes `request_body` (or std::nullopt) and a `RedirectChain` explicitly.
-    void send_request(INetwork& network, const std::string& url, NetworkRequestOptions options,
+    void send_request(INetwork& network, const std::string& requested_url, NetworkRequestOptions options,
                       std::function<void(NetworkResponse)> callback, const Core::CookieRequestContext& context,
                       std::optional<std::string> request_body, RedirectChain chain);
 
@@ -331,6 +403,26 @@ private:
     // business governing a fetch the page fires a minute later.
     std::atomic<CachePolicy> script_fetch_policy_{CachePolicy::Default};
 
+    std::string accept_language_ = Core::default_accept_language();
+
+    // The current document and its referrer policy. Keyed by URL rather than
+    // being a bare "current policy" so that a request naming any other
+    // document as its initiator gets the default instead of a neighbour's
+    // policy. Written from transport threads (the document response) and the
+    // main thread (the meta tag), read from both.
+    struct DocumentReferrerPolicy {
+        std::string url;
+        std::string effective_url;
+        // Where a same-document navigation has since moved it (pushState ...).
+        std::string same_document_url;
+        Core::ReferrerPolicy policy = Core::kDefaultReferrerPolicy;
+
+        bool names(std::string_view key) const {
+            return key == url || key == effective_url || key == same_document_url;
+        }
+    };
+    mutable std::mutex document_policy_mutex_;
+    DocumentReferrerPolicy document_policy_;
     RequestDeadlines deadlines_;
     // Null means the real steady clock; see set_deadline_clock.
     SteadyClock clock_;

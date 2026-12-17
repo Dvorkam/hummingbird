@@ -7,6 +7,12 @@ HB_CSS_PROPERTY(FlexDirection, FlexDirection, "flex-direction", "flex-direction"
                 ApplyHook::apply_flex_direction, PropertyFlags::LayoutAffecting)
 HB_CSS_PROPERTY(FlexWrap, FlexWrap, "flex-wrap", "flex-wrap", ParserHook::parse_identifier, ApplyHook::apply_flex_wrap,
                 PropertyFlags::LayoutAffecting)
+// `flex-flow` expands to the two above. It was missing while both longhands
+// worked, so `flex-flow: column wrap` was dropped whole and the container
+// silently stayed a row (T-CSS-FLEX-FLOW-SHORTHAND-1).
+HB_CSS_PROPERTY(FlexFlow, FlexFlow, "flex-flow", "flex-flow", ParserHook::parse_flex_flow_shorthand,
+                ApplyHook::apply_flex_direction, PropertyFlags::LayoutAffecting)
+
 HB_CSS_PROPERTY(JustifyContent, JustifyContent, "justify-content", "justify-content", ParserHook::parse_identifier,
                 ApplyHook::apply_justify_content, PropertyFlags::LayoutAffecting)
 HB_CSS_PROPERTY(AlignItems, AlignItems, "align-items", "align-items", ParserHook::parse_identifier,
@@ -42,9 +48,13 @@ HB_CSS_PROPERTY(ColumnGap, ColumnGap, "column-gap", "column-gap", ParserHook::pa
                 PropertyFlags::LayoutAffecting)
 HB_CSS_PROPERTY_ALIAS(ColumnGap, GridColumnGap, "grid-column-gap", "column-gap", ParserHook::parse_length,
                       ApplyHook::apply_grid, PropertyFlags::LayoutAffecting)
-HB_CSS_PROPERTY(Overflow, Overflow, "overflow", "overflow", ParserHook::parse_identifier, ApplyHook::apply_overflow,
-                PropertyFlags::LayoutAffecting)
+HB_CSS_PROPERTY(Overflow, Overflow, "overflow", "overflow", ParserHook::parse_overflow_shorthand,
+                ApplyHook::apply_overflow, PropertyFlags::LayoutAffecting)
 HB_CSS_PROPERTY(OverflowY, OverflowY, "overflow-y", "overflow-y", ParserHook::parse_identifier,
+                ApplyHook::apply_overflow, PropertyFlags::LayoutAffecting)
+// `overflow-x` was missing entirely, so the commonest way to suppress a
+// horizontal scrollbar was dropped on the floor.
+HB_CSS_PROPERTY(OverflowX, OverflowX, "overflow-x", "overflow-x", ParserHook::parse_identifier,
                 ApplyHook::apply_overflow, PropertyFlags::LayoutAffecting)
 HB_CSS_PROPERTY(ObjectFit, ObjectFit, "object-fit", "object-fit", ParserHook::parse_identifier,
                 ApplyHook::apply_object_fit, PropertyFlags::LayoutAffecting)
@@ -128,8 +138,20 @@ HB_CSS_PROPERTY(OutlineColor, OutlineColor, "outline-color", "outline-color", Pa
                 ApplyHook::apply_outline_color, PropertyFlags::LayoutAffecting)
 HB_CSS_PROPERTY(OutlineOffset, OutlineOffset, "outline-offset", "outline-offset", ParserHook::parse_length,
                 ApplyHook::apply_outline_offset, PropertyFlags::LayoutAffecting)
-HB_CSS_PROPERTY(BorderStyle, BorderStyle, "border-style", "border-style", ParserHook::parse_identifier,
+// `border-style` takes one to four values, one per side, and expands to the four
+// longhands below. It was a single value for all four sides, so
+// `border-right: none` took the border off every side
+// (T-CSS-BORDER-STYLE-PER-SIDE-1).
+HB_CSS_PROPERTY(BorderStyle, BorderStyle, "border-style", "border-style", ParserHook::parse_border_style_shorthand,
                 ApplyHook::apply_border_style, PropertyFlags::LayoutAffecting)
+HB_CSS_PROPERTY(BorderTopStyle, BorderTopStyle, "border-top-style", "border-top-style", ParserHook::parse_identifier,
+                ApplyHook::apply_border_style, PropertyFlags::LayoutAffecting)
+HB_CSS_PROPERTY(BorderRightStyle, BorderRightStyle, "border-right-style", "border-right-style",
+                ParserHook::parse_identifier, ApplyHook::apply_border_style, PropertyFlags::LayoutAffecting)
+HB_CSS_PROPERTY(BorderBottomStyle, BorderBottomStyle, "border-bottom-style", "border-bottom-style",
+                ParserHook::parse_identifier, ApplyHook::apply_border_style, PropertyFlags::LayoutAffecting)
+HB_CSS_PROPERTY(BorderLeftStyle, BorderLeftStyle, "border-left-style", "border-left-style",
+                ParserHook::parse_identifier, ApplyHook::apply_border_style, PropertyFlags::LayoutAffecting)
 HB_CSS_PROPERTY(Width, Width, "width", "width", ParserHook::parse_length_auto, ApplyHook::apply_width,
                 PropertyFlags::LayoutAffecting)
 HB_CSS_PROPERTY(Height, Height, "height", "height", ParserHook::parse_length_auto, ApplyHook::apply_height,
@@ -150,6 +172,12 @@ HB_CSS_PROPERTY(Bottom, Bottom, "bottom", "bottom", ParserHook::parse_length_aut
                 PropertyFlags::LayoutAffecting)
 HB_CSS_PROPERTY(Left, Left, "left", "left", ParserHook::parse_length_auto, ApplyHook::apply_left,
                 PropertyFlags::LayoutAffecting)
+// The four insets in one declaration, story 10.1.3. `inset: 0` on an overlay is
+// the modern spelling of `top:0; right:0; bottom:0; left:0`, and until this
+// existed the whole declaration was dropped as unsupported, leaving the overlay
+// at its containing block's top-left corner at intrinsic size.
+HB_CSS_PROPERTY(Inset, Inset, "inset", "inset", ParserHook::parse_inset_shorthand, ApplyHook::apply_top,
+                PropertyFlags::LayoutAffecting)
 HB_CSS_PROPERTY(ZIndex, ZIndex, "z-index", "z-index", ParserHook::parse_number_auto, ApplyHook::apply_z_index,
                 PropertyFlags::LayoutAffecting)
 HB_CSS_PROPERTY(Opacity, Opacity, "opacity", "opacity", ParserHook::parse_opacity, ApplyHook::apply_opacity,
@@ -162,6 +190,12 @@ HB_CSS_PROPERTY(Cursor, Cursor, "cursor", "cursor", ParserHook::parse_identifier
                 PropertyFlags::Inherited)
 HB_CSS_PROPERTY(Visibility, Visibility, "visibility", "visibility", ParserHook::parse_identifier,
                 ApplyHook::apply_visibility, PropertyFlags::Inherited)
+// `content`, for the geometry slice of generated content: `""`, `none` and
+// `normal`. Any other value is kept verbatim and computes to "unsupported",
+// which generates NO box, so a rule written for an icon glyph never produces an
+// empty box in its place (T-CSS-GENERATED-CONTENT-1).
+HB_CSS_PROPERTY(Content, Content, "content", "content", ParserHook::parse_content, ApplyHook::apply_content,
+                PropertyFlags::LayoutAffecting)
 HB_CSS_PROPERTY(PointerEvents, PointerEvents, "pointer-events", "pointer-events", ParserHook::parse_identifier,
                 ApplyHook::apply_pointer_events, PropertyFlags::Inherited)
 HB_CSS_PROPERTY(VerticalAlign, VerticalAlign, "vertical-align", "vertical-align", ParserHook::parse_identifier,
@@ -176,6 +210,11 @@ HB_CSS_PROPERTY(Clip, Clip, "clip", "clip", ParserHook::parse_clip, ApplyHook::a
                 PropertyFlags::LayoutAffecting)
 HB_CSS_PROPERTY(WordWrap, WordWrap, "word-wrap", "word-wrap", ParserHook::parse_identifier, ApplyHook::apply_word_wrap,
                 PropertyFlags::Inherited | PropertyFlags::LayoutAffecting)
+// The property's standard name (CSS Text 3 §5.5); `word-wrap` is the legacy
+// one and the two are the same property. Registered the other way round only
+// because `word-wrap` was here first.
+HB_CSS_PROPERTY_ALIAS(WordWrap, OverflowWrap, "overflow-wrap", "word-wrap", ParserHook::parse_identifier,
+                      ApplyHook::apply_word_wrap, PropertyFlags::Inherited | PropertyFlags::LayoutAffecting)
 HB_CSS_PROPERTY(TextDecoration, TextDecoration, "text-decoration", "text-decoration", ParserHook::parse_text_decoration,
                 ApplyHook::apply_text_decoration, PropertyFlags::Inherited)
 HB_CSS_PROPERTY(TextDecorationThickness, TextDecorationThickness, "text-decoration-thickness",
@@ -237,6 +276,12 @@ HB_CSS_PROPERTY(TransformOrigin, TransformOrigin, "transform-origin", "transform
                 ApplyHook::apply_noop, PropertyFlags::None)
 HB_CSS_PROPERTY(TextShadow, TextShadow, "text-shadow", "text-shadow", ParserHook::parse_box_shadow,
                 ApplyHook::apply_text_shadow, PropertyFlags::Inherited)
+// `-webkit-line-clamp` is read by ONE rule so far: a `display: -webkit-box`
+// that carries it stays a block container instead of becoming a flex container
+// (`StyleEngine`'s `legacy_box_is_line_clamp_block`). Clamping the lines is
+// T-CSS-LINE-CLAMP-1 and is not done here; the hook applies nothing.
+HB_CSS_PROPERTY(WebkitLineClamp, WebkitLineClamp, "-webkit-line-clamp", "-webkit-line-clamp",
+                ParserHook::parse_length_number, ApplyHook::apply_line_clamp, PropertyFlags::LayoutAffecting)
 
 // Alias property names that map to canonical entries
 HB_CSS_PROPERTY_ALIAS(BoxSizing, WebkitBoxSizing, "-webkit-box-sizing", "box-sizing", ParserHook::parse_identifier,
@@ -291,3 +336,47 @@ HB_CSS_PROPERTY_ALIAS(TextOverflow, OTextOverflow, "-o-text-overflow", "text-ove
                       ApplyHook::apply_text_overflow, PropertyFlags::LayoutAffecting)
 HB_CSS_PROPERTY_ALIAS(TextOverflow, MsTextOverflow, "-ms-text-overflow", "text-overflow", ParserHook::parse_identifier,
                       ApplyHook::apply_text_overflow, PropertyFlags::LayoutAffecting)
+
+// Legacy-prefixed flexbox, CSS Compatibility Standard (compat.spec.whatwg.org).
+//
+// §3.4.1 "legacy name aliases": the same property under its `-webkit-` name,
+// same grammar, one cascade slot. `-webkit-align-self` and
+// `-webkit-align-content` are in that table too and join this list when the
+// properties they name exist (T-CSS-ALIGN-SELF-1).
+HB_CSS_PROPERTY_ALIAS(Flex, WebkitFlex, "-webkit-flex", "flex", ParserHook::parse_flex_shorthand,
+                      ApplyHook::apply_flex_grow, PropertyFlags::LayoutAffecting)
+HB_CSS_PROPERTY_ALIAS(FlexBasis, WebkitFlexBasis, "-webkit-flex-basis", "flex-basis", ParserHook::parse_length_auto,
+                      ApplyHook::apply_flex_basis, PropertyFlags::LayoutAffecting)
+HB_CSS_PROPERTY_ALIAS(FlexDirection, WebkitFlexDirection, "-webkit-flex-direction", "flex-direction",
+                      ParserHook::parse_identifier, ApplyHook::apply_flex_direction, PropertyFlags::LayoutAffecting)
+HB_CSS_PROPERTY_ALIAS(FlexFlow, WebkitFlexFlow, "-webkit-flex-flow", "flex-flow", ParserHook::parse_flex_flow_shorthand,
+                      ApplyHook::apply_flex_direction, PropertyFlags::LayoutAffecting)
+HB_CSS_PROPERTY_ALIAS(FlexGrow, WebkitFlexGrow, "-webkit-flex-grow", "flex-grow", ParserHook::parse_length_number,
+                      ApplyHook::apply_flex_grow, PropertyFlags::LayoutAffecting)
+HB_CSS_PROPERTY_ALIAS(FlexShrink, WebkitFlexShrink, "-webkit-flex-shrink", "flex-shrink",
+                      ParserHook::parse_length_number, ApplyHook::apply_flex_shrink, PropertyFlags::LayoutAffecting)
+HB_CSS_PROPERTY_ALIAS(FlexWrap, WebkitFlexWrap, "-webkit-flex-wrap", "flex-wrap", ParserHook::parse_identifier,
+                      ApplyHook::apply_flex_wrap, PropertyFlags::LayoutAffecting)
+HB_CSS_PROPERTY_ALIAS(JustifyContent, WebkitJustifyContent, "-webkit-justify-content", "justify-content",
+                      ParserHook::parse_identifier, ApplyHook::apply_justify_content, PropertyFlags::LayoutAffecting)
+HB_CSS_PROPERTY_ALIAS(AlignItems, WebkitAlignItems, "-webkit-align-items", "align-items", ParserHook::parse_identifier,
+                      ApplyHook::apply_align_items, PropertyFlags::LayoutAffecting)
+HB_CSS_PROPERTY_ALIAS(Order, WebkitOrder, "-webkit-order", "order", ParserHook::parse_length_number,
+                      ApplyHook::apply_order, PropertyFlags::LayoutAffecting)
+// §3.4.4 "property mappings": the 2009 box model's properties, each mapped onto
+// the flex property that took its place. The two that take a number share the
+// target's grammar. The three that take keywords have keywords of their own
+// (`vertical`, `justify`, `start`): `PropertyRegistry::legacy_keyword` holds
+// that translation and the parser applies it, so what reaches the cascade is
+// already the standard property with a standard value.
+// `-webkit-box-direction` is not in the standard's table and stays unknown.
+HB_CSS_PROPERTY_ALIAS(FlexDirection, WebkitBoxOrient, "-webkit-box-orient", "flex-direction",
+                      ParserHook::parse_identifier, ApplyHook::apply_flex_direction, PropertyFlags::LayoutAffecting)
+HB_CSS_PROPERTY_ALIAS(JustifyContent, WebkitBoxPack, "-webkit-box-pack", "justify-content",
+                      ParserHook::parse_identifier, ApplyHook::apply_justify_content, PropertyFlags::LayoutAffecting)
+HB_CSS_PROPERTY_ALIAS(AlignItems, WebkitBoxAlign, "-webkit-box-align", "align-items", ParserHook::parse_identifier,
+                      ApplyHook::apply_align_items, PropertyFlags::LayoutAffecting)
+HB_CSS_PROPERTY_ALIAS(FlexGrow, WebkitBoxFlex, "-webkit-box-flex", "flex-grow", ParserHook::parse_length_number,
+                      ApplyHook::apply_flex_grow, PropertyFlags::LayoutAffecting)
+HB_CSS_PROPERTY_ALIAS(Order, WebkitBoxOrdinalGroup, "-webkit-box-ordinal-group", "order",
+                      ParserHook::parse_length_number, ApplyHook::apply_order, PropertyFlags::LayoutAffecting)

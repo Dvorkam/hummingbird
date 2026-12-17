@@ -23,12 +23,33 @@ struct SizeOptions {
     float default_height = 0.0f;
     std::optional<float> intrinsic_width;
     std::optional<float> intrinsic_height;
+    // A natural aspect ratio (width / height) that comes WITHOUT natural
+    // dimensions: an `<svg>` whose only sizing information is its `viewBox`.
+    // One specified dimension derives the other from it, exactly as from
+    // decoded pixels. With neither specified the element has a shape and no
+    // size, and CSS 2.1 §10.3.2 gives it the width a block would take: all of
+    // the containing block (Chrome: `<svg viewBox="0 0 14 12">` in a 600px
+    // block is 600 x 514.29). Where there is no containing block to fill (an
+    // intrinsic measurement) it keeps `default_width`.
+    std::optional<float> intrinsic_ratio;
     // Containing-block content width/height, used as the reference length when a
-    // dimension is a percentage (story 8.5.1). Absent means no reference is
-    // available. Width retains the bounded inline-measure fallback documented in
-    // resolve_length; height computes to auto in compute_layout_size.
+    // dimension is a percentage (story 8.5.1). Absent means INDEFINITE — there
+    // is no reference, which is what an intrinsic-measurement pass reports.
+    // A percentage then behaves as: auto for height, its bare magnitude for
+    // width (see resolve_length), and NOT AT ALL for min/max (resolve_constraint).
     std::optional<float> containing_block_width;
     std::optional<float> containing_block_height;
+    // The basis for percentage PADDING, which is a different question from the
+    // one above and gets a different answer at zero.
+    //
+    // `containing_block_width` deliberately reads a collapsed container as
+    // INDEFINITE, because `max-width: 100%` against a zero basis clamps the
+    // image to nothing and it disappears -- and a collapsed container is what a
+    // broken page is made of, so that turns one layout bug into a page with no
+    // images (InlineImageIgnoresAZeroWidthContainingBlock). A percentage
+    // PADDING has no such failure mode: a percentage of zero is zero, and
+    // substituting some other width for it resolves against the wrong box.
+    std::optional<float> percent_padding_basis;
 };
 
 inline std::optional<float> find_attribute_dimension(const DOM::Element& element, std::string_view name) {
@@ -38,16 +59,17 @@ inline std::optional<float> find_attribute_dimension(const DOM::Element& element
     return std::nullopt;
 }
 
-// A basis at or above this is an intrinsic-measurement probe, not a real
-// containing block: BlockBox/FlexBox lay children out at kInlineAtomicLayoutWidth
-// (100000) to measure max-content. A percentage against a probe is indefinite for
-// sizing, so we must NOT resolve `width:100%` to ~100000 there — that reintroduces
-// the shrink-to-fit ballooning bug (T-LAYOUT-SHRINK-TO-FIT-1) for replaced
-// elements. 20000 mirrors the table code's threshold.
-inline constexpr float kIntrinsicMeasureThreshold = 20000.0f;
-
+// A percentage needs a definite containing block to resolve against; without one
+// it is indefinite, and resolving it anyway is what produced the shrink-to-fit
+// ballooning bug (T-LAYOUT-SHRINK-TO-FIT-1).
+//
+// This used to ALSO test `*percent_basis < 20000`, because an intrinsic pass
+// handed it the 100000px measurement probe as though it were a real containing
+// block, and the threshold was the only way to tell them apart. Callers now pass
+// no basis at all during such a pass (SizeConstraint), so the optional says
+// exactly what it always meant and the magic number is gone.
 inline bool has_definite_percentage_basis(std::optional<float> percent_basis) {
-    return percent_basis.has_value() && *percent_basis < kIntrinsicMeasureThreshold;
+    return percent_basis.has_value();
 }
 
 // Resolve a computed length to pixels. With a definite `percent_basis` (the
@@ -64,9 +86,28 @@ inline float resolve_length(const Css::ComputedStyle::LengthValue& value, std::o
     return value.has_percent ? value.percent : value.px;
 }
 
-// Convenience for the no-basis call sites (min/max on the inline path etc.).
-inline float raw_px(const Css::ComputedStyle::LengthValue& value) {
-    return resolve_length(value, std::nullopt);
+// Resolve a min/max CONSTRAINT, which is a different question from resolving a
+// length: a constraint can decline to apply. A percentage with no basis is
+// indefinite, and an indefinite maximum is `none` while an indefinite minimum is
+// zero — either way it does not constrain, so the answer is "no constraint"
+// rather than a number.
+//
+// `resolve_length`'s bare-magnitude fallback is wrong for this question, and it
+// was silently used for it: `max-width: 100%` became `max-width: 100px` and
+// clamped a 1024px image to a hundredth of the screen
+// (T-LAYOUT-REPLACED-MINMAX-1b). Same shape as
+// T-LAYOUT-INTRINSIC-SIZE-CONSTRAINT-1 and the percentage table width — a
+// percentage token used as a pixel count, three times now, which is why the
+// distinction is a named function and not an `if` at each call site.
+inline std::optional<float> resolve_constraint(const std::optional<Css::ComputedStyle::LengthValue>& value,
+                                               std::optional<float> percent_basis) {
+    if (!value.has_value()) {
+        return std::nullopt;
+    }
+    if (value->has_percent && !has_definite_percentage_basis(percent_basis)) {
+        return std::nullopt;
+    }
+    return resolve_length(*value, percent_basis);
 }
 
 inline float resolve_dimension(const DOM::Element& element, const Css::ComputedStyle* style, std::string_view name,
@@ -93,7 +134,13 @@ inline float resolve_dimension(const DOM::Element& element, const Css::ComputedS
 
 inline LayoutSize compute_layout_size(const DOM::Element& element, const Css::ComputedStyle* style,
                                       const SizeOptions& options) {
-    Metrics::Insets insets = Metrics::compute_insets(style);
+    // A replaced element's padding counts towards its outer size like anyone
+    // else's, and a percentage one resolves against the same containing-block
+    // width the percentage DIMENSIONS below use. Without this an image with
+    // `padding-left: 50%` was its bare content width.
+    Metrics::Insets insets = options.percent_padding_basis
+                                 ? Metrics::compute_insets(style, *options.percent_padding_basis)
+                                 : Metrics::compute_insets(style);
     using LV = Css::ComputedStyle::LengthValue;
     // Percentages resolve against the containing block: horizontal dimensions
     // (width, min/max-width) against its content width, vertical against its
@@ -130,14 +177,61 @@ inline LayoutSize compute_layout_size(const DOM::Element& element, const Css::Co
     const bool height_specified =
         style ? (style->height.has_value() && !height_percentage_is_auto)
               : find_attribute_dimension(element, Hummingbird::Html::AttributeNames::Height).has_value();
-    const bool has_ratio = options.intrinsic_width.has_value() && options.intrinsic_height.has_value() &&
-                           *options.intrinsic_width > 0.0f && *options.intrinsic_height > 0.0f;
-    const float ratio = has_ratio ? *options.intrinsic_width / *options.intrinsic_height : 1.0f;
+    const bool has_pixel_ratio = options.intrinsic_width.has_value() && options.intrinsic_height.has_value() &&
+                                 *options.intrinsic_width > 0.0f && *options.intrinsic_height > 0.0f;
+    const bool has_natural_ratio = options.intrinsic_ratio.has_value() && *options.intrinsic_ratio > 0.0f;
+    const bool has_intrinsic_ratio = has_pixel_ratio || has_natural_ratio;
+
+    // Before the pixels arrive there is no intrinsic ratio, and the box used to
+    // fall back to the 150px placeholder height. So `<img width="4096"
+    // height="2304" style="width:100%">` — the pattern essentially every modern
+    // page uses, attributes for the RATIO and CSS for the FIT — laid out 800x150
+    // and then became 800x450 the moment it decoded, shoving everything below it
+    // down by 300px (T-LAYOUT-IMAGE-RESERVES-SPACE-1).
+    //
+    // The content attributes supply a DEFAULT aspect ratio for exactly this gap.
+    // Note what changes and what does not: the height attribute stops being a
+    // HEIGHT and becomes half of a ratio, so CSS `height: auto` still overrides
+    // it as a length — which is what `CssAutoHeightOverridesHtmlPresentationalHint`
+    // pins, and this is the change that could have quietly undone it.
+    //
+    // One attribute is not a ratio. Guessing from a single number would invent a
+    // shape the page never described, so the placeholder stands.
+    const auto attribute_ratio = [&]() -> std::optional<float> {
+        if (has_intrinsic_ratio) {
+            return std::nullopt;
+        }
+        const auto attr_width = find_attribute_dimension(element, Hummingbird::Html::AttributeNames::Width);
+        const auto attr_height = find_attribute_dimension(element, Hummingbird::Html::AttributeNames::Height);
+        if (!attr_width || !attr_height || *attr_width <= 0.0f || *attr_height <= 0.0f) {
+            return std::nullopt;
+        }
+        return *attr_width / *attr_height;
+    }();
+
+    // The decoded pixels always win: the attributes were only ever a stand-in
+    // for a measurement that had not happened yet, and a page whose attributes
+    // disagree with the image it served must end up matching the image.
+    const bool has_ratio = has_intrinsic_ratio || attribute_ratio.has_value();
+    const float ratio = has_pixel_ratio     ? *options.intrinsic_width / *options.intrinsic_height
+                        : has_natural_ratio ? *options.intrinsic_ratio
+                                            : attribute_ratio.value_or(1.0f);
     if (has_ratio) {
         if (width_specified && !height_specified) {
             content_height = content_width / ratio;
         } else if (!width_specified && height_specified) {
             content_width = content_height * ratio;
+        } else if (!width_specified && !height_specified && has_natural_ratio && !has_pixel_ratio) {
+            // A shape and no size: fill the containing block as a block would
+            // (see `SizeOptions::intrinsic_ratio`). The height follows below,
+            // after the width's own min/max.
+            if (has_definite_percentage_basis(w_basis)) {
+                const float margins = style ? (style->margin_left_auto ? 0.0f : style->margin.left) +
+                                                  (style->margin_right_auto ? 0.0f : style->margin.right)
+                                            : 0.0f;
+                content_width = std::max(0.0f, *w_basis - insets.left - insets.right - margins);
+            }
+            content_height = content_width / ratio;
         }
     }
 
@@ -146,34 +240,41 @@ inline LayoutSize compute_layout_size(const DOM::Element& element, const Css::Co
 
     if (style && style->box_sizing == Css::ComputedStyle::BoxSizing::BorderBox) {
         if (style->width.has_value()) {
-            total_width = std::max(0.0f, resolve_length(*style->width, w_basis));
+            total_width = Metrics::resolve_border_box_width(style, resolve_length(*style->width, w_basis), insets);
             content_width = Metrics::content_width(total_width, insets);
         }
         if (style->height.has_value() && !height_percentage_is_auto) {
-            total_height = std::max(0.0f, resolve_length(*style->height, h_basis));
+            total_height = Metrics::resolve_border_box_height(style, resolve_length(*style->height, h_basis), insets);
             content_height = std::max(0.0f, total_height - insets.top - insets.bottom);
         }
     }
 
+    // CSS 2.1 §10.4, and the ORDER is the rule rather than an implementation
+    // detail: the maximum clamps the tentative size, then the minimum clamps
+    // THAT result, so the minimum wins a conflict. This ran min-then-max and
+    // handed the conflict to max: `min-width: 200px; max-width: 100px` returned
+    // 100 where the spec says 200 (T-LAYOUT-REPLACED-MINMAX-1a). Identical to
+    // the half of T-LAYOUT-EXPLICIT-WIDTH-CLAMP-1 fixed in `compute_box_metrics`,
+    // in the one path that fix did not reach — see the same comment there.
     const auto clamp_total_width = [&](float value) {
-        if (style && style->min_width.has_value()) {
-            value = std::max(
-                value, Metrics::resolve_border_box_width(style, resolve_length(*style->min_width, w_basis), insets));
+        const auto max = resolve_constraint(style ? style->max_width : std::optional<LV>{}, w_basis);
+        if (max.has_value()) {
+            value = std::min(value, Metrics::resolve_border_box_width(style, *max, insets));
         }
-        if (style && style->max_width.has_value()) {
-            value = std::min(
-                value, Metrics::resolve_border_box_width(style, resolve_length(*style->max_width, w_basis), insets));
+        const auto min = resolve_constraint(style ? style->min_width : std::optional<LV>{}, w_basis);
+        if (min.has_value()) {
+            value = std::max(value, Metrics::resolve_border_box_width(style, *min, insets));
         }
         return value;
     };
     const auto clamp_total_height = [&](float value) {
-        if (style && style->min_height.has_value()) {
-            value = std::max(
-                value, Metrics::resolve_border_box_height(style, resolve_length(*style->min_height, h_basis), insets));
+        const auto max = resolve_constraint(style ? style->max_height : std::optional<LV>{}, h_basis);
+        if (max.has_value()) {
+            value = std::min(value, Metrics::resolve_border_box_height(style, *max, insets));
         }
-        if (style && style->max_height.has_value()) {
-            value = std::min(
-                value, Metrics::resolve_border_box_height(style, resolve_length(*style->max_height, h_basis), insets));
+        const auto min = resolve_constraint(style ? style->min_height : std::optional<LV>{}, h_basis);
+        if (min.has_value()) {
+            value = std::max(value, Metrics::resolve_border_box_height(style, *min, insets));
         }
         return value;
     };

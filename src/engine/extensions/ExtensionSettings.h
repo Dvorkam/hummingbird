@@ -31,7 +31,10 @@ ExtensionSettings extension_settings_from_ini_file(const std::filesystem::path& 
 
 // Returns INI settings path:
 // - HB_SETTINGS_INI, when set
-// - otherwise assets/config/browser.ini (resolved via asset path)
+// - otherwise assets/config/browser.ini (resolved via asset path). It is a
+//   shipped, read-only default rather than user data, so unlike cookies and
+//   bookmarks it stays in the install tree, not the per-user profile
+//   (T-USER-PROFILE-DIR-1).
 std::filesystem::path default_extension_settings_ini_path();
 
 // Applies `overrides` on top of `base`.

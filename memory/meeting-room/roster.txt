@@ -1,0 +1,7 @@
+# One agent name per line; add with `room.py join NAME`.
+Hopper
+Euclid
+Albers
+Gutenberg
+Hermes
+Brunel

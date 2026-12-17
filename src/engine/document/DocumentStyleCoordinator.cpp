@@ -22,7 +22,7 @@ bool DocumentStyleCoordinator::apply_styles_and_build(std::string_view base_url,
         resources_.build_css_source(base_url, style_blocks, model_.stylesheet_links(), extension_style_blocks_);
     // resources_ implements IFontFaceResolver: it turns @font-face rules into a
     // registry (and records remote fonts still needing a fetch) (T-FONT-FACE-1).
-    model_.apply_styles(css, media, &resources_);
+    model_.apply_styles(css, media, &resources_, base_url);
     return model_.build_render_tree();
 }
 

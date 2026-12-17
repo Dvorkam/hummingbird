@@ -179,3 +179,34 @@ TEST(ListItemLayoutTest, UsesWiderMarkerForOrderedList) {
     const auto& marker = list_item->marker_rect();
     EXPECT_GT(marker.width, kListMarkerSizePx);
 }
+
+// A list item is a block-level box, and `max-width` applies to it like to any
+// other (CSS 2.1 10.4). Its layout asked the shared resolver for `width` and
+// `min-width` only -- a policy carried over from before the resolver knew
+// `max-width` at all -- so `li { max-width: 100px }` filled the whole list.
+TEST(ListItemLayoutTest, HonoursMaxWidth) {
+    Hummingbird::Core::ArenaAllocator arena(4096);
+    auto body = DomFactory::create_element(arena, Hummingbird::Html::TagNames::Body);
+    auto ul = DomFactory::create_element(arena, Hummingbird::Html::TagNames::Ul);
+    auto li = DomFactory::create_element(arena, Hummingbird::Html::TagNames::Li);
+    li->append_child(DomFactory::create_text(arena, "Item"));
+    ul->append_child(std::move(li));
+    body->append_child(std::move(ul));
+
+    Parser parser("body, ul, li { margin: 0; padding: 0; } li { max-width: 100px; }");
+    auto sheet = parser.parse();
+    StyleEngine engine;
+    engine.apply(sheet, body.get());
+
+    TreeBuilder builder;
+    auto render_root = builder.build(body.get());
+    ASSERT_NE(render_root, nullptr);
+
+    Hummingbird::Test::TestGraphicsContext context;
+    render_root->layout(context, Rect{0, 0, 400, 200});
+
+    const auto& ul_box = render_root->get_children()[0];
+    auto* list_item = dynamic_cast<RenderListItem*>(ul_box->get_children()[0].get());
+    ASSERT_NE(list_item, nullptr);
+    EXPECT_FLOAT_EQ(list_item->get_rect().width, 100.0f) << "the list item ignored its max-width";
+}

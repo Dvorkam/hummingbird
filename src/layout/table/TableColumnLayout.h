@@ -4,6 +4,8 @@
 
 #include <vector>
 
+#include "layout/geometry/SizeConstraint.h"
+
 namespace Hummingbird {
 class IGraphicsContext;
 }
@@ -21,6 +23,6 @@ struct TableColumnLayoutResult {
 size_t table_cell_colspan(const RenderTableCell& cell);
 
 TableColumnLayoutResult compute_table_column_layout(RenderTable& table, IGraphicsContext& context,
-                                                    float available_width);
+                                                    float available_width, SizeConstraint constraint);
 
 }  // namespace Hummingbird::Layout

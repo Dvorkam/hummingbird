@@ -20,8 +20,11 @@ namespace Hummingbird::Core {
 // not read every origin ever visited.
 class StorageManager {
 public:
-    // HB_STORAGE_DIR if set, else a per-profile directory beside the other
-    // config files.
+    // HB_STORAGE_DIR if set, else storage/ in the per-user profile folder
+    // (core/utils/ProfilePath.h). Empty when there is no profile; a manager
+    // with an empty directory keeps localStorage in memory only and never
+    // reads or writes the disk (an empty directory would otherwise mean
+    // "the working directory").
     static std::filesystem::path default_dir();
 
     explicit StorageManager(std::filesystem::path dir) : dir_(std::move(dir)) {}

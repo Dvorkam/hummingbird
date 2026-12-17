@@ -1,45 +1,142 @@
 #include "style/compute/StyleValueUtils.h"
 
-#include <cctype>
+#include <algorithm>
+#include <iterator>
 #include <string>
 
-#include "core/utils/ColorUtils.h"
 #include "core/utils/ParseUtils.h"
 #include "core/utils/StringUtils.h"
 #include "style/registry/CssValueNames.h"
 
 namespace Hummingbird::Css::StyleValueUtils {
 
-Value parse_substituted_value(std::string_view text) {
-    auto trimmed = Core::Utils::trim_ascii_whitespace(text);
-    if (trimmed.empty()) {
-        return Value::identifier("");
+namespace {
+
+struct UnitName {
+    std::string_view name;
+    Unit unit;
+};
+
+// The one table of unit spellings. `parse_unit_token` reads it one way and
+// `unit_name` the other (first spelling wins), so the parser and the
+// serializer cannot disagree about which units exist.
+//
+// The small, large and dynamic viewport units (css-values-4 §6.1.2.1) differ
+// only where browser UI expands and retracts over the page. A desktop window
+// has no such UI, so all three ARE the plain viewport unit here, exactly.
+constexpr UnitName kUnitNames[] = {
+    {ValueNames::Px, Unit::Px},
+    {ValueNames::Em, Unit::Em},
+    {ValueNames::Rem, Unit::Rem},
+    {ValueNames::Vw, Unit::Vw},
+    {ValueNames::Vh, Unit::Vh},
+    {ValueNames::Vmin, Unit::Vmin},
+    {ValueNames::Vmax, Unit::Vmax},
+    {"svw", Unit::Vw},
+    {"lvw", Unit::Vw},
+    {"dvw", Unit::Vw},
+    {"svh", Unit::Vh},
+    {"lvh", Unit::Vh},
+    {"dvh", Unit::Vh},
+    {"svmin", Unit::Vmin},
+    {"lvmin", Unit::Vmin},
+    {"dvmin", Unit::Vmin},
+    {"svmax", Unit::Vmax},
+    {"lvmax", Unit::Vmax},
+    {"dvmax", Unit::Vmax},
+    {"cm", Unit::Cm},
+    {"mm", Unit::Mm},
+    {"q", Unit::Q},
+    {"in", Unit::In},
+    {"pt", Unit::Pt},
+    {"pc", Unit::Pc},
+    {"%", Unit::Percent},
+    // Valid CSS units that are not lengths: kept, never resolved to px.
+    {"deg", Unit::Other},
+    {"grad", Unit::Other},
+    {"rad", Unit::Other},
+    {"turn", Unit::Other},
+    {"s", Unit::Other},
+    {"ms", Unit::Other},
+    {"hz", Unit::Other},
+    {"khz", Unit::Other},
+    {"dpi", Unit::Other},
+    {"dpcm", Unit::Other},
+    {"dppx", Unit::Other},
+    {"x", Unit::Other},
+    {"fr", Unit::Other},
+};
+
+// css-values-4 §6.2: 1in = 2.54cm = 96px.
+constexpr float kPxPerInch = 96.0f;
+constexpr float kPxPerCm = kPxPerInch / 2.54f;
+
+// 1vw is 1% of the viewport's width (css-values-4 §6.1.2).
+std::optional<float> viewport_unit_basis(Unit unit, const MediaContext& viewport) {
+    switch (unit) {
+        case Unit::Vw:
+            return viewport.viewport_width;
+        case Unit::Vh:
+            return viewport.viewport_height;
+        case Unit::Vmin:
+            return std::min(viewport.viewport_width, viewport.viewport_height);
+        case Unit::Vmax:
+            return std::max(viewport.viewport_width, viewport.viewport_height);
+        default:
+            return std::nullopt;
     }
-    if (auto color = Core::Utils::parse_html_color(trimmed)) {
-        return Value::color_value(*color);
-    }
-    // <number>[<unit>|%]: split the numeric prefix from a unit suffix.
-    size_t split = 0;
-    while (split < trimmed.size()) {
-        const char c = trimmed[split];
-        const bool sign = (c == '+' || c == '-') && split == 0;
-        if (!sign && c != '.' && !std::isdigit(static_cast<unsigned char>(c))) {
-            break;
-        }
-        ++split;
-    }
-    if (split > 0) {
-        if (auto number = Core::Utils::parse_float(trimmed.substr(0, split))) {
-            auto suffix = trimmed.substr(split);
-            if (suffix.empty()) {
-                return Value::number_value(*number);
+}
+
+}  // namespace
+
+std::optional<float> length_to_px(float value, Unit unit, const LengthResolutionContext& context) {
+    switch (unit) {
+        case Unit::Px:
+            return value;
+        case Unit::Em:
+            return value * context.font_size;
+        case Unit::Rem:
+            return value * context.basis.root_font_size;
+        case Unit::Vw:
+        case Unit::Vh:
+        case Unit::Vmin:
+        case Unit::Vmax:
+            if (context.basis.viewport_used) {
+                *context.basis.viewport_used = true;
             }
-            if (auto unit = parse_unit_token(suffix)) {
-                return Value::length_value(*number, *unit);
-            }
+            return value / 100.0f * *viewport_unit_basis(unit, context.basis.viewport);
+        case Unit::Cm:
+            return value * kPxPerCm;
+        case Unit::Mm:
+            return value * kPxPerCm / 10.0f;
+        case Unit::Q:
+            return value * kPxPerCm / 40.0f;
+        case Unit::In:
+            return value * kPxPerInch;
+        case Unit::Pt:
+            return value * kPxPerInch / 72.0f;
+        case Unit::Pc:
+            return value * kPxPerInch / 6.0f;
+        case Unit::Percent:
+        case Unit::Other:
+        case Unit::Unknown:
+            return std::nullopt;
+    }
+    return std::nullopt;
+}
+
+bool is_resolvable_length_unit(Unit unit) {
+    return unit != Unit::Percent && unit != Unit::Other && unit != Unit::Unknown;
+}
+
+float calc_px(const Value::Calc& calc, const LengthResolutionContext& context) {
+    float px = calc.px;
+    for (std::size_t i = 0; i < kUnitCount; ++i) {
+        if (calc.relative[i] != 0.0f) {
+            px += length_to_px(calc.relative[i], static_cast<Unit>(i), context).value_or(0.0f);
         }
     }
-    return Value::identifier(std::string(trimmed));
+    return px;
 }
 
 float value_to_length(const Value& value, float fallback, const LengthResolutionContext& context) {
@@ -53,52 +150,33 @@ float value_to_length(const Value& value, float fallback, const LengthResolution
     if (value.type != Value::Type::Length) {
         return fallback;
     }
-    if (value.length.unit == Unit::Px) {
-        return value.length.value;
-    }
-    if (value.length.unit == Unit::Em) {
-        return value.length.value * context.font_size;
-    }
-    if (value.length.unit == Unit::Rem) {
-        return value.length.value * context.root_font_size;
-    }
-    return fallback;
+    return length_to_px(value.length, context).value_or(fallback);
 }
 
 std::optional<float> parse_length_token(std::string_view token, const LengthResolutionContext& context) {
     token = Core::Utils::trim_ascii_whitespace(token);
-    if (token.empty()) {
+    // The number is the longest prefix of sign, digits and one dot; the rest
+    // must be a unit name. Matching suffixes instead made `rem` depend on being
+    // tested before `em`.
+    std::size_t split = 0;
+    if (split < token.size() && (token[split] == '+' || token[split] == '-')) {
+        ++split;
+    }
+    while (split < token.size() && ((token[split] >= '0' && token[split] <= '9') || token[split] == '.')) {
+        ++split;
+    }
+    if (split == 0 || split == token.size()) {
         return std::nullopt;
     }
-    if (token.size() > 2 && token.ends_with(ValueNames::Px)) {
-        auto value = Core::Utils::parse_float(token.substr(0, token.size() - 2));
-        if (value) {
-            return *value;
-        }
+    const auto number = Core::Utils::parse_float(token.substr(0, split));
+    const auto unit = parse_unit_token(token.substr(split));
+    if (!number || !unit) {
         return std::nullopt;
     }
-    if (token.size() > 3 && token.ends_with(ValueNames::Rem)) {
-        auto value = Core::Utils::parse_float(token.substr(0, token.size() - 3));
-        if (value) {
-            return *value * context.root_font_size;
-        }
-        return std::nullopt;
+    if (*unit == Unit::Percent) {
+        return *number;
     }
-    if (token.size() > 2 && token.ends_with(ValueNames::Em)) {
-        auto value = Core::Utils::parse_float(token.substr(0, token.size() - 2));
-        if (value) {
-            return *value * context.font_size;
-        }
-        return std::nullopt;
-    }
-    if (token.size() > 1 && token.ends_with("%")) {
-        auto value = Core::Utils::parse_float(token.substr(0, token.size() - 1));
-        if (value) {
-            return *value;
-        }
-        return std::nullopt;
-    }
-    return std::nullopt;
+    return length_to_px(*number, *unit, context);
 }
 
 std::optional<float> parse_length_or_number(std::string_view token, const LengthResolutionContext& context) {
@@ -112,19 +190,22 @@ std::optional<float> parse_length_or_number(std::string_view token, const Length
 }
 
 std::optional<Unit> parse_unit_token(std::string_view token) {
-    if (token == ValueNames::Px) {
-        return Unit::Px;
+    const auto* match = std::find_if(std::begin(kUnitNames), std::end(kUnitNames), [&](const UnitName& entry) {
+        return Core::Utils::equals_ignore_case(entry.name, token);
+    });
+    if (match == std::end(kUnitNames)) {
+        return std::nullopt;
     }
-    if (token == ValueNames::Em) {
-        return Unit::Em;
+    return match->unit;
+}
+
+std::string_view unit_name(Unit unit) {
+    if (unit == Unit::Other) {
+        return {};  // several spellings; the value does not record which
     }
-    if (token == ValueNames::Rem) {
-        return Unit::Rem;
-    }
-    if (token == "%") {
-        return Unit::Percent;
-    }
-    return std::nullopt;
+    const auto* match = std::find_if(std::begin(kUnitNames), std::end(kUnitNames),
+                                     [&](const UnitName& entry) { return entry.unit == unit; });
+    return match == std::end(kUnitNames) ? std::string_view{} : match->name;
 }
 
 std::vector<std::string_view> split_tokens(std::string_view text) {

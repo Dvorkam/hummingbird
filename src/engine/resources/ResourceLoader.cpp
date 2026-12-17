@@ -5,12 +5,18 @@
 #include <functional>
 #include <optional>
 #include <ostream>
+#include <string>
+#include <string_view>
 #include <utility>
 
 #include "core/BookmarkStore.h"
+#include "core/net/FetchMetadata.h"
+#include "core/net/HttpHeaders.h"
 #include "core/net/Referrer.h"
 #include "core/utils/DataUrl.h"
+#include "core/utils/EnvFlags.h"
 #include "core/utils/Log.h"
+#include "core/utils/StringUtils.h"
 #include "core/utils/Timing.h"
 #include "core/utils/Url.h"
 #include "engine/resources/NetworkErrorPage.h"
@@ -25,11 +31,14 @@ namespace {
 // the stub network. Routing them straight there keeps startup deterministic
 // and avoids a doomed DNS lookup (and its scary warning) per demo navigation.
 bool is_builtin_demo_url(std::string_view url) {
+    // The demo site itself is one shared predicate, because it also decides
+    // which documents may read bundled assets (T-SEC-LOCAL-ASSET-PROBE-1):
+    // "internal" and "served by the stub" must never disagree.
+    if (Core::is_builtin_demo_site_url(url)) return true;
     // `ads.example.net` is the demo site's THIRD-PARTY origin (story 9.4.2). It
     // has to be routed here too, or the ad-block demo's tracker requests leave
     // for real DNS and fail — which would look like blocking and prove nothing.
-    for (std::string_view prefix :
-         {"http://example.dev", "https://example.dev", "http://ads.example.net", "https://ads.example.net"}) {
+    for (std::string_view prefix : {"http://ads.example.net", "https://ads.example.net"}) {
         if (url.rfind(prefix, 0) != 0) continue;
         if (url.size() == prefix.size()) return true;
         const char next = url[prefix.size()];
@@ -91,6 +100,44 @@ Core::RequestDestination filter_destination_for(ResourceType type) {
     }
     return Core::RequestDestination::Document;
 }
+
+// `HB_DEBUG_NETWORK_HOPS=1`: one INFO line per hop of every request chain,
+// with the status, the Location, and the NAMES of the cookies sent and set.
+// Names only: values are credentials, and a debug log is the file that gets
+// pasted into a report. Added when www.seznam.cz began bouncing us through
+// its cookie check (`/` -> `/?cwtkn=...` -> `/`) and the question was which
+// hop set what and whether it came back.
+bool network_hops_traced() {
+    static const bool enabled = Core::Utils::env_truthy("HB_DEBUG_NETWORK_HOPS");
+    return enabled;
+}
+
+// The cookie names in a Cookie header ("a=1; b=2" -> "a,b").
+std::string cookie_header_names(std::string_view header) {
+    std::string names;
+    size_t start = 0;
+    while (start < header.size()) {
+        size_t end = header.find(';', start);
+        if (end == std::string_view::npos) end = header.size();
+        const auto pair = Core::Utils::trim_ascii_whitespace(header.substr(start, end - start));
+        if (!pair.empty()) {
+            if (!names.empty()) names.push_back(',');
+            names.append(pair.substr(0, pair.find('=')));
+        }
+        start = end + 1;
+    }
+    return names;
+}
+
+// The name each Set-Cookie line sets ("sid=x; Path=/" -> "sid").
+std::string set_cookie_names(const Core::HttpHeaders& headers) {
+    std::string names;
+    for (const auto line : headers.get_all("Set-Cookie")) {
+        if (!names.empty()) names.push_back(',');
+        names.append(Core::Utils::trim_ascii_whitespace(line.substr(0, line.find('='))));
+    }
+    return names;
+}
 }  // namespace
 
 ResourceLoader::ResourceLoader(NetworkPtr network, NetworkPtr fallback_network, ResourceProviderPtr resource_provider,
@@ -150,16 +197,40 @@ void ResourceLoader::fetch_for_script(const ScriptFetchRequest& request, std::st
     // Only http(s) is fetchable. Anything else — file:, data:, a relative URL the
     // host could not resolve — is rejected here rather than handed to a transport
     // that refuses schemes silently.
+    // A URL carrying credentials is a TypeError in Fetch (the Request
+    // constructor rejects it), and every browser refuses it; a navigation to
+    // one instead loads with them stripped (send_request).
     auto target = Core::parse_absolute_url(request.url);
-    if (!target || (target->scheme != "http" && target->scheme != "https")) {
+    if (!target || (target->scheme != "http" && target->scheme != "https") || Core::url_has_credentials(request.url)) {
         failure.failure = ScriptFetchFailure::BadUrl;
         failure.url = request.url;
         if (callback) callback(std::move(failure));
         return;
     }
 
+    // What the page may put on the wire at all, checked before anything else
+    // looks at the request. The transport writes the method and every header as
+    // raw request lines, so a CR/LF in either is a header (or a whole request)
+    // the CORS checks below never saw. Fetch rejects these with a TypeError,
+    // which is what NetworkError surfaces as.
+    if (!Core::Cors::is_http_token(request.method) || Core::Cors::is_forbidden_method(request.method)) {
+        HB_LOG_WARN("[fetch] refusing request with an invalid or forbidden method");
+        failure.failure = ScriptFetchFailure::NetworkError;
+        if (callback) callback(std::move(failure));
+        return;
+    }
     NetworkRequestOptions options;
-    options.headers = request.headers;
+    for (const auto& field : request.headers.fields()) {
+        if (!Core::Cors::is_http_token(field.name) || !Core::Cors::is_valid_header_value(field.value)) {
+            HB_LOG_WARN("[fetch] refusing request with a malformed header");
+            failure.failure = ScriptFetchFailure::NetworkError;
+            if (callback) callback(std::move(failure));
+            return;
+        }
+        // Forbidden names are the engine's to set; Fetch drops them silently.
+        if (Core::Cors::is_forbidden_request_header(field.name, field.value)) continue;
+        options.headers.add(field.name, field.value);
+    }
     options.allow_insecure = is_insecure_allowed_for_url(request.url);
     if (request.has_body) {
         // The page picked its own Content-Type if it cared; otherwise fall back
@@ -192,6 +263,7 @@ void ResourceLoader::fetch_for_script(const ScriptFetchRequest& request, std::st
 
     RedirectChain chain;
     chain.referrer_source = std::string(document_url);
+    chain.referrer_policy = referrer_policy_for(document_url);
     // Enabling CORS for the chain, not just this request: send_request applies
     // it per hop, so a same-origin URL that redirects off-origin is caught too
     // (story 9.2.3).
@@ -301,6 +373,7 @@ void ResourceLoader::send_preflight(INetwork& network, const ScriptFetchRequest&
 
     RedirectChain preflight_chain;
     preflight_chain.referrer_source = chain.referrer_source;
+    preflight_chain.referrer_policy = chain.referrer_policy;
     preflight_chain.method = "OPTIONS";
     // Marked as a preflight so the redirect loop refuses to follow one, but the
     // per-hop CORS path stays OFF: a preflight's own response is judged by
@@ -362,10 +435,17 @@ bool ResourceLoader::apply_deadline(RedirectChain& chain, NetworkRequestOptions&
     return true;
 }
 
-void ResourceLoader::send_request(INetwork& network, const std::string& url, NetworkRequestOptions options,
+void ResourceLoader::send_request(INetwork& network, const std::string& requested_url, NetworkRequestOptions options,
                                   std::function<void(NetworkResponse)> callback,
                                   const Core::CookieRequestContext& context, std::optional<std::string> request_body,
                                   RedirectChain chain) {
+    // Credentials embedded in the URL are ignored (T-URL-CREDENTIALS-1): the
+    // page at `https://user:pass@host/` loads, and the credentials go nowhere.
+    // Stripped first, at the one place every request and every redirect hop
+    // passes, because libcurl turns userinfo in the URL it is handed into Basic
+    // auth, and because the filter, cookie, cache and Referer code below must
+    // all see the URL that is actually requested.
+    const std::string url = Core::strip_url_credentials(requested_url);
     if (chain.visited.empty()) {
         chain.filter_initiator_host = context.initiator_host;
     }
@@ -439,7 +519,7 @@ void ResourceLoader::send_request(INetwork& network, const std::string& url, Net
     // Recomputed per hop like the Cookie header: the referrer policy depends on
     // this hop's target, so a chain crossing origins re-derives (or drops) the
     // Referer each hop rather than forwarding the first hop's value.
-    if (auto referer = Core::compute_referrer_header(chain.referrer_source, url)) {
+    if (auto referer = Core::compute_referrer_header(chain.referrer_source, url, chain.referrer_policy)) {
         options.headers.set("Referer", *referer);
     } else {
         options.headers.remove("Referer");
@@ -450,8 +530,18 @@ void ResourceLoader::send_request(INetwork& network, const std::string& url, Net
     // server's CSRF check reads to confirm the POST came from its own page — the
     // one header a browser adds to a same-origin form POST that a top-level GET
     // navigation lacks. Without it HN answers /comment with 429 "Sorry.".
-    if (chain.method != "GET" && chain.method != "HEAD") {
-        if (auto origin = Core::compute_origin_header(chain.referrer_source)) {
+    //
+    // A cross-origin CORS hop and a preflight already carry the Origin the CORS
+    // code chose (which is "null" once a chain is tainted) and are skipped:
+    // this block used to overwrite a tainted POST's "null" with the real
+    // origin. For a form POST the referrer policy can withhold the origin; for
+    // a script's same-origin request (mode cors) it cannot (Fetch,
+    // "serializing a request origin").
+    if (chain.method != "GET" && chain.method != "HEAD" && !chain.cors.active && !chain.cors.is_preflight) {
+        const auto origin = chain.cors.enabled() ? Core::compute_origin_header(chain.referrer_source)
+                                                 : Core::compute_request_origin_header(chain.referrer_source, url,
+                                                                                       chain.referrer_policy);
+        if (origin) {
             options.headers.set("Origin", *origin);
         } else {
             options.headers.remove("Origin");
@@ -465,9 +555,32 @@ void ResourceLoader::send_request(INetwork& network, const std::string& url, Net
     if (auto target = Core::Origin::parse(url)) {
         const auto mode = identity_store_ ? identity_store_->mode_for(*target) : Core::IdentityMode::Transparent;
         const bool secure = target->scheme() == "https";
+        // The hints are for secure requests only, and `options` still holds the
+        // previous hop's headers: without this an https -> http redirect sent
+        // them in the clear on the second hop.
+        for (std::string_view name : Core::kClientHintHeaderNames) {
+            options.headers.remove(name);
+        }
         for (const auto& header : Core::identity_headers(mode, secure)) {
             options.headers.set(header.name, header.value);
         }
+    }
+
+    // What the request is for and where it came from: Accept, Accept-Language
+    // and Sec-Fetch-* (core/net/FetchMetadata.h). Per hop like everything above
+    // — Sec-Fetch-Site widens as a chain crosses sites, and the whole Sec-Fetch
+    // set is dropped on a hop that is not potentially trustworthy. Before the
+    // cache lookup below, because a response may `Vary` on any of them.
+    {
+        const Core::FetchSite hop_site = Core::fetch_site_for_hop(chain.referrer_source, url);
+        chain.fetch_site = chain.fetch_site ? Core::widen_fetch_site(*chain.fetch_site, hop_site) : hop_site;
+        Core::RequestMetadata metadata;
+        metadata.destination = chain.destination;
+        metadata.url = url;
+        metadata.site = *chain.fetch_site;
+        metadata.user_activated = chain.user_activated;
+        metadata.accept_language = accept_language_;
+        Core::apply_request_metadata(options.headers, metadata);
     }
     chain.visited.push_back(url);
 
@@ -528,6 +641,13 @@ void ResourceLoader::send_request(INetwork& network, const std::string& url, Net
             std::lock_guard<std::mutex> lg(cookie_mutex_);
             cookie_jar_->store_from_response(url, response.headers, Core::CookieClock::now());
         }
+        if (network_hops_traced()) {
+            HB_LOG_INFO("[net-hop] hop=" << chain.hops << " " << chain.method << " " << url
+                                         << " status=" << response.status << (from_cache ? " (cache)" : "")
+                                         << " location=" << response.headers.get("Location") << " sent-cookies=["
+                                         << cookie_header_names(options.headers.get("Cookie")) << "] set-cookies=["
+                                         << set_cookie_names(response.headers) << "]");
+        }
 
         // The CORS verdict for THIS hop, before anything else looks at the
         // response — including the redirect machinery. A hop the page may not
@@ -572,8 +692,7 @@ void ResourceLoader::send_request(INetwork& network, const std::string& url, Net
                 retry.headers.remove("If-Modified-Since");
                 RedirectChain retry_chain = chain;
                 retry_chain.revalidation_retried = true;
-                // This hop is about to be recorded again; leaving it would make
-                // the loop detector call the retry a redirect cycle.
+                // This hop is about to be recorded again; it is one hop, not two.
                 retry_chain.visited.pop_back();
                 send_request(network, url, std::move(retry), std::move(callback), context, std::move(request_body),
                              std::move(retry_chain));
@@ -656,12 +775,15 @@ void ResourceLoader::send_request(INetwork& network, const std::string& url, Net
             if (callback) callback(std::move(failed));
         };
 
+        // Fetch (HTTP-redirect fetch): the ONLY end to a chain of redirects is
+        // the count, 20. Returning to a URL already visited is not an error:
+        // the state behind it may have changed, and a site's cookie check is
+        // built on exactly that. www.seznam.cz answers `/` with a 302 through
+        // `/?cwtkn=...` back to `/`, setting cookies on the way, and serves the
+        // page once they come back. A revisit check here turned that into a
+        // "redirect loop" error page. A genuine loop still ends, at the cap.
         if (chain.hops + 1 > RedirectPolicy::kMaxHops) {
             fail(NetworkError::TooManyRedirects, "redirect hop limit exceeded");
-            return;
-        }
-        if (std::find(chain.visited.begin(), chain.visited.end(), decision->url) != chain.visited.end()) {
-            fail(NetworkError::RedirectLoop, "redirect loop detected");
             return;
         }
 
@@ -673,11 +795,23 @@ void ResourceLoader::send_request(INetwork& network, const std::string& url, Net
         // the cache holds nothing for.
         next.headers.remove("If-None-Match");
         next.headers.remove("If-Modified-Since");
+        // Fetch §4.4 (HTTP-redirect fetch): a hop to another origin drops
+        // Authorization. The page aimed its credential at the server it named;
+        // the server it is redirected to is a party the page never chose, and
+        // the cookie jar already recomputes per hop for the same reason.
+        if (!Core::Cors::is_same_origin(decision->url, url)) {
+            next.headers.remove("Authorization");
+        }
         std::optional<std::string> next_body;
         if (decision->method == chain.method) {
             next_body = request_body;
         } else {
+            // ...and a rewrite that drops the body drops the headers that
+            // describe it (Fetch's request-body-header names).
             next.content_type.clear();
+            for (const char* name : {"Content-Type", "Content-Encoding", "Content-Language", "Content-Location"}) {
+                next.headers.remove(name);
+            }
         }
 
         // Recompute the SameSite context for the next hop (story 8.1.3). The hop
@@ -700,6 +834,11 @@ void ResourceLoader::send_request(INetwork& network, const std::string& url, Net
         // authorized by.
         if (chain.cors.enabled() && !Core::Cors::is_same_origin(decision->url, url)) {
             chain.cors.tainted = true;
+        }
+
+        // A redirect may tighten (or loosen) what the rest of the chain reveals.
+        if (auto redirect_policy = Core::parse_referrer_policy_header(response.headers)) {
+            chain.referrer_policy = *redirect_policy;
         }
 
         ++chain.hops;
@@ -762,6 +901,68 @@ void ResourceLoader::navigate(std::string_view url) {
     navigate(url, {});
 }
 
+void ResourceLoader::set_document_referrer_policy(std::string_view document_url, Core::ReferrerPolicy policy) {
+    const std::string_view key = Core::url_without_fragment(document_url);
+    std::lock_guard<std::mutex> lg(document_policy_mutex_);
+    if (key.empty() || !document_policy_.names(key)) {
+        HB_LOG_DEBUG("[network] referrer policy for a document that is not current ignored: " << document_url);
+        return;
+    }
+    document_policy_.policy = policy;
+}
+
+Core::ReferrerPolicy ResourceLoader::referrer_policy_for(std::string_view document_url) const {
+    const std::string_view key = Core::url_without_fragment(document_url);
+    std::lock_guard<std::mutex> lg(document_policy_mutex_);
+    if (!key.empty() && document_policy_.names(key)) {
+        return document_policy_.policy;
+    }
+    return Core::kDefaultReferrerPolicy;
+}
+
+void ResourceLoader::note_same_document_url(std::string_view url) {
+    std::lock_guard<std::mutex> lg(document_policy_mutex_);
+    document_policy_.same_document_url = std::string(Core::url_without_fragment(url));
+}
+
+void ResourceLoader::deliver_document(const Core::HttpHeaders* served_headers, std::string url, std::string body,
+                                      bool success, std::string effective_url, NetworkError error) {
+    // A new document starts a new record, ALWAYS: one a server answered states
+    // its policy in its headers (or states none), and one the engine made up —
+    // the bookmarks page, an error page, a failed navigation — has the default.
+    // Leaving the record alone for those kept the previous document's policy
+    // attached to its URL.
+    std::optional<Core::ReferrerPolicy> stated;
+    if (served_headers) {
+        stated = Core::parse_referrer_policy_header(*served_headers);
+        if (stated) {
+            HB_LOG_DEBUG("[network] document referrer policy " << Core::to_string(*stated) << ": " << url);
+        }
+    }
+    {
+        std::lock_guard<std::mutex> lg(document_policy_mutex_);
+        document_policy_.url = std::string(Core::url_without_fragment(url));
+        document_policy_.effective_url = std::string(Core::url_without_fragment(effective_url));
+        document_policy_.same_document_url.clear();
+        document_policy_.policy = stated.value_or(Core::kDefaultReferrerPolicy);
+    }
+    enqueue_resource_update(ResourceType::Document, std::move(url), std::move(body), success, std::move(effective_url),
+                            error);
+}
+
+ResourceLoader::RedirectChain ResourceLoader::document_chain(const DocumentRequest& request) const {
+    RedirectChain chain;
+    chain.method = request.method == DocumentRequest::Method::Post ? "POST" : "GET";
+    chain.referrer_source = request.initiator_url;
+    // The document being navigated AWAY from decides what the next one learns.
+    chain.referrer_policy = referrer_policy_for(request.initiator_url);
+    chain.cache_policy = request.cache_policy;
+    // No initiator means the browser's own UI (address bar, bookmark, history,
+    // reload), which is a user gesture by definition.
+    chain.user_activated = request.user_activated || request.initiator_url.empty();
+    return chain;
+}
+
 void ResourceLoader::navigate(std::string_view url, const DocumentRequest& request) {
     const uint64_t id = ++nav_counter_;
     active_nav_.store(id, std::memory_order_release);
@@ -796,7 +997,7 @@ void ResourceLoader::navigate(std::string_view url, const DocumentRequest& reque
     // shared bookmark file — no network round-trip.
     if (url_copy == "about:bookmarks") {
         Core::BookmarkStore store;
-        enqueue_resource_update(ResourceType::Document, url_copy, store.render_html(), /*success*/ true, url_copy);
+        deliver_document(nullptr, url_copy, store.render_html(), /*success*/ true, url_copy);
         return;
     }
 
@@ -808,7 +1009,7 @@ void ResourceLoader::navigate(std::string_view url, const DocumentRequest& reque
     // transport error.
     if (!Core::is_fetchable_web_url(url_copy)) {
         HB_LOG_WARN("[network] refusing navigation to non-web scheme: " << url_copy);
-        enqueue_resource_update(ResourceType::Document, url_copy, {}, /*success*/ false, url_copy);
+        deliver_document(nullptr, url_copy, {}, /*success*/ false, url_copy);
         return;
     }
 
@@ -816,19 +1017,15 @@ void ResourceLoader::navigate(std::string_view url, const DocumentRequest& reque
         auto callback = [this, id, url_copy](NetworkResponse response) {
             if (id != active_nav_.load(std::memory_order_acquire)) return;
             bool success = !response.body.empty();
-            enqueue_resource_update(ResourceType::Document, url_copy, std::move(response.body), success,
-                                    std::move(response.effective_url), response.error);
+            deliver_document(success ? &response.headers : nullptr, url_copy, std::move(response.body), success,
+                             std::move(response.effective_url), response.error);
         };
         NetworkRequestOptions options{};
         options.content_type = request.content_type;
         const bool is_post = request.method == DocumentRequest::Method::Post;
-        RedirectChain chain;
-        chain.method = is_post ? "POST" : "GET";
-        chain.referrer_source = request.initiator_url;
-        chain.cache_policy = request.cache_policy;
         send_request(*fallback_network_, url_copy, options, std::move(callback),
                      document_cookie_context(is_post, request.initiator_host),
-                     is_post ? std::optional<std::string>(request.body) : std::nullopt, std::move(chain));
+                     is_post ? std::optional<std::string>(request.body) : std::nullopt, document_chain(request));
         return;
     }
 
@@ -838,21 +1035,17 @@ void ResourceLoader::navigate(std::string_view url, const DocumentRequest& reque
             auto callback = [this, id, url_copy](NetworkResponse response) {
                 if (id != active_nav_.load(std::memory_order_acquire)) return;
                 bool success = !response.body.empty();
-                enqueue_resource_update(ResourceType::Document, url_copy, std::move(response.body), success,
-                                        std::move(response.effective_url), response.error);
+                deliver_document(success ? &response.headers : nullptr, url_copy, std::move(response.body), success,
+                                 std::move(response.effective_url), response.error);
             };
             NetworkRequestOptions options{};
             options.content_type = request.content_type;
             const bool is_post = request.method == DocumentRequest::Method::Post;
-            RedirectChain chain;
-            chain.method = is_post ? "POST" : "GET";
-            chain.referrer_source = request.initiator_url;
-            chain.cache_policy = request.cache_policy;
             send_request(*fallback_network_, url_copy, options, std::move(callback),
                          document_cookie_context(is_post, request.initiator_host),
-                         is_post ? std::optional<std::string>(request.body) : std::nullopt, std::move(chain));
+                         is_post ? std::optional<std::string>(request.body) : std::nullopt, document_chain(request));
         } else {
-            enqueue_resource_update(ResourceType::Document, url_copy, {}, false);
+            deliver_document(nullptr, url_copy, {}, false);
         }
         return;
     }
@@ -861,10 +1054,7 @@ void ResourceLoader::navigate(std::string_view url, const DocumentRequest& reque
     options.allow_insecure = is_insecure_allowed_for_url(url_copy);
     options.content_type = request.content_type;
 
-    auto callback = [this, id, url_copy, request_method = request.method, post_body = request.body,
-                     post_content_type = request.content_type, initiator_host = request.initiator_host,
-                     initiator_url = request.initiator_url,
-                     cache_policy = request.cache_policy](NetworkResponse response) {
+    auto callback = [this, id, url_copy, request](NetworkResponse response) {
         if (id != active_nav_.load(std::memory_order_acquire)) return;
 
         if (response.body.empty()) {
@@ -872,18 +1062,18 @@ void ResourceLoader::navigate(std::string_view url, const DocumentRequest& reque
             // not a transport hiccup: retrying it against the stub network would
             // mask a loop behind a demo page. Surface it so the tab (and 8.3.2's
             // error page) can report it.
-            if (response.error == NetworkError::TooManyRedirects || response.error == NetworkError::RedirectLoop) {
+            if (response.error == NetworkError::TooManyRedirects) {
                 HB_LOG_WARN("[network] redirect chain failed for " << url_copy << ", showing error page");
                 std::string body = NetworkErrorPage::build(url_copy, response.error);
-                enqueue_resource_update(ResourceType::Document, url_copy, std::move(body), /*success*/ true,
-                                        std::move(response.effective_url), response.error);
+                deliver_document(nullptr, url_copy, std::move(body), /*success*/ true,
+                                 std::move(response.effective_url), response.error);
                 return;
             }
             if (response.error == NetworkError::TlsVerificationFailed) {
                 HB_LOG_WARN("[network] TLS verification failed for " << url_copy << ", showing warning page");
                 std::string body = ResourceSecurityPolicy::build_tls_error_body(url_copy);
-                enqueue_resource_update(ResourceType::Document, url_copy, std::move(body), true,
-                                        std::move(response.effective_url), response.error);
+                deliver_document(nullptr, url_copy, std::move(body), true, std::move(response.effective_url),
+                                 response.error);
             } else {
                 // curl reached nothing (DNS/refused/timeout). Try the stub, which
                 // serves the built-in demo pages offline; if it too has nothing for
@@ -894,51 +1084,42 @@ void ResourceLoader::navigate(std::string_view url, const DocumentRequest& reque
                     response.error == NetworkError::None ? NetworkError::CurlError : response.error;
                 if (!fallback_network_) {
                     std::string body = NetworkErrorPage::build(url_copy, original_error);
-                    enqueue_resource_update(ResourceType::Document, url_copy, std::move(body), /*success*/ true,
-                                            std::move(response.effective_url), original_error);
+                    deliver_document(nullptr, url_copy, std::move(body), /*success*/ true,
+                                     std::move(response.effective_url), original_error);
                     return;
                 }
                 NetworkRequestOptions fallback_options{};
-                fallback_options.content_type = post_content_type;
-                RedirectChain fallback_chain;
-                fallback_chain.method = request_method == DocumentRequest::Method::Post ? "POST" : "GET";
-                fallback_chain.referrer_source = initiator_url;
-                fallback_chain.cache_policy = cache_policy;
+                fallback_options.content_type = request.content_type;
+                const bool fallback_is_post = request.method == DocumentRequest::Method::Post;
                 send_request(
                     *fallback_network_, url_copy, fallback_options,
                     [this, id, url_copy, original_error](NetworkResponse fallback) {
                         if (id != active_nav_.load(std::memory_order_acquire)) return;
                         if (fallback.body.empty()) {
                             std::string body = NetworkErrorPage::build(url_copy, original_error);
-                            enqueue_resource_update(ResourceType::Document, url_copy, std::move(body),
-                                                    /*success*/ true, std::move(fallback.effective_url),
-                                                    original_error);
+                            deliver_document(nullptr, url_copy, std::move(body),
+                                             /*success*/ true, std::move(fallback.effective_url), original_error);
                             return;
                         }
-                        enqueue_resource_update(ResourceType::Document, url_copy, std::move(fallback.body),
-                                                /*success*/ true, std::move(fallback.effective_url), fallback.error);
+                        deliver_document(&fallback.headers, url_copy, std::move(fallback.body),
+                                         /*success*/ true, std::move(fallback.effective_url), fallback.error);
                     },
-                    document_cookie_context(request_method == DocumentRequest::Method::Post, initiator_host),
-                    request_method == DocumentRequest::Method::Post ? std::optional<std::string>(post_body)
-                                                                    : std::nullopt,
-                    std::move(fallback_chain));
+                    document_cookie_context(fallback_is_post, request.initiator_host),
+                    fallback_is_post ? std::optional<std::string>(request.body) : std::nullopt,
+                    document_chain(request));
             }
             return;
         }
 
         HB_LOG_INFO("[network] fetched " << response.body.size() << " bytes from " << url_copy);
-        enqueue_resource_update(ResourceType::Document, url_copy, std::move(response.body), true,
-                                std::move(response.effective_url), response.error);
+        deliver_document(&response.headers, url_copy, std::move(response.body), true, std::move(response.effective_url),
+                         response.error);
     };
 
     const bool is_post = request.method == DocumentRequest::Method::Post;
-    RedirectChain chain;
-    chain.method = is_post ? "POST" : "GET";
-    chain.referrer_source = request.initiator_url;
-    chain.cache_policy = request.cache_policy;
     send_request(*network_, url_copy, options, std::move(callback),
                  document_cookie_context(is_post, request.initiator_host),
-                 is_post ? std::optional<std::string>(request.body) : std::nullopt, std::move(chain));
+                 is_post ? std::optional<std::string>(request.body) : std::nullopt, document_chain(request));
 }
 
 void ResourceLoader::allow_insecure_host(std::string_view host) {
@@ -1022,6 +1203,7 @@ void ResourceLoader::request_resources(const std::vector<std::string>& links, st
 
     const uint64_t nav_id = active_nav_.load(std::memory_order_acquire);
     const std::string type_label(options.type_label);
+    const Core::ReferrerPolicy referrer_policy = referrer_policy_for(base_url);
 
     for (const auto& raw_url : links) {
         auto resolved = ResourceRequestPlanning::resolve_request_url(base_url, raw_url);
@@ -1069,48 +1251,35 @@ void ResourceLoader::request_resources(const std::vector<std::string>& links, st
                                       << " base=" << base_url);
         }
 
-        if (resource_provider_) {
-            // Only probe the local asset provider with paths that can plausibly be
-            // asset-relative; root-relative ("/x"), protocol-relative ("//host/x"),
-            // UNC ("\\host\x"), and absolute-URL links belong to the document's
-            // origin, not our bundled assets, and must never reach the filesystem
-            // (T-SEC-URL-1). The same guard applies to the resolved URL, since a
-            // protocol-relative link survives resolution unchanged when the base
-            // does not parse as absolute.
-            auto is_asset_candidate = [](std::string_view candidate) {
-                return !candidate.empty() && candidate.front() != '/' && candidate.front() != '\\' &&
-                       candidate.find("://") == std::string_view::npos;
-            };
-            const bool raw_is_asset_candidate = is_asset_candidate(raw_url);
-            const bool resolved_is_asset_candidate =
-                is_asset_candidate(resolved.resolved) && resolved.resolved != raw_url;
-            std::optional<std::string> data;
-            if (options.use_binary) {
-                if (raw_is_asset_candidate) {
-                    data = resource_provider_->load_bytes(raw_url);
+        // Bundled assets answer a subresource only for the demo site's own
+        // pages, and only for a reference into a public asset subtree
+        // (T-SEC-LOCAL-ASSET-PROBE-1). Everything else, including every
+        // relative path on a remote page, goes to the document's origin like
+        // in any other browser. The RAW reference is what is checked and what
+        // is looked up: the resolved URL of a demo page is always absolute, so
+        // it never names a local file.
+        if (resource_provider_ && ResourceRequestPlanning::may_read_local_assets(base_url)) {
+            if (Core::is_public_asset_reference(raw_url)) {
+                std::optional<std::string> data = options.use_binary ? resource_provider_->load_bytes(raw_url)
+                                                                     : resource_provider_->load_text(raw_url);
+                if (data) {
+                    if (options.log_asset_load) {
+                        HB_LOG_DEBUG("[resource] " << options.type_label << " loaded from assets: " << url
+                                                   << " bytes=" << data->size());
+                    }
+                    if (options.mark_ready_on_asset) {
+                        resource_store_.mark_ready(url, options.type, std::move(*data));
+                    } else {
+                        enqueue_resource_update(options.type, url, std::move(*data), true);
+                    }
+                    continue;
                 }
-                if (!data && resolved_is_asset_candidate) {
-                    data = resource_provider_->load_bytes(resolved.resolved);
-                }
-            } else {
-                if (raw_is_asset_candidate) {
-                    data = resource_provider_->load_text(raw_url);
-                }
-                if (!data && resolved_is_asset_candidate) {
-                    data = resource_provider_->load_text(resolved.resolved);
-                }
-            }
-            if (data) {
-                if (options.log_asset_load) {
-                    HB_LOG_DEBUG("[resource] " << options.type_label << " loaded from assets: " << url
-                                               << " bytes=" << data->size());
-                }
-                if (options.mark_ready_on_asset) {
-                    resource_store_.mark_ready(url, options.type, std::move(*data));
-                } else {
-                    enqueue_resource_update(options.type, url, std::move(*data), true);
-                }
-                continue;
+            } else if (raw_url.rfind("assets", 0) == 0) {
+                // One of our own pages naming a bundled file the grammar
+                // refuses: either a demo page bug or injected markup. Either
+                // way it is not served locally, and it should be visible.
+                HB_LOG_WARN("[resource] demo page " << options.type_label
+                                                    << " reference refused as a local asset: " << raw_url);
             }
         }
 
@@ -1140,6 +1309,7 @@ void ResourceLoader::request_resources(const std::vector<std::string>& links, st
         request_options.allow_insecure = security_policy_.is_insecure_allowed_for_url(url);
         RedirectChain chain;
         chain.referrer_source = std::string(base_url);
+        chain.referrer_policy = referrer_policy;
         // Subresources inherit the navigation's cache policy: a reload that
         // revalidated the document but served its stylesheet from cache would
         // refresh the words and not the layout.
@@ -1147,9 +1317,17 @@ void ResourceLoader::request_resources(const std::vector<std::string>& links, st
         chain.destination = filter_destination_for(options.type);
         send_request(
             *fetcher, url, request_options,
-            [this, nav_id, url, type = options.type, type_label](NetworkResponse response) {
+            [this, nav_id, url, options, type = options.type, type_label](NetworkResponse response) {
                 if (nav_id != active_nav_.load(std::memory_order_acquire)) return;
-                bool success = !response.body.empty();
+                const bool success = ResourceRequestPlanning::is_successful_response(
+                    options, response.status, response.error, response.body.empty());
+                if (!success && !response.body.empty()) {
+                    // The server answered, with an error status: what came back
+                    // is its error page, not the resource. Dropped so a 404's
+                    // HTML is never parsed as CSS, run as script or cached as a
+                    // font (T-NET-SUBRESOURCE-HTTP-STATUS-1).
+                    response.body.clear();
+                }
                 // A filtered request produces no body, but it is not a failure
                 // and must not be logged as one (story 9.4.1). `[filter]
                 // blocked` has already reported it, with the rule that decided
@@ -1158,7 +1336,8 @@ void ResourceLoader::request_resources(const std::vector<std::string>& links, st
                 // the requests it was installed to prevent is how real warnings
                 // stop being read.
                 if (!success && response.error != NetworkError::BlockedByFilter) {
-                    HB_LOG_WARN("[resource] " << type_label << " fetch failed: " << url);
+                    HB_LOG_WARN("[resource] " << type_label << " fetch failed: " << url
+                                              << " status=" << response.status);
                 }
                 enqueue_resource_update(type, url, std::move(response.body), success, {}, response.error);
             },

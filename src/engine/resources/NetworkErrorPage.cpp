@@ -46,9 +46,6 @@ Reason reason_for(NetworkError error) {
         case NetworkError::TooManyRedirects:
             return {"This page isn&rsquo;t working",
                     "The site redirected too many times, so Hummingbird stopped to avoid looping forever."};
-        case NetworkError::RedirectLoop:
-            return {"This page isn&rsquo;t working",
-                    "The site got stuck redirecting to itself, so the request could not complete."};
         case NetworkError::TlsVerificationFailed:
             return {"Secure connection failed", "Hummingbird could not verify this site&rsquo;s security certificate."};
         case NetworkError::Timeout:
@@ -68,6 +65,10 @@ Reason reason_for(NetworkError error) {
 }
 
 }  // namespace
+
+std::string NetworkErrorPage::escape_html(std::string_view text) {
+    return escape(text);
+}
 
 std::string NetworkErrorPage::build(std::string_view url, NetworkError error) {
     const Reason reason = reason_for(error);

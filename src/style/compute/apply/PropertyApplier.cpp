@@ -1,8 +1,11 @@
 #include "style/compute/apply/PropertyApplier.h"
 
+#include <utility>
+
 #include "style/compute/apply/ApplyBackground.h"
 #include "style/compute/apply/ApplyLayout.h"
 #include "style/compute/apply/ApplyText.h"
+#include "style/parser/CssValueUtils.h"
 #include "style/registry/CssPropertyRegistry.h"
 
 namespace Hummingbird::Css::Apply {
@@ -94,7 +97,8 @@ void apply_property(Property property, const Value& value, ComputedStyle& style,
             (void)apply_layout_property(Property::OutlineOffset, value, style, overrides, context);
             return;
         case ApplyHook::apply_border_style:
-            (void)apply_layout_property(Property::BorderStyle, value, style, overrides, context);
+            // property carries the specific side (or the shorthand).
+            (void)apply_layout_property(property, value, style, overrides, context);
             return;
         case ApplyHook::apply_width:
             (void)apply_layout_property(Property::Width, value, style, overrides, context);
@@ -254,9 +258,20 @@ void apply_property(Property property, const Value& value, ComputedStyle& style,
         case ApplyHook::apply_flex_basis:
             (void)apply_layout_property(Property::FlexBasis, value, style, overrides, context);
             return;
+        case ApplyHook::apply_line_clamp:
+            // Nothing to compute yet: the cascade reads the DECLARATION for the
+            // legacy-box rule (`legacy_box_is_line_clamp_block`), and clamping
+            // lines is T-CSS-LINE-CLAMP-1.
+            return;
         case ApplyHook::apply_order:
             (void)apply_layout_property(Property::Order, value, style, overrides, context);
             return;
+        case ApplyHook::apply_content: {
+            ContentValue content = parse_content_value(value.ident);
+            style.content = content.kind;
+            style.content_text = std::move(content.text);
+            return;
+        }
         case ApplyHook::apply_noop:
         case ApplyHook::Unknown:
         case ApplyHook::Count:

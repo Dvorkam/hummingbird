@@ -3,9 +3,13 @@
 #include <lunasvg/lunasvg.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <cmath>
 #include <cstddef>
+#include <optional>
+#include <string>
+#include <string_view>
 
 #include "core/utils/Log.h"
 #include "platform/decoders/ImageDecodeUtils.h"
@@ -115,10 +119,144 @@ int resolve_dimension(float primary, float fallback, int default_value) {
     }
     return result;
 }
+
+// --- External reference guard (T-SVG-IMAGE-LOCAL-FILE-1) -------------------
+//
+// lunasvg 3.5 maps exactly two attribute names to its Href property, `href`
+// and `xlink:href`, and `<image>` resolves that value itself: `data:` is
+// decoded, anything else goes to fopen (svgelement.cpp loadImageResource).
+// `<use>`, gradients and `<pattern>` only follow `#id`. CSS cannot set href
+// (it is not in lunasvg's CSS property table), so attributes are the only way
+// in. Read from the vcpkg source; recheck on every lunasvg upgrade.
+
+constexpr std::string_view kHrefName = "href";
+// What a blocked `href` is renamed to: still a valid XML name, so the document
+// parses exactly as before, but not one lunasvg knows, so it is ignored. Free
+// of "href" so a second pass over scrubbed markup finds nothing to rename.
+constexpr std::string_view kBlockedHrefName = "hb-blocked";
+constexpr std::string_view kDataScheme = "data:";
+constexpr char kFragmentMarker = '#';
+constexpr size_t kLoggedValueLimit = 120;
+
+// lunasvg's markup whitespace is space, tab, LF and CR. Form feed and vertical
+// tab are added so this set is a SUPERSET: whatever lunasvg reads as
+// `href = "..."`, this scan reads the same way.
+bool is_markup_space(char ch) {
+    return ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r' || ch == '\f' || ch == '\v';
+}
+
+void skip_markup_space(std::string_view markup, size_t& pos) {
+    while (pos < markup.size() && is_markup_space(markup[pos])) {
+        ++pos;
+    }
+}
+
+// Case-insensitive although lunasvg's lookup is case-sensitive: blocking an
+// `HREF` that lunasvg would have ignored costs nothing, and the guard must not
+// depend on a parser detail that an upgrade could change.
+bool is_href_at(std::string_view markup, size_t pos) {
+    return starts_with_ci(markup.substr(pos), kHrefName);
+}
+
+// The value lunasvg would read for an attribute name ending at `name_end`:
+// spaces, `=`, spaces, a quote, then everything up to the next SAME quote
+// (lunasvg does a plain find; there is no escaping). nullopt when no `=`
+// follows: then this `href` is not an attribute lunasvg can read (it is part of
+// a longer name such as `hrefx`, or text). An unterminated value runs to the
+// end; lunasvg rejects that document anyway, and the allow-list decides.
+std::optional<std::string_view> attribute_value_after(std::string_view markup, size_t name_end) {
+    size_t pos = name_end;
+    skip_markup_space(markup, pos);
+    if (pos >= markup.size() || markup[pos] != '=') {
+        return std::nullopt;
+    }
+    ++pos;
+    skip_markup_space(markup, pos);
+    if (pos >= markup.size() || (markup[pos] != '"' && markup[pos] != '\'')) {
+        return std::nullopt;
+    }
+    const char quote = markup[pos++];
+    const size_t end = markup.find(quote, pos);
+    return markup.substr(pos, end == std::string_view::npos ? std::string_view::npos : end - pos);
+}
+
+// A same-document reference that cannot name a file anywhere but lunasvg's
+// working directory: no separator (no traversal, no UNC), no colon (no drive,
+// no scheme, no alternate data stream), no entity (which lunasvg would decode
+// into any of those), no control byte. `<image href="#x">` still reaches fopen
+// as the relative name "#x"; that is the residual this rule accepts.
+bool is_plain_fragment(std::string_view value) {
+    if (value.empty() || value.front() != kFragmentMarker) {
+        return false;
+    }
+    return std::none_of(value.begin(), value.end(), [](char ch) {
+        return ch == '/' || ch == '\\' || ch == ':' || ch == '&' || static_cast<unsigned char>(ch) < 0x20;
+    });
+}
+
+// The allow-list, applied to the RAW attribute bytes. lunasvg decodes
+// entities before it opens a path (`&#67;:/x` is `C:/x`), so deciding on
+// decoded text would need a decoder identical to lunasvg's. Deciding on raw
+// bytes needs none: a literal `data:` prefix decodes to itself, and a fragment
+// is accepted only when it contains no `&` at all.
+bool is_allowed_href_value(std::string_view raw_value) {
+    return raw_value.substr(0, kDataScheme.size()) == kDataScheme || is_plain_fragment(raw_value);
+}
+
+void report_blocked_references(const SvgReferenceScrub& scrub) {
+    if (scrub.blocked == 0) {
+        return;
+    }
+    const std::string_view first = std::string_view(scrub.first_blocked).substr(0, kLoggedValueLimit);
+    // Once per process at WARN (a page full of icons would otherwise repeat it
+    // on every relayout), then DEBUG. Atomic because decoders are not tied to
+    // one thread.
+    static std::atomic<bool> warned{false};
+    if (!warned.exchange(true)) {
+        HB_LOG_WARN("[image] svg: blocked " << scrub.blocked << " href(s) that are neither data: nor #fragment, first '"
+                                            << first
+                                            << "'. lunasvg would open them as local files; fetching them through the "
+                                               "resource loader is T-SVG-IMAGE-HREF-1");
+        return;
+    }
+    HB_LOG_DEBUG("[image] svg: blocked " << scrub.blocked << " href(s), first '" << first << "'");
+}
 }  // namespace
 
 bool SvgImageDecoder::sniff(std::string_view bytes) {
     return looks_like_svg(bytes);
+}
+
+// Deliberately context-free: every `href` followed by an assignment is judged,
+// wherever it sits, rather than only those a tokenizer places inside a tag. A
+// scanner that mirrors lunasvg's tokenizer can disagree with it (comments,
+// CDATA, quotes inside values), and every disagreement is a bypass. This one
+// only has to agree on what an href assignment looks like, so every href
+// lunasvg could read is examined; renaming look-alike text inside a comment or
+// another attribute's value is harmless. Each candidate is judged on the
+// ORIGINAL bytes and only the four name bytes are replaced, so one false match
+// cannot shift or hide a real one.
+SvgReferenceScrub SvgImageDecoder::scrub_external_references(std::string_view markup) {
+    SvgReferenceScrub scrub;
+    scrub.markup.reserve(markup.size());
+    size_t copied = 0;
+    for (size_t pos = 0; pos + kHrefName.size() <= markup.size(); ++pos) {
+        if (!is_href_at(markup, pos)) {
+            continue;
+        }
+        const auto value = attribute_value_after(markup, pos + kHrefName.size());
+        if (!value || is_allowed_href_value(*value)) {
+            continue;
+        }
+        scrub.markup.append(markup.substr(copied, pos - copied));
+        scrub.markup.append(kBlockedHrefName);
+        copied = pos + kHrefName.size();
+        if (scrub.blocked++ == 0) {
+            scrub.first_blocked.assign(*value);
+        }
+    }
+    scrub.markup.append(markup.substr(copied));
+    return scrub;
 }
 
 std::optional<ImageBitmap> SvgImageDecoder::decode(std::string_view bytes) {
@@ -136,7 +274,12 @@ std::optional<ImageBitmap> SvgImageDecoder::decode(std::string_view bytes) {
         bytes.remove_prefix(3);
     }
 
-    auto document = lunasvg::Document::loadFromData(bytes.data(), bytes.size());
+    // The only call into lunasvg's parser in the engine, and it parses the
+    // scrubbed markup, never the input: lunasvg opens files DURING parsing, so
+    // no later check on its document could undo the read.
+    const SvgReferenceScrub scrub = scrub_external_references(bytes);
+    report_blocked_references(scrub);
+    auto document = lunasvg::Document::loadFromData(scrub.markup.data(), scrub.markup.size());
     if (!document) {
         // Say which stage gave up. Previously all three failure paths here
         // returned nullopt silently and the only visible message came from

@@ -5,6 +5,49 @@
 > shape of the milestone, and leaves the long tail to be filled in from the log.
 > Revalidate everything at kickoff.
 
+## September 24 ownership update
+
+See the accepted [M10 release cut](m10_public_release.md). M12 owns
+`T-CSS-ATTRIBUTE-SELECTORS-1`, `T-CSS-RELATIONAL-SELECTOR-COMPLEX-1`, the
+`T-CSS-GENERATED-CONTENT-1` baseline and its extensions,
+`T-JS-SEZNAM-INLINE-DIAG-1`, and `T-DIAG-SELECTOR-SOURCE-1`.
+Detailed scopes remain in `../TODOs.md` and the preserved acceptance below; a captured M10 gate
+failure can promote a bounded attribute-selector or generated-content slice.
+Complex relational selectors include complex :has/:not and :is/:where.
+The source diagnostic preserves original selector spans through tokenization
+and escape decoding. The seznam investigation must capture the actual failed
+expressions before selecting API work; a callable empty-value getComputedStyle
+stub is not evidence that an adjacent TypeError came from that call.
+
+Container queries, real `getComputedStyle` and document-writing semantics remain
+here. No broader M12 compatibility work blocks M10 solely because a preview
+site uses it.
+
+### Deferred acceptance preserved from the September 6 triage
+
+- **T-CSS-RELATIONAL-SELECTOR-COMPLEX-1:** extend the existing matcher to complex
+  `:has()` and `:not()` arguments and add `:is()`/`:where()` with their actual
+  specificity and list-validity rules. Preserve nested-`:has()` rejection. Cover
+  both logged `.atm-expander-icon + .atm-expander-label` orders; attribute support
+  alone cannot fix these sibling expressions.
+- **T-CSS-GENERATED-CONTENT-1:** actual generated boxes for `::before`/`::after`,
+  string and empty-string `content`, inheritance from the originating element,
+  layout and paint. Wikipedia's hlist separator is a regression fixture, not by
+  itself an M10 blocker. Do not accept a selector while silently dropping its
+  content. Counters, quotes, image and `attr()` remain the extension ticket.
+- **T-JS-SEZNAM-INLINE-DIAG-1:** capture both failing inline expressions and their
+  surrounding scripts with source locations; reproduce each exception in a fixture
+  and identify dependent controls. `log-260906-090237.log:435` records missing
+  `document.write`, followed by a `getComputedStyle` report and another TypeError.
+  The latter already has callable `getPropertyValue`/`getPropertyPriority`/`item`
+  stubs; adjacency does not identify the failed call. Acceptance is a named cause
+  and required API semantics, not a `mutated>0` count.
+- **T-DIAG-SELECTOR-SOURCE-1:** preserve original source spans through tokenization
+  and escape decoding. `source_between` loses unsupported punctuation, producing
+  `>inputtypecheckbox:checked` instead of the attribute-bearing expression. Assert
+  the complete attribute-bearing and complex sibling expressions in diagnostics,
+  not concatenated token lexemes.
+
 ## Milestone 12 North Star Deliverable
 
 **Before (after Milestone 11):**
@@ -117,9 +160,9 @@ belongs here — they are the floor, not the ceiling.
   1. **mouse-down ordering** — the `click` dispatch runs before the focus
      transition's `blur`/`change`/`focus` (browsers fire blur/change on mousedown,
      *before* click); see `DocumentEventRouter::handle_mouse_down`.
-  2. **`window` is not on the propagation path** — bubbling events stop at
-     `document`, so `window.addEventListener('click')` never fires (`hashchange`
-     targets window directly and works).
+  2. **Done in M10, 2026-09-26:** Window is on the shared propagation path for
+     connected nodes and Document (except `load`); viewport scroll targets
+     Document. See `T-M10-REVIEW-VIEWPORT-SCROLL-TARGET-1`.
   3. **string-form `el.dispatchEvent('x')` defaults `cancelable` to true** (spec:
      false) — a ScriptEngine test currently locks this in.
   4. **no `Event`/`CustomEvent` constructors** — pages that `new CustomEvent(...)`

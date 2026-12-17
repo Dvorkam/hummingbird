@@ -1,13 +1,13 @@
 #include "core/net/CookieJar.h"
 
 #include <algorithm>
-#include <cstdlib>
 #include <fstream>
 #include <sstream>
 
-#include "core/utils/AssetPath.h"
 #include "core/utils/Log.h"
 #include "core/utils/ParseUtils.h"
+#include "core/utils/PathEncoding.h"
+#include "core/utils/ProfilePath.h"
 #include "core/utils/StringUtils.h"
 #include "core/utils/Url.h"
 
@@ -22,6 +22,14 @@ bool scheme_is_secure(std::string_view scheme) {
 }  // namespace
 
 bool CookieJar::store_from_header(std::string_view request_url, std::string_view set_cookie_value, CookieTime now) {
+    return store(request_url, set_cookie_value, now, Source::Http);
+}
+
+bool CookieJar::store_from_script(std::string_view document_url, std::string_view cookie_string, CookieTime now) {
+    return store(document_url, cookie_string, now, Source::Script);
+}
+
+bool CookieJar::store(std::string_view request_url, std::string_view set_cookie_value, CookieTime now, Source source) {
     const auto request = parse_absolute_url(request_url);
     if (!request) {
         return false;
@@ -31,11 +39,28 @@ bool CookieJar::store_from_header(std::string_view request_url, std::string_view
         return false;
     }
 
+    // RFC 6265bis §5.7: a script may not create an HttpOnly cookie. The flag
+    // means "no script ever touches this", and a script-made one would be the
+    // contradiction that lets XSS plant what it then cannot be blamed for.
+    if (source == Source::Script && parsed->http_only) {
+        HB_LOG_DEBUG("[cookies] refusing HttpOnly cookie from script: " << parsed->name);
+        return false;
+    }
+
     // RFC 6265bis storage algorithm: an insecure response cannot create any
     // Secure cookie. Enforce this at the jar boundary shared by HTTP and
     // document.cookie, before the more specific name-prefix guarantees below.
     if (parsed->secure && !scheme_is_secure(request->scheme)) {
         HB_LOG_DEBUG("[cookies] refusing Secure cookie from insecure origin: " << parsed->name);
+        return false;
+    }
+    // ...nor overwrite or shadow one ("Leave Secure Cookies Alone", RFC
+    // 6265bis §5.7). Refusing to CREATE a Secure cookie over http is not
+    // enough on its own: a network attacker on http://bank could still replace
+    // the Secure session cookie bank set over https with one of its choosing,
+    // which is session fixation by another route.
+    if (!parsed->secure && !scheme_is_secure(request->scheme) && shadows_secure_cookie(*parsed)) {
+        HB_LOG_DEBUG("[cookies] refusing insecure cookie that would shadow a Secure one: " << parsed->name);
         return false;
     }
 
@@ -102,6 +127,13 @@ bool CookieJar::store_from_header(std::string_view request_url, std::string_view
     auto existing = std::find_if(cookies_.begin(), cookies_.end(),
                                  [&](const Cookie& cookie) { return cookie.same_identity_as(*parsed); });
     if (existing != cookies_.end()) {
+        // A script may not replace (or, with Max-Age=0, delete) an HttpOnly
+        // cookie either — otherwise XSS that cannot READ the session could
+        // still swap it for one it chose.
+        if (source == Source::Script && existing->http_only) {
+            HB_LOG_DEBUG("[cookies] refusing script overwrite of HttpOnly cookie: " << parsed->name);
+            return false;
+        }
         parsed->created = existing->created;
         *existing = std::move(*parsed);
         // An update that lands already-expired (Max-Age=0, or a past Expires) is
@@ -119,6 +151,14 @@ bool CookieJar::store_from_header(std::string_view request_url, std::string_view
     evict_for(parsed->domain, now);
     cookies_.push_back(std::move(*parsed));
     return true;
+}
+
+bool CookieJar::shadows_secure_cookie(const Cookie& incoming) const {
+    return std::any_of(cookies_.begin(), cookies_.end(), [&](const Cookie& stored) {
+        return stored.secure && stored.name == incoming.name &&
+               (domain_matches(stored.domain, incoming.domain) || domain_matches(incoming.domain, stored.domain)) &&
+               path_matches(incoming.path, stored.path);
+    });
 }
 
 namespace {
@@ -334,10 +374,7 @@ std::vector<std::string> split_tabs(const std::string& line) {
 }  // namespace
 
 std::filesystem::path CookieJar::default_path() {
-    if (const char* configured = std::getenv("HB_COOKIES_FILE"); configured && configured[0]) {
-        return std::filesystem::path(configured);
-    }
-    return Utils::resolve_asset_path("assets/config/cookies.tsv");
+    return Utils::profile_path("cookies.tsv", "HB_COOKIES_FILE");
 }
 
 size_t CookieJar::save_to(const std::filesystem::path& path, CookieTime now) const {
@@ -345,7 +382,7 @@ size_t CookieJar::save_to(const std::filesystem::path& path, CookieTime now) con
     std::filesystem::create_directories(path.parent_path(), ec);
     std::ofstream file(path, std::ios::binary | std::ios::trunc);
     if (!file) {
-        HB_LOG_WARN("[cookies] could not write " << path.string());
+        HB_LOG_WARN("[cookies] could not write " << Utils::path_to_utf8(path));
         return 0;
     }
     file << kFileHeader << '\n';
@@ -383,7 +420,7 @@ size_t CookieJar::load_from(const std::filesystem::path& path, CookieTime now) {
     }
     if (!line.empty() && line.back() == '\r') line.pop_back();
     if (line != kFileHeader) {
-        HB_LOG_WARN("[cookies] unrecognized cookie file format, starting empty: " << path.string());
+        HB_LOG_WARN("[cookies] unrecognized cookie file format, starting empty: " << Utils::path_to_utf8(path));
         return 0;
     }
 
@@ -429,7 +466,7 @@ size_t CookieJar::load_from(const std::filesystem::path& path, CookieTime now) {
     }
 
     if (skipped > 0) {
-        HB_LOG_WARN("[cookies] skipped " << skipped << " malformed line(s) in " << path.string());
+        HB_LOG_WARN("[cookies] skipped " << skipped << " malformed line(s) in " << Utils::path_to_utf8(path));
     }
     // The file is as untrusted as the network that filled it — an oversized jar
     // on disk must not become an oversized jar in memory (§6.1, story 9.0.3.2).

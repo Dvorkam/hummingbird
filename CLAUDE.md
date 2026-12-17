@@ -7,3 +7,5 @@ the build/test/format steps required before every commit.
 
 This file exists only so those rules load automatically. Keep it a pointer; add
 new rules to `AGENTS.md` or the docs it links, not here.
+
+@AGENTS.md

@@ -4,6 +4,7 @@
 #include "layout/block/BlockBox.h"
 #include "layout/controls/RenderBreak.h"
 #include "layout/controls/RenderRule.h"
+#include "layout/controls/RenderSelect.h"
 #include "layout/flex/FlexBox.h"
 #include "layout/flow/InlineBox.h"
 #include "layout/flow/TextBox.h"
@@ -19,8 +20,16 @@ std::unique_ptr<RenderObject> RenderFactory::create_block_box(const DOM::Node* d
     return BlockBox::create(dom_node);
 }
 
+std::unique_ptr<RenderObject> RenderFactory::create_shrink_to_fit_block_box(const DOM::Node* dom_node) {
+    return ShrinkToFitBlockBox::create(dom_node);
+}
+
 std::unique_ptr<RenderObject> RenderFactory::create_flex_box(const DOM::Node* dom_node) {
     return FlexBox::create(dom_node);
+}
+
+std::unique_ptr<RenderObject> RenderFactory::create_inline_flex_box(const DOM::Node* dom_node) {
+    return InlineFlexBox::create(dom_node);
 }
 
 std::unique_ptr<RenderObject> RenderFactory::create_grid_box(const DOM::Node* dom_node) {
@@ -45,6 +54,10 @@ std::unique_ptr<RenderObject> RenderFactory::create_break(const DOM::Node* dom_n
 
 std::unique_ptr<RenderObject> RenderFactory::create_rule(const DOM::Node* dom_node) {
     return RenderRule::create(dom_node);
+}
+
+std::unique_ptr<RenderObject> RenderFactory::create_select(const DOM::Element* dom_node) {
+    return RenderSelect::create(dom_node);
 }
 
 std::unique_ptr<RenderObject> RenderFactory::create_text_box(const DOM::Text* dom_node) {

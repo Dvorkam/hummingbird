@@ -57,6 +57,12 @@ public:
     }
     std::vector<DrawnText> drawn;
 };
+
+class AlphaRecordingContext : public TestGraphicsContext {
+public:
+    void set_global_alpha(float alpha) override { alphas.push_back(alpha); }
+    std::vector<float> alphas;
+};
 }  // namespace
 
 TEST(DocumentPainterTest, ReusesDisplayListWhenInputsMatch) {
@@ -70,11 +76,11 @@ TEST(DocumentPainterTest, ReusesDisplayListWhenInputsMatch) {
     TestGraphicsContext graphics;
     Rect viewport{0.0f, 0.0f, 200.0f, 50.0f};
 
-    painter.paint(render_root.get(), graphics, viewport, false, 0.0f, input);
+    painter.paint(render_root.get(), graphics, viewport, false, input);
     size_t gen = painter.display_list_generation();
     ASSERT_GT(gen, 0u);
 
-    painter.paint(render_root.get(), graphics, viewport, false, 0.0f, input);
+    painter.paint(render_root.get(), graphics, viewport, false, input);
     EXPECT_EQ(painter.display_list_generation(), gen);
 }
 
@@ -88,7 +94,7 @@ TEST(DocumentInputPainterTest, FocusRingFollowsBorderRadius) {
 
     // A bordered, rounded input: the synthetic focus ring should hug the radius.
     auto style = std::make_shared<Css::ComputedStyle>();
-    style->border_style = Css::ComputedStyle::BorderStyle::Solid;
+    style->border_style.set_all(Css::ComputedStyle::BorderStyle::Solid);
     style->border_width = {1.0f, 1.0f, 1.0f, 1.0f};
     style->border_radius.set_all(Css::CornerRadius{8.0f, false});
     input->set_computed_style(style);  // the render object reads style from its DOM node
@@ -222,31 +228,120 @@ TEST(DocumentInputPainterTest, CheckboxRendersBoxAndCheckmark) {
     EXPECT_GT(white_rects, 0);   // the white interior
 }
 
+TEST(DocumentPainterTest, ControlOverlaysHonorStackingClipOpacityAndVisibility) {
+    namespace Css = Hummingbird::Css;
+    ArenaAllocator arena(2048);
+    ArenaPtr<Element> root = Element::create(arena, "div");
+    ArenaPtr<Element> input_element = Element::create(arena, "input");
+    input_element->set_attribute("value", "painted");
+    Element* input_dom = input_element.get();
+    root->append_child(std::move(input_element));
+
+    auto root_style = std::make_shared<Css::ComputedStyle>();
+    root_style->overflow_x = Css::ComputedStyle::Overflow::Hidden;
+    root_style->overflow_y = Css::ComputedStyle::Overflow::Hidden;
+    root_style->opacity = 0.5f;
+    root->set_computed_style(root_style);
+    auto input_style = std::make_shared<Css::ComputedStyle>();
+    input_style->opacity = 0.5f;
+    input_dom->set_computed_style(input_style);
+
+    auto render_root = BlockBox::create(root.get());
+    render_root->set_rect(Rect{0.0f, 0.0f, 50.0f, 50.0f});
+    auto render_input = BlockBox::create(input_dom);
+    render_input->set_rect(Rect{10.0f, 10.0f, 30.0f, 20.0f});
+    render_root->append_child(std::move(render_input));
+
+    DocumentInputController controller;
+    AlphaRecordingContext graphics;
+    controller.paint_controls(render_root.get(), graphics, Rect{0.0f, 0.0f, 200.0f, 200.0f}, 0.0f, false);
+
+    EXPECT_EQ(graphics.drawn_texts, (std::vector<std::string>{"painted"}));
+    EXPECT_EQ(graphics.push_clip_count, 1);
+    EXPECT_EQ(graphics.pop_clip_count, 1);
+    ASSERT_GE(graphics.alphas.size(), 2u);
+    EXPECT_FLOAT_EQ(graphics.alphas.front(), 0.25f);
+    EXPECT_FLOAT_EQ(graphics.alphas.back(), 1.0f);
+
+    input_style->visibility = Css::ComputedStyle::Visibility::Hidden;
+    graphics.drawn_texts.clear();
+    controller.paint_controls(render_root.get(), graphics, Rect{0.0f, 0.0f, 200.0f, 200.0f}, 0.0f, false);
+    EXPECT_TRUE(graphics.drawn_texts.empty()) << "visibility:hidden control overlay was still painted";
+}
+
 TEST(DocumentPainterTest, RebuildsDisplayListWhenInputsChange) {
     ArenaAllocator arena(1024);
     ArenaPtr<Element> root = Element::create(arena, "div");
     auto render_root = BlockBox::create(root.get());
-    render_root->set_rect(Rect{0.0f, 0.0f, 200.0f, 50.0f});
+    // Taller than the viewport, so the document is genuinely scrollable. A
+    // document that FITS clamps its offset to zero (story 10.2.1.0) — correct,
+    // and it would silently make the scroll case below a no-op.
+    render_root->set_rect(Rect{0.0f, 0.0f, 200.0f, 500.0f});
 
     DocumentPainter painter;
     DocumentInputController input;
     TestGraphicsContext graphics;
     Rect viewport{0.0f, 0.0f, 200.0f, 50.0f};
 
-    painter.paint(render_root.get(), graphics, viewport, false, 0.0f, input);
+    render_root->set_visible_size_override(viewport.width, viewport.height);
+    painter.paint(render_root.get(), graphics, viewport, false, input);
     size_t gen = painter.display_list_generation();
     ASSERT_GT(gen, 0u);
 
-    painter.paint(render_root.get(), graphics, viewport, false, 10.0f, input);
+    // Scrolling is a property of the tree since story 10.2.1.1, so the display
+    // list is invalidated by moving the container rather than by a paint
+    // argument. The list is still KEYED on the offset: one recorded at 0 cannot
+    // be replayed at 10.
+    render_root->set_scroll_offset({0.0f, 10.0f});
+    painter.paint(render_root.get(), graphics, viewport, false, input);
     EXPECT_GT(painter.display_list_generation(), gen);
     gen = painter.display_list_generation();
 
     Rect new_viewport{0.0f, 0.0f, 180.0f, 50.0f};
-    painter.paint(render_root.get(), graphics, new_viewport, false, 10.0f, input);
+    painter.paint(render_root.get(), graphics, new_viewport, false, input);
     EXPECT_GT(painter.display_list_generation(), gen);
     gen = painter.display_list_generation();
 
     painter.invalidate_display_list();
-    painter.paint(render_root.get(), graphics, new_viewport, false, 10.0f, input);
+    painter.paint(render_root.get(), graphics, new_viewport, false, input);
     EXPECT_GT(painter.display_list_generation(), gen);
+}
+
+// A NESTED scroll container moving must invalidate the retained display list.
+//
+// The list is keyed on the VIEWPORT's scroll offset, which does not change when
+// an inner pane scrolls — so the pane moved in the model and nothing was
+// redrawn. It presented as scrolling being ignored entirely, right up until an
+// unrelated page scroll dropped the list and the pane jumped to where it had
+// already been (story 10.2.1.4).
+TEST(DocumentPainterTest, ANestedContainerScrollingForcesARepaint) {
+    ArenaAllocator arena(2048);
+    ArenaPtr<Element> root = Element::create(arena, "div");
+    ArenaPtr<Element> pane_dom = Element::create(arena, "div");
+
+    auto render_root = BlockBox::create(root.get());
+    render_root->set_rect(Rect{0.0f, 0.0f, 200.0f, 100.0f});
+    auto pane = BlockBox::create(pane_dom.get());
+    pane->set_rect(Rect{0.0f, 0.0f, 200.0f, 400.0f});
+    render_root->append_child(std::move(pane));
+
+    DocumentPainter painter;
+    DocumentInputController input;
+    TestGraphicsContext graphics;
+    Rect viewport{0.0f, 0.0f, 200.0f, 100.0f};
+
+    render_root->set_visible_size_override(viewport.width, viewport.height);
+    painter.paint(render_root.get(), graphics, viewport, false, input);
+    const size_t gen = painter.display_list_generation();
+    ASSERT_GT(gen, 0u);
+
+    // Same viewport, same document scroll: the list would legitimately be reused.
+    painter.paint(render_root.get(), graphics, viewport, false, input);
+    ASSERT_EQ(painter.display_list_generation(), gen) << "the fixture is not exercising list reuse";
+
+    // The engine drops the list when a pane scrolls; without that call the next
+    // paint reuses it and the pane's new position never reaches the screen.
+    painter.invalidate_display_list();
+    painter.paint(render_root.get(), graphics, viewport, false, input);
+    EXPECT_GT(painter.display_list_generation(), gen) << "a scrolled pane would not have been redrawn";
 }

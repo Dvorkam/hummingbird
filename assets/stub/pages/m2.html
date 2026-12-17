@@ -22,6 +22,8 @@
       .selector-demo .title { color: #cc0033; }
       .selector-demo > .direct-child { background-color: #fff3d6; }
       .var-demo { color: var(--brand); background-color: var(--panel, #444); padding: 4px; }
+      :root { --root-ink: #2a3aa0; }
+      .root-demo { color: var(--root-ink); }
       .external-demo { color: #cc0000; }
 
       .border-style-demo { border: 3px outset #5b3a12; padding: 6px; }
@@ -70,6 +72,15 @@
       <div class="section">
         <h2>Custom properties</h2>
         <p class="var-demo">Colors come from <code>var(--brand)</code> and <code>var(--panel)</code>.</p>
+        <p class="root-demo">This line's colour comes from a <code>:root</code> custom property.</p>
+        <p class="note"><strong>Added in M10.</strong> <code>:root</code> is a real pseudo-class matching the
+        document element. It used to work only by accident &mdash; a selector could not begin with <code>:</code>,
+        so the parser's recovery path ate the colon and <code>root</code> parsed as a <em>tag</em> selector, which
+        happened to match an internal wrapper element of the same name.</p>
+        <p class="note">Also new: a selector this engine cannot evaluate now matches <strong>nothing</strong>, as
+        CSS requires. Rules like <code>div:first-child</code>, <code>a:not(.x)</code> and <code>p::before</code>
+        are dropped and logged, where before the unsupported part was discarded and the rest of the rule applied
+        &mdash; so they matched <em>more</em> than the author wrote.</p>
       </div>
 
       <div class="section">

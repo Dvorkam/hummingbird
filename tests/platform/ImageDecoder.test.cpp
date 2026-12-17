@@ -1,10 +1,17 @@
 #include <gtest/gtest.h>
 
+#include <cctype>
+#include <filesystem>
+#include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
+#include <vector>
 
 #include "core/platform_api/IImageDecoder.h"
 #include "core/platform_api/ImageDecoderFactory.h"
+#include "platform/decoders/SvgImageDecoder.h"
+#include "test_utils/SvgLocalFileProbe.h"
 
 namespace {
 std::string to_bytes(const unsigned char* data, size_t size) {
@@ -25,12 +32,7 @@ void expect_decodes(const unsigned char* data, size_t size) {
     EXPECT_FALSE(bitmap->pixels.empty());
 }
 
-constexpr unsigned char kPngData[] = {
-    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00,
-    0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4, 0x89, 0x00, 0x00, 0x00,
-    0x0d, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0xf8, 0xcf, 0xc0, 0xf0, 0x1f, 0x00, 0x05, 0x00, 0x01, 0xff,
-    0x89, 0x99, 0x3d, 0x1d, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
-};
+using Hummingbird::Test::kRedPixelPng;
 
 constexpr unsigned char kGifData[] = {
     0x47, 0x49, 0x46, 0x38, 0x37, 0x61, 0x01, 0x00, 0x01, 0x00, 0x81, 0x00, 0x00, 0xff, 0x00,
@@ -87,7 +89,7 @@ constexpr char kSvgData[] =
 }  // namespace
 
 TEST(ImageDecoderTest, DecodesPngFixture) {
-    expect_decodes(kPngData, sizeof(kPngData));
+    expect_decodes(kRedPixelPng, sizeof(kRedPixelPng));
 }
 
 TEST(ImageDecoderTest, DecodesGifFixture) {
@@ -152,4 +154,172 @@ TEST(ImageDecoderTest, AnHtmlPageContainingInlineSvgIsNotDecodedAsAnImage) {
     ASSERT_NE(decoder, nullptr);
     EXPECT_FALSE(decoder->decode(std::string_view(html)).has_value())
         << "an HTML document must not be decoded as an SVG image";
+}
+
+// --- T-SVG-IMAGE-LOCAL-FILE-1: an SVG must not paint a local file -----------
+//
+// lunasvg opens any `<image href>` that is not `data:` with fopen. These tests
+// put a real red PNG on disk and point SVG hrefs at it in every form fopen
+// accepts; with the guard removed, each of them paints red.
+namespace {
+using Hummingbird::Platform::SvgImageDecoder;
+using Hummingbird::Test::has_opaque_pixel;
+using Hummingbird::Test::kRedPixelPngDataUrl;
+using Hummingbird::Test::LocalPngProbe;
+using Hummingbird::Test::svg_with_image;
+
+std::optional<Hummingbird::ImageBitmap> decode_svg(std::string_view svg) {
+    auto decoder = Hummingbird::create_image_decoder();
+    if (!decoder) {
+        return std::nullopt;
+    }
+    return decoder->decode(svg);
+}
+
+std::string quoted_href(std::string_view value) {
+    return "href=\"" + std::string(value) + "\"";
+}
+
+// `&#NN;` for the first byte: the path exists only after entity decoding,
+// which lunasvg does before it opens the file.
+std::string entity_encode_first(std::string_view value) {
+    return "&#" + std::to_string(static_cast<unsigned char>(value.front())) + ";" + std::string(value.substr(1));
+}
+
+bool contains_href_ci(std::string markup) {
+    for (char& ch : markup) {
+        ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    }
+    return markup.find("href") != std::string::npos;
+}
+
+void expect_paints_nothing(const std::string& svg, std::string_view label) {
+    const auto bitmap = decode_svg(svg);
+    ASSERT_TRUE(bitmap.has_value()) << label << ": the SVG itself must still decode\n" << svg;
+    EXPECT_FALSE(has_opaque_pixel(*bitmap)) << label << ": the local file was read and painted\n" << svg;
+}
+}  // namespace
+
+// The positive control every blocked case below is measured against: the same
+// red pixel delivered as `data:` must still paint.
+TEST(SvgLocalFileTest, ADataImageStillPaints) {
+    const std::vector<std::string> attributes = {quoted_href(kRedPixelPngDataUrl),
+                                                 "xlink:href='" + std::string(kRedPixelPngDataUrl) + "'"};
+    for (const auto& attribute : attributes) {
+        const auto bitmap = decode_svg(svg_with_image(attribute));
+        ASSERT_TRUE(bitmap.has_value()) << attribute;
+        EXPECT_TRUE(has_opaque_pixel(*bitmap)) << "a data: image must still paint: " << attribute;
+    }
+}
+
+TEST(SvgLocalFileTest, AnAbsoluteLocalPathPaintsNothing) {
+    const LocalPngProbe probe(std::filesystem::temp_directory_path() / "hb-svg-local-file-probe.png");
+    ASSERT_TRUE(probe.written());
+    const std::string generic = probe.path().generic_string();
+    const std::string native = probe.path().string();
+
+    const std::vector<std::pair<std::string, std::string>> cases = {
+        {"forward slashes", quoted_href(generic)},
+        {"native separators", quoted_href(native)},
+        {"xlink:href", "xlink:" + quoted_href(generic)},
+        {"whitespace around =", "href \n=\t'" + generic + "'"},
+        {"entity-encoded", quoted_href(entity_encode_first(generic))},
+#ifdef _WIN32
+        // The Win32 device-path prefix: the UNC-shaped form fopen can always
+        // open (a real \\server\share needs a reachable share).
+        {"device-path prefix", quoted_href("\\\\?\\" + native)},
+#endif
+    };
+    for (const auto& [label, attribute] : cases) {
+        expect_paints_nothing(svg_with_image(attribute), label);
+    }
+}
+
+TEST(SvgLocalFileTest, ARelativeLocalPathPaintsNothing) {
+    // lunasvg resolves a relative href against the process working directory.
+    const LocalPngProbe probe(std::filesystem::current_path() / "hb-svg-relative-probe.png");
+    ASSERT_TRUE(probe.written());
+    expect_paints_nothing(svg_with_image(quoted_href("hb-svg-relative-probe.png")), "bare name");
+    expect_paints_nothing(svg_with_image(quoted_href("./hb-svg-relative-probe.png")), "dot-relative");
+}
+
+// A look-alike `href='` inside a comment or another attribute's value, whose
+// would-be value (up to the next `'`) spans the real attribute, must not make
+// the scan skip that real attribute.
+TEST(SvgLocalFileTest, LookAlikeHrefTextCannotHideARealOne) {
+    const LocalPngProbe probe(std::filesystem::temp_directory_path() / "hb-svg-local-file-probe-2.png");
+    ASSERT_TRUE(probe.written());
+    const std::string path = probe.path().generic_string();
+    const std::string svg_open = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"4\" height=\"4\">";
+    expect_paints_nothing(
+        svg_open + "<!-- href='--><image width=\"4\" height=\"4\" href=\"" + path + "\"/><!-- ' --></svg>",
+        "spanned from a comment");
+    expect_paints_nothing(
+        svg_open + "<image class=\"href='\" width=\"4\" height=\"4\" href=\"" + path + "\" data-x=\"'\"/></svg>",
+        "spanned from another attribute's value");
+}
+
+// The rule itself, including the forms fopen happens not to open on this
+// machine (URLs, a real UNC share) and the casing lunasvg ignores today: the
+// guard must rely on neither.
+TEST(SvgLocalFileTest, ScrubBlocksEveryHrefThatIsNotDataOrAFragment) {
+    const std::vector<std::string> blocked = {
+        quoted_href("C:/Users/someone/secret.png"),
+        quoted_href("C:\\Users\\someone\\secret.png"),
+        quoted_href("/etc/passwd"),
+        quoted_href("secret.png"),
+        quoted_href("../../secret.png"),
+        quoted_href("file:///C:/Users/someone/secret.png"),
+        quoted_href("\\\\attacker\\share\\x.png"),
+        quoted_href("//attacker/share/x.png"),
+        quoted_href("\\\\?\\C:\\secret.png"),
+        quoted_href("http://example.com/x.png"),
+        quoted_href("https://example.com/x.png"),
+        "HREF=\"C:/secret.png\"",
+        "xlink:HRef=\"C:/secret.png\"",
+        "href \r\n=\f '/etc/passwd'",
+        quoted_href("&#67;:/secret.png"),
+        quoted_href("&#100;ata:image/png;base64,AAAA"),  // fail closed: data: only after entity decoding
+        quoted_href(" data:image/png;base64,AAAA"),      // lunasvg's <image> would fopen(" data:...")
+        quoted_href("DATA:image/png;base64,AAAA"),       // lunasvg's data: test is case-sensitive
+        quoted_href("#a/../../secret.png"),
+        quoted_href("#C:secret.png"),
+        quoted_href("#&#47;secret.png"),
+        quoted_href("#\\\\attacker\\share"),
+        quoted_href(""),
+    };
+    for (const auto& attribute : blocked) {
+        const auto scrub = SvgImageDecoder::scrub_external_references(svg_with_image(attribute));
+        EXPECT_EQ(scrub.blocked, 1u) << attribute;
+        EXPECT_FALSE(contains_href_ci(scrub.markup)) << "lunasvg would still see an href: " << scrub.markup;
+    }
+}
+
+TEST(SvgLocalFileTest, ScrubKeepsDataAndFragmentReferences) {
+    const std::vector<std::string> kept = {
+        quoted_href(kRedPixelPngDataUrl),
+        "xlink:href='data:,x'",
+        quoted_href("#icon"),
+        "xlink:href=\"#grad-1.a_b\"",
+        "class=\"hrefs-are-fine-in-other-names\"",
+    };
+    for (const auto& attribute : kept) {
+        const std::string svg = svg_with_image(attribute);
+        const auto scrub = SvgImageDecoder::scrub_external_references(svg);
+        EXPECT_EQ(scrub.blocked, 0u) << attribute;
+        EXPECT_EQ(scrub.markup, svg);
+    }
+}
+
+// `<use>` follows only same-document references, and those must keep working.
+TEST(SvgLocalFileTest, AUseFragmentReferenceStillPaints) {
+    for (const std::string name : {"href", "xlink:href"}) {
+        const std::string svg =
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" "
+            "width=\"4\" height=\"4\"><defs><rect id=\"r\" width=\"4\" height=\"4\" fill=\"red\"/></defs><use " +
+            name + "=\"#r\"/></svg>";
+        const auto bitmap = decode_svg(svg);
+        ASSERT_TRUE(bitmap.has_value()) << name;
+        EXPECT_TRUE(has_opaque_pixel(*bitmap)) << name << "=\"#r\" must still paint the referenced rect";
+    }
 }

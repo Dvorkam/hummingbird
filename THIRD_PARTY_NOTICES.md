@@ -17,6 +17,20 @@ This document lists third-party components used by Hummingbird and where their l
 - Public Suffix List conformance vectors (`tests/fixtures/public_suffix_tests.txt`,
   tests only) — dedicated to the public domain under CC0 1.0, per the file's own
   header. Vendored from the same upstream commit as the rule data.
+- HTML named character references (`src/html/HtmlEntityData.h`, generated) — part
+  of the HTML Standard, published by WHATWG under Creative Commons Attribution 4.0
+  International.
+  Source: <https://html.spec.whatwg.org/entities.json>, pinned to the content hash
+  recorded in the generated header and refreshed by
+  `scripts/update_html_entities.ps1`.
+  License text: <https://creativecommons.org/licenses/by/4.0/>
+- Unicode case mappings (`src/core/utils/UnicodeCaseData.h`, generated) — derived
+  from the Unicode Character Database (`UnicodeData.txt`, `SpecialCasing.txt`),
+  Unicode License v3.
+  Source: <https://www.unicode.org/Public/16.0.0/ucd/>, pinned to the version and
+  content hashes recorded in the generated header and refreshed by
+  `scripts/update_unicode_case.ps1`.
+  License text: <https://www.unicode.org/license.txt>
 
 ## Dependencies (via vcpkg)
 

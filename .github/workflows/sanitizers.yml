@@ -1,0 +1,101 @@
+name: Sanitizers
+
+# Runs the ordinary test suite under AddressSanitizer (T-CI-ASAN-LEG-1).
+#
+# **Not per-PR, on purpose.** The build is a full instrumented rebuild and the
+# suite runs several times slower, which is too much to put in front of every
+# push for a check whose value is finding *latent* faults rather than gating a
+# change. A nightly that a person reads beats a per-PR job people learn to skip.
+#
+# It runs in three situations:
+#   - nightly, to catch what accumulates;
+#   - on every push to master, so a merge that introduces a memory fault is
+#     named while the change is still fresh, and so a release is always cut from
+#     a master that has been through this;
+#   - on demand, for a change that touches the arena or document lifetime.
+#
+# **Deliberately NOT a gate inside `release.yml`.** The release workflow gates on
+# checks that are cheap and specific (the public suffix list is current); adding
+# a full instrumented build and test run there would add roughly twenty minutes
+# to every release to re-prove something the push-to-master run already proved.
+#
+# **Why it exists.** The DOM lives in a bump allocator, and an arena reset only
+# rewinds an offset — freed storage stays mapped and reads back plausible data.
+# A use-after-free of that shape is silently benign in a normal build and becomes
+# a real fault only under a different allocator, platform or memory pressure.
+# `DocumentPipeline::reset` must tear down scripting BEFORE the DOM arena, and
+# reversing those two lines was verified to make **no test fail out of 1121**.
+#
+# Note the arena is annotated with ASan's poisoning API (`ArenaAllocator.cpp`).
+# Without it this job would pass with that invariant reversed — a bump allocator
+# is a sanitizer blind spot, because the one big buffer stays live and every
+# stale pointer into it looks valid. That was measured, not assumed.
+
+on:
+  schedule:
+    # Nightly, offset from the public-suffix refresh so the two do not contend.
+    - cron: "43 3 * * *"
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  asan:
+    name: AddressSanitizer (Linux)
+    runs-on: ubuntu-latest
+
+    env:
+      VCPKG_DEFAULT_BINARY_CACHE: ${{ github.workspace }}/.vcpkg/bincache
+      VCPKG_BINARY_SOURCES: clear;files,${{ github.workspace }}/.vcpkg/bincache,readwrite
+      # Leak detection is Linux-only, which is half of why this leg runs here.
+      # `detect_container_overflow` is off because the vcpkg dependencies are not
+      # instrumented, and mixing annotated and unannotated STL across that
+      # boundary reports overflows that are not real.
+      ASAN_OPTIONS: detect_leaks=1:detect_container_overflow=0:abort_on_error=1
+      UBSAN_OPTIONS: print_stacktrace=1
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+
+      - name: Cache vcpkg (downloads + binary cache)
+        uses: actions/cache@v4
+        with:
+          path: |
+            .vcpkg/bincache
+          key: vcpkg-asan-${{ runner.os }}-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json') }}
+          restore-keys: |
+            vcpkg-asan-${{ runner.os }}-
+            vcpkg-${{ runner.os }}-
+
+      - name: Setup build deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential ninja-build \
+            libx11-dev libxft-dev libxext-dev \
+            xvfb \
+            autoconf autoconf-archive automake libtool libltdl-dev
+
+      - name: Setup vcpkg
+        uses: lukka/run-vcpkg@v11
+        with:
+          vcpkgJsonGlob: "vcpkg.json"
+
+      - name: CMake Configure
+        uses: lukka/run-cmake@v10
+        with:
+          configurePreset: "ninja-multi-vcpkg"
+          configurePresetAdditionalArgs: "['-DCMAKE_BUILD_TYPE=Release', '-DHB_ENABLE_ASAN=ON']"
+
+      - name: Build
+        run: cmake --build --preset ninja-multi-vcpkg --config Release
+
+      # The smoke test is left off: it opens a window, and this job's subject is
+      # memory lifetime, not the platform layer.
+      - name: Test under ASan + UBSan
+        run: xvfb-run ctest --preset ninja-multi-vcpkg --output-on-failure -C Release

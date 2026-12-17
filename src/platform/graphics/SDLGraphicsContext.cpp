@@ -1,6 +1,7 @@
 #include "platform/graphics/SDLGraphicsContext.h"
 
 #include <SDL_blendmode.h>
+#include <SDL_error.h>
 #include <SDL_pixels.h>
 #include <SDL_rect.h>
 #include <SDL_render.h>
@@ -24,8 +25,10 @@
 #include <cstring>
 #include <functional>
 #include <ostream>
+#include <utility>
 #include <vector>
 
+#include "core/GraphicsTypes.h"
 #include "core/platform_api/IImageDecoder.h"
 #include "core/utils/AssetPath.h"
 #include "core/utils/Log.h"
@@ -36,6 +39,29 @@
 namespace Hummingbird::Platform {
 
 namespace {
+
+// The face a text run asked for, or the bundled default when that one cannot be
+// loaded: missing, refused by AssetPath, or not a font (a web font whose
+// download was an HTML error page). Chrome falls back the same way; before
+// this, such text measured zero wide and painted nothing
+// (T-FONT-FAILED-LOAD-FALLBACK-1). Measuring and drawing both come through
+// here, so the width layout reserves is the width of the face that paints.
+// `path` is the file actually used (the text cache keys on it).
+struct LoadedFont {
+    const FontSetup* setup = nullptr;
+    const std::string* path = nullptr;
+};
+
+LoadedFont load_text_font(const TextStyle& style) {
+    auto& cache = Blend2DFontCache::instance();
+    const std::string& requested = Hummingbird::Core::Utils::resolve_asset_path_string(style.font_path);
+    if (const FontSetup* setup = cache.get_or_load(requested, style.font_size)) {
+        return {setup, &requested};
+    }
+    const std::string& fallback =
+        Hummingbird::Core::Utils::resolve_asset_path_string(style.monospace ? kDefaultMonospaceFont : kDefaultSansFont);
+    return {cache.get_or_load(fallback, style.font_size), &fallback};
+}
 
 // Warns once per codepoint when the shaped text falls back to the missing
 // glyph (tofu), so font-coverage gaps surface in logs instead of only pixels.
@@ -161,7 +187,7 @@ SDLGraphicsContext::SDLGraphicsContext(SDL_Renderer* renderer) : m_renderer(rend
     }
 }
 
-SDLGraphicsContext::~SDLGraphicsContext() {
+void SDLGraphicsContext::release_gpu_resources() {
     clear_image_caches();
     clear_text_caches();
     if (document_cache_) {
@@ -170,6 +196,16 @@ SDLGraphicsContext::~SDLGraphicsContext() {
         document_cache_width_ = 0;
         document_cache_height_ = 0;
     }
+    // Every texture is gone; forget the renderer so a later destructor cannot
+    // try again against a device that may no longer exist.
+    m_renderer = nullptr;
+}
+
+SDLGraphicsContext::~SDLGraphicsContext() {
+    // Safe to repeat: release_gpu_resources clears the caches and drops the
+    // renderer, so this is a no-op when the application released properly and a
+    // last resort when it did not.
+    release_gpu_resources();
 }
 
 void SDLGraphicsContext::set_viewport(const Hummingbird::Layout::Rect& viewport) {
@@ -199,14 +235,8 @@ void SDLGraphicsContext::present() {
 
 void SDLGraphicsContext::fill_rect(const Hummingbird::Layout::Rect& rect, const Color& color) {
     if (m_renderer) {
-        // Simple viewport cull
-        if (m_viewport.width > 0 && m_viewport.height > 0) {
-            if (rect.y + rect.height < m_viewport.y || rect.y > m_viewport.y + m_viewport.height) {
-                return;
-            }
-            if (rect.x + rect.width < m_viewport.x || rect.x > m_viewport.x + m_viewport.width) {
-                return;
-            }
+        if (is_outside_viewport(m_viewport, rect.x, rect.y, rect.width, rect.height)) {
+            return;
         }
         SDL_SetRenderDrawColor(m_renderer, color.r, color.g, color.b, apply_global_alpha(color.a, global_alpha_));
         SDL_Rect sdl_rect = {(int)rect.x, (int)rect.y, (int)rect.width, (int)rect.height};
@@ -289,13 +319,20 @@ SDLGraphicsContext::ImageCache& SDLGraphicsContext::current_image_cache() {
 }
 
 bool SDLGraphicsContext::should_cache_image(const Hummingbird::Layout::Rect& dest) const {
+    return is_cacheable_draw(dest, image_cache_margin_factor_);
+}
+
+// Caching is per owner (a tab), never for owner 0 (the chrome), and only for
+// draws within `margin_factor` viewport-heights of the visible area, so a long
+// page's offscreen content does not evict what is on screen.
+bool SDLGraphicsContext::is_cacheable_draw(const Hummingbird::Layout::Rect& dest, float margin_factor) const {
     if (text_cache_owner_ == 0) {
         return false;
     }
     if (m_viewport.width <= 0.0f || m_viewport.height <= 0.0f) {
         return true;
     }
-    const float margin = m_viewport.height * image_cache_margin_factor_;
+    const float margin = m_viewport.height * margin_factor;
     Hummingbird::Layout::Rect expanded{m_viewport.x, m_viewport.y - margin, m_viewport.width,
                                        m_viewport.height + margin * 2.0f};
     return !is_outside_viewport(expanded, dest.x, dest.y, dest.width, dest.height);
@@ -335,16 +372,7 @@ SDLGraphicsContext::TextCache& SDLGraphicsContext::current_text_cache() {
 }
 
 bool SDLGraphicsContext::should_cache_text(const Hummingbird::Layout::Rect& dest) const {
-    if (text_cache_owner_ == 0) {
-        return false;
-    }
-    if (m_viewport.width <= 0.0f || m_viewport.height <= 0.0f) {
-        return true;
-    }
-    const float margin = m_viewport.height * text_cache_margin_factor_;
-    Hummingbird::Layout::Rect expanded{m_viewport.x, m_viewport.y - margin, m_viewport.width,
-                                       m_viewport.height + margin * 2.0f};
-    return !is_outside_viewport(expanded, dest.x, dest.y, dest.width, dest.height);
+    return is_cacheable_draw(dest, text_cache_margin_factor_);
 }
 
 void SDLGraphicsContext::evict_text_cache(TextCache& cache) {
@@ -415,17 +443,16 @@ void SDLGraphicsContext::draw_image_impl(const ImageBitmap& image, const Humming
 
     const size_t entry_bytes =
         static_cast<size_t>(image.width) * static_cast<size_t>(image.height) * sizeof(std::uint32_t);
-    const bool cache_allowed =
-        should_cache_image(dest) && entry_bytes <= image_cache_max_entry_bytes_ && text_cache_owner_ != 0;
+    const bool cache_allowed = should_cache_image(dest) && entry_bytes <= image_cache_max_entry_bytes_;
 
     ImageCache* cache = nullptr;
     ImageCacheKey key;
     if (cache_allowed) {
         cache = &current_image_cache();
         key.ref = ref;
-        // Only key on the address for caller-owned bitmaps; a resource-backed
-        // one is identified by its ref, whose slot cannot be recycled.
-        key.image = ref.valid() ? nullptr : &image;
+        // Always the resolved bitmap too: an animated resource resolves to a
+        // different frame under the same ref (see ImageCacheKey).
+        key.image = &image;
         key.width = image.width;
         key.height = image.height;
         key.format = image.format;
@@ -538,9 +565,10 @@ void SDLGraphicsContext::draw_text_with_metrics(const std::string& text, float x
     }
     if (is_outside_viewport(m_viewport, x, y, target_width, target_height)) return;
 
-    const std::string& resolved_font = Hummingbird::Core::Utils::resolve_asset_path_string(style.font_path);
-    const FontSetup* font_setup = Blend2DFontCache::instance().get_or_load(resolved_font, style.font_size, false);
+    const LoadedFont loaded = load_text_font(style);
+    const FontSetup* font_setup = loaded.setup;
     if (!font_setup) return;
+    const std::string& resolved_font = *loaded.path;
 
     SDL_Texture* texture = nullptr;
     bool cached = false;
@@ -611,9 +639,10 @@ TextMetrics SDLGraphicsContext::measure_text(const std::string& text, const Text
         return {};
     }
 
-    const std::string& resolved_font = Hummingbird::Core::Utils::resolve_asset_path_string(style.font_path);
-    const FontSetup* font_setup = Blend2DFontCache::instance().get_or_load(resolved_font, style.font_size, true);
+    const LoadedFont loaded = load_text_font(style);
+    const FontSetup* font_setup = loaded.setup;
     if (!font_setup) return {0, 0};
+    const std::string& resolved_font = *loaded.path;
 
     BLGlyphBuffer glyphBuffer;
     glyphBuffer.setUtf8Text(text.c_str());
@@ -653,6 +682,31 @@ TextMetrics SDLGraphicsContext::measure_text(const std::string& text, const Text
 
 void SDLGraphicsContext::set_text_cache_owner(std::uint64_t owner_id) {
     text_cache_owner_ = owner_id;
+}
+
+bool SDLGraphicsContext::read_pixels(ImageBitmap& out) {
+    if (!m_renderer) return false;
+    int width = 0;
+    int height = 0;
+    if (SDL_GetRendererOutputSize(m_renderer, &width, &height) != 0 || width <= 0 || height <= 0) {
+        HB_LOG_WARN("[platform] read_pixels: no output size: " << SDL_GetError());
+        return false;
+    }
+    ImageBitmap bitmap;
+    bitmap.width = width;
+    bitmap.height = height;
+    bitmap.stride = width * 4;
+    bitmap.format = PixelFormat::BGRA32;
+    bitmap.pixels.resize(static_cast<size_t>(bitmap.stride) * static_cast<size_t>(height));
+    // A null rect reads the whole output, not the clip rect set_viewport left
+    // behind. The conversion to BGRA32 fills alpha with 255 when the target
+    // has none, which is what a screenshot of an opaque page should carry.
+    if (SDL_RenderReadPixels(m_renderer, nullptr, SDL_PIXELFORMAT_BGRA32, bitmap.pixels.data(), bitmap.stride) != 0) {
+        HB_LOG_WARN("[platform] SDL_RenderReadPixels failed: " << SDL_GetError());
+        return false;
+    }
+    out = std::move(bitmap);
+    return true;
 }
 
 bool SDLGraphicsContext::begin_document_cache(const Hummingbird::Layout::Rect& viewport) {

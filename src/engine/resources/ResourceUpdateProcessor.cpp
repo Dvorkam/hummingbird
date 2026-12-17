@@ -49,7 +49,9 @@ bool handle_image_decode(ResourceLoader::PendingResourceUpdate& update, Resource
 
 void handle_failed_update(const ResourceLoader::PendingResourceUpdate& update, ResourceStore& store) {
     // A filtered request is not a failure (story 9.4.1). It arrives here because
-    // it produced no body, which is the only thing `success` means — but routing
+    // it produced no usable response (for a subresource `success` means no
+    // transport error, an ok status unless the type is an image, and a body:
+    // ResourceRequestPlanning::is_successful_response) — but routing
     // it to Failed would put a deliberately blocked tracker on the same footing
     // as a server that went down, and everything downstream reads Failed as
     // "something went wrong".

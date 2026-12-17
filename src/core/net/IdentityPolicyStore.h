@@ -28,7 +28,8 @@ public:
     size_t compatibility_count() const { return compatibility_origins_.size(); }
 
     // --- persistence --------------------------------------------------------
-    // HB_IDENTITY_FILE if set, else a file under the profile config dir.
+    // HB_IDENTITY_FILE if set, else identity.tsv in the per-user profile folder
+    // (core/utils/ProfilePath.h); empty when there is no profile.
     static std::filesystem::path default_path();
 
     // Writes every Compatibility origin, replacing the file. Best-effort.

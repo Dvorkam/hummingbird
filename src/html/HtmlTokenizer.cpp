@@ -87,6 +87,11 @@ Token Tokenizer::emit_tag(bool is_end_tag, bool self_closing, std::string_view t
     return Token{TokenType::StartTag, start};
 }
 
+Token Tokenizer::emit_less_than_as_text() const {
+    // Called in the tag-open state, after handle_data_state consumed the '<'.
+    return Token{TokenType::CharacterData, CharacterDataToken{m_input.substr(m_pos - 1, 1)}};
+}
+
 Token Tokenizer::emit_character_data() {
     size_t start = m_pos;
     while (!eof() && peek_char() != '<') {
@@ -121,22 +126,18 @@ bool Tokenizer::handle_tag_open_state(Token& out) {
         m_state = State::Data;
         return false;
     }
-    const size_t tag_start = m_pos;
-    std::string_view tag_name;
-    parse_tag_name(tag_name);
-    if (tag_name.empty()) {
-        size_t end = m_input.find('>', tag_start);
-        const size_t start = tag_start > 0 ? tag_start - 1 : 0;
-        size_t end_pos = m_input.size();
-        if (end != std::string_view::npos) {
-            end_pos = end + 1;
-        }
-        m_pos = end_pos;
-        std::string_view text = m_input.substr(start, end_pos - start);
+    // Only an ASCII letter starts a tag name (spec "tag open state"). Anything
+    // else emits the '<' as text and reconsumes in the data state. This used to
+    // accept any alphanumeric and, failing that, swallow everything up to the
+    // next '>' as text: `1<2` opened an element named "2", and `x < y <b>z</b>`
+    // printed "<b>" literally and lost the bold.
+    if (!Utils::is_ascii_alpha(peek_char())) {
         m_state = State::Data;
-        out = Token{TokenType::CharacterData, CharacterDataToken{std::string_view{text}}};
+        out = emit_less_than_as_text();
         return true;
     }
+    std::string_view tag_name;
+    parse_tag_name(tag_name);
     std::vector<Attribute> attrs;
     attrs.reserve(8);
     parse_attributes(attrs);
@@ -259,6 +260,13 @@ Token Tokenizer::next_token() {
                 m_state = State::Data;
                 break;
         }
+    }
+    // A document ending in "<" or "</" keeps those characters as text, per the
+    // spec's EOF handling in the two tag-open states; they used to vanish.
+    if (m_state == State::TagOpen || m_state == State::EndTagOpen) {
+        const size_t length = m_state == State::TagOpen ? 1 : 2;
+        m_state = State::Data;
+        return Token{TokenType::CharacterData, CharacterDataToken{m_input.substr(m_input.size() - length, length)}};
     }
     return Token{TokenType::EndOfFile, EndOfFileToken{}};
 }

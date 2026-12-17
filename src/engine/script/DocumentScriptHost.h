@@ -6,6 +6,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -13,11 +14,16 @@
 #include "core/net/StorageArea.h"
 #include "core/platform_api/IScriptHost.h"
 #include "core/platform_api/ScriptFetch.h"
+#include "layout/geometry/Geometry.h"
 
 namespace Hummingbird::DOM {
 class Element;
 class Node;
 }  // namespace Hummingbird::DOM
+
+namespace Hummingbird::Layout {
+class RenderObject;
+}  // namespace Hummingbird::Layout
 
 namespace Hummingbird::Engine {
 
@@ -112,6 +118,23 @@ public:
     void set_disabled(DOM::Node* node, bool disabled) override;
     void set_focused(DOM::Node* node, bool focused) override;
 
+    ScrollMetrics scroll_metrics(DOM::Node* node) override;
+    void set_scroll_position(DOM::Node* node, float left, float top) override;
+    void scroll_into_view(DOM::Node* node) override;
+
+    // The PAGE's scroll position is not the render root's — it lives in the
+    // Tab, because it has to survive render-tree rebuilds. Reads can come
+    // straight off the root box (it is synced from the Tab every frame), but a
+    // write has to go back the other way or the next sync overwrites it.
+    using ViewportScrollSink = std::function<void(Layout::Point)>;
+    void set_viewport_scroll_sink(ViewportScrollSink sink) { viewport_scroll_sink_ = std::move(sink); }
+
+    // The laid-out tree the geometry above is read from. Pushed by the pipeline
+    // after every layout rather than fetched on demand: a render tree is
+    // rebuilt wholesale, so a cached pointer would dangle, and pushing makes the
+    // one moment it changes the one moment the lookup cache is dropped.
+    void set_render_tree(Layout::RenderObject* root);
+
     std::string get_document_cookie() override;
     void set_document_cookie(std::string_view value) override;
 
@@ -137,6 +160,7 @@ public:
     DOM::Node* remove_child(DOM::Node* parent, DOM::Node* child) override;
     DOM::Node* replace_child(DOM::Node* parent, DOM::Node* new_child, DOM::Node* old_child) override;
 
+    bool is_connected(DOM::Node* node) override;
     DOM::Node* parent_node(DOM::Node* node) override;
     DOM::Node* first_child(DOM::Node* node) override;
     DOM::Node* last_child(DOM::Node* node) override;
@@ -164,8 +188,19 @@ private:
     // render tree never dereference a destroyed node (dom_arena_ownership.md).
     void detach_children(DOM::Node* node);
 
+    // The render object a DOM node was laid out into, or null. Walks the tree on
+    // a miss and remembers the answer: `el.scrollTop` in a loop is ordinary page
+    // code, and a tree walk per read would make it quadratic. The map is dropped
+    // wholesale by set_render_tree, which is the only moment it can go stale.
+    Layout::RenderObject* render_object_for(const DOM::Node* node);
+    bool is_viewport_scroll_target(DOM::Node* node);
+
     DOM::Node* root_ = nullptr;
     Core::ArenaAllocator* arena_ = nullptr;
+    Layout::RenderObject* render_root_ = nullptr;
+    ViewportScrollSink viewport_scroll_sink_;
+    std::unordered_map<const DOM::Node*, Layout::RenderObject*> render_lookup_;
+    bool render_lookup_built_ = false;
     bool mutated_ = false;
     int dispatch_depth_ = 0;  // >1 while a dispatch is nested inside another
     FocusSink focus_sink_;

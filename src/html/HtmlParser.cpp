@@ -7,6 +7,7 @@
 #include <utility>
 #include <variant>
 
+#include "core/dom/DomDepthLimit.h"
 #include "core/dom/DomFactory.h"
 #include "core/dom/Element.h"
 #include "core/dom/Text.h"
@@ -21,7 +22,8 @@
 
 namespace Hummingbird::Html {
 
-Parser::Parser(Core::ArenaAllocator& arena, std::string_view html) : m_tokenizer(html), m_arena(arena) {}
+Parser::Parser(Core::ArenaAllocator& arena, std::string_view html, Mode mode)
+    : m_tokenizer(html), m_arena(arena), m_mode(mode) {}
 
 Parser::Result Parser::parse() {
     m_style_blocks.clear();
@@ -30,6 +32,7 @@ Parser::Result Parser::parse() {
     m_unsupported_tags.clear();
     m_semantic_tags.clear();
     m_failed = false;
+    m_warned_depth_limit = false;
     auto root = DOM::DomFactory::create_element(m_arena, Hummingbird::Html::TagNames::Root);
     if (!root) {
         m_failed = true;
@@ -37,6 +40,12 @@ Parser::Result Parser::parse() {
     }
     ParseState state;
     state.open_elements.push_back(root.get());
+    if (m_mode == Mode::Document) {
+        build_skeleton(root.get(), state);
+        if (m_failed) {
+            return {};
+        }
+    }
 
     while (true) {
         if (m_failed) break;
@@ -44,6 +53,40 @@ Parser::Result Parser::parse() {
 
         if (token.type == TokenType::EndOfFile || token.type == TokenType::Error) {
             break;
+        }
+
+        if (!state.ignored_elements.empty()) {
+            if (token.type == TokenType::StartTag) {
+                const auto& tag = std::get<StartTagToken>(token.data);
+                std::string name = Core::Utils::to_lower(tag.name);
+                if (!TagMetadata::is_void_tag(name) && !tag.self_closing) {
+                    state.ignored_elements.push_back(std::move(name));
+                }
+            } else if (token.type == TokenType::EndTag) {
+                const std::string name = Core::Utils::to_lower(std::get<EndTagToken>(token.data).name);
+                bool closed_ignored = false;
+                for (size_t i = state.ignored_elements.size(); i-- > 0;) {
+                    if (state.ignored_elements[i] == name) {
+                        state.ignored_elements.resize(i);
+                        closed_ignored = true;
+                        break;
+                    }
+                }
+                if (!closed_ignored) {
+                    // Malformed markup may close an accepted ancestor before
+                    // closing the omitted start tag. Resume at that ancestor
+                    // instead of discarding every later sibling to EOF.
+                    for (DOM::Node* open : state.open_elements) {
+                        auto* element = dynamic_cast<DOM::Element*>(open);
+                        if (element && element->get_tag_name() == name) {
+                            state.ignored_elements.clear();
+                            handle_end_tag(std::get<EndTagToken>(token.data), state);
+                            break;
+                        }
+                    }
+                }
+            }
+            continue;
         }
 
         switch (token.type) {
@@ -82,7 +125,50 @@ Parser::Result Parser::parse() {
 
 void Parser::handle_start_tag(const StartTagToken& tag_data, ParseState& state) {
     std::string lowered_name = Core::Utils::to_lower(tag_data.name);
+    // <html>/<head>/<body> merge into the skeleton instead of being appended.
+    if (handle_skeleton_start_tag(tag_data, lowered_name, state)) {
+        return;
+    }
+    // A frameset document has NO body — the spec's "in frameset" mode replaces
+    // it. Leaving the synthesized body in place would make `document.body`
+    // return an empty body instead of the frameset, which reads as "this
+    // document has nothing in it" rather than "this is a different kind of
+    // document". Only valid while the body is still empty, which is exactly
+    // when a frameset is legal.
+    if (lowered_name == "frameset" && state.body_element && state.body_element->get_children().empty() &&
+        state.html_element) {
+        state.html_element->remove_child_node(state.body_element);
+        state.body_element = nullptr;
+        state.in_head_phase = false;
+        state.open_elements.resize(2);  // {root, html}
+    }
+    // Head-only content written before anything body-ish goes to head; anything
+    // else ends the head phase. This stands in for the spec's
+    // before-head/in-head/after-head insertion modes. Note the limit, since it
+    // IS a deviation: a <meta> written half-way down the body stays in the body,
+    // where the spec would also keep it, but a <title> there stays in the body
+    // too, where the spec would move it to head. Nothing reads title out of the
+    // tree (the parser collects it separately), so the divergence is inert —
+    // recorded rather than silently accepted.
+    //
+    // The insertion point is the body OR the head here: once a head-only tag
+    // has moved it into the head, the next ordinary start tag must move it back
+    // (the spec's "in head" -> "anything else": pop the head, insert the body,
+    // reprocess). Checking only the body case left every later element of a
+    // page that never writes <body> inside the display:none head, so the page
+    // painted nothing (T-HTML-IMPLIED-BODY-1).
+    const bool at_skeleton =
+        state.open_elements.back() == state.body_element || state.open_elements.back() == state.head_element;
+    if (state.in_head_phase && at_skeleton) {
+        if (TagMetadata::is_head_only_tag(lowered_name)) {
+            state.open_elements.back() = state.head_element;
+        } else {
+            state.in_head_phase = false;
+            state.open_elements.back() = state.body_element;
+        }
+    }
     maybe_close_list_item(state, lowered_name);
+    maybe_close_option(state, lowered_name);
     maybe_close_paragraph(state, lowered_name);
 
     // HTML parsers treat SVG content as "foreign content". We currently do not build a full SVG DOM/render tree
@@ -98,6 +184,15 @@ void Parser::handle_start_tag(const StartTagToken& tag_data, ParseState& state) 
         return false;
     }();
 
+    DOM::Node* parent = select_parent(state, lowered_name);
+    if (!DOM::can_append_leaf_at_depth(parent)) {
+        warn_depth_limit();
+        if (!TagMetadata::is_void_tag(lowered_name) && !tag_data.self_closing) {
+            state.ignored_elements.push_back(lowered_name);
+        }
+        return;
+    }
+
     auto new_element = DOM::DomFactory::create_element(m_arena, lowered_name);
     if (!new_element) {
         m_failed = true;
@@ -105,7 +200,6 @@ void Parser::handle_start_tag(const StartTagToken& tag_data, ParseState& state) 
     }
     apply_attributes(*new_element, tag_data);
 
-    DOM::Node* parent = select_parent(state, lowered_name);
     parent->append_child(std::move(new_element));
 
     DOM::Node* appended = parent->get_children().back().get();
@@ -157,14 +251,41 @@ void Parser::handle_end_tag(const EndTagToken& end_data, ParseState& state) {
     if (lowered_end == Hummingbird::Html::TagNames::Style) {
         state.in_style = false;
     }
+    // The skeleton elements are never popped — they must outlive any `</body>`
+    // the document happens to contain, and a stray one must not unwind the
+    // stack past them. `</head>` moves the insertion point to the body, which
+    // is what the following content wants.
+    if (m_mode == Mode::Document && lowered_end == Hummingbird::Html::TagNames::Head) {
+        state.in_head_phase = false;
+        if (state.open_elements.back() == state.head_element) {
+            state.open_elements.back() = state.body_element;
+        }
+        return;
+    }
+    if (m_mode == Mode::Document &&
+        (lowered_end == Hummingbird::Html::TagNames::Body || lowered_end == Hummingbird::Html::TagNames::Html)) {
+        return;
+    }
     pop_to_matching_ancestor(state, lowered_end);
 }
 
 void Parser::handle_character_data(const CharacterDataToken& char_data, ParseState& state) {
     if (char_data.data.empty()) return;
     if (state.in_style && !m_style_blocks.empty()) {
+        if (!DOM::can_append_leaf_at_depth(state.open_elements.back())) {
+            warn_depth_limit();
+            return;
+        }
         m_style_blocks.back().append(char_data.data);
         return;
+    }
+    // Text ends the head phase — but only real text. Inter-tag whitespace is
+    // everywhere in formatted markup, and treating it as content would put the
+    // insertion point in the body before `<title>` had a chance to reach head.
+    if (state.in_head_phase && !Core::Utils::trim_ascii_whitespace(char_data.data).empty() &&
+        state.open_elements.back() == state.head_element) {
+        state.in_head_phase = false;
+        state.open_elements.back() = state.body_element;
     }
     DOM::Node* parent = state.open_elements.back();
     auto* parent_element = dynamic_cast<DOM::Element*>(parent);
@@ -208,6 +329,79 @@ void Parser::handle_character_data(const CharacterDataToken& char_data, ParseSta
     append_text_node(parent, decoded);
 }
 
+// The HTML spec's tree construction guarantees every document has an `html`
+// element containing a `head` and a `body`, whether or not the author wrote the
+// tags — `<p>hi</p>` yields `html > head + body > p` in every real browser.
+// This parser used to append whatever tags appeared under its synthetic `root`
+// wrapper and nothing else, so such a document had NO html/head/body at all
+// (T-HTML-TREE-SKELETON-1). Two things broke because of it: `document.body` was
+// null, and a `body { }` rule — author or UA — matched nothing.
+//
+// Building them eagerly means the question is never "is there a body" but only
+// "where does this tag belong", which is the whole simplification.
+void Parser::build_skeleton(DOM::Node* root, ParseState& state) {
+    auto html = DOM::DomFactory::create_element(m_arena, Hummingbird::Html::TagNames::Html);
+    auto head = DOM::DomFactory::create_element(m_arena, Hummingbird::Html::TagNames::Head);
+    auto body = DOM::DomFactory::create_element(m_arena, Hummingbird::Html::TagNames::Body);
+    if (!html || !head || !body) {
+        m_failed = true;
+        return;
+    }
+    root->append_child(std::move(html));
+    state.html_element = dynamic_cast<DOM::Element*>(root->get_children().back().get());
+    if (!state.html_element) {
+        m_failed = true;
+        return;
+    }
+    state.html_element->append_child(std::move(head));
+    state.head_element = dynamic_cast<DOM::Element*>(state.html_element->get_children().back().get());
+    state.html_element->append_child(std::move(body));
+    state.body_element = dynamic_cast<DOM::Element*>(state.html_element->get_children().back().get());
+    if (!state.head_element || !state.body_element) {
+        m_failed = true;
+        return;
+    }
+    // The default insertion point is the body: that is where all ordinary
+    // content goes, and head content is redirected to head by the phase check
+    // in handle_start_tag rather than the other way round.
+    state.open_elements.push_back(state.html_element);
+    state.open_elements.push_back(state.body_element);
+}
+
+// An explicit <html>/<head>/<body> must not create a SECOND element — the
+// skeleton already has one. Per the spec such a tag merges its attributes into
+// the existing element (that is how `<body class="x">` reaches the body a UA
+// stylesheet already matched) and moves the insertion point.
+bool Parser::handle_skeleton_start_tag(const StartTagToken& tag_data, std::string_view lowered_name,
+                                       ParseState& state) {
+    DOM::Element* target = nullptr;
+    if (lowered_name == Hummingbird::Html::TagNames::Html) {
+        target = state.html_element;
+    } else if (lowered_name == Hummingbird::Html::TagNames::Head) {
+        target = state.head_element;
+    } else if (lowered_name == Hummingbird::Html::TagNames::Body) {
+        target = state.body_element;
+    } else {
+        return false;
+    }
+    if (!target) {
+        return false;
+    }
+    apply_attributes(*target, tag_data);
+    if (lowered_name == Hummingbird::Html::TagNames::Head) {
+        state.in_head_phase = true;
+        if (state.open_elements.back() == state.body_element) {
+            state.open_elements.back() = state.head_element;
+        }
+    } else if (lowered_name == Hummingbird::Html::TagNames::Body) {
+        state.in_head_phase = false;
+        if (state.open_elements.back() == state.head_element) {
+            state.open_elements.back() = state.body_element;
+        }
+    }
+    return true;
+}
+
 DOM::Node* Parser::select_parent(const ParseState& state, std::string_view tag_name) const {
     DOM::Node* parent = state.open_elements.back();
     if (auto parent_el = dynamic_cast<DOM::Element*>(parent)) {
@@ -227,12 +421,15 @@ void Parser::apply_attributes(DOM::Element& element, const StartTagToken& tag_da
         // with an ampersand wrong: `href="/wiki/Sam_&amp;_Max"` requested the
         // entity verbatim and 404'd on a real article.
         //
-        // Safe to reuse the text decoder here because it only accepts a
-        // SEMICOLON-TERMINATED reference. That is what the spec's
-        // ambiguous-ampersand rule protects in attributes — a legacy query
-        // string like `?a=1&amp=2` must keep its literal `&amp`, and it does,
-        // because there is no `;` to terminate it.
-        element.set_attribute(attr.name, Utils::decode_named_entities(attr.value));
+        // The context argument is load-bearing and used to be free. While the
+        // table held only semicolon-terminated names, the ambiguous-ampersand
+        // rule was satisfied by ACCIDENT: `?a=1&copy=2` kept its literal `&copy`
+        // because there was no `;` to terminate it. Story 10.0.2 added the 106
+        // legacy semicolon-less names, so `&copy` now matches on its own and
+        // that protection has to be asked for on purpose — otherwise every
+        // legacy query string in the document is silently rewritten.
+        element.set_attribute(attr.name,
+                              Utils::decode_named_entities(attr.value, Utils::EntityContext::AttributeValue));
     }
 }
 
@@ -244,12 +441,22 @@ void Parser::append_text_node(DOM::Node* parent, std::string_view text) {
             return;
         }
     }
+    if (!DOM::can_append_leaf_at_depth(parent)) {
+        warn_depth_limit();
+        return;
+    }
     auto new_text = DOM::DomFactory::create_text(m_arena, text);
     if (!new_text) {
         m_failed = true;
         return;
     }
     parent->append_child(std::move(new_text));
+}
+
+void Parser::warn_depth_limit() {
+    if (m_warned_depth_limit) return;
+    m_warned_depth_limit = true;
+    HB_LOG_WARN("[parser] DOM depth limit of " << DOM::kMaxDomDepth << " reached; omitting deeper content");
 }
 
 void Parser::track_unsupported_tag(std::string_view tag_name) {
@@ -293,6 +500,20 @@ void Parser::pop_to_matching_ancestor(ParseState& state, std::string_view tag_na
     }
     if (found) {
         state.open_elements.resize(match_index);
+    }
+}
+
+// Spec "in body", start tag option/optgroup: "If the current node is an option
+// element, pop the current node off the stack of open elements." Without it the
+// common unclosed form `<option>A<option selected>B` nested B inside A, and a
+// `<select>` — which reads its direct option children — never saw B at all.
+void Parser::maybe_close_option(ParseState& state, std::string_view tag_name) {
+    if (tag_name != Hummingbird::Html::TagNames::Option && tag_name != Hummingbird::Html::TagNames::OptGroup) return;
+    if (state.open_elements.size() <= 1) return;
+    if (auto* top_el = dynamic_cast<DOM::Element*>(state.open_elements.back())) {
+        if (top_el->get_tag_name() == Hummingbird::Html::TagNames::Option) {
+            state.open_elements.pop_back();
+        }
     }
 }
 

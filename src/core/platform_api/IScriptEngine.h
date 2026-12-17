@@ -53,6 +53,12 @@ public:
     // caller should skip the default action). Default: no-op returning true.
     virtual bool dispatch_dom_event(DOM::Node* /*target*/, const ScriptDomEvent& /*event*/) { return true; }
 
+    // Fires `scroll` at a container that moved (10.2.2). A null target is the
+    // page, whose scroll event targets document/window rather than an element.
+    // Separate from dispatch_dom_event because the throttle makes this a
+    // per-frame flush rather than a response to one input.
+    virtual bool dispatch_scroll_event(DOM::Node* /*target*/) { return false; }
+
     // Sets the document URL backing window.location (called on navigation/before
     // scripts run). Does not fire hashchange. Default: no-op.
     virtual void set_location(std::string_view /*url*/) {}

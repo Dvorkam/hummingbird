@@ -149,6 +149,12 @@
       .grid-equal { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
       .grid-sidebar { display: grid; grid-template-columns: 160px 1fr; gap: 12px; margin-top: 12px; }
       .grid-areas { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-top: 12px; }
+      .grid-functions { display: grid; grid-template-columns: repeat(2, 1fr) 100px; gap: 8px; margin-top: 12px; }
+      .ib-shrink { display: inline-block; background-color: #dbe4ff; border: 1px solid #9db2f0; padding: 4px 8px; }
+      .ib-full { display: inline-block; width: 100%; background-color: #ffe8c2; border: 1px solid #e0a94a; padding: 4px 8px; }
+      .scroll-pane { height: 120px; overflow: auto; border: 1px solid #9db2f0; background-color: #f4f6fb; padding: 8px; }
+      .scroll-pane p { margin: 0 0 10px 0; }
+      .grid-minmax { display: grid; grid-template-columns: minmax(80px, 1fr) fit-content(120px); gap: 8px; margin-top: 12px; }
       .grid-areas .span-2 { grid-column: span 2; }
       .grid-areas .span-all { grid-column: 1 / 5; background-color: #14213d; color: #ffffff; border-color: #14213d; }
     </style>
@@ -416,8 +422,66 @@
           <div class="grid-cell grid-cell-c">6</div>
         </div>
         <p class="note">Line/span placement over a 4-column grid: the header uses <code>grid-column: 1 / 5</code>,
-        the amber cell <code>grid-column: span 2</code>; the rest auto-place row by row and wrap. Not in this MVP:
-        <code>minmax()</code>, <code>auto-fill/fit</code>, named areas, and column-direction auto-flow.</p>
+        the amber cell <code>grid-column: span 2</code>; the rest auto-place row by row and wrap. Not yet:
+        <code>auto-fill/fit</code>, named areas, and column-direction auto-flow.</p>
+
+        <div class="grid-functions">
+          <div class="grid-cell">repeat 1fr</div>
+          <div class="grid-cell grid-cell-b">repeat 1fr</div>
+          <div class="grid-cell grid-cell-c">100px</div>
+        </div>
+        <p class="note"><strong>Added in M10.</strong>
+        <code>grid-template-columns: repeat(2, 1fr) 100px</code> &mdash; <code>repeat()</code> may now appear
+        <em>before</em> other tracks. Until the CSS tokenizer emitted real parentheses it could not tell where the
+        repeat ended, so it swallowed the rest of the list and had to come last.</p>
+
+        <div class="grid-minmax">
+          <div class="grid-cell">minmax(80px, 1fr)</div>
+          <div class="grid-cell grid-cell-b">capped</div>
+        </div>
+        <p class="note"><strong>Added in M10.</strong> <code>minmax(80px, 1fr)</code> and
+        <code>fit-content(120px)</code> parse &mdash; the second track is 120px wide. Both are approximations for
+        now: there is no track-sizing algorithm that can honour a range, so <code>minmax()</code> takes its maximum,
+        which is the size a track gets whenever there is room. (The label here is short on purpose &mdash; a word
+        wider than 120px would simply spill out of the track, which is what browsers do too.)</p>
+      </div>
+
+      <div class="section">
+        <h2>Scroll containers</h2>
+        <p class="note"><strong>Added in M10.</strong> An <code>overflow: auto</code> box scrolls its own content.
+        Put the pointer inside the pane below and turn the wheel: the pane scrolls, not the page.</p>
+        <p class="note">The gesture <em>latches</em> to the pane. Reaching its end mid-scroll does not hand the rest
+        to the page &mdash; pause, then scroll again, and the page moves. That is what browsers do, and it is what
+        stops a short pane scrolling to its end and jerking the page in the same flick. Chaining still exists; it
+        just waits for a new gesture.</p>
+        <div class="scroll-pane">
+          <p>Row 1 &mdash; scroll me</p>
+          <p>Row 2</p><p>Row 3</p><p>Row 4</p><p>Row 5</p><p>Row 6</p><p>Row 7</p><p>Row 8</p>
+          <p>Row 9</p><p>Row 10</p><p>Row 11</p><p>Row 12</p><p>Row 13</p><p>Row 14</p>
+          <p>Row 15</p><p>Row 16</p><p>Row 17</p><p>Row 18</p><p>Row 19</p>
+          <p>Row 20 &mdash; the end. Pause, then scroll again to move the page.</p>
+        </div>
+        <p class="note">The pane also <em>clips</em>: content outside it is neither drawn nor clickable. Those two
+        have to agree, or you can click things you cannot see.</p>
+        <p class="note"><strong>Added in M10.</strong> The thin translucent bar on the right is a scroll
+        <em>indicator</em>: its length is the fraction of the content on screen and its position is where you are.
+        It is not draggable yet, and it deliberately overlays the content rather than reserving a gutter &mdash;
+        reserving space changes every percentage width inside the container, which is the half worth doing
+        carefully. The page itself has one too.</p>
+      </div>
+
+      <div class="section">
+        <h2>Intrinsic sizing</h2>
+        <p class="note"><strong>Added in M10.</strong> A percentage width on a shrink-to-fit box now resolves
+        against its real containing block, or is treated as indefinite when there is nothing to resolve against.
+        The engine measures content by laying it out at a very wide probe width; a <code>width: 100%</code> inside
+        that probe used to resolve <em>against the probe</em>, so the box came out 100000px wide and shoved
+        everything after it off the page. It was reported from a live news site as "a rectangle shooting into
+        infinity".</p>
+        <p>Both boxes below are <code>display: inline-block</code>. The first shrinks to its text; the second asks
+        for <code>width: 100%</code> and gets the column, not the probe.</p>
+        <p><span class="ib-shrink">shrink-to-fit</span></p>
+        <p><span class="ib-full">width: 100%</span></p>
       </div>
     </div>
   </body>

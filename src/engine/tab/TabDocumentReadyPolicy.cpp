@@ -1,21 +1,11 @@
 #include "engine/tab/TabDocumentReadyPolicy.h"
 
 #include "core/utils/Log.h"
-#include "core/utils/Url.h"
 #include "engine/document/DocumentPipeline.h"
 #include "engine/resources/ResourceLoader.h"
+#include "engine/tab/TabNavigationState.h"
 
 namespace Hummingbird::Engine {
-
-namespace {
-SecurityState security_state_for_url(std::string_view url) {
-    auto parsed = Core::parse_absolute_url(url);
-    if (!parsed) return SecurityState::Unknown;
-    if (parsed->scheme == "https") return SecurityState::Secure;
-    if (parsed->scheme == "http") return SecurityState::InsecureHttp;
-    return SecurityState::Unknown;
-}
-}  // namespace
 
 SecurityState TabDocumentReadyPolicy::decide_security_state(const ResourceLoader& loader,
                                                             std::string_view requested_url,
@@ -26,7 +16,7 @@ SecurityState TabDocumentReadyPolicy::decide_security_state(const ResourceLoader
     if (loader.is_insecure_allowed_for_url(requested_url)) {
         return SecurityState::InsecureTls;
     }
-    return security_state_for_url(requested_url);
+    return TabNavigationState::security_state_for_url(requested_url);
 }
 
 void TabDocumentReadyPolicy::log_discovered_resources(const DocumentPipeline& pipeline) {

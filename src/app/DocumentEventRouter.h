@@ -38,6 +38,9 @@ private:
     // Fires the DOM `submit` event; navigates only if no listener called
     // preventDefault. Returns true if a navigation was started.
     bool submit_or_navigate(const Hummingbird::Engine::FormSubmission& submission);
+    // Home/End/PageUp/PageDown for the document. Returns true if the key was one
+    // of those and the tab was moved.
+    bool scroll_for_key(const Hummingbird::InputEvent& event);
 
     BrowserApp& app_;
     BrowserChrome& chrome_;

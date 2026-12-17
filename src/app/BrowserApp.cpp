@@ -1,7 +1,6 @@
 #include "app/BrowserApp.h"
 
-#include <cctype>
-#include <cstdlib>
+#include <filesystem>
 #include <optional>
 #include <ostream>
 #include <string_view>
@@ -20,32 +19,19 @@
 #include "core/platform_api/NetworkFactory.h"
 #include "core/platform_api/ResourceProviderFactory.h"
 #include "core/platform_api/ScriptEngineFactory.h"
+#include "core/utils/EnvFlags.h"
 #include "core/utils/Log.h"
+#include "core/utils/PathEncoding.h"
+#include "core/utils/ProfilePath.h"
 #include "engine/extensions/ExtensionHost.h"
 #include "engine/tab/Tab.h"
 
 namespace Hummingbird::App {
 
 namespace {
-bool env_truthy(const char* name) {
-    const char* value = std::getenv(name);
-    if (!value || !value[0]) return false;
-    std::string_view view(value);
-    auto equals = [&](std::string_view needle) {
-        if (view.size() != needle.size()) return false;
-        for (size_t i = 0; i < view.size(); ++i) {
-            char a = static_cast<char>(std::tolower(static_cast<unsigned char>(view[i])));
-            char b = static_cast<char>(std::tolower(static_cast<unsigned char>(needle[i])));
-            if (a != b) return false;
-        }
-        return true;
-    };
-    return equals("1") || equals("true") || equals("yes") || equals("on");
-}
-
 NetworkBackend primary_backend_for_env() {
     // Headless smoke should avoid libcurl lifecycle/teardown variance on CI.
-    return env_truthy("HB_HEADLESS") ? NetworkBackend::Stub : NetworkBackend::Curl;
+    return Core::Utils::env_truthy("HB_HEADLESS") ? NetworkBackend::Stub : NetworkBackend::Curl;
 }
 
 Hummingbird::Engine::TabFactory make_tab_factory(NetworkBackend primary_backend) {
@@ -56,6 +42,23 @@ Hummingbird::Engine::TabFactory make_tab_factory(NetworkBackend primary_backend)
     factory.create_image_decoder = []() { return create_image_decoder(); };
     factory.create_script_engine = []() { return create_script_engine(); };
     return factory;
+}
+
+// Says once, at startup, where this session's cookies, bookmarks and storage
+// live, so a user looking for them is told rather than left to guess
+// (T-USER-PROFILE-DIR-1). With no profile nothing is persisted; that is a
+// WARN because closing the browser will forget every login.
+void report_profile_directory() {
+    const auto profile = Core::Utils::profile_directory();
+    if (profile.empty()) {
+        HB_LOG_WARN("[profile] no per-user folder (HB_PROFILE_DIR is unset and "
+                    << (Core::Utils::native_profile_layout() == Core::Utils::ProfileLayout::Windows
+                            ? "LOCALAPPDATA is unset or not absolute"
+                            : "neither XDG_DATA_HOME nor HOME is an absolute path")
+                    << "): cookies, bookmarks and site storage will not be saved this session");
+        return;
+    }
+    HB_LOG_INFO("[profile] " << Core::Utils::path_to_utf8(profile));
 }
 }  // namespace
 
@@ -72,6 +75,8 @@ BrowserApp::BrowserApp(std::unique_ptr<IWindow> window)
                                                                    window_.get(), graphics_.get());
     event_router_ = std::make_unique<BrowserEventRouter>(*this, *chrome_event_router_, *document_event_router_,
                                                          *render_coordinator_);
+
+    report_profile_directory();
 
     // Story 8.1.4: restore the profile's persistent cookies before the first
     // tab exists, so the very first navigation is already authenticated. Kept at
@@ -106,7 +111,7 @@ BrowserApp::BrowserApp(std::unique_ptr<IWindow> window)
 void BrowserApp::initialize_extensions(Hummingbird::Engine::TabId first_tab_id) {
     auto bootstrap = Hummingbird::App::load_extension_bootstrap();
     for (const auto& e : bootstrap.errors) {
-        HB_LOG_WARN("[ext] " << e.message << ": " << e.path.string());
+        HB_LOG_WARN("[ext] " << e.message << ": " << Hummingbird::Core::Utils::path_to_utf8(e.path));
     }
     extension_host_->set_settings(std::move(bootstrap.settings));
     extension_host_->set_insert_css_handler([this](Hummingbird::Engine::TabId tab_id, std::string_view css_text) {
@@ -149,9 +154,11 @@ void BrowserApp::shutdown() {
 
     // Persist before anything is torn down. Session cookies are dropped by
     // save_to itself, so closing the browser really does end the session.
-    if (const auto& jar = tab_controller_.manager().cookie_jar()) {
-        const size_t saved =
-            jar->save_to(Hummingbird::Core::CookieJar::default_path(), Hummingbird::Core::CookieClock::now());
+    // An empty path means there is no profile (the startup warning said so);
+    // saving to it would only log "could not write" with a blank name.
+    const std::filesystem::path cookie_path = Hummingbird::Core::CookieJar::default_path();
+    if (const auto& jar = tab_controller_.manager().cookie_jar(); jar && !cookie_path.empty()) {
+        const size_t saved = jar->save_to(cookie_path, Hummingbird::Core::CookieClock::now());
         HB_LOG_DEBUG("[cookies] persisted " << saved << " cookie(s)");
     }
 
@@ -162,13 +169,22 @@ void BrowserApp::shutdown() {
         HB_LOG_DEBUG("[storage] persisted " << saved << " origin store(s)");
     }
 
-    if (const auto& identity = tab_controller_.manager().identity_store()) {
-        const size_t saved = identity->save_to(Hummingbird::Core::IdentityPolicyStore::default_path());
+    const std::filesystem::path identity_path = Hummingbird::Core::IdentityPolicyStore::default_path();
+    if (const auto& identity = tab_controller_.manager().identity_store(); identity && !identity_path.empty()) {
+        const size_t saved = identity->save_to(identity_path);
         HB_LOG_DEBUG("[identity] persisted " << saved << " compatibility-mode site(s)");
     }
 
     extension_host_->shutdown();
     tab_controller_.shutdown();
+
+    // GPU resources go BEFORE the window. Closing it destroys the SDL renderer,
+    // and SDL_DestroyRenderer also destroys every texture created from it — so a
+    // graphics context that frees its cached textures afterwards is freeing
+    // pointers SDL has already reclaimed. That is a use-after-free, and it
+    // presented as an ACCESS_VIOLATION inside SDL_DestroyTexture every time the
+    // browser was closed after a texture-heavy page.
+    if (graphics_) graphics_->release_gpu_resources();
 
     // close window last (or earlier if you prefer to hide UI immediately)
     if (window_ && window_->is_open()) window_->close();
