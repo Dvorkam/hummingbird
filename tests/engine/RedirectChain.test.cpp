@@ -465,6 +465,156 @@ TEST(RedirectChainTest, A307PreservingPostKeepsTheNextHopUnsafeForLax) {
         << "a cross-site POST must stay unauthenticated across a 307";
 }
 
+// --- who started the chain (8.1.3) -------------------------------------------
+// The page that started a chain stays its initiator on every hop. The
+// redirecting host used to take over, so a site that redirected a cross-site
+// request to itself was its own initiator on the second hop, and its Strict and
+// Lax cookies went out on a request another site had made.
+
+namespace {
+// One cookie of each kind for `host`. SameSite=None rides everything, so a
+// header holding only "none=1" says the others were withheld, not that the jar
+// had nothing to send.
+void store_each_kind(Hummingbird::Core::CookieJar& jar, const std::string& host) {
+    const auto when = Hummingbird::Core::CookieClock::now();
+    const std::string url = "https://" + host + "/";
+    jar.store_from_header(url, "strict=1; SameSite=Strict", when);
+    jar.store_from_header(url, "lax=1; SameSite=Lax", when);
+    jar.store_from_header(url, "none=1; SameSite=None; Secure", when);
+}
+
+// "METHOD Cookie-header" for each hop, as the transport was handed them.
+std::vector<std::string> sent_per_hop(const RedirectingNetwork& network) {
+    std::vector<std::string> sent;
+    for (const auto& request : network.requests) {
+        sent.push_back(request.method + " " + std::string(request.options.headers.get("Cookie")));
+    }
+    return sent;
+}
+
+ResourceLoader::DocumentRequest form_post_from(std::string initiator_host) {
+    ResourceLoader::DocumentRequest request{};
+    request.method = ResourceLoader::DocumentRequest::Method::Post;
+    request.body = "amount=1000&to=attacker";
+    request.content_type = "application/x-www-form-urlencoded";
+    request.initiator_host = std::move(initiator_host);
+    return request;
+}
+
+using Hops = std::vector<std::string>;
+}  // namespace
+
+TEST(RedirectChainTest, ACrossSitePostKeptByA307OrA308StaysCrossSiteOnTheSecondHop) {
+    for (const long status : {307L, 308L}) {
+        auto network = std::make_unique<RedirectingNetwork>();
+        auto* net = network.get();
+        net->redirect("https://bank.test/transfer", status, "/transfer/confirm");
+        auto jar = std::make_shared<Hummingbird::Core::CookieJar>();
+        store_each_kind(*jar, "bank.test");
+
+        ResourceLoader loader = make_loader(std::move(network), jar);
+        loader.navigate("https://bank.test/transfer", form_post_from("attacker.test"));
+
+        EXPECT_EQ(sent_per_hop(*net), (Hops{"POST none=1", "POST none=1"})) << status;
+    }
+}
+
+TEST(RedirectChainTest, ACrossSitePostRewrittenByA302SendsLaxButNotStrict) {
+    auto network = std::make_unique<RedirectingNetwork>();
+    auto* net = network.get();
+    net->redirect("https://bank.test/transfer", 302, "/account");
+    auto jar = std::make_shared<Hummingbird::Core::CookieJar>();
+    store_each_kind(*jar, "bank.test");
+
+    ResourceLoader loader = make_loader(std::move(network), jar);
+    loader.navigate("https://bank.test/transfer", form_post_from("attacker.test"));
+
+    EXPECT_EQ(sent_per_hop(*net), (Hops{"POST none=1", "GET lax=1; none=1"}));
+}
+
+TEST(RedirectChainTest, ACrossSiteLinkStaysCrossSiteOnEveryHop) {
+    auto network = std::make_unique<RedirectingNetwork>();
+    auto* net = network.get();
+    net->redirect("https://bank.test/a", 302, "/b");
+    net->redirect("https://bank.test/b", 302, "/c");
+    auto jar = std::make_shared<Hummingbird::Core::CookieJar>();
+    store_each_kind(*jar, "bank.test");
+
+    ResourceLoader loader = make_loader(std::move(network), jar);
+    ResourceLoader::DocumentRequest link{};
+    link.initiator_host = "attacker.test";
+    loader.navigate("https://bank.test/a", link);
+
+    EXPECT_EQ(sent_per_hop(*net), (Hops{"GET lax=1; none=1", "GET lax=1; none=1", "GET lax=1; none=1"}));
+}
+
+TEST(RedirectChainTest, ACrossSiteImageStaysCrossSiteOnTheSecondHop) {
+    auto network = std::make_unique<RedirectingNetwork>();
+    auto* net = network.get();
+    net->redirect("https://bank.test/pixel", 302, "/pixel.png");
+    auto jar = std::make_shared<Hummingbird::Core::CookieJar>();
+    store_each_kind(*jar, "bank.test");
+
+    ResourceLoader loader = make_loader(std::move(network), jar);
+    loader.request_images({"https://bank.test/pixel"}, "https://attacker.test/page");
+
+    EXPECT_EQ(sent_per_hop(*net), (Hops{"GET none=1", "GET none=1"}));
+}
+
+// The shop's own request, back at the shop: paying through a bank keeps the
+// shopper signed in.
+TEST(RedirectChainTest, AChainThatReturnsToThePageThatStartedItSendsStrict) {
+    auto network = std::make_unique<RedirectingNetwork>();
+    auto* net = network.get();
+    net->redirect("https://bank.test/pay", 302, "https://shop.test/paid");
+    auto jar = std::make_shared<Hummingbird::Core::CookieJar>();
+    store_each_kind(*jar, "shop.test");
+    store_each_kind(*jar, "bank.test");
+
+    ResourceLoader loader = make_loader(std::move(network), jar);
+    ResourceLoader::DocumentRequest link{};
+    link.initiator_host = "shop.test";
+    loader.navigate("https://bank.test/pay", link);
+
+    EXPECT_EQ(sent_per_hop(*net), (Hops{"GET lax=1; none=1", "GET strict=1; lax=1; none=1"}));
+}
+
+// Nobody asked for a typed address, so the first host to redirect is who asks
+// for the rest: B is another site to A's redirect, on each of its hops.
+TEST(RedirectChainTest, ATypedAddressThatRedirectsToAnotherSiteIsCrossSiteThere) {
+    auto network = std::make_unique<RedirectingNetwork>();
+    auto* net = network.get();
+    net->redirect("https://a.test/out", 302, "https://b.test/in");
+    net->redirect("https://b.test/in", 302, "/landing");
+    auto jar = std::make_shared<Hummingbird::Core::CookieJar>();
+    store_each_kind(*jar, "a.test");
+    store_each_kind(*jar, "b.test");
+
+    ResourceLoader loader = make_loader(std::move(network), jar);
+    loader.navigate("https://a.test/out");
+
+    EXPECT_EQ(sent_per_hop(*net), (Hops{"GET strict=1; lax=1; none=1", "GET lax=1; none=1", "GET lax=1; none=1"}));
+}
+
+TEST(RedirectChainTest, AChainWithinOneSiteSendsEveryCookieOnEveryHop) {
+    // Typed, and a form post from the site's own page kept a POST by a 307.
+    for (const bool typed : {true, false}) {
+        auto network = std::make_unique<RedirectingNetwork>();
+        auto* net = network.get();
+        net->redirect("https://bank.test/a", 307, "/b");
+        net->redirect("https://bank.test/b", 307, "/c");
+        auto jar = std::make_shared<Hummingbird::Core::CookieJar>();
+        store_each_kind(*jar, "bank.test");
+
+        ResourceLoader loader = make_loader(std::move(network), jar);
+        loader.navigate("https://bank.test/a",
+                        typed ? ResourceLoader::DocumentRequest{} : form_post_from("www.bank.test"));
+
+        const std::string all = std::string(typed ? "GET" : "POST") + " strict=1; lax=1; none=1";
+        EXPECT_EQ(sent_per_hop(*net), (Hops{all, all, all})) << (typed ? "typed" : "form post");
+    }
+}
+
 // --- scheme confinement ------------------------------------------------------
 // libcurl serves file://, ftp:// and more by default, so without an explicit
 // restriction a server could point the engine at the local disk. Guarded in
