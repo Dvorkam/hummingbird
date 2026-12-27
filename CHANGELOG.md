@@ -18,6 +18,16 @@ All notable changes to this project will be documented in this file.
   spaces or accented letters in its address may appear a second time if you
   bookmark the same page again; the old entry still opens.
 
+### Fixed
+
+- **A redirect no longer passes another site's request off as the site's own.**
+  When a site redirected a link, form or image request that came from another
+  site to itself, the second request carried its `Strict` and `Lax` cookies as if
+  the site had asked itself, so a hostile page could post a form as the signed-in
+  user. The page that started the request now counts as its origin through every
+  redirect. A site that relies on a `Strict` cookie right after you arrive from
+  another site may ask you to sign in again.
+
 ## [0.9.0] - 2026-08-02
 
 Milestone 9, "The Fetcher": the page gets its own voice on the network.

@@ -820,14 +820,18 @@ void ResourceLoader::send_request(INetwork& network, const std::string& requeste
             }
         }
 
-        // Recompute the SameSite context for the next hop (story 8.1.3). The hop
-        // that issued the redirect is the next one's initiator, so a chain that
-        // crosses sites makes every later hop cross-site — otherwise an
-        // address-bar navigation to A that bounces to B would hand over B's
-        // Strict cookies on A's "no initiator, nothing is cross-site" standing.
+        // Recompute the SameSite context for the next hop (story 8.1.3). The page
+        // that started the chain stays its initiator: if the redirecting host
+        // took over, a site that redirects a cross-site request to itself would
+        // be its own initiator, and send its Strict and Lax cookies on it.
+        // Only a chain nobody started (a typed address) takes the host that
+        // redirected; otherwise an address-bar navigation to A that bounces to B
+        // would hand over B's Strict cookies on "nothing is cross-site" standing.
         Core::CookieRequestContext next_context = context;
-        if (auto parts = Core::parse_absolute_url(url)) {
-            next_context.initiator_host = parts->host;
+        if (next_context.initiator_host.empty()) {
+            if (auto parts = Core::parse_absolute_url(url)) {
+                next_context.initiator_host = parts->host;
+            }
         }
         // Safe-method status follows the rewrite: a 302 that turns POST into GET
         // makes the next hop safe; a 307 that preserves POST does not.

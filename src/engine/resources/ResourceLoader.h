@@ -294,7 +294,8 @@ private:
         // page with no explanation.
         Core::RequestDestination destination = Core::RequestDestination::Document;
         // The document that initiated the request, immutable across redirects.
-        // The SameSite context for SENDING cookies evolves per hop; third-party
+        // Empty for a typed address, and stays so: only the SameSite context for
+        // SENDING cookies then takes the first host that redirects. Third-party
         // filtering, and which cookies a response may SET, must always remain
         // relative to the original document.
         std::string initiator_host;

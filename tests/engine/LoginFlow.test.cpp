@@ -5,6 +5,8 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <utility>
+#include <vector>
 
 #include "core/net/CookieJar.h"
 #include "core/net/HttpHeaders.h"
@@ -274,4 +276,134 @@ TEST(LoginFlowHarnessTest, TheServerIsToldWhereEachNavigationCameFrom) {
     EXPECT_EQ(submitted.get("Sec-Fetch-User"), "?1");
     EXPECT_EQ(submitted.get("Sec-Fetch-Mode"), "navigate");
     EXPECT_EQ(submitted.get("Origin"), "https://fixture.test");
+}
+
+// --- signing in through another site -----------------------------------------
+// The service at app.test sends the user to the identity provider at idp.test,
+// whose page sends them back: by redirect (OAuth, OpenID Connect) or by a form
+// post (SAML). The provider's page starts the way back, so all of it is
+// cross-site to the service.
+
+namespace {
+
+class FederatedLoginNetwork : public INetwork {
+public:
+    // What the service answers the SAML post with.
+    long acs_status = 302;
+    // "METHOD url [Cookie]" for each request, in order.
+    std::vector<std::string> log;
+
+    void get(const std::string& url, std::function<void(NetworkResponse)> callback,
+             const NetworkRequestOptions& options) override {
+        respond("GET", url, options, std::move(callback));
+    }
+    void post(const std::string& url, std::string_view, std::function<void(NetworkResponse)> callback,
+              const NetworkRequestOptions& options) override {
+        respond("POST", url, options, std::move(callback));
+    }
+    void shutdown() override {}
+
+private:
+    void respond(const std::string& method, const std::string& url, const NetworkRequestOptions& options,
+                 std::function<void(NetworkResponse)> callback) {
+        log.push_back(method + " " + url + " [" + std::string(options.headers.get("Cookie")) + "]");
+        NetworkResponse response;
+        response.url = url;
+        response.effective_url = url;
+        response.status = 200;
+        const auto redirect = [&](long status, const char* location) {
+            response.status = status;
+            response.headers.add("Location", location);
+        };
+        if (url == "https://idp.test/approve") {
+            redirect(302, "https://app.test/callback?code=1");
+        } else if (url == "https://app.test/callback?code=1") {
+            response.headers.add("Set-Cookie", "session=fresh; Path=/; HttpOnly; Secure; SameSite=Lax");
+            redirect(302, "/home");
+        } else if (url == "https://app.test/acs") {
+            response.headers.add("Set-Cookie", "session=fresh; Path=/; HttpOnly; Secure; SameSite=Lax");
+            redirect(acs_status, "/home");
+        } else if (url == "https://app.test/home") {
+            const bool authed = options.headers.get("Cookie").find("session=fresh") != std::string_view::npos;
+            response.body = authed ? logged_in_home() : logged_out_home();
+        } else {
+            response.body = "<html><body>sign in</body></html>";
+        }
+        if (callback) callback(std::move(response));
+    }
+};
+
+// A browser on the provider's page, holding what an earlier visit to the
+// service left behind.
+struct FederatedLogin {
+    explicit FederatedLogin(long acs_status = 302) {
+        auto jar = std::make_shared<CookieJar>();
+        const auto now = CookieClock::now();
+        jar->store_from_header("https://app.test/", "device=known; Secure; SameSite=Strict", now);
+        jar->store_from_header("https://app.test/", "state=xyz; Secure; SameSite=Lax", now);
+        auto network = std::make_unique<FederatedLoginNetwork>();
+        network->acs_status = acs_status;
+        net = network.get();
+        harness = std::make_unique<HeadlessTabHarness>(std::move(network), /*fallback=*/nullptr,
+                                                       Hummingbird::create_resource_provider(), /*decoder=*/nullptr,
+                                                       /*script_engine=*/nullptr, std::move(jar),
+                                                       /*storage=*/nullptr);
+        harness->navigate("https://idp.test/login");
+        harness->tick();
+        net->log.clear();
+    }
+
+    void post_saml_response() {
+        FormSubmission submission;
+        submission.url = "https://app.test/acs";
+        submission.method = FormSubmitMethod::Post;
+        submission.body = "SAMLResponse=abc";
+        submission.content_type = "application/x-www-form-urlencoded";
+        harness->tab().navigate(submission);
+        harness->tick();
+    }
+
+    FederatedLoginNetwork* net = nullptr;
+    std::unique_ptr<HeadlessTabHarness> harness;
+};
+
+}  // namespace
+
+TEST(LoginFlowHarnessTest, ReturningFromAnIdentityProviderByRedirectSignsIn) {
+    FederatedLogin login;
+    login.harness->tab().navigate("https://idp.test/approve", Hummingbird::Engine::NavigationSource::Document);
+    login.harness->tick();
+
+    EXPECT_EQ(login.net->log, (std::vector<std::string>{
+                                  "GET https://idp.test/approve []",
+                                  "GET https://app.test/callback?code=1 [state=xyz]",
+                                  "GET https://app.test/home [state=xyz; session=fresh]",
+                              }));
+    EXPECT_TRUE(document_shows(*login.harness, "https://idp.test/approve", "welcome alice"));
+}
+
+TEST(LoginFlowHarnessTest, ASamlPostAnsweredWithA302SignsIn) {
+    FederatedLogin login;
+    login.post_saml_response();
+
+    EXPECT_EQ(login.net->log, (std::vector<std::string>{
+                                  "POST https://app.test/acs []",
+                                  "GET https://app.test/home [state=xyz; session=fresh]",
+                              }));
+    EXPECT_TRUE(document_shows(*login.harness, "https://app.test/acs", "welcome alice"));
+}
+
+// Kept a POST, the second hop is still the provider's cross-site post: no
+// session, as in the case Lax exists to refuse.
+TEST(LoginFlowHarnessTest, ASamlPostKeptByA307OrA308CarriesNoSession) {
+    for (const long status : {307L, 308L}) {
+        FederatedLogin login(status);
+        login.post_saml_response();
+
+        EXPECT_EQ(login.net->log, (std::vector<std::string>{
+                                      "POST https://app.test/acs []",
+                                      "POST https://app.test/home []",
+                                  }))
+            << status;
+    }
 }
