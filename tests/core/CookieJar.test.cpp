@@ -407,7 +407,7 @@ TEST(CookieJarTest, AResponseEmbeddedInAnotherSitesPageSetsOnlySameSiteNoneCooki
     EXPECT_EQ(jar.store_from_response("https://example.dev/", headers, now(), embedded), 1u);
     EXPECT_EQ(jar.cookie_header_for("https://example.dev/", now()), "none=1");
 
-    // Nor can it replace, or delete, one its site set for itself.
+    // One that is refused does not replace, or delete, what the site set for itself...
     ASSERT_TRUE(jar.store_from_header("https://example.dev/", "session=mine", now()));
     for (const char* attack : {"session=theirs", "session=; Max-Age=0"}) {
         Hummingbird::Core::HttpHeaders one;
@@ -415,6 +415,11 @@ TEST(CookieJarTest, AResponseEmbeddedInAnotherSitesPageSetsOnlySameSiteNoneCooki
         EXPECT_EQ(jar.store_from_response("https://example.dev/", one, now(), embedded), 0u) << attack;
     }
     EXPECT_EQ(jar.cookie_header_for("https://example.dev/", now()), "none=1; session=mine");
+    // ...but one marked SameSite=None does, as in browsers.
+    Hummingbird::Core::HttpHeaders none;
+    none.add("Set-Cookie", "session=theirs; SameSite=None; Secure");
+    EXPECT_EQ(jar.store_from_response("https://example.dev/", none, now(), embedded), 1u);
+    EXPECT_EQ(jar.cookie_header_for("https://example.dev/", now()), "none=1; session=theirs");
 
     // A page of the same site, and a navigation from anywhere (a POST too), set all.
     embedded.initiator_host = "www.example.dev";

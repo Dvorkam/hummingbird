@@ -66,7 +66,8 @@ bool CookieJar::store(std::string_view request_url, std::string_view set_cookie_
     }
 
     // RFC 6265bis §5.7, the same-site-flag step. Before the lookup of a stored
-    // cookie, so such a response can neither replace nor delete one either.
+    // cookie, so one refused here does not replace or delete it either. (One
+    // marked SameSite=None; Secure is not refused and does, as in browsers.)
     if (!same_site_allows_setting(*parsed, request->host, context)) {
         HB_LOG_DEBUG("[cookies] refusing a cookie set in another site's page without SameSite=None: " << parsed->name);
         return false;
