@@ -17,6 +17,9 @@ on:
       - "**.md"
       - "LICENSE"
       - "NOTICE"
+  # Started by public-suffix-list.yml on its refresh branch, whose own push
+  # and pull request cannot start this workflow.
+  workflow_dispatch:
 
 jobs:
   # JOB 1: Code Formatting Check
