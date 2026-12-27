@@ -318,9 +318,8 @@ Css::FontFaceRegistry DocumentResources::resolve_font_faces(std::string_view doc
 
         // Every other src is a subresource of the document: resolved against it
         // and keyed exactly as the loader keys it, so the bytes it stores are
-        // the bytes found here. Relative srcs in a linked stylesheet should
-        // resolve against that sheet instead; the merged CSS no longer knows
-        // which sheet a rule came from (S012#5).
+        // the bytes found here. Those of a fetched stylesheet are absolute
+        // already, resolved against the sheet (style/parser/StylesheetUrls.h).
         const std::string key = ResourceRequestPlanning::resolve_request_url(document_url, src).key;
         if (!is_requestable_font_url(key)) {
             HB_LOG_DEBUG("[font] @font-face '" << face.family << "' src not fetchable: " << src);

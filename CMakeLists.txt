@@ -96,6 +96,7 @@ add_library(Style STATIC
     src/style/parser/CssTokenizer.cpp
     src/style/parser/CssParser.cpp
     src/style/parser/CssValueUtils.cpp
+    src/style/parser/StylesheetUrls.cpp
     src/style/registry/CssPropertyRegistry.cpp
     src/style/selector/NthPattern.cpp
     src/style/selector/SelectorMatcher.cpp

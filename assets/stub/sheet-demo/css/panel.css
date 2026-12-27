@@ -1,0 +1,4 @@
+/* Linked by /m10. The picture is named relative to THIS file, so it is
+   /assets/stub/sheet-demo/img/tick.svg; relative to the page it would be
+   /img/tick.svg, which does not exist. */
+.sheet-url { background-image: url(../img/tick.svg); background-repeat: no-repeat; }

@@ -110,6 +110,7 @@ add_executable(HummingbirdTests
     style/StyleEngine.test.cpp
     style/SelectorMatchingCost.test.cpp
     style/StylesheetSource.test.cpp
+    style/StylesheetUrls.test.cpp
     layout/LayoutStyleIntegration.test.cpp
     engine/DocumentDebugDump.test.cpp
     engine/DocumentFormActivation.test.cpp
@@ -121,6 +122,7 @@ add_executable(HummingbirdTests
     engine/ResourceLoader.test.cpp
     engine/ResourceRequestHeaders.test.cpp
     engine/ResourceRetry.test.cpp
+    engine/StylesheetRelativeUrls.test.cpp
     engine/ScriptHost.test.cpp
     engine/ScriptController.test.cpp
     engine/TodoMvc.test.cpp

@@ -23,6 +23,7 @@
 #include "engine/resources/RedirectPolicy.h"
 #include "engine/resources/ResourceRequestPlanner.h"
 #include "engine/resources/ResourceUpdateProcessor.h"
+#include "style/parser/StylesheetUrls.h"
 
 namespace Hummingbird::Engine {
 
@@ -1343,6 +1344,12 @@ void ResourceLoader::request_resources(const std::vector<std::string>& links, st
                 if (!success && response.error != NetworkError::BlockedByFilter) {
                     HB_LOG_WARN("[resource] " << type_label << " fetch failed: " << url
                                               << " status=" << response.status);
+                }
+                if (type == ResourceType::Stylesheet && success) {
+                    // While it is still known where the sheet came from: the
+                    // page's sheets are parsed as one text.
+                    response.body = Css::with_absolute_urls(
+                        std::move(response.body), response.effective_url.empty() ? url : response.effective_url);
                 }
                 enqueue_resource_update(type, url, std::move(response.body), success, {}, response.error);
             },
