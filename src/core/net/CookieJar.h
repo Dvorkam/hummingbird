@@ -35,8 +35,11 @@ public:
 
     // Stores every `Set-Cookie` in `headers` as received from `request_url`.
     // Returns how many were accepted; malformed ones are skipped silently, as a
-    // browser must not fail a page load over a bad cookie.
-    size_t store_from_response(std::string_view request_url, const HttpHeaders& headers, CookieTime now);
+    // browser must not fail a page load over a bad cookie. `context` is who
+    // asked for the response: one embedded in another site's page may set only
+    // SameSite=None cookies.
+    size_t store_from_response(std::string_view request_url, const HttpHeaders& headers, CookieTime now,
+                               const CookieRequestContext& context = {});
 
     // Stores one `Set-Cookie` field value. Returns false when it was ignored —
     // unparseable, or over kMaxCookieBytes.
@@ -98,7 +101,8 @@ private:
     // Who is setting the cookie. RFC 6265bis calls the script side the
     // "non-HTTP API", and gives it fewer rights over HttpOnly cookies.
     enum class Source { Http, Script };
-    bool store(std::string_view request_url, std::string_view set_cookie_value, CookieTime now, Source source);
+    bool store(std::string_view request_url, std::string_view set_cookie_value, CookieTime now, Source source,
+               const CookieRequestContext& context);
     // True when a stored Secure cookie has `incoming`'s name and overlapping
     // domain and path, which an insecure origin may not replace or shadow.
     bool shadows_secure_cookie(const Cookie& incoming) const;

@@ -413,4 +413,10 @@ bool same_site_allows(const Cookie& cookie, std::string_view request_host, const
     return context.top_level_navigation && context.safe_method;
 }
 
+bool same_site_allows_setting(const Cookie& cookie, std::string_view request_host,
+                              const CookieRequestContext& context) {
+    return cookie.same_site == SameSite::None || context.top_level_navigation ||
+           is_same_site(request_host, context.initiator_host);
+}
+
 }  // namespace Hummingbird::Core
