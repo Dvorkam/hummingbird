@@ -116,6 +116,11 @@ struct InputEvent {
     struct {
         Key key{Key::Unknown};
         bool repeat{false};
+        // Which physical key, as the platform numbers them; 0 when it does not say.
+        // Tells apart the many keys that `key` has no name for (Shift, Up, a letter
+        // with an accent): match a release to its press by this, never read meaning
+        // into the number.
+        std::uint16_t scancode{0};
     } key{};
 
     struct {

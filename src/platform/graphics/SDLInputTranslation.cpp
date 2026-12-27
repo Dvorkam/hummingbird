@@ -5,6 +5,7 @@
 #include <SDL_video.h>
 #include <stdint.h>
 
+#include <cstdint>
 #include <string>
 
 #include "core/platform_api/InputEvent.h"
@@ -115,6 +116,7 @@ bool translate_key_event(const SDL_Event& e, InputEvent& out, EventType type, bo
     out.mods = to_mods(static_cast<SDL_Keymod>(e.key.keysym.mod));
     out.key.key = to_key(e.key.keysym.sym);
     out.key.repeat = repeat;
+    out.key.scancode = static_cast<std::uint16_t>(e.key.keysym.scancode);
     return true;
 }
 

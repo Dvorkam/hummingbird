@@ -2,7 +2,12 @@
 
 #include <SDL_events.h>
 #include <SDL_keycode.h>
+#include <SDL_scancode.h>
 #include <gtest/gtest.h>
+
+#include <cstdint>
+#include <initializer_list>
+#include <utility>
 
 #include "core/platform_api/InputEvent.h"
 
@@ -49,6 +54,30 @@ TEST_F(SdlEventQueue, PollSkipsUntranslatableEventsToReachTheNextRealOne) {
     ASSERT_TRUE(Hummingbird::Platform::SDLInput::poll_translated_event(out));
     EXPECT_EQ(out.type, Hummingbird::EventType::KeyDown);
     EXPECT_EQ(out.key.key, Hummingbird::Key::A);
+}
+
+// Up and Shift have no name in `Key`; the scancode is what tells them apart.
+TEST_F(SdlEventQueue, KeysWithoutANameKeepTheirScancodeOnPressAndRelease) {
+    const std::initializer_list<std::pair<SDL_Keycode, SDL_Scancode>> keys = {{SDLK_UP, SDL_SCANCODE_UP},
+                                                                              {SDLK_LSHIFT, SDL_SCANCODE_LSHIFT}};
+    for (const auto& [sym, scancode] : keys) {
+        for (const auto type : {SDL_KEYDOWN, SDL_KEYUP}) {
+            SDL_Event event{};
+            event.type = type;
+            event.key.keysym.sym = sym;
+            event.key.keysym.scancode = scancode;
+            ASSERT_EQ(SDL_PushEvent(&event), 1) << SDL_GetError();
+        }
+    }
+    for (const auto& [sym, scancode] : keys) {
+        for (const auto type : {Hummingbird::EventType::KeyDown, Hummingbird::EventType::KeyUp}) {
+            Hummingbird::InputEvent out;
+            ASSERT_TRUE(Hummingbird::Platform::SDLInput::poll_translated_event(out));
+            EXPECT_EQ(out.type, type);
+            EXPECT_EQ(out.key.key, Hummingbird::Key::Unknown);
+            EXPECT_EQ(out.key.scancode, static_cast<std::uint16_t>(scancode)) << "sym " << sym;
+        }
+    }
 }
 
 TEST_F(SdlEventQueue, PollReportsNothingOnlyOnceTheQueueIsEmpty) {
