@@ -23,6 +23,7 @@
 #include "engine/resources/RedirectPolicy.h"
 #include "engine/resources/ResourceRequestPlanner.h"
 #include "engine/resources/ResourceUpdateProcessor.h"
+#include "style/parser/StylesheetUrls.h"
 
 namespace Hummingbird::Engine {
 
@@ -447,7 +448,7 @@ void ResourceLoader::send_request(INetwork& network, const std::string& requeste
     // all see the URL that is actually requested.
     const std::string url = Core::strip_url_credentials(requested_url);
     if (chain.visited.empty()) {
-        chain.filter_initiator_host = context.initiator_host;
+        chain.initiator_host = context.initiator_host;
     }
     // Declarative request filtering (story 9.4.1). First thing in the function,
     // so a blocked request costs no cookie header, no cache lookup and no
@@ -459,7 +460,7 @@ void ResourceLoader::send_request(INetwork& network, const std::string& requeste
     // ordinary behaviour for ad and tracking networks. Filtering only the first
     // URL would be trivially evaded by a single 302.
     if (request_filter_) {
-        const auto verdict = request_filter_->match({url, chain.destination, chain.filter_initiator_host});
+        const auto verdict = request_filter_->match({url, chain.destination, chain.initiator_host});
         if (verdict.blocked) {
             HB_LOG_INFO("[filter] blocked " << url << " (" << verdict.source << " rule " << verdict.rule_id << ")");
             NetworkResponse blocked;
@@ -638,8 +639,13 @@ void ResourceLoader::send_request(INetwork& network, const std::string& requeste
             // Attribute Set-Cookie to this hop's URL. Cookies set mid-chain are
             // therefore stored before the next hop's header is computed, which is
             // what makes a login 302 land authenticated.
+            // Who asked is the document that started the chain, not the hop that
+            // redirected here: a tracker's image that redirects to itself would
+            // otherwise count as the tracker's own page.
+            Core::CookieRequestContext setter = context;
+            setter.initiator_host = chain.initiator_host;
             std::lock_guard<std::mutex> lg(cookie_mutex_);
-            cookie_jar_->store_from_response(url, response.headers, Core::CookieClock::now());
+            cookie_jar_->store_from_response(url, response.headers, Core::CookieClock::now(), setter);
         }
         if (network_hops_traced()) {
             HB_LOG_INFO("[net-hop] hop=" << chain.hops << " " << chain.method << " " << url
@@ -1338,6 +1344,12 @@ void ResourceLoader::request_resources(const std::vector<std::string>& links, st
                 if (!success && response.error != NetworkError::BlockedByFilter) {
                     HB_LOG_WARN("[resource] " << type_label << " fetch failed: " << url
                                               << " status=" << response.status);
+                }
+                if (type == ResourceType::Stylesheet && success) {
+                    // While it is still known where the sheet came from: the
+                    // page's sheets are parsed as one text.
+                    response.body = Css::with_absolute_urls(
+                        std::move(response.body), response.effective_url.empty() ? url : response.effective_url);
                 }
                 enqueue_resource_update(type, url, std::move(response.body), success, {}, response.error);
             },

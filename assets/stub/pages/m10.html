@@ -3,6 +3,7 @@
   <head>
     <meta charset="utf-8">
     <title>Hummingbird M10 &mdash; Layers</title>
+    <link rel="stylesheet" href="/assets/stub/sheet-demo/css/panel.css">
     <style>
       body { background-color: #f4f6fb; color: #1d2433; font-family: roboto, sans-serif; margin: 0; }
       .page { max-width: 760px; margin: 0 auto; padding: 28px 24px 48px 24px; }
@@ -26,6 +27,10 @@
       .red { background-color: #c1121f; left: 20px; top: 20px; }
       .green { background-color: #2a9d3f; left: 60px; top: 40px; }
       .blue { background-color: #1b5fbf; left: 100px; top: 20px; }
+
+      /* Its picture comes from the linked panel.css; the size is here, so that
+         the page does not move when the stylesheet arrives. */
+      .sheet-url { background-color: #cfd8ea; height: 48px; width: 48px; }
 
       /* 10.2.2 — the scroll script surface. */
       .script-pane { background-color: #ffffff; border: 1px solid #cfd8ea; border-radius: 6px;
@@ -2126,6 +2131,17 @@
           yet: <code>-webkit-line-clamp</code> (case 6), <code>-webkit-align-self</code> and
           <code>-webkit-align-content</code> (the standard properties are missing too),
           <code>-webkit-box-direction</code>, and the <code>-ms-</code> names.</p>
+      </div>
+
+      <div class="card">
+        <h2>Pictures named by a stylesheet in another folder</h2>
+        <p class="card-lead">The square below gets its picture from a linked stylesheet,
+          <code>/assets/stub/sheet-demo/css/panel.css</code>, which names it as
+          <code>../img/tick.svg</code>. You should see a white tick on green.</p>
+        <div class="sheet-url"></div>
+        <p class="note">Added in M10: a relative <code>url()</code> in a linked stylesheet is looked up
+          from the stylesheet's own address, for background pictures and <code>@font-face</code> files.
+          It used to be looked up from the page's address, and this square stayed plain grey.</p>
       </div>
 
       <div class="card">

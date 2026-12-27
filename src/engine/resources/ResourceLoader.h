@@ -294,9 +294,10 @@ private:
         // page with no explanation.
         Core::RequestDestination destination = Core::RequestDestination::Document;
         // The document that initiated the request, immutable across redirects.
-        // Cookie SameSite context evolves per hop; third-party filtering must
-        // always remain relative to the original document.
-        std::string filter_initiator_host;
+        // The SameSite context for SENDING cookies evolves per hop; third-party
+        // filtering, and which cookies a response may SET, must always remain
+        // relative to the original document.
+        std::string initiator_host;
 
         // Fetch Metadata (`Sec-Fetch-Site`), accumulated over the hops so far:
         // a chain that left the initiator's site stays cross-site even if it

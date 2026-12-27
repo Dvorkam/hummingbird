@@ -393,6 +393,43 @@ TEST(CookieJarTest, SameSiteNoneRidesEveryRequest) {
     EXPECT_EQ(jar.cookie_header_for("https://example.dev/", now(), navigation_from("attacker.test", false)), "n=1");
 }
 
+TEST(CookieJarTest, AResponseEmbeddedInAnotherSitesPageSetsOnlySameSiteNoneCookies) {
+    Hummingbird::Core::CookieRequestContext embedded;
+    embedded.top_level_navigation = false;
+    embedded.initiator_host = "news.test";
+    Hummingbird::Core::HttpHeaders headers;
+    headers.add("Set-Cookie", "strict=1; SameSite=Strict");
+    headers.add("Set-Cookie", "lax=1; SameSite=Lax");
+    headers.add("Set-Cookie", "unsaid=1");
+    headers.add("Set-Cookie", "none=1; SameSite=None; Secure");
+
+    CookieJar jar;
+    EXPECT_EQ(jar.store_from_response("https://example.dev/", headers, now(), embedded), 1u);
+    EXPECT_EQ(jar.cookie_header_for("https://example.dev/", now()), "none=1");
+
+    // One that is refused does not replace, or delete, what the site set for itself...
+    ASSERT_TRUE(jar.store_from_header("https://example.dev/", "session=mine", now()));
+    for (const char* attack : {"session=theirs", "session=; Max-Age=0"}) {
+        Hummingbird::Core::HttpHeaders one;
+        one.add("Set-Cookie", attack);
+        EXPECT_EQ(jar.store_from_response("https://example.dev/", one, now(), embedded), 0u) << attack;
+    }
+    EXPECT_EQ(jar.cookie_header_for("https://example.dev/", now()), "none=1; session=mine");
+    // ...but one marked SameSite=None does, as in browsers.
+    Hummingbird::Core::HttpHeaders none;
+    none.add("Set-Cookie", "session=theirs; SameSite=None; Secure");
+    EXPECT_EQ(jar.store_from_response("https://example.dev/", none, now(), embedded), 1u);
+    EXPECT_EQ(jar.cookie_header_for("https://example.dev/", now()), "none=1; session=theirs");
+
+    // A page of the same site, and a navigation from anywhere (a POST too), set all.
+    embedded.initiator_host = "www.example.dev";
+    EXPECT_EQ(CookieJar().store_from_response("https://example.dev/", headers, now(), embedded), 4u);
+    embedded.initiator_host = "news.test";
+    embedded.top_level_navigation = true;
+    embedded.safe_method = false;
+    EXPECT_EQ(CookieJar().store_from_response("https://example.dev/", headers, now(), embedded), 4u);
+}
+
 TEST(CookieJarTest, SubdomainsCountAsSameSite) {
     // SameSite is site-scoped, not origin-scoped: www and api are one site.
     CookieJar jar;

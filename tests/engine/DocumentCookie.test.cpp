@@ -7,11 +7,19 @@
 // text paints as per-word runs).
 #include <gtest/gtest.h>
 
+#include <algorithm>
+#include <functional>
 #include <memory>
+#include <set>
 #include <string>
+#include <string_view>
+#include <unordered_map>
+#include <utility>
 
 #include "core/net/CookieJar.h"
+#include "core/platform_api/INetwork.h"
 #include "core/platform_api/ResourceProviderFactory.h"
+#include "engine/tab/NavigationSource.h"
 #include "test_utils/HeadlessTabHarness.h"
 #include "test_utils/TestFakes.h"
 
@@ -110,4 +118,146 @@ TEST(DocumentCookieTest, ReadingWithNoCookiesYieldsAnEmptyString) {
 TEST(DocumentCookieTest, WithoutAJarDocumentCookieIsSimplyEmptyAndWritesAreDropped) {
     run_script(nullptr, "document.cookie = 'a=1'; var unused = document.cookie;");
     SUCCEED() << "no jar wired up must not crash the script host";
+}
+
+// --- what a page EMBEDS may set (RFC 6265bis §5.7, the same-site flag) --------
+
+namespace {
+using Hummingbird::NetworkRequestOptions;
+using Hummingbird::NetworkResponse;
+
+// Serves pages by URL. Everything under `/set/<label>` answers with four
+// cookies, one per SameSite spelling, named after the label.
+class CookieSettingNetwork final : public Hummingbird::INetwork {
+public:
+    std::unordered_map<std::string, std::string> bodies;
+    std::unordered_map<std::string, std::string> redirects;
+    std::set<std::string> requested;
+
+    void get(const std::string& url, std::function<void(NetworkResponse)> callback,
+             const NetworkRequestOptions& options = {}) override {
+        requested.insert(url);
+        NetworkResponse response;
+        response.url = url;
+        response.effective_url = url;
+        response.status = 200;
+        response.body = "/**/";
+        if (auto body = bodies.find(url); body != bodies.end()) response.body = body->second;
+        if (auto target = redirects.find(url); target != redirects.end()) {
+            response.status = 302;
+            response.headers.add("Location", target->second);
+        }
+        if (const auto at = url.find("/set/"); at != std::string::npos) {
+            const std::string label = url.substr(at + 5);
+            response.headers.add("Set-Cookie", label + "-strict=1; Path=/; Secure; SameSite=Strict");
+            response.headers.add("Set-Cookie", label + "-lax=1; Path=/; Secure; SameSite=Lax");
+            response.headers.add("Set-Cookie", label + "-unsaid=1; Path=/; Secure");
+            response.headers.add("Set-Cookie", label + "-none=1; Path=/; Secure; SameSite=None");
+        }
+        if (const auto origin = options.headers.get("Origin"); !origin.empty()) {
+            response.headers.add("Access-Control-Allow-Origin", std::string(origin));
+            response.headers.add("Access-Control-Allow-Credentials", "true");
+        }
+        if (callback) callback(std::move(response));
+    }
+    void post(const std::string& url, std::string_view, std::function<void(NetworkResponse)> callback,
+              const NetworkRequestOptions& options = {}) override {
+        get(url, std::move(callback), options);
+    }
+    void shutdown() override {}
+};
+
+struct CookieBrowser {
+    std::shared_ptr<CookieJar> jar = std::make_shared<CookieJar>();
+    CookieSettingNetwork* network = nullptr;
+    std::unique_ptr<HeadlessTabHarness> tab;
+
+    CookieBrowser() {
+        auto owned = std::make_unique<CookieSettingNetwork>();
+        network = owned.get();
+        tab = std::make_unique<HeadlessTabHarness>(std::move(owned), nullptr, Hummingbird::create_resource_provider(),
+                                                   nullptr, nullptr, jar);
+    }
+
+    void load(const std::string& url) {
+        tab->navigate(url);
+        for (int i = 0; i < 6; ++i) tab->tick();
+    }
+
+    // "strict lax unsaid none", those that are in the jar for `label`.
+    std::string set_by(const std::string& label) const {
+        std::string out;
+        for (const char* kind : {"strict", "lax", "unsaid", "none"}) {
+            const std::string name = label + "-" + kind;
+            const auto& all = jar->entries();
+            if (std::none_of(all.begin(), all.end(), [&](const auto& cookie) { return cookie.name == name; })) continue;
+            if (!out.empty()) out += ' ';
+            out += kind;
+        }
+        return out;
+    }
+};
+}  // namespace
+
+TEST(EmbeddedCookieTest, WhatIsEmbeddedFromAnotherSiteSetsOnlySameSiteNoneCookies) {
+    CookieBrowser browser;
+    browser.network->bodies["https://news.test/"] =
+        "<html><head><link rel='stylesheet' href='https://tracker.test/set/sheet'></head><body>"
+        "<img src='https://tracker.test/set/image'>"
+        "<script src='https://tracker.test/set/script'></script>"
+        "<script>fetch('https://tracker.test/set/fetch', {credentials: 'include'});</script>"
+        "</body></html>";
+    browser.load("https://news.test/");
+
+    for (const char* label : {"sheet", "image", "script", "fetch"}) {
+        ASSERT_TRUE(browser.network->requested.count(std::string("https://tracker.test/set/") + label)) << label;
+        EXPECT_EQ(browser.set_by(label), "none") << label;
+    }
+}
+
+// The page is who asks, also behind a redirect: a tracker that sends the
+// request on to itself is not a same-site page.
+TEST(EmbeddedCookieTest, ARedirectDoesNotMakeAnEmbeddedResponseSameSite) {
+    CookieBrowser browser;
+    browser.network->bodies["https://news.test/"] =
+        "<html><body><img src='https://tracker.test/set/first'><img src='/bounce'></body></html>";
+    browser.network->redirects["https://tracker.test/set/first"] = "https://tracker.test/set/second";
+    browser.network->redirects["https://news.test/bounce"] = "https://tracker.test/set/bounced";
+    browser.load("https://news.test/");
+
+    ASSERT_TRUE(browser.network->requested.count("https://tracker.test/set/second"));
+    ASSERT_TRUE(browser.network->requested.count("https://tracker.test/set/bounced"));
+    EXPECT_EQ(browser.set_by("first"), "none");
+    EXPECT_EQ(browser.set_by("second"), "none");
+    EXPECT_EQ(browser.set_by("bounced"), "none");
+}
+
+// Coming back to the page's own site through another one is still the page's site.
+TEST(EmbeddedCookieTest, WhatThePageEmbedsFromItsOwnSiteSetsEveryCookie) {
+    CookieBrowser browser;
+    browser.network->bodies["https://www.news.test/"] =
+        "<html><body><img src='/set/own'><img src='https://img.news.test/set/sibling'>"
+        "<img src='https://cdn.test/out'></body></html>";
+    browser.network->redirects["https://cdn.test/out"] = "https://img.news.test/set/back";
+    browser.load("https://www.news.test/");
+
+    ASSERT_TRUE(browser.network->requested.count("https://img.news.test/set/back"));
+    EXPECT_EQ(browser.set_by("own"), "strict lax unsaid none");
+    EXPECT_EQ(browser.set_by("sibling"), "strict lax unsaid none");
+    EXPECT_EQ(browser.set_by("back"), "strict lax unsaid none");
+}
+
+// Following a link, or being redirected while navigating, is a top-level
+// navigation: the site one arrives at sets what it likes (signing in needs it).
+TEST(EmbeddedCookieTest, ATopLevelNavigationFromAnotherSiteSetsEveryCookie) {
+    CookieBrowser browser;
+    browser.network->bodies["https://news.test/"] = "<html><body>news</body></html>";
+    browser.network->redirects["https://shop.test/set/followed"] = "https://login.test/set/landed";
+    browser.load("https://news.test/");
+    browser.tab->tab().navigate("https://shop.test/set/followed", Hummingbird::Engine::NavigationSource::Document);
+    browser.tab->tick();
+
+    ASSERT_TRUE(browser.network->requested.count("https://login.test/set/landed"));
+    EXPECT_EQ(browser.set_by("followed"), "strict lax unsaid none");
+    EXPECT_EQ(browser.set_by("landed"), "strict lax unsaid none");
 }

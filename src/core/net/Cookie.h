@@ -117,4 +117,10 @@ bool is_same_site(std::string_view request_host, std::string_view initiator_host
 // RFC 6265bis §5.5: whether `cookie`'s SameSite lets it ride this request.
 bool same_site_allows(const Cookie& cookie, std::string_view request_host, const CookieRequestContext& context);
 
+// Whether a response to such a request may SET `cookie` (RFC 6265bis §5.7, the
+// same-site-flag step). Wider than sending for a top-level navigation, which
+// may set any cookie; what a page embeds from another site may set only
+// SameSite=None ones.
+bool same_site_allows_setting(const Cookie& cookie, std::string_view request_host, const CookieRequestContext& context);
+
 }  // namespace Hummingbird::Core

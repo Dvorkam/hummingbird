@@ -22,14 +22,15 @@ bool scheme_is_secure(std::string_view scheme) {
 }  // namespace
 
 bool CookieJar::store_from_header(std::string_view request_url, std::string_view set_cookie_value, CookieTime now) {
-    return store(request_url, set_cookie_value, now, Source::Http);
+    return store(request_url, set_cookie_value, now, Source::Http, {});
 }
 
 bool CookieJar::store_from_script(std::string_view document_url, std::string_view cookie_string, CookieTime now) {
-    return store(document_url, cookie_string, now, Source::Script);
+    return store(document_url, cookie_string, now, Source::Script, {});
 }
 
-bool CookieJar::store(std::string_view request_url, std::string_view set_cookie_value, CookieTime now, Source source) {
+bool CookieJar::store(std::string_view request_url, std::string_view set_cookie_value, CookieTime now, Source source,
+                      const CookieRequestContext& context) {
     const auto request = parse_absolute_url(request_url);
     if (!request) {
         return false;
@@ -61,6 +62,14 @@ bool CookieJar::store(std::string_view request_url, std::string_view set_cookie_
     // which is session fixation by another route.
     if (!parsed->secure && !scheme_is_secure(request->scheme) && shadows_secure_cookie(*parsed)) {
         HB_LOG_DEBUG("[cookies] refusing insecure cookie that would shadow a Secure one: " << parsed->name);
+        return false;
+    }
+
+    // RFC 6265bis §5.7, the same-site-flag step. Before the lookup of a stored
+    // cookie, so one refused here does not replace or delete it either. (One
+    // marked SameSite=None; Secure is not refused and does, as in browsers.)
+    if (!same_site_allows_setting(*parsed, request->host, context)) {
+        HB_LOG_DEBUG("[cookies] refusing a cookie set in another site's page without SameSite=None: " << parsed->name);
         return false;
     }
 
@@ -239,10 +248,11 @@ size_t CookieJar::trim_to_limits(CookieTime now) {
     return dropped;
 }
 
-size_t CookieJar::store_from_response(std::string_view request_url, const HttpHeaders& headers, CookieTime now) {
+size_t CookieJar::store_from_response(std::string_view request_url, const HttpHeaders& headers, CookieTime now,
+                                      const CookieRequestContext& context) {
     size_t accepted = 0;
     for (std::string_view value : headers.get_all("Set-Cookie")) {
-        if (store_from_header(request_url, value, now)) {
+        if (store(request_url, value, now, Source::Http, context)) {
             ++accepted;
         }
     }
