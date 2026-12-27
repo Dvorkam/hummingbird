@@ -15,6 +15,7 @@
 #include "app/BrowserApp.h"
 #include "app/BrowserChrome.h"
 #include "core/dom/Element.h"
+#include "core/net/StorageManager.h"
 #include "core/platform_api/IWindow.h"
 #include "core/utils/PathEncoding.h"
 #include "engine/tab/Tab.h"
@@ -425,8 +426,9 @@ public:
         app->active_tab().navigate(url_);
     }
     ~EavesdroppingPage() {
-        app.reset();
+        app.reset();  // which saves the record; a repeated run must not start with it
         std::error_code ec;
+        std::filesystem::remove_all(Hummingbird::Core::StorageManager::default_dir(), ec);
         std::filesystem::remove_all(root_, ec);
     }
     EavesdroppingPage(const EavesdroppingPage&) = delete;
