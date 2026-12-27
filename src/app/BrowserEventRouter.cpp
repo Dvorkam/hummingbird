@@ -18,12 +18,10 @@ void BrowserEventRouter::handle_event(const InputEvent& event) {
             }
             return;
         case EventType::KeyDown:
-            if (!chrome_.handle_key_down(event)) {
-                (void)document_.handle_key_down(event);
-            }
+            handle_key_down(event);
             return;
         case EventType::KeyUp:
-            (void)document_.handle_key_up(event);
+            handle_key_up(event);
             return;
         case EventType::MouseDown:
             if (!chrome_.handle_mouse_down(event)) {
@@ -38,6 +36,24 @@ void BrowserEventRouter::handle_event(const InputEvent& event) {
             return;
         default:
             return;
+    }
+}
+
+void BrowserEventRouter::handle_key_down(const InputEvent& event) {
+    if (chrome_.handle_key_down(event)) return;
+    if (const auto tab = app_.active_tab_id()) {
+        keys_down_on_pages_[event.key.key] = *tab;
+    }
+    (void)document_.handle_key_down(event);
+}
+
+void BrowserEventRouter::handle_key_up(const InputEvent& event) {
+    const auto pressed = keys_down_on_pages_.find(event.key.key);
+    if (pressed == keys_down_on_pages_.end()) return;
+    const bool same_tab = app_.active_tab_id() == pressed->second;
+    keys_down_on_pages_.erase(pressed);
+    if (same_tab) {
+        (void)document_.handle_key_up(event);
     }
 }
 

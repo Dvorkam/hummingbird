@@ -30,11 +30,10 @@ bool ChromeEventRouter::handle_key_down(const Hummingbird::InputEvent& event) {
         return true;
     }
 
-    if (handle_url_bar_key_down(event)) {
-        return true;
-    }
-
-    return false;
+    // What is typed in the address bar is none of the page's business, whether or not
+    // the bar has a use for the key. Read first: Enter and Escape deactivate the bar.
+    const bool typing_an_address = chrome_.url_bar().is_active();
+    return handle_url_bar_key_down(event) || typing_an_address;
 }
 
 bool ChromeEventRouter::handle_mouse_down(const Hummingbird::InputEvent& event) {
