@@ -52,6 +52,8 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
 $RepoRoot = Split-Path -Parent $PSScriptRoot
+. (Join-Path $PSScriptRoot 'lib/WebRetry.ps1')
+$WebRetry = Get-WebRetryArgs
 $OutputPath = Join-Path $RepoRoot 'src/core/utils/UnicodeCaseData.h'
 
 function Get-RecordedValue([string]$name) {
@@ -65,7 +67,7 @@ function Get-UpstreamBytes([string]$url) {
     # Hash the bytes the server sent, not a re-encoding of pwsh's decoded
     # string: SpecialCasing.txt has a non-ASCII comment line, and a charset
     # guess would change the hash without the data changing.
-    $response = Invoke-WebRequest -Uri $url -Headers @{ 'User-Agent' = 'hummingbird-unicode-updater' }
+    $response = Invoke-WebRequest -Uri $url -Headers @{ 'User-Agent' = 'hummingbird-unicode-updater' } @WebRetry
     return $response.RawContentStream.ToArray()
 }
 

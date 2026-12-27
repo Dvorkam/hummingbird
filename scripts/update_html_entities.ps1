@@ -58,6 +58,8 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
 $RepoRoot = Split-Path -Parent $PSScriptRoot
+. (Join-Path $PSScriptRoot 'lib/WebRetry.ps1')
+$WebRetry = Get-WebRetryArgs
 $OutputPath = Join-Path $RepoRoot 'src/html/HtmlEntityData.h'
 $UpstreamUrl = 'https://html.spec.whatwg.org/entities.json'
 
@@ -69,7 +71,7 @@ function Get-RecordedSha256 {
 }
 
 function Get-UpstreamBytes {
-    $response = Invoke-WebRequest -Uri $UpstreamUrl -Headers @{ 'User-Agent' = 'hummingbird-entities-updater' }
+    $response = Invoke-WebRequest -Uri $UpstreamUrl -Headers @{ 'User-Agent' = 'hummingbird-entities-updater' } @WebRetry
     if ($response.Content -is [byte[]]) { return $response.Content }
     return [System.Text.Encoding]::UTF8.GetBytes($response.Content)
 }
