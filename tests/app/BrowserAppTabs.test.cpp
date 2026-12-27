@@ -405,7 +405,7 @@ public:
           asset_root_("HB_ASSET_ROOT", Hummingbird::Core::Utils::path_to_utf8(root_)) {
         std::filesystem::create_directories(root_ / "assets/stub/pages");
         std::ofstream(root_ / "assets/stub/pages" / (name + ".html"))
-            << "<html><body><input autofocus><script>"
+            << "<html><body><form action='/stolen'><input name='q' autofocus></form><script>"
                "var store = 'heard-"
             << name
             << "';"
@@ -561,7 +561,82 @@ TEST(BrowserAppTabsTest, AKeyHeldAcrossATabSwitchIsNotReleasedOnTheOtherPage) {
 
     auto key = make_plain_key(Hummingbird::Key::W);
     page.window->push_event(key);
+    page.app->tick();
+    EXPECT_EQ(page.heard(), "load;load;keydown:w;") << "the second tab, in front, is told of the press";
     page.window->push_event(make_ctrl_key(Hummingbird::Key::Right));  // to the first tab
+    key.key.repeat = true;
+    page.window->push_event(key);
     page.release(key);
     EXPECT_EQ(page.heard(), "load;");
+}
+
+// Shift, Up, Down, a letter with an accent: `Key` has one name, Unknown, for all of
+// them, and two are often down at once (Shift+Down, or "ri" with accents typed fast).
+TEST(BrowserAppTabsTest, KeysWithoutANameAreEachReleasedOnThePage) {
+    EavesdroppingPage page("namelesskeys");
+    ASSERT_TRUE(page.wait_for_loads(1));
+    page.press(make_plain_key(Hummingbird::Key::Escape));  // out of the bar
+
+    auto shift = make_plain_key(Hummingbird::Key::Unknown);
+    shift.key.scancode = 225;
+    auto down = make_plain_key(Hummingbird::Key::Unknown);
+    down.key.scancode = 81;
+    page.window->push_event(shift);
+    page.window->push_event(down);
+    page.release(down);
+    EXPECT_EQ(page.heard(), "load;keydown:;keydown:;keyup:;");
+    page.release(shift);
+    EXPECT_EQ(page.heard(), "load;keydown:;keydown:;keyup:;keyup:;");
+}
+
+// Enter held a moment too long repeats after the bar has let go. The page it opened
+// did not get that key press, and must not submit its form for it.
+TEST(BrowserAppTabsTest, EnterHeldInTheBarDoesNotSubmitThePageItOpens) {
+    using Hummingbird::Key;
+    EavesdroppingPage page("p");
+    ASSERT_TRUE(page.wait_for_loads(1));
+    page.press(make_plain_key(Key::Slash), "/");
+    page.press(make_plain_key(Key::P), "p");
+    auto enter = make_plain_key(Key::Enter);
+    page.window->push_event(enter);
+    ASSERT_TRUE(page.wait_for_loads(2));
+    ASSERT_TRUE(page.app->active_tab().has_focused_input());
+    enter.key.repeat = true;
+    page.window->push_event(enter);
+    page.app->tick();
+    EXPECT_EQ(page.app->active_tab().requested_url(), page.url());
+    page.release(enter);
+    EXPECT_EQ(page.heard(), "load;load;");
+
+    // A press of its own does submit: the form above was there to be submitted.
+    page.press(make_plain_key(Key::Enter));
+    EXPECT_EQ(page.app->active_tab().requested_url(), "https://example.dev/stolen?q=");
+}
+
+// The same for a key that is down in the bar while the page is clicked.
+TEST(BrowserAppTabsTest, AKeyHeldInTheBarWhileThePageIsClickedStaysInTheBar) {
+    EavesdroppingPage page("barkey");
+    ASSERT_TRUE(page.wait_for_loads(1));
+    auto key = make_plain_key(Hummingbird::Key::K);
+    page.window->push_event(key);
+    page.window->push_event(make_mouse_down(500, 500));  // the page
+    key.key.repeat = true;
+    page.window->push_event(key);
+    page.release(key);
+    EXPECT_EQ(page.heard(), "load;");
+    page.press(make_plain_key(Hummingbird::Key::K));
+    EXPECT_EQ(page.heard(), "load;keydown:k;keyup:k;") << "the click did give the page the keyboard";
+}
+
+// A release that never arrived must not make a later press in the bar look like the
+// page's: the page would hear that one go up.
+TEST(BrowserAppTabsTest, APressInTheBarForgetsAnOlderOneOnThePage) {
+    using Hummingbird::Key;
+    EavesdroppingPage page("lostrelease");
+    ASSERT_TRUE(page.wait_for_loads(1));
+    page.press(make_plain_key(Key::Escape));          // out of the bar
+    page.window->push_event(make_plain_key(Key::W));  // and its release is lost
+    page.press(make_ctrl_key(Key::L));
+    page.press(make_plain_key(Key::W));
+    EXPECT_EQ(page.heard(), "load;keydown:w;");
 }

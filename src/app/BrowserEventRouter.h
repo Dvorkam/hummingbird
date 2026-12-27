@@ -1,6 +1,8 @@
 #pragma once
 
+#include <cstdint>
 #include <map>
+#include <utility>
 
 #include "core/platform_api/InputEvent.h"
 #include "engine/tab/TabManager.h"
@@ -23,6 +25,11 @@ public:
     void handle_event(const InputEvent& event);
 
 private:
+    // The scancode, or `Key` from a platform that gives none. `Key` alone will not do:
+    // Shift, Up, Down and every accented letter are all `Key::Unknown`.
+    using PhysicalKey = std::pair<std::uint16_t, Key>;
+    static PhysicalKey physical_key(const InputEvent& event);
+
     void handle_key_down(const InputEvent& event);
     void handle_key_up(const InputEvent& event);
 
@@ -31,10 +38,10 @@ private:
     DocumentEventRouter& document_;
     RenderCoordinator& render_;
     // The keys whose press a page was told of, with that page's tab. Only it hears of
-    // the release. Asking who has the keyboard at release time would be wrong both
-    // ways: Enter and Escape take it from the address bar while they are still down,
-    // and a key held on the page may come up after the bar was clicked.
-    std::map<Key, Hummingbird::Engine::TabId> keys_down_on_pages_;
+    // their repeats and release. Asking who has the keyboard at that time would be wrong
+    // both ways: Enter and Escape take it from the address bar while they are still
+    // down, and a key held on the page may come up after the bar was clicked.
+    std::map<PhysicalKey, Hummingbird::Engine::TabId> keys_down_on_pages_;
 };
 
 }  // namespace Hummingbird::App
