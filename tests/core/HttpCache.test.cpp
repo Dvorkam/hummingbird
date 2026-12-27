@@ -166,6 +166,34 @@ TEST(HttpCacheTest, ReplacingAnEntryDoesNotDoubleCountItsBytes) {
     EXPECT_EQ(cache.lookup("GET", "https://a.test/x", {}, plus(2)).body, "SECOND");
 }
 
+// A 304's headers update the stored entry, which changes its size. The byte
+// total used to keep the old size, so a later eviction subtracted more than was
+// ever added: the unsigned total wrapped, and from then on every store evicted
+// the whole cache.
+TEST(HttpCacheTest, A304ThatGrowsAnEntryKeepsTheByteTotalExact) {
+    HttpCache cache;
+    cache.store("GET", "https://a.test/x", 200, {}, headers_of({{"Cache-Control", "max-age=0"}, {"ETag", "\"v1\""}}),
+                "BODY", epoch());
+    const size_t before = cache.stats().bytes;
+
+    const std::string padding(1000, 'p');
+    ASSERT_TRUE(cache.refresh_from_not_modified("GET", "https://a.test/x", {},
+                                                headers_of({{"Cache-Control", "max-age=60"},
+                                                            {"X-Padding", padding.c_str()}}),
+                                                plus(1))
+                    .has_value());
+    EXPECT_GE(cache.stats().bytes, before + padding.size()) << "the grown entry is not counted";
+
+    // Replacing the grown entry subtracts its new size. With the total wrapped,
+    // the next two stores each flushed everything before them.
+    const auto response = headers_of({{"Cache-Control", "max-age=60"}});
+    cache.store("GET", "https://a.test/x", 200, {}, response, "B", plus(2));
+    cache.store("GET", "https://a.test/y", 200, {}, response, "Y", plus(3));
+    cache.store("GET", "https://a.test/z", 200, {}, response, "Z", plus(3));
+    EXPECT_EQ(cache.stats().entries, 3u);
+    EXPECT_EQ(cache.stats().evictions, 0u);
+}
+
 // The bound has to hold, and it has to sacrifice the right entry: the one
 // nobody has looked at, not the one that happens to be first in the vector.
 TEST(HttpCacheTest, EvictsTheLeastRecentlyUsedEntryWhenFull) {

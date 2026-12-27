@@ -15,13 +15,16 @@ class RenderObject;
 class RenderFactory {
 public:
     static std::unique_ptr<RenderObject> create_block_box(const DOM::Node* dom_node);
+    static std::unique_ptr<RenderObject> create_shrink_to_fit_block_box(const DOM::Node* dom_node);
     static std::unique_ptr<RenderObject> create_flex_box(const DOM::Node* dom_node);
+    static std::unique_ptr<RenderObject> create_inline_flex_box(const DOM::Node* dom_node);
     static std::unique_ptr<RenderObject> create_grid_box(const DOM::Node* dom_node);
     static std::unique_ptr<RenderObject> create_inline_box(const DOM::Node* dom_node);
     static std::unique_ptr<RenderObject> create_inline_block_box(const DOM::Node* dom_node);
     static std::unique_ptr<RenderObject> create_list_item(const DOM::Node* dom_node);
     static std::unique_ptr<RenderObject> create_break(const DOM::Node* dom_node);
     static std::unique_ptr<RenderObject> create_rule(const DOM::Node* dom_node);
+    static std::unique_ptr<RenderObject> create_select(const DOM::Element* dom_node);
     static std::unique_ptr<RenderObject> create_text_box(const DOM::Text* dom_node);
     static std::unique_ptr<RenderObject> create_image(const DOM::Element* dom_node);
     static std::unique_ptr<RenderObject> create_svg(const DOM::Element* dom_node);

@@ -24,7 +24,8 @@ public:
     // Loads from default_path().
     BookmarkStore() : BookmarkStore(default_path()) {}
 
-    // HB_BOOKMARKS_FILE if set, else a file under the asset/config dir.
+    // HB_BOOKMARKS_FILE if set, else bookmarks.tsv in the per-user profile
+    // folder (core/utils/ProfilePath.h); empty when there is no profile.
     static std::filesystem::path default_path();
 
     const std::vector<Bookmark>& entries() const { return entries_; }

@@ -2,6 +2,25 @@
 > kickoff. Stories were moved here from the backlog; **revalidate every Scope line
 > against the codebase at kickoff.**
 
+## September 24 ownership update
+
+See the accepted [M10 release cut](m10_public_release.md). M10 still owns
+**11.1.1 paste** and **11.1.2 password masking**; their scopes below are source
+records. Full textarea/select/focus/selection and font work remain M11.
+
+M11 receives the unfinished layout/visual work from M10: **10.6.1** flex alignment,
+**10.6.2** full grid (including named grid-area), **10.7.1** inline spacing,
+**10.7.3** legacy tags, remaining **10.8.1** SVG correctness, and Phase 4's
+**10.4.4/.6, 10.6.3/.4, 10.7.2**. Detailed scopes remain in
+[milestone10.md](milestone10.md) under their stable IDs; revalidate them at kickoff.
+Grid intrinsic width is also M11. Inline spacing, SVG, legacy tags and grid
+intrinsics may supply a bounded M10 fix only for a captured gate failure.
+
+The identity-settings UI returns to M11, along with 10.11.5 diagnostic log-level
+hygiene. M10 retains chrome text/caret clipping and its scroll correctness work.
+General refactors stay at the owning subsystem's next natural touch point;
+performance work retains M13/M14 ownership.
+
 ## Milestone 11 North Star Deliverable
 
 **Before (after Milestone 10):**
@@ -265,7 +284,7 @@ than merely possible.
 ### 11.4 - Text Rendering Reality Check
 
 * **Story 11.4.1: Emoji + Font-Fallback Chain Baseline** *(new story — roadmap
-  headline)*
+  headline)* [**P1** — promoted 2026-08-03]
 * **Goal:** render emoji and fall back through the font chain instead of dropping to
   a single family.
 * **Scope:** font-fallback chain in the text pipeline; colour emoji rendering.
@@ -274,6 +293,37 @@ than merely possible.
 * **Acceptance:** a comment containing emoji and mixed scripts renders without
   tofu boxes for the covered ranges.
 * **Tests:** text shaping/fallback tests + glyph telemetry.
+* **Promoted to P1 on 2026-08-03, and the framing was too narrow.** The engine ships
+  one font (`assets/fonts/Roboto-Regular.ttf`) with no fallback, so **every codepoint
+  outside its coverage is a replacement box** — and the common case is not emoji. It
+  is **punctuation and symbols**: `←` `→` (U+2190/U+2192), and by inspection the same
+  applies to arrows, math and dingbats generally. Found when the engine's own demo
+  homepage rendered boxes for `&larr;`/`&rarr;` in its keyboard-shortcut help; those
+  two entities are in the 32-name table, decoded correctly, and *then* had no glyph.
+  So the gap is not "comment sections look plain", it is "a page using an arrow
+  character shows the user a box", which is far more widespread than emoji.
+  **Sequence the plain-text fallback before colour emoji** — it is the cheaper half
+  and it fixes the more common failure. On Windows the system already ships fonts
+  covering these ranges (Segoe UI Symbol, Arial), so the baseline chain is a font
+  *selection* problem before it is a rendering one.
+* **Two things story 10.0.2 added to the evidence (2026-08-07).** First, the gap is
+  now *strictly larger*: the full 2231-name entity table means the engine correctly
+  decodes every character HTML can name, and then has a glyph for only the subset
+  Roboto covers. Decoding and drawing are now visibly different capabilities —
+  `&notin;` (U+2209), `&NotEqualTilde;` (U+2242) and its combining U+0338 all arrive
+  correct and all paint as boxes. Second, and more useful for the fix: **the bundled
+  weights do not have the same coverage.** `Roboto-Bold.ttf` has no U+2192 while
+  `Roboto-Regular.ttf` does, so the *same character* renders in body text and boxes
+  in a heading. A fallback chain therefore has to be resolved **per (family, weight,
+  codepoint)**, not per family — the obvious implementation, "pick a fallback font
+  for this family once", would leave exactly this case broken.
+* *The demo homepage was changed on 2026-08-03 to say `Alt+Left` instead of
+  `Alt+&larr;`. That is not a workaround for this bug: the engine still warns, the
+  gap is still open, and any real page using an arrow still shows a box. It is the
+  demo page tracking what the engine can actually render, per the standing rule that
+  those pages document current state — a keyboard-shortcut help line is not a
+  glyph-coverage demo, and leaving it visibly broken taught nothing except that the
+  homepage looks broken.*
 
 * **Story 11.4.2: `word-break` / `overflow-wrap` / `line-clamp` / `hyphens`
   (T-CSS-TEXT-WRAP-2)** [P3]
@@ -301,8 +351,8 @@ Foundational
 - [ ] 11.2.2: Textarea DOM and Full Form Semantics *(decides the value model 11.2.1 edits)*
 
 P0: Proof target (reliable login + comfortable text entry)
-- [ ] 11.1.1: Paste Into Focused Text Controls
-- [ ] 11.1.2: Mask `<input type=password>` Text
+- [ ] M10 prerequisite (formerly 11.1.1): Paste Into Focused Text Controls
+- [ ] M10 prerequisite (formerly 11.1.2): Mask `<input type=password>` Text
 - [ ] 11.3.1: Tab Order and Keyboard Routing
 - [ ] 11.2.1: Textarea Selection, Navigation, and Editing
 - [ ] 11.2.4: Native `<select>` Dropdown Control

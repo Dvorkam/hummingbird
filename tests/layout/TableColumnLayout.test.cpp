@@ -58,7 +58,7 @@ TEST(TableColumnLayoutTest, NormalizesOvercommittedPercentHintsInPlanner) {
     auto* table_render = first_table(render_root.get());
     ASSERT_NE(table_render, nullptr);
 
-    auto plan = compute_table_column_layout(*table_render, context, 300.0f);
+    auto plan = compute_table_column_layout(*table_render, context, 300.0f, SizeConstraint::Definite);
     ASSERT_EQ(plan.column_widths.size(), 2u);
     EXPECT_NEAR(plan.content_width, 300.0f, 0.01f);
     EXPECT_NEAR(plan.column_widths[0], 150.0f, 0.01f);
@@ -94,7 +94,7 @@ TEST(TableColumnLayoutTest, RespectsAbsoluteHintInPlanner) {
     auto* table_render = first_table(render_root.get());
     ASSERT_NE(table_render, nullptr);
 
-    auto plan = compute_table_column_layout(*table_render, context, 300.0f);
+    auto plan = compute_table_column_layout(*table_render, context, 300.0f, SizeConstraint::Definite);
     ASSERT_EQ(plan.column_widths.size(), 2u);
     EXPECT_NEAR(plan.content_width, 300.0f, 0.01f);
     EXPECT_GE(plan.column_widths[0], 180.0f);

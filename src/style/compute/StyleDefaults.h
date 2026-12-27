@@ -46,4 +46,9 @@ void apply_user_agent_defaults(const DOM::Element& element, ComputedStyle& style
                                bool display_set, const ComputedStyle* parent_style);
 void apply_legacy_attributes(const DOM::Element& element, ComputedStyle& style, StyleOverrides& overrides);
 
+// An `<input>` whose type is `checkbox` or `radio` — the two that have a
+// checkedness. Shared with the selector matcher, whose `:checked` is only
+// defined for these (and for a selected `<option>`).
+bool input_type_is_toggle(const DOM::Element& element);
+
 }  // namespace Hummingbird::Css::StyleDefaults

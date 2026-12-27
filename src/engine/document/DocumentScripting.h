@@ -18,6 +18,10 @@ namespace Hummingbird::Core {
 class StorageArea;
 }
 
+namespace Hummingbird::Layout {
+class RenderObject;
+}  // namespace Hummingbird::Layout
+
 namespace Hummingbird::DOM {
 class Element;
 }
@@ -46,6 +50,20 @@ public:
     void reset();
     // Routes JS focus()/blur() to the caret target (wired once by DocumentPipeline).
     void set_focus_sink(std::function<void(DOM::Element*, bool)> sink);
+    // Pushed after every layout so the scroll-geometry bindings read a CURRENT
+    // tree (10.2.2). Pushed rather than fetched: a render tree is rebuilt
+    // wholesale, and a pointer the host had cached would dangle.
+    void set_render_tree(Layout::RenderObject* root);
+    // window.scrollTo / scrollIntoView reaching the PAGE: its offset lives in
+    // the Tab so it survives render-tree rebuilds, so a script write has to go
+    // back there rather than onto the root box.
+    void set_viewport_scroll_sink(std::function<void(Layout::Point)> sink);
+    // Scrolls a URL fragment's target into view (10.2.2); false when absent.
+    bool scroll_fragment_into_view(DocumentModel& model, std::string_view fragment);
+    // One `scroll` event per moved container per frame (10.2.2).
+    DispatchResult dispatch_scroll_events(DocumentModel& model, Layout::RenderObject* render_tree);
+    // Would dispatch_scroll_events fire anything? Pure query (S007).
+    bool has_unflushed_scroll(const Layout::RenderObject* render_tree) const;
     // document.cookie accessors (8.1.5): supplied by the Tab, which is the only
     // layer that knows both the profile's jar and the current document URL.
     void set_cookie_accessors(std::function<std::string()> reader, std::function<void(std::string_view)> writer);

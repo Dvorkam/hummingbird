@@ -102,6 +102,26 @@ void layout(Node* node, const LayoutContext& ctx);
 
 ```
 
+**Count overrides, not just arguments.** The 3-argument threshold is about call
+ergonomics. For a **virtual** function it is the wrong measure, because the cost
+of a parameter is paid once per override: adding one argument to a 15-way
+virtual is a 30-file edit before any behaviour changes. For a virtual with more
+than a handful of overrides, take the parameter object at the FIRST contextual
+argument, not the fourth.
+
+*This paragraph was written after the rule above failed to prevent exactly what
+it describes. Story 10.4.1 added a `SizeConstraint` to `RenderObject::layout`,
+landing at precisely three arguments — under the threshold — and the commit
+touched 30 files, 20 of which changed by four lines or fewer. The example in
+this very section is `layout` with a `LayoutContext`. The rule was right and the
+threshold measured the wrong thing (`T-LAYOUT-INPUT-STRUCT-1`).*
+
+**Make the parameter object implicitly constructible from its dominant member**
+when one exists. `LayoutInput` converts from `Rect`, so several hundred existing
+call sites read unchanged and future fields cost one line. Note the limit: a
+braced literal (`layout(ctx, {x, y, w, h})`) cannot select a converting
+constructor and needs a second pair of braces.
+
 ### 3.2. Single Level of Abstraction (SLAP)
 
 Functions should read like a story. Don't mix high-level logic with low-level bit-shifting.

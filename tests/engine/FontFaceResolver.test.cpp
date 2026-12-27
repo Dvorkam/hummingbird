@@ -5,6 +5,9 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <string>
+#include <string_view>
+#include <vector>
 
 #include "engine/resources/ResourceStore.h"
 #include "style/compute/Stylesheet.h"
@@ -14,6 +17,8 @@ using Hummingbird::Engine::ResourceStore;
 using Hummingbird::Engine::ResourceType;
 
 namespace {
+constexpr std::string_view kPage = "https://page.test/";
+
 Hummingbird::Css::FontFaceRule make_face(std::string family,
                                          std::vector<Hummingbird::Css::FontFaceSource> sources) {
     Hummingbird::Css::FontFaceRule face;
@@ -23,15 +28,19 @@ Hummingbird::Css::FontFaceRule make_face(std::string family,
 }
 }  // namespace
 
-TEST(FontFaceResolverTest, RegistersLocalAssetSourceImmediately) {
+// Only the demo site may use a bundled font, and only a public one
+// (T-SEC-FONT-FACE-LOCAL-FILE-1; the remote-page side is in
+// DocumentFontFaceLocalFile.test.cpp).
+TEST(FontFaceResolverTest, RegistersDemoSiteBundledFontImmediately) {
     ResourceStore store;
     DocumentResources resources(&store, nullptr, nullptr);
 
     std::vector<std::string> pending;
-    auto registry = resources.resolve_font_faces({make_face("myicons", {{"fonts/icons.ttf", "truetype"}})}, pending);
+    auto registry = resources.resolve_font_faces(
+        "https://example.dev/m6", {make_face("myicons", {{"assets/fonts/icons.ttf", "truetype"}})}, pending);
 
     EXPECT_TRUE(pending.empty());
-    EXPECT_EQ(registry.resolve("myicons"), "fonts/icons.ttf");
+    EXPECT_EQ(registry.resolve("myicons"), "assets/fonts/icons.ttf");
 }
 
 TEST(FontFaceResolverTest, SkipsFacesWithOnlyUndecodableSources) {
@@ -40,7 +49,7 @@ TEST(FontFaceResolverTest, SkipsFacesWithOnlyUndecodableSources) {
 
     std::vector<std::string> pending;
     auto registry =
-        resources.resolve_font_faces({make_face("icons", {{"https://cdn.test/icons.woff2", "woff2"}})}, pending);
+        resources.resolve_font_faces(kPage, {make_face("icons", {{"https://cdn.test/icons.woff2", "woff2"}})}, pending);
 
     // WOFF2 has no decoder yet: nothing registered, nothing requested.
     EXPECT_TRUE(pending.empty());
@@ -53,7 +62,7 @@ TEST(FontFaceResolverTest, RequestsRemoteFontNotYetFetched) {
 
     std::vector<std::string> pending;
     auto registry =
-        resources.resolve_font_faces({make_face("remote", {{"https://cdn.test/font.ttf", "truetype"}})}, pending);
+        resources.resolve_font_faces(kPage, {make_face("remote", {{"https://cdn.test/font.ttf", "truetype"}})}, pending);
 
     ASSERT_EQ(pending.size(), 1u);
     EXPECT_EQ(pending[0], "https://cdn.test/font.ttf");
@@ -66,7 +75,7 @@ TEST(FontFaceResolverTest, PrefersDecodableSourceOverWoff2) {
 
     std::vector<std::string> pending;
     auto registry = resources.resolve_font_faces(
-        {make_face("multi", {{"https://cdn.test/font.woff2", "woff2"}, {"https://cdn.test/font.ttf", "truetype"}})},
+        kPage, {make_face("multi", {{"https://cdn.test/font.woff2", "woff2"}, {"https://cdn.test/font.ttf", "truetype"}})},
         pending);
 
     // The woff2 is skipped; the ttf (loadable but not yet fetched) is requested.
@@ -84,7 +93,7 @@ TEST(FontFaceResolverTest, WritesReadyRemoteFontToDiskCacheAndRegistersPath) {
 
     DocumentResources resources(&store, nullptr, nullptr);
     std::vector<std::string> pending;
-    auto registry = resources.resolve_font_faces({make_face("ready", {{url, "truetype"}})}, pending);
+    auto registry = resources.resolve_font_faces(kPage, {make_face("ready", {{url, "truetype"}})}, pending);
 
     EXPECT_TRUE(pending.empty());
     std::string key = registry.resolve("ready");

@@ -26,6 +26,8 @@ public:
     };
 
     void reset();
+    // The focused control: an editable text control (the caret target) or a
+    // checkbox/radio (which takes Space and Enter but no text).
     bool has_focus() const { return focused_input_ != nullptr; }
     const DOM::Element* focused_element() const { return focused_input_; }
     bool focused_is_multiline() const;

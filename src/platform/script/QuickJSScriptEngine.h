@@ -65,17 +65,54 @@ private:
     static JSValue js_node_get_tag_name(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv);
     static JSValue js_node_get_text_content(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv);
     static JSValue js_node_set_text_content(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv);
-    static JSValue js_node_get_parent_node(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv);
-    static JSValue js_node_get_first_child(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv);
-    static JSValue js_node_get_last_child(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv);
-    static JSValue js_node_get_next_sibling(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv);
-    static JSValue js_node_get_previous_sibling(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv);
-    static JSValue js_node_get_next_element_sibling(JSContext* ctx, JSValueConst this_val, int argc,
-                                                    JSValueConst* argv);
-    static JSValue js_node_get_previous_element_sibling(JSContext* ctx, JSValueConst this_val, int argc,
-                                                        JSValueConst* argv);
-    static JSValue js_node_get_child_nodes(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv);
-    static JSValue js_node_get_children(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv);
+    // Tree navigation. Every one of these was the same six lines differing only
+    // in which `IScriptHost` traversal they called, so they share one body and
+    // select with `magic` — the idiom this file already uses for
+    // `js_location_get_part` and `js_node_get_reflected_attr`. A new relation is
+    // an enumerator plus a `case`, not another copy of the prologue.
+    enum class NodeRelation {
+        ParentNode = 0,
+        FirstChild,
+        LastChild,
+        NextSibling,
+        PreviousSibling,
+        NextElementSibling,
+        PreviousElementSibling,
+    };
+    static JSValue js_node_get_relation(JSContext* ctx, JSValueConst this_val, int magic);
+
+    // Same treatment for the two that return a list rather than a node. Kept
+    // separate from NodeRelation because the empty answer differs: a missing
+    // relation is `null`, a missing list is an empty array.
+    enum class NodeListKind { ChildNodes = 0, Children };
+    static JSValue js_node_get_node_list(JSContext* ctx, JSValueConst this_val, int magic);
+
+    // Scroll geometry (10.2.2). All six read one `ScrollMetrics`, so they share
+    // a body and pick a field with `magic` — the same shape as the traversal
+    // getters above, and the reason this story adds one function rather than
+    // six near-identical ones.
+    enum class ScrollMetric {
+        ScrollTop = 0,
+        ScrollLeft,
+        ScrollWidth,
+        ScrollHeight,
+        ClientWidth,
+        ClientHeight,
+    };
+    static JSValue js_node_get_scroll_metric(JSContext* ctx, JSValueConst this_val, int magic);
+    // Only the two offsets are writable; the other four are read-only in the
+    // DOM, and silently accepting a write to `scrollHeight` would be worse than
+    // ignoring it because the page would believe it took effect.
+    static JSValue js_node_set_scroll_offset(JSContext* ctx, JSValueConst this_val, JSValueConst value, int magic);
+
+    // scrollTo/scrollBy, on both `window` and elements. `magic` selects absolute
+    // vs relative; the receiver decides WHICH box, and a `window` call resolves
+    // to a null node, which the host reads as the page.
+    enum class ScrollMove { To = 0, By };
+    static JSValue js_scroll_move(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv, int magic);
+    static JSValue js_node_scroll_into_view(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv);
+    // window.scrollX / scrollY / pageXOffset / pageYOffset.
+    static JSValue js_window_get_scroll(JSContext* ctx, JSValueConst this_val, int magic);
 
     static JSValue js_node_get_class_name(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv);
     static JSValue js_node_set_class_name(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv);
@@ -113,9 +150,11 @@ private:
     static JSValue js_get_elements_by_class_name(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv);
     static JSValue js_get_elements_by_tag_name(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv);
 
-    // DOMTokenList (classList) methods.
-    static JSValue js_token_list_add(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv);
-    static JSValue js_token_list_remove(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv);
+    // DOMTokenList (classList) methods. `add` and `remove` were byte-identical
+    // but for the host call, so they share a body; `toggle` and `contains` do
+    // not, and stay their own functions.
+    enum class TokenListOp { Add = 0, Remove };
+    static JSValue js_token_list_mutate(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv, int magic);
     static JSValue js_token_list_toggle(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv);
     static JSValue js_token_list_contains(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv);
 
@@ -146,6 +185,17 @@ private:
     // an IScriptHost::DocumentPart.
     static JSValue js_document_get_part(JSContext* ctx, JSValueConst this_val, int magic);
     // The URL components read off `location`; magic selects which.
+    // Content attributes reflected as element properties (10.9.3). `Href`/`Src`
+    // reflect the RESOLVED absolute URL on read, per the DOM; the rest are the
+    // raw string. Absent means "", never undefined.
+    enum class ReflectedAttr { Id = 0, Title, Name, Type, Alt, Href, Src };
+    // Shared by the getter and the setter so the mapping cannot drift between
+    // them. `is_url` is optional and answers the read-side question of whether
+    // the value resolves against the document URL.
+    static const char* reflected_attr_name(ReflectedAttr attr, bool* is_url);
+    static JSValue js_node_get_reflected_attr(JSContext* ctx, JSValueConst this_val, int magic);
+    static JSValue js_node_set_reflected_attr(JSContext* ctx, JSValueConst this_val, JSValueConst value, int magic);
+
     enum class LocationPart { Protocol = 0, Host, Hostname, Port, Pathname, Search, Origin };
     static JSValue js_location_get_part(JSContext* ctx, JSValueConst this_val, int magic);
     static JSValue js_location_get_href(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv);
@@ -193,6 +243,10 @@ private:
     // Missing-API telemetry (7.5.2): the fail-soft stubs call this to record a
     // touched-but-unimplemented API name.
     static JSValue js_report_missing_api(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv);
+    // Hands the JS `URL` polyfill the SAME resolver the engine navigates and
+    // fetches with (T-URL-POLYFILL-DIVERGENCE-1). Two resolvers with diverging
+    // behaviour is the risk being retired here, not any one of their bugs.
+    static JSValue js_resolve_url(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv);
 
     // Registers the Node/DOMTokenList/DOMStringMap class IDs and defs. Class IDs
     // are per-RUNTIME, so this runs once in the constructor and survives every
@@ -260,16 +314,23 @@ private:
     // Signature of a quickjs magic getter: (ctx, this, magic). Named so the
     // reinterpret_cast in define_getter_magic has something honest to cast from.
     using JSCFunctionMagicGetter = JSValue(JSContext*, JSValueConst, int);
+    // Signature of a quickjs magic setter: (ctx, this, value, magic).
+    using JSCFunctionMagicSetter = JSValue(JSContext*, JSValueConst, JSValueConst, int);
 
     void define_getter(JSValueConst proto, const char* name, JSCFunction* getter);
     // A read-only property whose getter carries `magic`, so several related
     // properties can share one callback.
     void define_getter_magic(JSValueConst target, const char* name, JSCFunctionMagicGetter* getter, int magic);
+    // Read/write version of the above — one callback pair serving a family of
+    // properties that differ only in which attribute they reflect.
+    void define_accessor_magic(JSValueConst target, const char* name, JSCFunctionMagicGetter* getter,
+                               JSCFunctionMagicSetter* setter, int magic);
     void define_accessor(JSValueConst proto, const char* name, JSCFunction* getter, JSCFunction* setter);
     // Builds a Web Storage object (localStorage/sessionStorage) whose six members
     // carry `magic` so they route to the right area. Caller owns the returned ref.
     JSValue make_storage_object(int magic);
     void define_method(JSValueConst proto, const char* name, JSCFunction* method, int length);
+    void define_method_magic(JSValueConst proto, const char* name, JSCFunctionMagic* method, int length, int magic);
 
     JSValue wrap_node(DOM::Node* node);
     JSValue wrap_node_list(const std::vector<DOM::Node*>& nodes);
@@ -283,8 +344,9 @@ private:
     // Three-phase event dispatch (7.2.3): capture down the ancestor chain to the
     // target, then the target, then bubble back up (if the event bubbles),
     // honoring stopPropagation / stopImmediatePropagation.
-    enum class DispatchPhase { Capture, Target, Bubble };
+    enum class DispatchPhase { Capture, Bubble };
     void dispatch_event(DOM::Node* target, const std::string& type, JSValueConst event);
+    bool dispatch_scroll_event(DOM::Node* target) override;
     // Invokes the `node`'s listeners that match `type` and the phase's capture
     // filter (capture-only / all / bubble-only), with `this` == the node's
     // EventTarget value; honors stopImmediatePropagation within the node.

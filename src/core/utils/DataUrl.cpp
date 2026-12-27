@@ -166,7 +166,10 @@ std::optional<DataUrl> parse_data_url(std::string_view url) {
     }
 
     if (is_base64) {
-        auto decoded = base64_decode(payload);
+        // Fetch's data: URL processor percent-decodes the body BEFORE the
+        // base64 step, so `%2B` and `%2F` (an escaped '+' and '/') are base64
+        // characters, not junk. Decoding base64 directly rejected the image.
+        auto decoded = base64_decode(percent_decode(payload));
         if (!decoded) {
             return std::nullopt;
         }

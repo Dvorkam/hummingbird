@@ -68,9 +68,9 @@ header→header vector and stays on targeted engine tests
 | `Secure` | Yes | Rejected when received from a non-HTTPS origin and withheld from non-HTTPS transports. |
 | `__Secure-` / `__Host-` prefixes | Yes | Case-insensitive prefix matching per §5.4; secure-origin and Secure-attribute checks, plus host-only and root-path checks for `__Host-`. |
 | `HttpOnly` | Yes | Withheld from the script view (`script_visible_cookies`) while still riding HTTP requests. |
-| SameSite `Lax` / `Strict` / `None` | Yes | Enforced for both subresources and navigations. `SameSite=None` without `Secure` is rejected at parse rather than downgraded. Lax default when absent or unrecognized. |
+| SameSite `Lax` / `Strict` / `None` | Yes | Enforced for both subresources and navigations, when sending and when storing: a response a page embeds from another site sets only `SameSite=None` cookies (§5.7), judged against the page that started the request also behind redirects (`EmbeddedCookieTest`). `SameSite=None` without `Secure` is rejected at parse rather than downgraded. Lax default when absent or unrecognized. |
 | 6265bis §5.4 None-requires-Secure | Yes | Rejected outright — a silent downgrade would look like it had worked. |
-| §5.3 redirect handling | Yes | The engine owns the redirect loop (8.3.1), so cookies set mid-chain are stored before the next hop, and both the `Cookie` header and the SameSite context are recomputed per hop. |
+| §5.3 redirect handling | Yes | The engine owns the redirect loop (8.3.1), so cookies set mid-chain are stored before the next hop, and both the `Cookie` header and the SameSite context are recomputed per hop. The page that started the chain stays its initiator; after a typed address, the first host that redirects is (`RedirectChainTest`). |
 | `document.cookie` | Yes | Read returns the script view (HttpOnly withheld); assignment sets one cookie through the same parser a server header uses, so attribute handling cannot drift between the two paths. |
 | §5.3 persistence | Yes | Non-session cookies round-trip to a per-profile TSV file; session cookies are never written; expired ones are purged on load; a corrupt file starts empty. |
 

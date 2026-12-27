@@ -1,12 +1,12 @@
 #include "core/BookmarkStore.h"
 
-#include <cstdlib>
 #include <fstream>
 #include <sstream>
 #include <utility>
 
-#include "core/utils/AssetPath.h"
 #include "core/utils/Log.h"
+#include "core/utils/PathEncoding.h"
+#include "core/utils/ProfilePath.h"
 
 namespace Hummingbird::Core {
 
@@ -47,10 +47,7 @@ void append_html_escaped(std::string& out, std::string_view text, bool in_attrib
 }  // namespace
 
 std::filesystem::path BookmarkStore::default_path() {
-    if (const char* configured = std::getenv("HB_BOOKMARKS_FILE"); configured && configured[0]) {
-        return std::filesystem::path(configured);
-    }
-    return Utils::resolve_asset_path("assets/config/bookmarks.tsv");
+    return Utils::profile_path("bookmarks.tsv", "HB_BOOKMARKS_FILE");
 }
 
 BookmarkStore::BookmarkStore(std::filesystem::path path) : path_(std::move(path)) {
@@ -93,11 +90,17 @@ bool BookmarkStore::add(std::string url, std::string title) {
 }
 
 void BookmarkStore::save() const {
+    // No profile, no file: with an empty path the open below fails and every
+    // bookmark change would log "could not write" with nothing after it. The
+    // session was already told once that nothing is saved (BrowserApp).
+    if (path_.empty()) {
+        return;
+    }
     std::error_code ec;
     std::filesystem::create_directories(path_.parent_path(), ec);
     std::ofstream file(path_, std::ios::binary | std::ios::trunc);
     if (!file) {
-        HB_LOG_WARN("[bookmarks] could not write " << path_.string());
+        HB_LOG_WARN("[bookmarks] could not write " << Utils::path_to_utf8(path_));
         return;
     }
     for (const auto& entry : entries_) {

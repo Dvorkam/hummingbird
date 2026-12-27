@@ -5,6 +5,7 @@
 #include <SDL_video.h>
 #include <stdint.h>
 
+#include <cstdint>
 #include <string>
 
 #include "core/platform_api/InputEvent.h"
@@ -66,6 +67,10 @@ Key to_key(SDL_Keycode kc) {
             return Key::Home;
         case SDLK_END:
             return Key::End;
+        case SDLK_PAGEUP:
+            return Key::PageUp;
+        case SDLK_PAGEDOWN:
+            return Key::PageDown;
         case SDLK_LEFT:
             return Key::Left;
         case SDLK_RIGHT:
@@ -111,6 +116,7 @@ bool translate_key_event(const SDL_Event& e, InputEvent& out, EventType type, bo
     out.mods = to_mods(static_cast<SDL_Keymod>(e.key.keysym.mod));
     out.key.key = to_key(e.key.keysym.sym);
     out.key.repeat = repeat;
+    out.key.scancode = static_cast<std::uint16_t>(e.key.keysym.scancode);
     return true;
 }
 
@@ -133,6 +139,14 @@ bool translate_mouse_wheel_event(const SDL_Event& e, InputEvent& out) {
     }
     out.wheel.dx = dx;
     out.wheel.dy = dy;
+    // SDL2's wheel event has no pointer position of its own (its x/y ARE the
+    // delta), so ask for the current one. The gesture belongs to whatever is
+    // under the pointer, not to the document.
+    int mouse_x = 0;
+    int mouse_y = 0;
+    SDL_GetMouseState(&mouse_x, &mouse_y);
+    out.wheel.x = mouse_x;
+    out.wheel.y = mouse_y;
     return true;
 }
 
@@ -179,6 +193,16 @@ bool translate_event(const SDL_Event& e, InputEvent& out) {
         default:
             return false;
     }
+}
+
+bool poll_translated_event(InputEvent& out) {
+    SDL_Event e;
+    while (SDL_PollEvent(&e)) {
+        if (translate_event(e, out)) {
+            return true;
+        }
+    }
+    return false;
 }
 
 }  // namespace Hummingbird::Platform::SDLInput

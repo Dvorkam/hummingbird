@@ -31,23 +31,22 @@ class IScriptHost {
 public:
     virtual ~IScriptHost() = default;
 
-    // The three standard document entry points (T-DOM-DOCUMENT-BODY-1). One
-    // enum-keyed accessor rather than three near-identical port methods, the
+    // Standard document entry points. One enum-keyed accessor rather than
+    // near-identical port methods, the
     // shape StorageKind already uses — the alternative grows this interface by
     // one virtual per property forever.
     enum class DocumentPart {
-        DocumentElement,  // the root <html> element
-        Body,             // <body> (or <frameset>, per the HTML spec)
-        Head,             // <head>
+        DocumentElement,   // the root <html> element
+        Body,              // <body> (or <frameset>, per the HTML spec)
+        Head,              // <head>
+        ScrollingElement,  // M10 selects the live document element (no quirks mode yet)
     };
 
     // --- Lookup + content (M6) ---
     virtual DOM::Element* get_element_by_id(std::string_view id) = 0;
     // Returns nullptr when the document has no such element. That is a real
-    // answer, not a failure: this engine's parser does not synthesize the
-    // html/head/body skeleton a browser's tree construction would, so a
-    // document written without those tags genuinely has no body element
-    // (T-HTML-TREE-SKELETON-1). Callers must handle null rather than assume.
+    // answer, not a failure: a document can be absent or script can remove its
+    // parts, even though the parser initially synthesizes the HTML skeleton.
     virtual DOM::Element* document_part(DocumentPart part) = 0;
     virtual std::string get_text_content(const DOM::Node* node) = 0;
     virtual void set_text_content(DOM::Node* node, std::string_view text) = 0;
@@ -83,7 +82,50 @@ public:
     virtual void set_disabled(DOM::Node* node, bool disabled) = 0;
     virtual void set_focused(DOM::Node* node, bool focused) = 0;
 
-    // --- document.cookie (8.1.5) ---
+    // --- Scroll geometry (10.2.2) ---
+    // Every one of these numbers comes from the same render object, so they are
+    // answered together: one struct rather than six virtuals (the shape
+    // DocumentPart and StorageKind already use), and one lookup rather than six
+    // for `el.scrollTop + el.clientHeight >= el.scrollHeight`, which is how
+    // pages ask "am I at the bottom" and would otherwise cost six tree walks.
+    //
+    // A null `node` means the VIEWPORT — the scrolling element for the document.
+    // That is not a convenience: `document.scrollingElement.scrollTop` and
+    // `window.scrollY` have to agree with each other and with the page's own
+    // scroll position, and routing them through one answer is what makes that
+    // true by construction.
+    struct ScrollMetrics {
+        float scroll_left = 0.0f;
+        float scroll_top = 0.0f;
+        // The full scrollable content size, INCLUDING what overflows.
+        float scroll_width = 0.0f;
+        float scroll_height = 0.0f;
+        // The visible padding box, excluding borders and scrollbar gutters.
+        float client_width = 0.0f;
+        float client_height = 0.0f;
+        // False when the node has no render object at all — display:none, or a
+        // script reading geometry before the first layout. Distinguishing that
+        // from a genuine zero matters: a page that branches on scrollHeight
+        // would otherwise treat "not laid out yet" as "nothing to scroll".
+        bool laid_out = false;
+    };
+    virtual ScrollMetrics scroll_metrics(DOM::Node* node) = 0;
+
+    // Moves a scroll container. The host CLAMPS to the container's range, so a
+    // read after a write returns what was actually applied rather than what was
+    // asked for — `el.scrollTop = 1e9` then reading back gives the maximum,
+    // which is the behaviour pages use to scroll to the bottom.
+    virtual void set_scroll_position(DOM::Node* node, float left, float top) = 0;
+
+    // Brings `node` into view by scrolling whatever actually needs to move —
+    // which may be a pane, the page, or both, since an element inside a
+    // scrollable pane that is itself off-screen needs each of them.
+    //
+    // This is a host operation rather than arithmetic in the binding because
+    // only the host knows the box tree: the chain of scroll containers between
+    // the element and the viewport is exactly what has to be walked, and the
+    // binding layer holds opaque DOM handles by design.
+    virtual void scroll_into_view(DOM::Node* node) = 0;
     // The script-visible cookie string for the current document: same-origin,
     // non-HttpOnly cookies only. Empty when there are none, or when no cookie
     // jar is wired up.
@@ -147,6 +189,8 @@ public:
     virtual DOM::Node* replace_child(DOM::Node* parent, DOM::Node* new_child, DOM::Node* old_child) = 0;
 
     // --- Traversal accessors (7.1.1) ---
+    // Whether this node's ancestor chain reaches the live document root.
+    virtual bool is_connected(DOM::Node* node) = 0;
     virtual DOM::Node* parent_node(DOM::Node* node) = 0;
     virtual DOM::Node* first_child(DOM::Node* node) = 0;
     virtual DOM::Node* last_child(DOM::Node* node) = 0;

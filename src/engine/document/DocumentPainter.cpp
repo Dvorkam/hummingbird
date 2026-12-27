@@ -12,21 +12,25 @@ bool rect_equals(const Layout::Rect& a, const Layout::Rect& b) {
 }  // namespace
 
 void DocumentPainter::paint(const Layout::RenderObject* render_tree, IGraphicsContext& graphics,
-                            const Layout::Rect& viewport, bool debug_outlines, float scroll_y,
+                            const Layout::Rect& viewport, bool debug_outlines,
                             const DocumentInputController& input_controller) {
     if (!render_tree) return;
+    // The document's scroll position is a property of the tree since story
+    // 10.2.1.1; the display list is still keyed on it, because a list recorded at
+    // one offset cannot be replayed at another.
+    const Layout::Point scroll_offset = render_tree->scroll_offset();
 
     graphics.set_viewport(viewport);
 
-    const bool can_reuse = can_reuse_display_list(render_tree, viewport, debug_outlines, scroll_y);
+    const bool can_reuse = can_reuse_display_list(render_tree, viewport, debug_outlines, scroll_offset);
     if (!can_reuse) {
         display_list_.clear();
         reuse_log_counter_ = 0;
 
         Renderer::PaintOptions opts;
         opts.debug_outlines = debug_outlines;
-        opts.scroll_y = scroll_y;
         opts.viewport = viewport;
+        opts.scroll_indicators = scroll_indicators_visible_;
 
         Renderer::DisplayListRecorder recorder(display_list_, graphics);
         painter_.paint(*render_tree, recorder, opts);
@@ -35,7 +39,7 @@ void DocumentPainter::paint(const Layout::RenderObject* render_tree, IGraphicsCo
         ++display_list_generation_;
         display_list_owner_ = render_tree;
         display_list_viewport_ = viewport;
-        display_list_scroll_y_ = scroll_y;
+        display_list_scroll_offset_ = scroll_offset;
         display_list_debug_outlines_ = debug_outlines;
     } else {
         ++reuse_log_counter_;
@@ -48,7 +52,13 @@ void DocumentPainter::paint(const Layout::RenderObject* render_tree, IGraphicsCo
     }
 
     display_list_.replay(graphics);
-    input_controller.paint_controls(render_tree, graphics, viewport, scroll_y, false);
+    input_controller.paint_controls(render_tree, graphics, viewport, scroll_offset.y, false);
+}
+
+void DocumentPainter::set_scroll_indicators_visible(bool visible) {
+    if (visible == scroll_indicators_visible_) return;
+    scroll_indicators_visible_ = visible;
+    invalidate_display_list();
 }
 
 void DocumentPainter::invalidate_display_list() {
@@ -58,7 +68,7 @@ void DocumentPainter::invalidate_display_list() {
 }
 
 bool DocumentPainter::can_reuse_display_list(const Layout::RenderObject* render_tree, const Layout::Rect& viewport,
-                                             bool debug_outlines, float scroll_y) const {
+                                             bool debug_outlines, const Layout::Point& scroll_offset) const {
     if (!display_list_valid_) {
         return false;
     }
@@ -68,7 +78,7 @@ bool DocumentPainter::can_reuse_display_list(const Layout::RenderObject* render_
     if (!rect_equals(display_list_viewport_, viewport)) {
         return false;
     }
-    if (display_list_scroll_y_ != scroll_y) {
+    if (display_list_scroll_offset_.x != scroll_offset.x || display_list_scroll_offset_.y != scroll_offset.y) {
         return false;
     }
     if (display_list_debug_outlines_ != debug_outlines) {

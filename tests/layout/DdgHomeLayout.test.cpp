@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 
 #include <fstream>
+#include <functional>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -10,6 +11,7 @@
 #include "html/HtmlParser.h"
 #include "layout/TreeBuilder.h"
 #include "layout/geometry/PositioningUtils.h"
+#include "renderer/Painter.h"
 #include "style/compute/StyleEngine.h"
 #include "style/parser/CssParser.h"
 #include "test_utils/TestGraphicsContext.h"
@@ -237,4 +239,54 @@ TEST(DdgHomeLayoutTest, FocusingSearchInputTurnsSubmitButtonGreen) {
     input->set_pseudo_state(Element::PseudoState::Focus, false);
     engine.apply(sheet, parse_result.dom.get(), {1024.0f, 768.0f});
     EXPECT_FALSE(button_is_green()) << "button stayed green after focus was cleared";
+}
+
+// Story 10.2.1.2 turned overflow clipping on for real (it had been dead code in
+// an entry point the painter never called). The DDG homepage then rendered
+// BLANK in the browser — while its search field still accepted typing and
+// submitted, because hit-testing does not clip and painting does.
+//
+// The layout tests above kept passing throughout, which is the point: they
+// assert geometry, and the geometry was never wrong. Nothing asserted that the
+// page draws anything.
+TEST(DdgHomeLayoutTest, TheHomepageActuallyPaintsSomething) {
+    std::string html = read_fixture("ddg/ddg_home.html");
+    std::string css = read_fixture("ddg/ddg_home.css");
+    ASSERT_FALSE(html.empty());
+    ASSERT_FALSE(css.empty());
+
+    Hummingbird::Core::ArenaAllocator arena(1 << 22);
+    Hummingbird::Html::Parser html_parser(arena, html);
+    auto parse_result = html_parser.parse();
+    ASSERT_NE(parse_result.dom, nullptr);
+
+    Hummingbird::Css::Parser css_parser(css);
+    auto sheet = css_parser.parse();
+    Hummingbird::Css::StyleEngine engine;
+    engine.apply(sheet, parse_result.dom.get(), {1024.0f, 768.0f});
+
+    TreeBuilder builder;
+    auto render_root = builder.build(parse_result.dom.get());
+    ASSERT_NE(render_root, nullptr);
+
+    Hummingbird::Test::TestGraphicsContext context;
+    const Rect viewport{0, 0, 1024, 768};
+    render_root->layout(context, viewport);
+    Positioning::apply_positioning(*render_root, context, viewport);
+
+    Hummingbird::Renderer::Painter painter;
+    Hummingbird::Renderer::PaintOptions options;
+    options.viewport = viewport;
+    painter.paint(*render_root, context, options);
+
+    // Every clip pushed must be popped, or everything after the leak is clipped
+    // away for the rest of the frame.
+    EXPECT_EQ(context.push_clip_count, context.pop_clip_count) << "unbalanced clip stack";
+
+    // No clip may collapse to nothing. A zero-area clip erases the entire
+    // subtree under it, which is exactly what a blank page looks like.
+    for (const auto& clip : context.pushed_clips) {
+        EXPECT_GT(clip.width, 0.0f) << "a zero-width clip erased its subtree";
+        EXPECT_GT(clip.height, 0.0f) << "a zero-height clip erased its subtree";
+    }
 }

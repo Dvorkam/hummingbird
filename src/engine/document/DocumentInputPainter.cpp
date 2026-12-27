@@ -11,6 +11,7 @@
 #include "core/utils/Log.h"
 #include "core/utils/TextEditBuffer.h"
 #include "engine/document/DocumentInputUtils.h"
+#include "engine/forms/FormControls.h"
 #include "layout/RenderObject.h"
 #include "layout/flow/TextStyleUtils.h"
 #include "layout/geometry/metrics/LayoutMetricsUtils.h"
@@ -113,7 +114,7 @@ bool low_contrast(Color foreground, Color background) {
 std::optional<InputPaintData> build_input_paint_data(const DOM::Element& element, const Layout::RenderObject& node,
                                                      const Layout::Rect& absolute, IGraphicsContext& graphics) {
     const auto* style = node.get_computed_style();
-    Layout::Metrics::Insets insets = Layout::Metrics::compute_insets(style);
+    Layout::Metrics::Insets insets = Layout::Metrics::compute_insets(node);
     Layout::Rect content = {absolute.x + insets.left, absolute.y + insets.top,
                             absolute.width - insets.left - insets.right, absolute.height - insets.top - insets.bottom};
     if (content.width <= 0.0f || content.height <= 0.0f) {
@@ -213,7 +214,7 @@ void paint_input_caret(const InputPaintData& data, IGraphicsContext& graphics, s
 // own control chrome; a synthetic focus ring on top of it fights their design.
 bool wants_synthetic_focus_ring(const Css::ComputedStyle* style) {
     if (!style) return true;
-    if (style->border_style == Css::ComputedStyle::BorderStyle::None) return false;
+    if (!style->border_style.any_paints()) return false;
     const auto& width = style->border_width;
     return width.top > 0.0f || width.right > 0.0f || width.bottom > 0.0f || width.left > 0.0f;
 }
@@ -248,8 +249,54 @@ void draw_checkmark(const Layout::Rect& box, const Color& color, IGraphicsContex
     stroke(pt(0.42f, 0.72f), pt(0.80f, 0.26f));  // long up-stroke
 }
 
+// The ring a focused checkbox or radio wears: without it nothing on screen
+// says which box the Space key is about to toggle.
+void paint_toggle_focus_ring(const Layout::Rect& box, float radius, IGraphicsContext& graphics) {
+    const Layout::Rect ring{box.x - 2.0f, box.y - 2.0f, box.width + 4.0f, box.height + 4.0f};
+    Layout::PaintUtils::draw_uniform_rounded_border(graphics, ring, radius, 1.0f, kFocusRingColor);
+}
+
+// A radio button: a ring, with a dot when it is the chosen one of its group.
+// The UA style gives it the same 16px square as a checkbox; should a page's
+// CSS make the box larger, the ring keeps that size at the box's left,
+// vertically centred, instead of stretching into an ellipse.
+void paint_radio_control(const DOM::Element& element, const Layout::RenderObject& node, const Layout::Rect& absolute,
+                         IGraphicsContext& graphics, bool repaint_background, bool focused) {
+    if (repaint_background) {
+        Backdrop backdrop = resolve_backdrop(node, absolute);
+        Layout::Rect fill = backdrop.clip ? intersect_rects(absolute, *backdrop.clip) : absolute;
+        if (fill.width > 0.0f && fill.height > 0.0f) {
+            graphics.fill_rect(fill, backdrop.color);
+        }
+    }
+    constexpr float kRadioSize = 16.0f;
+    const float size = std::min({kRadioSize, absolute.width, absolute.height});
+    if (size <= 0.0f) {
+        return;
+    }
+    const Layout::Rect circle{absolute.x, absolute.y + (absolute.height - size) * 0.5f, size, size};
+    const bool checked = Forms::is_checked(element);
+    const Color white{255, 255, 255, 255};
+    const Color accent{66, 133, 244, 255};
+    const Color border{140, 149, 168, 255};
+    Layout::PaintUtils::draw_rounded_fill(graphics, circle, size * 0.5f, checked ? accent : border);
+    const Layout::Rect inner{circle.x + 1.0f, circle.y + 1.0f, size - 2.0f, size - 2.0f};
+    if (inner.width > 0.0f) {
+        Layout::PaintUtils::draw_rounded_fill(graphics, inner, inner.width * 0.5f, white);
+    }
+    if (checked && size >= 8.0f) {
+        const float dot = size * 0.5f;
+        const Layout::Rect dot_rect{circle.x + (size - dot) * 0.5f, circle.y + (size - dot) * 0.5f, dot, dot};
+        Layout::PaintUtils::draw_rounded_fill(graphics, dot_rect, dot * 0.5f, accent);
+    }
+    if (focused) {
+        paint_toggle_focus_ring(circle, size * 0.5f + 2.0f, graphics);
+    }
+}
+
 void paint_checkbox_control(const DOM::Element& element, const Layout::RenderObject& node, const Layout::Rect& absolute,
-                            const Layout::Point& local_offset, IGraphicsContext& graphics, bool repaint_background) {
+                            const Layout::Point& local_offset, IGraphicsContext& graphics, bool repaint_background,
+                            bool focused) {
     if (repaint_background) {
         Backdrop backdrop = resolve_backdrop(node, absolute);
         Layout::Rect fill = backdrop.clip ? intersect_rects(absolute, *backdrop.clip) : absolute;
@@ -259,7 +306,7 @@ void paint_checkbox_control(const DOM::Element& element, const Layout::RenderObj
         node.paint_self(graphics, local_offset);
     }
 
-    const bool checked = is_checkbox_checked(element);
+    const bool checked = Forms::is_checked(element);
     const Color white{255, 255, 255, 255};
     const Color accent{66, 133, 244, 255};
     const Color border{140, 149, 168, 255};  // unchecked border
@@ -279,6 +326,9 @@ void paint_checkbox_control(const DOM::Element& element, const Layout::RenderObj
     if (checked) {
         draw_checkmark(absolute, accent, graphics);
     }
+    if (focused) {
+        paint_toggle_focus_ring(absolute, 2.0f, graphics);
+    }
 }
 
 }  // namespace
@@ -287,8 +337,12 @@ void paint_input_control(const DOM::Element& element, const Layout::RenderObject
                          const Layout::Point& local_offset, IGraphicsContext& graphics, bool repaint_background,
                          bool focused, size_t caret, float scroll_y) {
     // A checkbox renders as a box + checkmark, not as a text field (7.2.6).
-    if (is_checkbox_input_element(&element)) {
-        paint_checkbox_control(element, node, absolute, local_offset, graphics, repaint_background);
+    if (Forms::is_checkbox(element)) {
+        paint_checkbox_control(element, node, absolute, local_offset, graphics, repaint_background, focused);
+        return;
+    }
+    if (Forms::is_radio(element)) {
+        paint_radio_control(element, node, absolute, graphics, repaint_background, focused);
         return;
     }
     if (repaint_background) {

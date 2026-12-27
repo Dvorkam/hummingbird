@@ -44,7 +44,13 @@ bool traverse_render_tree(NodeT* node, const Point& offset, Enter&& enter, Exit&
 
     using ChildT = std::conditional_t<std::is_const_v<NodeT>, const RenderObject, RenderObject>;
     auto visit_child = [&](ChildT* child_node) {
-        Point child_offset{absolute.x, absolute.y};
+        // A scroll container's descendants are drawn shifted by how far it is
+        // scrolled; the container itself does not move (story 10.2.1.2). Doing
+        // it here rather than in each walker means paint and hit-testing agree
+        // by construction — if they disagreed, clicks would land on whatever was
+        // under the cursor BEFORE scrolling.
+        const Point& scroll = node->scroll_offset();
+        Point child_offset{absolute.x - scroll.x, absolute.y - scroll.y};
         return traverse_render_tree(child_node, child_offset, enter, exit, for_each_child, resolve_offset);
     };
 

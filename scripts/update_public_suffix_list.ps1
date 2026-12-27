@@ -54,6 +54,8 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
 $RepoRoot = Split-Path -Parent $PSScriptRoot
+. (Join-Path $PSScriptRoot 'lib/WebRetry.ps1')
+$WebRetry = Get-WebRetryArgs
 $OutputPath = Join-Path $RepoRoot 'src/core/net/PublicSuffixData.h'
 $VectorsPath = Join-Path $RepoRoot 'tests/fixtures/public_suffix_tests.txt'
 $UpstreamRepo = 'publicsuffix/list'
@@ -69,7 +71,7 @@ function Get-RequestHeaders {
 
 function Get-UpstreamHeadSha {
     $uri = "https://api.github.com/repos/$UpstreamRepo/commits?path=$UpstreamFile&per_page=1"
-    $response = Invoke-RestMethod -Uri $uri -Headers (Get-RequestHeaders)
+    $response = Invoke-RestMethod -Uri $uri -Headers (Get-RequestHeaders) @WebRetry
     if (-not $response -or -not $response[0].sha) {
         throw "Could not resolve upstream HEAD for $UpstreamRepo/$UpstreamFile"
     }
@@ -85,7 +87,7 @@ function Get-RecordedSha {
 
 function Get-UpstreamText([string]$commit, [string]$path) {
     $uri = "https://raw.githubusercontent.com/$UpstreamRepo/$commit/$path"
-    $response = Invoke-WebRequest -Uri $uri -Headers @{ 'User-Agent' = 'hummingbird-psl-updater' }
+    $response = Invoke-WebRequest -Uri $uri -Headers @{ 'User-Agent' = 'hummingbird-psl-updater' } @WebRetry
     # Normalize line endings so parsing and comparison are identical everywhere.
     return ($response.Content -replace "`r`n", "`n")
 }

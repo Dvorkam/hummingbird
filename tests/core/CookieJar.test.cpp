@@ -229,6 +229,88 @@ TEST(CookieJarTest, AMalformedCookieIsSkippedWithoutLosingTheRest) {
     EXPECT_EQ(jar.cookie_header_for("https://example.dev/", now()), "good=2");
 }
 
+TEST(CookieJarTest, AQueryOrFragmentThatLooksLikeASubdomainIsNotOne) {
+    // `https://evil.test?.example.dev` goes to evil.test; the "?.example.dev" is
+    // its query. The URL parser used to end the authority only at '/', so the
+    // host read as `evil.test?.example.dev`, which domain-matches example.dev:
+    // the jar handed example.dev's domain cookies to evil.test and took
+    // `Domain=example.dev` cookies back from it.
+    CookieJar jar;
+    ASSERT_TRUE(jar.store_from_header("https://example.dev/", "session=secret; Domain=example.dev", now()));
+
+    EXPECT_TRUE(jar.cookie_header_for("https://evil.test?.example.dev", now()).empty());
+    EXPECT_TRUE(jar.cookie_header_for("https://evil.test#.example.dev", now()).empty());
+    EXPECT_FALSE(jar.store_from_header("https://evil.test?.example.dev", "session=planted; Domain=example.dev", now()));
+    EXPECT_EQ(jar.cookie_header_for("https://example.dev/", now()), "session=secret");
+}
+
+// RFC 6265bis §5.7 "Leave Secure Cookies Alone". Creating a Secure cookie over
+// http was already refused; replacing one was not, so a network attacker on
+// http://example.dev could swap the session cookie set over https.
+TEST(CookieJarTest, AnInsecureOriginCannotOverwriteOrShadowASecureCookie) {
+    CookieJar jar;
+    ASSERT_TRUE(jar.store_from_header("https://example.dev/", "session=real; Secure; Path=/", now()));
+
+    EXPECT_FALSE(jar.store_from_header("http://example.dev/", "session=fixed; Path=/", now()));
+    EXPECT_FALSE(jar.store_from_header("http://example.dev/", "session=; Max-Age=0; Path=/", now()));
+    // Shadowing from a narrower path or a subdomain is the same attack.
+    EXPECT_FALSE(jar.store_from_header("http://example.dev/app/", "session=fixed; Path=/app", now()));
+    EXPECT_FALSE(jar.store_from_header("http://www.example.dev/", "session=fixed; Domain=example.dev", now()));
+    EXPECT_EQ(jar.cookie_header_for("https://example.dev/app/", now()), "session=real");
+
+    // An unrelated name is unaffected, and https may still replace it.
+    EXPECT_TRUE(jar.store_from_header("http://example.dev/", "theme=dark", now()));
+    EXPECT_TRUE(jar.store_from_header("https://example.dev/", "session=rotated; Secure; Path=/", now()));
+    EXPECT_EQ(jar.cookie_header_for("https://example.dev/", now()), "session=rotated; theme=dark");
+}
+
+// document.cookie is RFC 6265bis's "non-HTTP API": it may neither create an
+// HttpOnly cookie nor replace or delete one. Through the HTTP entry point a
+// script could do both, which defeats what HttpOnly is for.
+TEST(CookieJarTest, ScriptCannotCreateReplaceOrDeleteHttpOnlyCookies) {
+    CookieJar jar;
+    ASSERT_TRUE(jar.store_from_header("https://example.dev/", "session=real; HttpOnly; Path=/", now()));
+
+    EXPECT_FALSE(jar.store_from_script("https://example.dev/", "session=fixed; Path=/", now()));
+    EXPECT_FALSE(jar.store_from_script("https://example.dev/", "session=; Max-Age=0; Path=/", now()));
+    EXPECT_FALSE(jar.store_from_script("https://example.dev/", "planted=1; HttpOnly", now()));
+    EXPECT_EQ(jar.cookie_header_for("https://example.dev/", now()), "session=real");
+
+    // Ordinary cookies are the script's to manage.
+    EXPECT_TRUE(jar.store_from_script("https://example.dev/", "theme=dark", now()));
+    EXPECT_TRUE(jar.store_from_script("https://example.dev/", "theme=light", now()));
+    EXPECT_EQ(jar.script_visible_cookies("https://example.dev/", now()), "theme=light");
+    // ...and the server may still replace its own HttpOnly cookie.
+    EXPECT_TRUE(jar.store_from_header("https://example.dev/", "session=rotated; HttpOnly; Path=/", now()));
+}
+
+// RFC 6265bis §5.6.1-2: Expires and Max-Age are both capped at 400 days. The
+// cap is also what keeps the arithmetic in range on a nanosecond system_clock,
+// where `Max-Age=9223372036854775807` and `Expires=... 9999` used to overflow.
+TEST(CookieParseTest, LifetimeIsCappedAtFourHundredDays) {
+    const auto cap = now() + Hummingbird::Core::kMaxCookieAge;
+
+    auto huge = Hummingbird::Core::parse_set_cookie("a=1; Max-Age=9223372036854775807", "https://example.dev/", now());
+    ASSERT_TRUE(huge.has_value());
+    ASSERT_TRUE(huge->expires.has_value());
+    EXPECT_EQ(*huge->expires, cap);
+
+    auto forever =
+        Hummingbird::Core::parse_set_cookie("a=1; Expires=Fri, 31 Dec 9999 23:59:59 GMT", "https://example.dev/", now());
+    ASSERT_TRUE(forever.has_value());
+    ASSERT_TRUE(forever->expires.has_value());
+    EXPECT_EQ(*forever->expires, cap);
+
+    auto week = Hummingbird::Core::parse_set_cookie("a=1; Max-Age=604800", "https://example.dev/", now());
+    ASSERT_TRUE(week.has_value());
+    EXPECT_EQ(*week->expires, now() + std::chrono::seconds{604800});
+
+    // A negative Max-Age still means "delete now", without underflowing.
+    auto gone = Hummingbird::Core::parse_set_cookie("a=1; Max-Age=-9223372036854775807", "https://example.dev/", now());
+    ASSERT_TRUE(gone.has_value());
+    EXPECT_TRUE(gone->is_expired(now()));
+}
+
 TEST(CookieJarTest, NoMatchYieldsAnEmptyHeaderNotAStrayDelimiter) {
     CookieJar jar;
     EXPECT_TRUE(jar.cookie_header_for("https://example.dev/", now()).empty());
@@ -309,6 +391,43 @@ TEST(CookieJarTest, SameSiteNoneRidesEveryRequest) {
 
     EXPECT_EQ(jar.cookie_header_for("https://example.dev/x.css", now(), subresource_from("attacker.test")), "n=1");
     EXPECT_EQ(jar.cookie_header_for("https://example.dev/", now(), navigation_from("attacker.test", false)), "n=1");
+}
+
+TEST(CookieJarTest, AResponseEmbeddedInAnotherSitesPageSetsOnlySameSiteNoneCookies) {
+    Hummingbird::Core::CookieRequestContext embedded;
+    embedded.top_level_navigation = false;
+    embedded.initiator_host = "news.test";
+    Hummingbird::Core::HttpHeaders headers;
+    headers.add("Set-Cookie", "strict=1; SameSite=Strict");
+    headers.add("Set-Cookie", "lax=1; SameSite=Lax");
+    headers.add("Set-Cookie", "unsaid=1");
+    headers.add("Set-Cookie", "none=1; SameSite=None; Secure");
+
+    CookieJar jar;
+    EXPECT_EQ(jar.store_from_response("https://example.dev/", headers, now(), embedded), 1u);
+    EXPECT_EQ(jar.cookie_header_for("https://example.dev/", now()), "none=1");
+
+    // One that is refused does not replace, or delete, what the site set for itself...
+    ASSERT_TRUE(jar.store_from_header("https://example.dev/", "session=mine", now()));
+    for (const char* attack : {"session=theirs", "session=; Max-Age=0"}) {
+        Hummingbird::Core::HttpHeaders one;
+        one.add("Set-Cookie", attack);
+        EXPECT_EQ(jar.store_from_response("https://example.dev/", one, now(), embedded), 0u) << attack;
+    }
+    EXPECT_EQ(jar.cookie_header_for("https://example.dev/", now()), "none=1; session=mine");
+    // ...but one marked SameSite=None does, as in browsers.
+    Hummingbird::Core::HttpHeaders none;
+    none.add("Set-Cookie", "session=theirs; SameSite=None; Secure");
+    EXPECT_EQ(jar.store_from_response("https://example.dev/", none, now(), embedded), 1u);
+    EXPECT_EQ(jar.cookie_header_for("https://example.dev/", now()), "none=1; session=theirs");
+
+    // A page of the same site, and a navigation from anywhere (a POST too), set all.
+    embedded.initiator_host = "www.example.dev";
+    EXPECT_EQ(CookieJar().store_from_response("https://example.dev/", headers, now(), embedded), 4u);
+    embedded.initiator_host = "news.test";
+    embedded.top_level_navigation = true;
+    embedded.safe_method = false;
+    EXPECT_EQ(CookieJar().store_from_response("https://example.dev/", headers, now(), embedded), 4u);
 }
 
 TEST(CookieJarTest, SubdomainsCountAsSameSite) {

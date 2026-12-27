@@ -1,0 +1,131 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <title>Hummingbird M10 &mdash; Checkboxes, radios, labels and what a form sends</title>
+    <style>
+      body { background-color: #f4f6fb; color: #1d2433; font-family: roboto, sans-serif; margin: 0; }
+      .page { max-width: 760px; margin: 0 auto; padding: 28px 24px 48px 24px; }
+      .eyebrow { color: #b25e00; font-size: 13px; font-weight: bold; letter-spacing: 1px; }
+      h1 { color: #14213d; margin: 6px 0 10px 0; }
+      h2 { color: #14213d; font-size: 19px; margin: 0 0 6px 0; }
+      .intro { color: #3c4658; margin-bottom: 22px; }
+      .card { background-color: #ffffff; border: 1px solid #cfd8ea; border-radius: 8px; padding: 18px;
+              margin-bottom: 18px; }
+      .card-lead { color: #3c4658; margin: 0 0 14px 0; }
+      .note { color: #566174; font-size: 14px; line-height: 1.5; margin-top: 14px; }
+      code { background-color: #e8ecf4; border-radius: 3px; padding: 1px 4px; }
+      a { color: #1b5fbf; }
+
+      .row { margin: 0 0 10px 0; }
+      .row label { cursor: pointer; }
+      /* The state shown by CSS alone: the text after a ticked box or a chosen
+         radio turns green and bold. Nothing but :checked does this. */
+      .state { padding: 2px 6px; border-radius: 3px; }
+      input:checked + .state { background-color: #d8f3dc; color: #1b4332; font-weight: bold; }
+
+      /* A tile whose checkbox is hidden: only its label can be clicked, and
+         only :checked shows the tick. */
+      .tiles { margin: 0 0 6px 0; }
+      .tile-check { display: none; }
+      .tile { display: inline-block; width: 96px; height: 56px; line-height: 56px; text-align: center;
+              background-color: #e8ecf4; border: 3px solid #e8ecf4; border-radius: 8px; margin-right: 8px;
+              cursor: pointer; }
+      .tile-check:checked + .tile { border-color: #3969ef; background-color: #dbe6ff; font-weight: bold; }
+
+      .more { display: none; background-color: #fffdf4; border: 1px solid #e0d6a8; border-radius: 4px;
+              padding: 8px 10px; margin-top: 8px; }
+      .more-toggle { display: none; }
+      .more-toggle:checked ~ .more { display: block; }
+      .more-label { color: #1b5fbf; text-decoration: underline; cursor: pointer; }
+
+      .send-form input[type=text] { width: 220px; border: 1px solid #9aa7bd; border-radius: 4px; padding: 5px 7px; }
+      .send-form button, .send-form input[type=submit] {
+        background-color: #14213d; border: 1px solid #14213d; border-radius: 4px; color: #ffffff;
+        font-weight: bold; margin: 8px 8px 0 0; padding: 7px 14px; }
+      .send-form button.secondary { background-color: #ffffff; color: #14213d; }
+    </style>
+  </head>
+  <body>
+    <div class="page">
+      <p class="eyebrow">M10 &mdash; FORMS</p>
+      <h1>Checkboxes, radios, labels, and what a form sends</h1>
+      <p class="intro">Everything on this page works without a line of script. A tick is a piece of state the
+      browser keeps; CSS shows it through <code>:checked</code>, and the form sends it. Click things, then press a
+      button in the last card: the next page prints exactly what was sent.</p>
+
+      <div class="card">
+        <h2>Checkboxes</h2>
+        <p class="card-lead">Click a box or the words beside it. The words turn green while the box is ticked.</p>
+        <p class="row"><label><input type="checkbox"><span class="state">A label wrapped around its box</span></label></p>
+        <p class="row"><input type="checkbox" id="cb-for"><span class="state">The box, and</span>
+          <label for="cb-for">a label that names it with <code>for</code> (click here)</label></p>
+        <p class="row"><label><input type="checkbox" checked><span class="state">Ticked in the markup: click to untick</span></label></p>
+        <p class="row"><label><input type="checkbox" disabled><span class="state">Disabled: a click does nothing</span></label></p>
+        <p class="row"><label><input type="checkbox"><span class="state">A label with a link inside:</span>
+          <a href="https://example.dev/forms#link">the link</a> does not tick the box, the words do</label></p>
+        <p class="note">Added in M10: a click ticks and unticks a checkbox; a click on its
+        <code>&lt;label&gt;</code> (wrapped around it, or naming it with <code>for</code>) does the same; the tick
+        is state, so <code>:checked</code> follows it. After a click the box has the focus (a thin ring) and
+        <b>Space</b> toggles it. Not done: moving the focus with the Tab key.</p>
+      </div>
+
+      <div class="card">
+        <h2>Radio buttons</h2>
+        <p class="card-lead">One choice per group. Choosing another takes the first one back.</p>
+        <p class="row">Size:
+          <label><input type="radio" name="demo-size" value="s"><span class="state">small</span></label>
+          <label><input type="radio" name="demo-size" value="m" checked><span class="state">medium</span></label>
+          <label><input type="radio" name="demo-size" value="l"><span class="state">large</span></label></p>
+        <p class="row">Colour (another group, nothing chosen yet):
+          <label><input type="radio" name="demo-colour" value="red"><span class="state">red</span></label>
+          <label><input type="radio" name="demo-colour" value="blue"><span class="state">blue</span></label></p>
+        <p class="note">Added in M10: radio buttons are drawn as radio buttons (a ring, with a dot when chosen),
+        a click chooses one and un-chooses the rest of its group, and <code>:checked</code> follows. Not done:
+        the arrow keys do not move the choice.</p>
+      </div>
+
+      <div class="card">
+        <h2>A tick you can only make through a label</h2>
+        <p class="card-lead">These three checkboxes are hidden with <code>display: none</code>. Each grey tile is
+        the label of one. A ticked tile turns blue.</p>
+        <p class="tiles">
+          <input type="checkbox" class="tile-check" id="tile-1"><label class="tile" for="tile-1">one</label>
+          <input type="checkbox" class="tile-check" id="tile-2"><label class="tile" for="tile-2">two</label>
+          <input type="checkbox" class="tile-check" id="tile-3" checked><label class="tile" for="tile-3">three</label>
+        </p>
+        <input type="checkbox" class="more-toggle" id="more">
+        <label class="more-label" for="more">Show or hide the details</label>
+        <div class="more">Opened by <code>.more-toggle:checked ~ .more</code>: the checkbox is hidden, its label
+        is the underlined text, and no script is involved.</div>
+        <p class="note">Added in M10: this is how a page builds a picture puzzle or a "show more" switch without
+        script. Before, nothing could tick a hidden checkbox, so such a page could not be used.</p>
+      </div>
+
+      <div class="card">
+        <h2>What the form sends</h2>
+        <p class="card-lead">Change things, then press a button. The next page shows the request body.</p>
+        <form class="send-form" action="https://example.dev/search" method="post">
+          <p class="row">Name: <input type="text" name="name" value="Ada"></p>
+          <p class="row"><label><input type="checkbox" name="news" checked><span class="state">news (no value: sent as <code>on</code>)</span></label>
+            <label><input type="checkbox" name="offers" value="yes"><span class="state">offers</span></label></p>
+          <p class="row">
+            <label><input type="radio" name="plan" value="free" checked><span class="state">free</span></label>
+            <label><input type="radio" name="plan" value="paid"><span class="state">paid</span></label></p>
+          <p class="row">Country: <select name="country"><option value="cz" selected>Czechia</option><option value="at">Austria</option></select>
+            &nbsp; Disabled field: <input type="text" name="locked" value="never sent" disabled></p>
+          <button name="action" value="save">Save</button>
+          <button class="secondary" name="action" value="delete">Delete</button>
+        </form>
+        <p class="note">Added in M10: with nothing changed, <b>Save</b> sends
+        <code>name=Ada&amp;news=on&amp;plan=free&amp;country=cz&amp;action=save</code>. Only ticked boxes and the
+        chosen radio are sent, a disabled field never is, and of the two buttons only the one you pressed, with
+        its own name and value. Pressing Enter in the name field sends <code>action=save</code> too: Enter
+        presses the form's first submit button. Not done: the country cannot be changed (the select does not
+        open yet).</p>
+      </div>
+
+      <p><a href="https://example.dev/m10">All M10 demos &raquo;</a></p>
+    </div>
+  </body>
+</html>

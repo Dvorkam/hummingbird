@@ -1,6 +1,7 @@
 #include "platform/script/QuickJSScriptEngine.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <string>
 #include <utility>
@@ -20,6 +21,20 @@
 namespace Hummingbird::Platform {
 
 namespace {
+// QuickJS's default recursion budget is 1 MiB, measured down from where the
+// runtime was created — the size of a Windows thread's WHOLE default stack. So
+// unbounded recursion in page script overflowed the native stack before
+// QuickJS's own check fired, and `function f(){ return f() + 1 } f()` killed the
+// browser with STATUS_STACK_OVERFLOW instead of throwing a RangeError.
+//
+// Three quarters of that 1 MiB leaves 256 KiB for the native frames above the
+// runtime's creation point and for host callbacks (innerHTML parsing, focus
+// dispatch) that run below the last JS frame QuickJS checked. A JS call costs
+// about 5 KiB of native stack in an MSVC build, so this allows roughly 150
+// nested calls — fewer than any browser, which is why the real fix is a bigger
+// thread stack with a budget sized to it (see T-JS-STACK-BUDGET-1).
+constexpr size_t kMaxScriptStackBytes = 768 * 1024;
+
 // RAII: brackets one JS entry point (a script eval, an event dispatch, a single
 // timer or animation-frame callback) so the engine can tell a nested entry from
 // the outermost one. Only the outermost may run the microtask checkpoint
@@ -36,6 +51,37 @@ public:
 private:
     int& depth_;
 };
+
+// An Error stringifies to its message alone, so an uncaught exception reported
+// by the engine named the failure and gave no way to locate it. That cost two
+// diagnostic round trips on T-JS-UNDEFINED-PROPERTY-SWEEP-1: 41 identical
+// `'indexOf' of undefined` lines whose origin (Cloudflare's email decoder,
+// reading `a.href`) only became visible once the frames were printed.
+//
+// Callers hand over an exception value they already own; this only reads it.
+std::string describe_exception(JSContext* ctx, JSValueConst exception) {
+    std::string described;
+    if (const char* message = JS_ToCString(ctx, exception)) {
+        described = message;
+        JS_FreeCString(ctx, message);
+    } else {
+        described = "Unknown JS exception";
+    }
+    if (!JS_IsError(exception)) {
+        return described;  // a thrown string/number has no stack to add
+    }
+    JSValue stack = JS_GetPropertyStr(ctx, exception, "stack");
+    if (!JS_IsUndefined(stack) && !JS_IsException(stack)) {
+        if (const char* trace = JS_ToCString(ctx, stack)) {
+            if (*trace) {
+                described.append("\n    ").append(trace);
+            }
+            JS_FreeCString(ctx, trace);
+        }
+    }
+    JS_FreeValue(ctx, stack);
+    return described;
+}
 }  // namespace
 
 QuickJSScriptEngine* QuickJSScriptEngine::engine_from_context(JSContext* ctx) {
@@ -99,6 +145,24 @@ JSValue QuickJSScriptEngine::js_console_log(JSContext* ctx, JSValueConst /*this_
             }
             message.append(text);
             JS_FreeCString(ctx, text);
+        }
+        // An Error stringifies to its message alone, which names the failure but
+        // not its origin. A page that catches and logs its own errors therefore
+        // produced lines that said WHAT broke and gave no way to find WHERE —
+        // 41 identical `console.error(TypeError)` lines from one page, with
+        // nothing to distinguish or locate them (T-JS-UNDEFINED-PROPERTY-SWEEP-1,
+        // where this cost two diagnostic round trips).
+        if (JS_IsError(argv[i])) {
+            JSValue stack = JS_GetPropertyStr(ctx, argv[i], "stack");
+            if (!JS_IsUndefined(stack) && !JS_IsException(stack)) {
+                if (const char* trace = JS_ToCString(ctx, stack)) {
+                    if (*trace) {
+                        message.append("\n    ").append(trace);
+                    }
+                    JS_FreeCString(ctx, trace);
+                }
+            }
+            JS_FreeValue(ctx, stack);
         }
     }
     // Severity is carried in `magic` so a page's own console.error survives a
@@ -449,78 +513,228 @@ JSValue QuickJSScriptEngine::js_node_set_text_content(JSContext* ctx, JSValueCon
     return JS_UNDEFINED;
 }
 
-JSValue QuickJSScriptEngine::js_node_get_parent_node(JSContext* ctx, JSValueConst this_val, int /*argc*/,
-                                                     JSValueConst* /*argv*/) {
+// One body for the seven tree-navigation getters. A relation that cannot be
+// answered — no engine, no host, no node, or simply no such neighbour — is
+// `null`, which `wrap_node(nullptr)` already produces, so there is a single
+// return path rather than one per failure.
+JSValue QuickJSScriptEngine::js_node_get_relation(JSContext* ctx, JSValueConst this_val, int magic) {
     auto* engine = engine_from_context(ctx);
     if (!engine || !engine->host_) return JS_NULL;
     auto* node = engine->node_from_value(this_val);
-    return engine->wrap_node(node ? engine->host_->parent_node(node) : nullptr);
+    if (!node) return JS_NULL;
+
+    DOM::Node* related = nullptr;
+    switch (static_cast<NodeRelation>(magic)) {
+        case NodeRelation::ParentNode:
+            related = engine->host_->parent_node(node);
+            break;
+        case NodeRelation::FirstChild:
+            related = engine->host_->first_child(node);
+            break;
+        case NodeRelation::LastChild:
+            related = engine->host_->last_child(node);
+            break;
+        case NodeRelation::NextSibling:
+            related = engine->host_->next_sibling(node);
+            break;
+        case NodeRelation::PreviousSibling:
+            related = engine->host_->previous_sibling(node);
+            break;
+        case NodeRelation::NextElementSibling:
+            related = engine->host_->next_element_sibling(node);
+            break;
+        case NodeRelation::PreviousElementSibling:
+            related = engine->host_->previous_element_sibling(node);
+            break;
+    }
+    return engine->wrap_node(related);
 }
 
-JSValue QuickJSScriptEngine::js_node_get_first_child(JSContext* ctx, JSValueConst this_val, int /*argc*/,
-                                                     JSValueConst* /*argv*/) {
+// The six scroll-geometry properties, all from one host read (10.2.2).
+//
+// An element with no render object reports 0 rather than undefined or null.
+// That is the DOM's answer for a box that is not laid out, and it is also the
+// safe one: `undefined` propagates into arithmetic as NaN, which turns a
+// missing measurement into a silently wrong scroll position rather than a
+// harmless zero.
+JSValue QuickJSScriptEngine::js_node_get_scroll_metric(JSContext* ctx, JSValueConst this_val, int magic) {
     auto* engine = engine_from_context(ctx);
-    if (!engine || !engine->host_) return JS_NULL;
-    auto* node = engine->node_from_value(this_val);
-    return engine->wrap_node(node ? engine->host_->first_child(node) : nullptr);
+    if (!engine || !engine->host_) return JS_NewInt32(ctx, 0);
+    // A null node is `document.scrollingElement` / the viewport, which is what
+    // the host reads when handed nothing.
+    const auto metrics = engine->host_->scroll_metrics(engine->node_from_value(this_val));
+
+    float value = 0.0f;
+    switch (static_cast<ScrollMetric>(magic)) {
+        case ScrollMetric::ScrollTop:
+            value = metrics.scroll_top;
+            break;
+        case ScrollMetric::ScrollLeft:
+            value = metrics.scroll_left;
+            break;
+        case ScrollMetric::ScrollWidth:
+            value = metrics.scroll_width;
+            break;
+        case ScrollMetric::ScrollHeight:
+            value = metrics.scroll_height;
+            break;
+        case ScrollMetric::ClientWidth:
+            value = metrics.client_width;
+            break;
+        case ScrollMetric::ClientHeight:
+            value = metrics.client_height;
+            break;
+    }
+    return JS_NewFloat64(ctx, static_cast<double>(value));
 }
 
-JSValue QuickJSScriptEngine::js_node_get_last_child(JSContext* ctx, JSValueConst this_val, int /*argc*/,
-                                                    JSValueConst* /*argv*/) {
+JSValue QuickJSScriptEngine::js_node_set_scroll_offset(JSContext* ctx, JSValueConst this_val, JSValueConst value,
+                                                       int magic) {
     auto* engine = engine_from_context(ctx);
-    if (!engine || !engine->host_) return JS_NULL;
-    auto* node = engine->node_from_value(this_val);
-    return engine->wrap_node(node ? engine->host_->last_child(node) : nullptr);
+    if (!engine || !engine->host_) return JS_UNDEFINED;
+    double requested = 0.0;
+    if (JS_ToFloat64(ctx, &requested, value) != 0) {
+        // Per CSSOM, a non-finite or unparseable assignment is treated as 0
+        // rather than ignored — `el.scrollTop = undefined` scrolls to the top.
+        requested = 0.0;
+    }
+    if (!std::isfinite(requested)) {
+        requested = 0.0;
+    }
+
+    DOM::Node* node = engine->node_from_value(this_val);
+    // Read-modify-write: the two axes share one host call, so setting one must
+    // preserve the other rather than zeroing it.
+    const auto metrics = engine->host_->scroll_metrics(node);
+    const float left = static_cast<ScrollMetric>(magic) == ScrollMetric::ScrollLeft ? static_cast<float>(requested)
+                                                                                    : metrics.scroll_left;
+    const float top = static_cast<ScrollMetric>(magic) == ScrollMetric::ScrollTop ? static_cast<float>(requested)
+                                                                                  : metrics.scroll_top;
+    engine->host_->set_scroll_position(node, left, top);
+    return JS_UNDEFINED;
 }
 
-JSValue QuickJSScriptEngine::js_node_get_next_sibling(JSContext* ctx, JSValueConst this_val, int /*argc*/,
+namespace {
+// `scrollTo(x, y)` and `scrollTo({left, top, behavior})` are the same method.
+// The dictionary form is what modern code writes, and a page passing one to an
+// engine that only understands the positional form would scroll to (NaN, NaN)
+// — silently, and to the top.
+struct ScrollArgs {
+    double left = 0.0;
+    double top = 0.0;
+    bool has_left = false;
+    bool has_top = false;
+};
+
+double finite_or_zero(double value) {
+    return std::isfinite(value) ? value : 0.0;
+}
+
+bool read_option(JSContext* ctx, JSValueConst options, const char* name, double& out) {
+    JSValue member = JS_GetPropertyStr(ctx, options, name);
+    if (JS_IsUndefined(member) || JS_IsException(member)) {
+        JS_FreeValue(ctx, member);
+        return false;
+    }
+    double value = 0.0;
+    const bool ok = JS_ToFloat64(ctx, &value, member) == 0;
+    JS_FreeValue(ctx, member);
+    if (!ok) return false;
+    out = finite_or_zero(value);
+    return true;
+}
+
+ScrollArgs parse_scroll_args(JSContext* ctx, int argc, JSValueConst* argv) {
+    ScrollArgs args;
+    if (argc >= 1 && JS_IsObject(argv[0])) {
+        args.has_left = read_option(ctx, argv[0], "left", args.left);
+        args.has_top = read_option(ctx, argv[0], "top", args.top);
+        // `behavior: "smooth"` is accepted and ignored: this engine has no
+        // animation clock, and jumping to the right place beats refusing.
+        return args;
+    }
+    if (argc >= 1) {
+        double value = 0.0;
+        if (JS_ToFloat64(ctx, &value, argv[0]) == 0) {
+            args.left = finite_or_zero(value);
+            args.has_left = true;
+        }
+    }
+    if (argc >= 2) {
+        double value = 0.0;
+        if (JS_ToFloat64(ctx, &value, argv[1]) == 0) {
+            args.top = finite_or_zero(value);
+            args.has_top = true;
+        }
+    }
+    return args;
+}
+}  // namespace
+
+// scrollTo / scrollBy, shared by `window` and elements. On `window` the
+// receiver is not a node, so `node_from_value` yields null — which the host
+// already reads as "the page", so the two spellings need no separate path.
+JSValue QuickJSScriptEngine::js_scroll_move(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv,
+                                            int magic) {
+    auto* engine = engine_from_context(ctx);
+    if (!engine || !engine->host_) return JS_UNDEFINED;
+    DOM::Node* node = engine->node_from_value(this_val);
+
+    const ScrollArgs args = parse_scroll_args(ctx, argc, argv);
+    const auto metrics = engine->host_->scroll_metrics(node);
+    const bool relative = static_cast<ScrollMove>(magic) == ScrollMove::By;
+
+    // An axis the caller did not mention keeps its current value. That is the
+    // difference between `scrollTo({top: 100})` moving one axis and it silently
+    // resetting the other to zero.
+    const double base_left = relative ? metrics.scroll_left : 0.0;
+    const double base_top = relative ? metrics.scroll_top : 0.0;
+    const double left = args.has_left ? base_left + args.left : metrics.scroll_left;
+    const double top = args.has_top ? base_top + args.top : metrics.scroll_top;
+
+    engine->host_->set_scroll_position(node, static_cast<float>(left), static_cast<float>(top));
+    return JS_UNDEFINED;
+}
+
+JSValue QuickJSScriptEngine::js_node_scroll_into_view(JSContext* ctx, JSValueConst this_val, int /*argc*/,
                                                       JSValueConst* /*argv*/) {
     auto* engine = engine_from_context(ctx);
-    if (!engine || !engine->host_) return JS_NULL;
-    auto* node = engine->node_from_value(this_val);
-    return engine->wrap_node(node ? engine->host_->next_sibling(node) : nullptr);
+    if (!engine || !engine->host_) return JS_UNDEFINED;
+    // The argument (`true`/`false`, or an options dictionary) selects alignment.
+    // Only `block: "start"` is implemented, which is the default and what an
+    // in-page anchor wants, so the argument is accepted and ignored rather than
+    // making the call fail.
+    engine->host_->scroll_into_view(engine->node_from_value(this_val));
+    return JS_UNDEFINED;
 }
 
-JSValue QuickJSScriptEngine::js_node_get_previous_sibling(JSContext* ctx, JSValueConst this_val, int /*argc*/,
-                                                          JSValueConst* /*argv*/) {
+JSValue QuickJSScriptEngine::js_window_get_scroll(JSContext* ctx, JSValueConst /*this_val*/, int magic) {
     auto* engine = engine_from_context(ctx);
-    if (!engine || !engine->host_) return JS_NULL;
-    auto* node = engine->node_from_value(this_val);
-    return engine->wrap_node(node ? engine->host_->previous_sibling(node) : nullptr);
+    if (!engine || !engine->host_) return JS_NewInt32(ctx, 0);
+    // Null node: the page. Reading through the same host call as the element
+    // properties is what keeps `window.scrollY` and the page's actual position
+    // from drifting apart.
+    const auto metrics = engine->host_->scroll_metrics(nullptr);
+    const auto axis = static_cast<ScrollMetric>(magic);
+    const float value = axis == ScrollMetric::ScrollLeft ? metrics.scroll_left : metrics.scroll_top;
+    return JS_NewFloat64(ctx, static_cast<double>(value));
 }
 
-JSValue QuickJSScriptEngine::js_node_get_next_element_sibling(JSContext* ctx, JSValueConst this_val, int /*argc*/,
-                                                              JSValueConst* /*argv*/) {
-    auto* engine = engine_from_context(ctx);
-    if (!engine || !engine->host_) return JS_NULL;
-    auto* node = engine->node_from_value(this_val);
-    return engine->wrap_node(node ? engine->host_->next_element_sibling(node) : nullptr);
-}
-
-JSValue QuickJSScriptEngine::js_node_get_previous_element_sibling(JSContext* ctx, JSValueConst this_val, int /*argc*/,
-                                                                  JSValueConst* /*argv*/) {
-    auto* engine = engine_from_context(ctx);
-    if (!engine || !engine->host_) return JS_NULL;
-    auto* node = engine->node_from_value(this_val);
-    return engine->wrap_node(node ? engine->host_->previous_element_sibling(node) : nullptr);
-}
-
-JSValue QuickJSScriptEngine::js_node_get_child_nodes(JSContext* ctx, JSValueConst this_val, int /*argc*/,
-                                                     JSValueConst* /*argv*/) {
+// `childNodes` and `children`. An unanswerable list is an empty array, never
+// `null` — script iterates the result without checking it.
+JSValue QuickJSScriptEngine::js_node_get_node_list(JSContext* ctx, JSValueConst this_val, int magic) {
     auto* engine = engine_from_context(ctx);
     if (!engine || !engine->host_) return JS_NewArray(ctx);
     auto* node = engine->node_from_value(this_val);
     if (!node) return JS_NewArray(ctx);
-    return engine->wrap_node_list(engine->host_->child_nodes(node));
-}
 
-JSValue QuickJSScriptEngine::js_node_get_children(JSContext* ctx, JSValueConst this_val, int /*argc*/,
-                                                  JSValueConst* /*argv*/) {
-    auto* engine = engine_from_context(ctx);
-    if (!engine || !engine->host_) return JS_NewArray(ctx);
-    auto* node = engine->node_from_value(this_val);
-    if (!node) return JS_NewArray(ctx);
-    return engine->wrap_node_list(engine->host_->child_elements(node));
+    switch (static_cast<NodeListKind>(magic)) {
+        case NodeListKind::ChildNodes:
+            return engine->wrap_node_list(engine->host_->child_nodes(node));
+        case NodeListKind::Children:
+            return engine->wrap_node_list(engine->host_->child_elements(node));
+    }
+    return JS_NewArray(ctx);
 }
 
 // --- Node methods ----------------------------------------------------------
@@ -613,6 +827,84 @@ JSValue QuickJSScriptEngine::js_element_remove_attribute(JSContext* ctx, JSValue
         engine->host_->remove_attribute(node, name);
     }
     if (name) JS_FreeCString(ctx, name);
+    return JS_UNDEFINED;
+}
+
+// Reflected content attributes (story 10.9.3). `a.href` was `undefined`, so
+// Cloudflare's email-decode.min.js — which runs on a large share of the web —
+// died on `a.href.indexOf(...)` once per anchor: 41 identical console.errors
+// from one page. This is the "the object exists, the members do not" shape that
+// has now bitten three times (document.body, window.console, location.pathname).
+//
+// URL-valued attributes reflect the RESOLVED absolute URL, not the raw markup.
+// That is what the DOM specifies and what calling code assumes: `a.href` on
+// `<a href="/x">` is "https://site/x" in every browser, and returning "/x" here
+// would be a differently-wrong answer rather than a right one — the same
+// wrong-shape trap this story exists to close. `getAttribute('href')` still
+// returns the raw value, which is the documented way to ask for it.
+// The enum-to-attribute-name mapping, in ONE place. The getter and the setter
+// each used to carry their own copy of this switch, which is how they came to
+// disagree: only the getter's copy knew that `href` and `src` are URLs. A
+// mapping that lives in two places is a mapping that will drift, and adding a
+// reflected attribute meant remembering to edit both.
+const char* QuickJSScriptEngine::reflected_attr_name(ReflectedAttr attr, bool* is_url) {
+    if (is_url) {
+        *is_url = attr == ReflectedAttr::Href || attr == ReflectedAttr::Src;
+    }
+    switch (attr) {
+        case ReflectedAttr::Id:
+            return "id";
+        case ReflectedAttr::Title:
+            return "title";
+        case ReflectedAttr::Name:
+            return "name";
+        case ReflectedAttr::Type:
+            return "type";
+        case ReflectedAttr::Alt:
+            return "alt";
+        case ReflectedAttr::Href:
+            return "href";
+        case ReflectedAttr::Src:
+            return "src";
+    }
+    return "";
+}
+
+JSValue QuickJSScriptEngine::js_node_get_reflected_attr(JSContext* ctx, JSValueConst this_val, int magic) {
+    auto* engine = engine_from_context(ctx);
+    if (!engine || !engine->host_) return JS_NewString(ctx, "");
+    auto* node = engine->node_from_value(this_val);
+    if (!node) return JS_NewString(ctx, "");
+
+    bool is_url = false;
+    const char* name = reflected_attr_name(static_cast<ReflectedAttr>(magic), &is_url);
+
+    // An absent reflected string attribute is "" — never undefined. That is the
+    // whole point: `undefined` throws at the use site, "" degrades.
+    if (!engine->host_->has_attribute(node, name)) {
+        return JS_NewString(ctx, "");
+    }
+    std::string value = engine->host_->get_attribute(node, name);
+    if (is_url && !value.empty()) {
+        value = Core::resolve_url(engine->location_url_, value);
+    }
+    return JS_NewStringLen(ctx, value.data(), value.size());
+}
+
+JSValue QuickJSScriptEngine::js_node_set_reflected_attr(JSContext* ctx, JSValueConst this_val, JSValueConst value,
+                                                        int magic) {
+    auto* engine = engine_from_context(ctx);
+    if (!engine || !engine->host_) return JS_UNDEFINED;
+    auto* node = engine->node_from_value(this_val);
+    if (!node) return JS_UNDEFINED;
+    const char* text = JS_ToCString(ctx, value);
+    if (!text) return JS_UNDEFINED;
+    // The URL flag is a read-side concern only, so it is discarded here — see
+    // the comment on the getter.
+    const char* name = reflected_attr_name(static_cast<ReflectedAttr>(magic), nullptr);
+    // Writing stores the raw value, per spec: reflection resolves on read only.
+    engine->host_->set_attribute(node, name, text);
+    JS_FreeCString(ctx, text);
     return JS_UNDEFINED;
 }
 
@@ -842,32 +1134,24 @@ JSValue QuickJSScriptEngine::js_get_elements_by_tag_name(JSContext* ctx, JSValue
 
 // --- DOMTokenList (classList) ---------------------------------------------
 
-JSValue QuickJSScriptEngine::js_token_list_add(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv) {
+// `classList.add` and `classList.remove`: both take a variadic token list and
+// differ only in which host call each token goes to.
+JSValue QuickJSScriptEngine::js_token_list_mutate(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv,
+                                                  int magic) {
     auto* engine = engine_from_context(ctx);
     if (!engine || !engine->host_) return JS_UNDEFINED;
     auto* node = engine->node_from_opaque(this_val, engine->token_list_class_id_);
     if (!node) return JS_UNDEFINED;
+    const auto op = static_cast<TokenListOp>(magic);
     for (int i = 0; i < argc; ++i) {
         const char* token = JS_ToCString(ctx, argv[i]);
-        if (token) {
+        if (!token) continue;
+        if (op == TokenListOp::Add) {
             engine->host_->class_list_add(node, token);
-            JS_FreeCString(ctx, token);
-        }
-    }
-    return JS_UNDEFINED;
-}
-
-JSValue QuickJSScriptEngine::js_token_list_remove(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv) {
-    auto* engine = engine_from_context(ctx);
-    if (!engine || !engine->host_) return JS_UNDEFINED;
-    auto* node = engine->node_from_opaque(this_val, engine->token_list_class_id_);
-    if (!node) return JS_UNDEFINED;
-    for (int i = 0; i < argc; ++i) {
-        const char* token = JS_ToCString(ctx, argv[i]);
-        if (token) {
+        } else {
             engine->host_->class_list_remove(node, token);
-            JS_FreeCString(ctx, token);
         }
+        JS_FreeCString(ctx, token);
     }
     return JS_UNDEFINED;
 }
@@ -1066,8 +1350,8 @@ void QuickJSScriptEngine::invoke_listeners(DOM::Node* node, const std::string& t
 
     // Snapshot the matching callbacks (with an owned ref each) so a handler that
     // adds or removes listeners mid-dispatch cannot invalidate our iteration.
-    // Capture listeners fire only in the capture phase, non-capture only in the
-    // bubble phase; both fire in the target phase.
+    // Capture and non-capture listeners are invoked separately, including at
+    // the target where both groups observe eventPhase AT_TARGET.
     std::vector<JSValue> to_call;
     for (const auto& listener : it->second) {
         if (listener.type != type) continue;
@@ -1085,9 +1369,7 @@ void QuickJSScriptEngine::invoke_listeners(DOM::Node* node, const std::string& t
             JSValue ret = JS_Call(context_, callback, current_target, 1, &event);
             if (JS_IsException(ret)) {
                 JSValue exc = JS_GetException(context_);
-                const char* message = JS_ToCString(context_, exc);
-                HB_LOG_WARN("[js] event listener threw: " << (message ? message : "unknown"));
-                if (message) JS_FreeCString(context_, message);
+                HB_LOG_WARN("[js] event listener threw: " << describe_exception(context_, exc));
                 JS_FreeValue(context_, exc);
             }
             JS_FreeValue(context_, ret);
@@ -1098,32 +1380,42 @@ void QuickJSScriptEngine::invoke_listeners(DOM::Node* node, const std::string& t
 }
 
 void QuickJSScriptEngine::dispatch_event(DOM::Node* target, const std::string& type, JSValueConst event) {
-    // Propagation path: [target, parent, ..., root, document].
+    // Propagation path: [target, parent, ..., root, document, window].
     std::vector<DOM::Node*> path;
     path.push_back(target);
-    // Only real DOM nodes have an ancestor chain; the window/document sentinels
-    // dispatch to themselves.
+    // Only real DOM nodes have a DOM ancestor chain.
     if (target != document_target() && target != window_target() && host_) {
         for (DOM::Node* n = host_->parent_node(target); n; n = host_->parent_node(n)) {
             path.push_back(n);
         }
-        path.push_back(document_target());
+        if (host_->is_connected(target)) {
+            path.push_back(document_target());
+        }
+    }
+    // Document's event parent excludes Window for load events.
+    if (path.back() == document_target() && type != "load") {
+        path.push_back(window_target());
     }
 
-    // Capture: from the document down to the target's parent (path.back()..path[1]).
+    // Capture: from the outermost ancestor down to the target's parent.
     JS_SetPropertyStr(context_, event, "eventPhase", JS_NewInt32(context_, 1));
     for (size_t i = path.size(); i-- > 1;) {
         if (event_flag(event, "__propagationStopped")) break;
         invoke_listeners(path[i], type, event, DispatchPhase::Capture);
     }
 
-    // Target phase: all listeners on the target, in registration order.
+    // Target phase: capture listeners before non-capture listeners. A propagation
+    // stop preserves listeners within the current invocation, but prevents the
+    // separate non-capture invocation after target capture.
     if (!event_flag(event, "__propagationStopped")) {
         JS_SetPropertyStr(context_, event, "eventPhase", JS_NewInt32(context_, 2));
-        invoke_listeners(path[0], type, event, DispatchPhase::Target);
+        invoke_listeners(path[0], type, event, DispatchPhase::Capture);
+        if (!event_flag(event, "__propagationStopped")) {
+            invoke_listeners(path[0], type, event, DispatchPhase::Bubble);
+        }
     }
 
-    // Bubble: from the target's parent up to the document — only if the event bubbles.
+    // Bubble: from the target's parent up to the window — only if the event bubbles.
     if (event_flag(event, "bubbles")) {
         JS_SetPropertyStr(context_, event, "eventPhase", JS_NewInt32(context_, 3));
         for (size_t i = 1; i < path.size(); ++i) {
@@ -1304,8 +1596,11 @@ JSValue QuickJSScriptEngine::js_native_fetch(JSContext* ctx, JSValueConst /*this
 
         JSValue body = JS_GetPropertyStr(ctx, argv[1], "body");
         if (!JS_IsUndefined(body) && !JS_IsNull(body)) {
-            if (const char* text = JS_ToCString(ctx, body); text) {
-                request.body = text;
+            // Length-carrying on purpose: a body is data, and a NUL inside it
+            // is a byte to send, not the end of the string.
+            size_t length = 0;
+            if (const char* text = JS_ToCStringLen(ctx, &length, body); text) {
+                request.body.assign(text, length);
                 request.has_body = true;
                 JS_FreeCString(ctx, text);
             }
@@ -1366,7 +1661,9 @@ JSValue QuickJSScriptEngine::make_fetch_payload(const ScriptFetchResponse& respo
     JS_SetPropertyStr(context_, payload, "status", JS_NewInt32(context_, static_cast<int32_t>(response.status)));
     JS_SetPropertyStr(context_, payload, "ok", JS_NewBool(context_, response.ok() ? 1 : 0));
     JS_SetPropertyStr(context_, payload, "url", JS_NewString(context_, response.url.c_str()));
-    JS_SetPropertyStr(context_, payload, "body", JS_NewString(context_, response.body.c_str()));
+    // With its length: `JS_NewString` stops at the first NUL, which silently
+    // truncated any response body that carried one.
+    JS_SetPropertyStr(context_, payload, "body", JS_NewStringLen(context_, response.body.data(), response.body.size()));
 
     // Headers as an array of [name, value] pairs, not an object: a response can
     // repeat a field (Set-Cookie), and an object would silently drop all but one.
@@ -1427,9 +1724,7 @@ bool QuickJSScriptEngine::settle_fetch(const ScriptFetchResponse& response) {
         JSValue ret = JS_Call(context_, resolve ? pending.resolve : pending.reject, JS_UNDEFINED, 1, &argument);
         if (JS_IsException(ret)) {
             JSValue exc = JS_GetException(context_);
-            const char* message = JS_ToCString(context_, exc);
-            HB_LOG_WARN("[js] fetch settle threw: " << (message ? message : "unknown"));
-            if (message) JS_FreeCString(context_, message);
+            HB_LOG_WARN("[js] fetch settle threw: " << describe_exception(context_, exc));
             JS_FreeValue(context_, exc);
         }
         JS_FreeValue(context_, ret);
@@ -1467,6 +1762,7 @@ QuickJSScriptEngine::QuickJSScriptEngine() {
         HB_LOG_ERROR("[script] failed to create QuickJS runtime");
         return;
     }
+    JS_SetMaxStackSize(runtime_, kMaxScriptStackBytes);
     register_runtime_classes();
     if (!create_context()) {
         JS_FreeRuntime(runtime_);
@@ -1583,11 +1879,7 @@ ScriptEvalResult QuickJSScriptEngine::eval(std::string_view source, std::string_
         JSValue result = JS_Eval(context_, source.data(), source.size(), filename_str.c_str(), JS_EVAL_TYPE_GLOBAL);
         if (JS_IsException(result)) {
             JSValue exception = JS_GetException(context_);
-            const char* message = JS_ToCString(context_, exception);
-            error = message ? message : "Unknown JS exception";
-            if (message) {
-                JS_FreeCString(context_, message);
-            }
+            error = describe_exception(context_, exception);
             JS_FreeValue(context_, exception);
             threw = true;
         }
@@ -1759,12 +2051,13 @@ void QuickJSScriptEngine::install_node_prototype() {
     define_getter(node_proto, "nodeType", js_node_get_node_type);
     define_getter(node_proto, "nodeName", js_node_get_node_name);
     define_accessor(node_proto, "textContent", js_node_get_text_content, js_node_set_text_content);
-    define_getter(node_proto, "parentNode", js_node_get_parent_node);
-    define_getter(node_proto, "firstChild", js_node_get_first_child);
-    define_getter(node_proto, "lastChild", js_node_get_last_child);
-    define_getter(node_proto, "nextSibling", js_node_get_next_sibling);
-    define_getter(node_proto, "previousSibling", js_node_get_previous_sibling);
-    define_getter(node_proto, "childNodes", js_node_get_child_nodes);
+    define_getter_magic(node_proto, "parentNode", js_node_get_relation, static_cast<int>(NodeRelation::ParentNode));
+    define_getter_magic(node_proto, "firstChild", js_node_get_relation, static_cast<int>(NodeRelation::FirstChild));
+    define_getter_magic(node_proto, "lastChild", js_node_get_relation, static_cast<int>(NodeRelation::LastChild));
+    define_getter_magic(node_proto, "nextSibling", js_node_get_relation, static_cast<int>(NodeRelation::NextSibling));
+    define_getter_magic(node_proto, "previousSibling", js_node_get_relation,
+                        static_cast<int>(NodeRelation::PreviousSibling));
+    define_getter_magic(node_proto, "childNodes", js_node_get_node_list, static_cast<int>(NodeListKind::ChildNodes));
     define_method(node_proto, "appendChild", js_node_append_child, 1);
     define_method(node_proto, "insertBefore", js_node_insert_before, 2);
     define_method(node_proto, "removeChild", js_node_remove_child, 1);
@@ -1772,10 +2065,50 @@ void QuickJSScriptEngine::install_node_prototype() {
 
     // --- Element: attributes, selectors, element-only traversal --------------
     define_getter(element_proto, "tagName", js_node_get_tag_name);
-    define_getter(element_proto, "nextElementSibling", js_node_get_next_element_sibling);
-    define_getter(element_proto, "previousElementSibling", js_node_get_previous_element_sibling);
-    define_getter(element_proto, "children", js_node_get_children);
+    define_getter_magic(element_proto, "nextElementSibling", js_node_get_relation,
+                        static_cast<int>(NodeRelation::NextElementSibling));
+    define_getter_magic(element_proto, "previousElementSibling", js_node_get_relation,
+                        static_cast<int>(NodeRelation::PreviousElementSibling));
+    define_getter_magic(element_proto, "children", js_node_get_node_list, static_cast<int>(NodeListKind::Children));
     define_accessor(element_proto, "className", js_node_get_class_name, js_node_set_class_name);
+    // Scroll geometry (10.2.2). The two offsets are read/write; the four
+    // measurements are read-only, which is what the DOM specifies.
+    define_accessor_magic(element_proto, "scrollTop", js_node_get_scroll_metric, js_node_set_scroll_offset,
+                          static_cast<int>(ScrollMetric::ScrollTop));
+    define_accessor_magic(element_proto, "scrollLeft", js_node_get_scroll_metric, js_node_set_scroll_offset,
+                          static_cast<int>(ScrollMetric::ScrollLeft));
+    define_getter_magic(element_proto, "scrollWidth", js_node_get_scroll_metric,
+                        static_cast<int>(ScrollMetric::ScrollWidth));
+    define_getter_magic(element_proto, "scrollHeight", js_node_get_scroll_metric,
+                        static_cast<int>(ScrollMetric::ScrollHeight));
+    define_getter_magic(element_proto, "clientWidth", js_node_get_scroll_metric,
+                        static_cast<int>(ScrollMetric::ClientWidth));
+    define_getter_magic(element_proto, "clientHeight", js_node_get_scroll_metric,
+                        static_cast<int>(ScrollMetric::ClientHeight));
+    define_method_magic(element_proto, "scrollTo", js_scroll_move, 2, static_cast<int>(ScrollMove::To));
+    define_method_magic(element_proto, "scrollBy", js_scroll_move, 2, static_cast<int>(ScrollMove::By));
+    define_method(element_proto, "scrollIntoView", js_node_scroll_into_view, 0);
+    // Reflected content attributes. `id` is on Element; the rest are strictly
+    // per-interface in the DOM (href on HTMLAnchorElement, src on HTMLImageElement,
+    // …), but this engine has no per-tag interface hierarchy — the same deliberate
+    // simplification already recorded for `value`/`checked` below. Reflecting them
+    // on Element is one level too low and enormously closer than absent: an
+    // undefined property throws at the use site, which is how a single missing
+    // `a.href` killed Cloudflare's email decoder 41 times on one page.
+    define_accessor_magic(element_proto, "id", js_node_get_reflected_attr, js_node_set_reflected_attr,
+                          static_cast<int>(ReflectedAttr::Id));
+    define_accessor_magic(element_proto, "title", js_node_get_reflected_attr, js_node_set_reflected_attr,
+                          static_cast<int>(ReflectedAttr::Title));
+    define_accessor_magic(element_proto, "name", js_node_get_reflected_attr, js_node_set_reflected_attr,
+                          static_cast<int>(ReflectedAttr::Name));
+    define_accessor_magic(element_proto, "type", js_node_get_reflected_attr, js_node_set_reflected_attr,
+                          static_cast<int>(ReflectedAttr::Type));
+    define_accessor_magic(element_proto, "alt", js_node_get_reflected_attr, js_node_set_reflected_attr,
+                          static_cast<int>(ReflectedAttr::Alt));
+    define_accessor_magic(element_proto, "href", js_node_get_reflected_attr, js_node_set_reflected_attr,
+                          static_cast<int>(ReflectedAttr::Href));
+    define_accessor_magic(element_proto, "src", js_node_get_reflected_attr, js_node_set_reflected_attr,
+                          static_cast<int>(ReflectedAttr::Src));
     define_accessor(element_proto, "innerHTML", js_node_get_inner_html, js_node_set_inner_html);
     define_getter(element_proto, "classList", js_node_get_class_list);
     define_method(element_proto, "setAttribute", js_element_set_attribute, 2);
@@ -1902,8 +2235,8 @@ void QuickJSScriptEngine::install_token_list_prototype() {
         return;
     }
     JSValue proto = JS_NewObject(context_);
-    define_method(proto, "add", js_token_list_add, 1);
-    define_method(proto, "remove", js_token_list_remove, 1);
+    define_method_magic(proto, "add", js_token_list_mutate, 1, static_cast<int>(TokenListOp::Add));
+    define_method_magic(proto, "remove", js_token_list_mutate, 1, static_cast<int>(TokenListOp::Remove));
     define_method(proto, "toggle", js_token_list_toggle, 1);
     define_method(proto, "contains", js_token_list_contains, 1);
     JS_SetClassProto(context_, token_list_class_id_, proto);
@@ -1926,6 +2259,17 @@ void QuickJSScriptEngine::define_getter_magic(JSValueConst target, const char* n
     JS_FreeAtom(context_, atom);
 }
 
+void QuickJSScriptEngine::define_accessor_magic(JSValueConst target, const char* name, JSCFunctionMagicGetter* getter,
+                                                JSCFunctionMagicSetter* setter, int magic) {
+    JSAtom atom = JS_NewAtom(context_, name);
+    JSValue getter_fn = JS_NewCFunctionMagic(context_, reinterpret_cast<JSCFunctionMagic*>(getter), name, 0,
+                                             JS_CFUNC_getter_magic, magic);
+    JSValue setter_fn = JS_NewCFunctionMagic(context_, reinterpret_cast<JSCFunctionMagic*>(setter), name, 1,
+                                             JS_CFUNC_setter_magic, magic);
+    JS_DefinePropertyGetSet(context_, target, atom, getter_fn, setter_fn, JS_PROP_CONFIGURABLE);
+    JS_FreeAtom(context_, atom);
+}
+
 void QuickJSScriptEngine::define_accessor(JSValueConst proto, const char* name, JSCFunction* getter,
                                           JSCFunction* setter) {
     JSAtom atom = JS_NewAtom(context_, name);
@@ -1937,17 +2281,11 @@ void QuickJSScriptEngine::define_accessor(JSValueConst proto, const char* name, 
 
 JSValue QuickJSScriptEngine::make_storage_object(int magic) {
     JSValue obj = JS_NewObject(context_);
-    JS_SetPropertyStr(context_, obj, "getItem",
-                      JS_NewCFunctionMagic(context_, js_storage_get_item, "getItem", 1, JS_CFUNC_generic_magic, magic));
-    JS_SetPropertyStr(context_, obj, "setItem",
-                      JS_NewCFunctionMagic(context_, js_storage_set_item, "setItem", 2, JS_CFUNC_generic_magic, magic));
-    JS_SetPropertyStr(
-        context_, obj, "removeItem",
-        JS_NewCFunctionMagic(context_, js_storage_remove_item, "removeItem", 1, JS_CFUNC_generic_magic, magic));
-    JS_SetPropertyStr(context_, obj, "clear",
-                      JS_NewCFunctionMagic(context_, js_storage_clear, "clear", 0, JS_CFUNC_generic_magic, magic));
-    JS_SetPropertyStr(context_, obj, "key",
-                      JS_NewCFunctionMagic(context_, js_storage_key, "key", 1, JS_CFUNC_generic_magic, magic));
+    define_method_magic(obj, "getItem", js_storage_get_item, 1, magic);
+    define_method_magic(obj, "setItem", js_storage_set_item, 2, magic);
+    define_method_magic(obj, "removeItem", js_storage_remove_item, 1, magic);
+    define_method_magic(obj, "clear", js_storage_clear, 0, magic);
+    define_method_magic(obj, "key", js_storage_key, 1, magic);
     // `length` is a magic getter, whose call convention (ctx, this, magic) differs
     // from the generic form, so it is registered through JS_CFUNC_getter_magic
     // with the standard quickjs cast to the union function type.
@@ -1963,6 +2301,16 @@ void QuickJSScriptEngine::define_method(JSValueConst proto, const char* name, JS
     JS_SetPropertyStr(context_, proto, name, JS_NewCFunction(context_, method, name, length));
 }
 
+// The magic counterpart. `define_getter_magic` has existed since localStorage's
+// `length`, but the method form did not, so every magic method open-coded the
+// JS_NewCFunctionMagic/JS_SetPropertyStr pair — twelve times, each spelling out
+// `JS_CFUNC_generic_magic` again.
+void QuickJSScriptEngine::define_method_magic(JSValueConst proto, const char* name, JSCFunctionMagic* method,
+                                              int length, int magic) {
+    JS_SetPropertyStr(context_, proto, name,
+                      JS_NewCFunctionMagic(context_, method, name, length, JS_CFUNC_generic_magic, magic));
+}
+
 void QuickJSScriptEngine::install_console_bindings() {
     if (console_ready_ || !context_) {
         return;
@@ -1974,9 +2322,7 @@ void QuickJSScriptEngine::install_console_bindings() {
     // the object existing was not the same as the object being usable.
     JSValue console = JS_NewObject(context_);
     const auto add = [&](const char* name, ConsoleLevel level) {
-        JS_SetPropertyStr(
-            context_, console, name,
-            JS_NewCFunctionMagic(context_, js_console_log, name, 1, JS_CFUNC_generic_magic, static_cast<int>(level)));
+        define_method_magic(console, name, js_console_log, 1, static_cast<int>(level));
     };
     add("log", ConsoleLevel::Info);
     add("info", ConsoleLevel::Info);
@@ -2017,6 +2363,8 @@ void QuickJSScriptEngine::install_document_bindings() {
     // not something pages actually do, and reading is the gap that broke them.
     define_getter_magic(document, "documentElement", js_document_get_part,
                         static_cast<int>(IScriptHost::DocumentPart::DocumentElement));
+    define_getter_magic(document, "scrollingElement", js_document_get_part,
+                        static_cast<int>(IScriptHost::DocumentPart::ScrollingElement));
     define_getter_magic(document, "body", js_document_get_part, static_cast<int>(IScriptHost::DocumentPart::Body));
     define_getter_magic(document, "head", js_document_get_part, static_cast<int>(IScriptHost::DocumentPart::Head));
     JS_SetPropertyStr(context_, document, "createElement",
@@ -2117,20 +2465,26 @@ void QuickJSScriptEngine::install_window_bindings() {
     // history (9.6.1). pushState/replaceState share one callback via magic; the
     // traversal trio does the same with its delta.
     JSValue history = JS_NewObject(context_);
-    JS_SetPropertyStr(context_, history, "pushState",
-                      JS_NewCFunctionMagic(context_, js_history_push_state, "pushState", 3, JS_CFUNC_generic_magic, 0));
-    JS_SetPropertyStr(
-        context_, history, "replaceState",
-        JS_NewCFunctionMagic(context_, js_history_push_state, "replaceState", 3, JS_CFUNC_generic_magic, 1));
-    JS_SetPropertyStr(context_, history, "back",
-                      JS_NewCFunctionMagic(context_, js_history_go, "back", 0, JS_CFUNC_generic_magic, -1));
-    JS_SetPropertyStr(context_, history, "forward",
-                      JS_NewCFunctionMagic(context_, js_history_go, "forward", 0, JS_CFUNC_generic_magic, 1));
-    JS_SetPropertyStr(context_, history, "go",
-                      JS_NewCFunctionMagic(context_, js_history_go, "go", 1, JS_CFUNC_generic_magic, 0));
+    define_method_magic(history, "pushState", js_history_push_state, 3, 0);
+    define_method_magic(history, "replaceState", js_history_push_state, 3, 1);
+    define_method_magic(history, "back", js_history_go, 0, -1);
+    define_method_magic(history, "forward", js_history_go, 0, 1);
+    define_method_magic(history, "go", js_history_go, 1, 0);
     define_getter_magic(history, "state", js_history_get_state, 0);
     define_getter_magic(history, "length", js_history_get_length, 0);
     JS_SetPropertyStr(context_, global, "history", history);  // transfers the ref
+
+    // window scroll surface (10.2.2). `pageXOffset`/`pageYOffset` are the older
+    // spelling of the same values and still appear in shipped code, so they are
+    // aliases rather than omissions.
+    define_getter_magic(global, "scrollX", js_window_get_scroll, static_cast<int>(ScrollMetric::ScrollLeft));
+    define_getter_magic(global, "scrollY", js_window_get_scroll, static_cast<int>(ScrollMetric::ScrollTop));
+    define_getter_magic(global, "pageXOffset", js_window_get_scroll, static_cast<int>(ScrollMetric::ScrollLeft));
+    define_getter_magic(global, "pageYOffset", js_window_get_scroll, static_cast<int>(ScrollMetric::ScrollTop));
+    define_method_magic(global, "scrollTo", js_scroll_move, 2, static_cast<int>(ScrollMove::To));
+    define_method_magic(global, "scrollBy", js_scroll_move, 2, static_cast<int>(ScrollMove::By));
+    // `scroll` is a synonym for `scrollTo`, not a separate method.
+    define_method_magic(global, "scroll", js_scroll_move, 2, static_cast<int>(ScrollMove::To));
 
     JS_SetPropertyStr(context_, global, "location", location);               // transfers the ref
     JS_SetPropertyStr(context_, global, "localStorage", local_storage);      // transfers the ref
@@ -2328,13 +2682,20 @@ JSValue QuickJSScriptEngine::js_history_push_state(JSContext* ctx, JSValueConst 
                 url = Core::resolve_url(engine->location_url_, requested);
                 const auto document_origin = Core::Origin::parse(engine->location_url_);
                 const auto target_origin = Core::Origin::parse(url);
-                if (!document_origin || !target_origin || *document_origin != *target_origin) {
+                // HTML "can have its URL rewritten" compares username and password
+                // too, which Origin ignores. The document URL never has them (they
+                // are stripped on load), so a URL that carries any is a different
+                // URL, and accepting it would put them in the address bar and
+                // history (T-URL-CREDENTIALS-PUSHSTATE-1).
+                const bool same_origin = document_origin && target_origin && *document_origin == *target_origin;
+                if (!same_origin || Core::url_has_credentials(url)) {
+                    const std::string message =
+                        std::string("Failed to execute '") + (magic != 0 ? "replaceState" : "pushState") +
+                        "' on 'History': " +
+                        (same_origin ? "the URL has a username or password." : "the URL has a different origin.");
                     JSValue error = JS_NewError(ctx);
                     JS_SetPropertyStr(ctx, error, "name", JS_NewString(ctx, "SecurityError"));
-                    JS_SetPropertyStr(
-                        ctx, error, "message",
-                        JS_NewString(ctx,
-                                     "Failed to execute 'pushState' on 'History': the URL has a different origin."));
+                    JS_SetPropertyStr(ctx, error, "message", JS_NewString(ctx, message.c_str()));
                     return JS_Throw(ctx, error);
                 }
             }
@@ -2438,6 +2799,34 @@ bool QuickJSScriptEngine::apply_popstate(std::string_view url, std::string_view 
     // Whether a listener mutated the DOM is the controller's to report — it owns
     // the host's mutation epoch, exactly as it does for hashchange. Returning
     // true here means only "the event was dispatched".
+    return true;
+}
+
+// Story 10.2.2. Fired once per frame per container that moved, by whoever is
+// diffing scroll positions — never per input event. An unthrottled scroll event
+// on a whole-document-relayout engine is a hang, not a feature.
+bool QuickJSScriptEngine::dispatch_scroll_event(DOM::Node* target) {
+    if (!context_) {
+        return false;
+    }
+    // A null target is the viewport: its scroll event targets Document and
+    // reaches Window through the shared capture/bubble propagation path.
+    const bool is_page = target == nullptr;
+    DOM::Node* actual_target = is_page ? document_target() : target;
+
+    JSValue event = make_event("scroll", actual_target);
+    // `scroll` is not cancelable — it reports a move that already happened, so
+    // preventDefault would have nothing to prevent. It bubbles from the
+    // document but NOT from an element (DOM spec), which matters: a bubbling
+    // element scroll would fire every ancestor's handler on every pane move.
+    JS_SetPropertyStr(context_, event, "cancelable", JS_FALSE);
+    JS_SetPropertyStr(context_, event, "bubbles", is_page ? JS_TRUE : JS_FALSE);
+    {
+        ScriptEntryScope entry(script_entry_depth_);
+        dispatch_event(actual_target, "scroll", event);
+    }
+    JS_FreeValue(context_, event);
+    drain_microtasks();
     return true;
 }
 
@@ -2695,6 +3084,14 @@ JSValue QuickJSScriptEngine::js_report_missing_api(JSContext* ctx, JSValueConst,
 void QuickJSScriptEngine::record_missing_api_from_error(std::string_view error) {
     constexpr std::string_view kPrefix = "ReferenceError: ";
     constexpr std::string_view kSuffix = " is not defined";
+    // The report now carries the stack on following lines (added 2026-08-03 for
+    // T-JS-UNDEFINED-PROPERTY-SWEEP-1), so match against the MESSAGE line alone.
+    // Matching the whole string silently harvested nothing the moment frames
+    // appeared — the telemetry would have gone quiet rather than wrong, which is
+    // the harder failure to notice.
+    if (const auto newline = error.find('\n'); newline != std::string_view::npos) {
+        error = error.substr(0, newline);
+    }
     if (!error.starts_with(kPrefix) || !error.ends_with(kSuffix)) {
         return;
     }
@@ -2718,6 +3115,30 @@ void QuickJSScriptEngine::record_missing_api(std::string name) {
     missing_apis_.push_back(std::move(name));
 }
 
+// Resolution only. The component split stays in JS below, because splitting an
+// already-absolute URL is mechanical and low-risk; RESOLUTION is where the two
+// implementations diverged, and where a wrong answer sends a request somewhere
+// the engine would not have gone (`new URL('#frag', base)` dropped the base
+// query — the exact bug the native path fixed in 05efc9e).
+JSValue QuickJSScriptEngine::js_resolve_url(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
+    if (argc < 2) {
+        return JS_UNDEFINED;
+    }
+    const char* href = JS_ToCString(ctx, argv[0]);
+    if (!href) {
+        return JS_UNDEFINED;
+    }
+    // A missing/null base is not an error here: the caller only routes through
+    // this function when it has one, and an absolute href needs no base at all.
+    const char* base = JS_IsUndefined(argv[1]) || JS_IsNull(argv[1]) ? nullptr : JS_ToCString(ctx, argv[1]);
+    std::string resolved = Core::resolve_url(base ? std::string_view(base) : std::string_view{}, href);
+    JS_FreeCString(ctx, href);
+    if (base) {
+        JS_FreeCString(ctx, base);
+    }
+    return JS_NewStringLen(ctx, resolved.data(), resolved.size());
+}
+
 void QuickJSScriptEngine::install_failsoft_stubs() {
     if (failsoft_ready_ || !context_) {
         return;
@@ -2725,6 +3146,8 @@ void QuickJSScriptEngine::install_failsoft_stubs() {
     JSValue global = JS_GetGlobalObject(context_);
     JS_SetPropertyStr(context_, global, "__hb_reportMissingApi",
                       JS_NewCFunction(context_, js_report_missing_api, "__hb_reportMissingApi", 1));
+    JS_SetPropertyStr(context_, global, "__hb_resolveUrl",
+                      JS_NewCFunction(context_, js_resolve_url, "__hb_resolveUrl", 2));
     JS_FreeValue(context_, global);
 
     // Define benign stand-ins for high-value APIs a page may touch that we do not
@@ -2937,16 +3360,15 @@ void QuickJSScriptEngine::install_failsoft_stubs() {
   }
   function URLImpl(url, base) {
     url = String(url);
-    var abs = /^[a-zA-Z][a-zA-Z0-9+.\-]*:/.test(url);
+    // Resolution goes through the SAME native resolver the engine navigates and
+    // fetches with. A second implementation here is how `new URL('#frag', base)`
+    // came to drop the base query long after the native path had been fixed
+    // (T-URL-POLYFILL-DIVERGENCE-1); the divergence was the defect, not any one
+    // of its symptoms.
     var full = url;
-    if (!abs && base != null) {
-      base = String(base);
-      var bm = base.match(/^([a-zA-Z][a-zA-Z0-9+.\-]*:\/\/[^\/?#]*)([^?#]*)/);
-      var origin = bm ? bm[1] : '';
-      var path = bm ? (bm[2] || '/') : '/';
-      if (url.charAt(0) === '/') full = origin + url;
-      else if (url.charAt(0) === '#' || url.charAt(0) === '?') full = origin + path + url;
-      else full = origin + path.replace(/[^\/]*$/, '') + url;
+    if (base != null && g.__hb_resolveUrl) {
+      var resolved = g.__hb_resolveUrl(url, String(base));
+      if (typeof resolved === 'string' && resolved) full = resolved;
     }
     var m = full.match(/^([a-zA-Z][a-zA-Z0-9+.\-]*:)(\/\/([^\/?#]*))?([^?#]*)(\?[^#]*)?(#.*)?$/);
     this.href = full;
@@ -2954,18 +3376,86 @@ void QuickJSScriptEngine::install_failsoft_stubs() {
       this.protocol = m[1];
       this.host = m[3] || '';
       this.hostname = this.host.split(':')[0];
+      this.port = this.host.indexOf(':') >= 0 ? this.host.split(':')[1] : '';
       this.pathname = m[4] || '';
       this.search = m[5] || '';
       this.hash = m[6] || '';
+      // Every component below was MISSING, and a missing property is not a
+      // missing feature — it is `undefined`, so `u.origin.indexOf(...)` throws
+      // and takes the whole handler with it. That failure shape is the subject
+      // of T-JS-UNDEFINED-PROPERTY-SWEEP-1.
+      this.origin = this.host ? this.protocol + '//' + this.host : 'null';
     } else {
-      this.protocol = ''; this.host = ''; this.hostname = '';
-      this.pathname = full; this.search = ''; this.hash = '';
+      this.protocol = ''; this.host = ''; this.hostname = ''; this.port = '';
+      this.pathname = full; this.search = ''; this.hash = ''; this.origin = 'null';
     }
+    // Opaque in this engine, but present: pages read them, and reading them must
+    // yield a string rather than blow up.
+    this.username = ''; this.password = '';
     this.searchParams = makeSearchParams(this.search.replace(/^\?/, ''));
   }
+  // Without these, String(new URL(...)) is "[object Object]" and the URL silently
+  // becomes that text wherever a page concatenates one into a request.
+  URLImpl.prototype.toString = function () { return this.href; };
+  URLImpl.prototype.toJSON = function () { return this.href; };
   if (typeof g.URL === 'undefined') { g.URL = URLImpl; }
   if (typeof g.URLSearchParams === 'undefined') {
     g.URLSearchParams = function (init) { return makeSearchParams(String(init == null ? '' : init).replace(/^\?/, '')); };
+  }
+
+  // --- property-level missing-API telemetry (story 10.0.4) ------------------
+  // The stubs above can only see a missing GLOBAL that gets CALLED. A missing
+  // PROPERTY reads as undefined and throws at the use site with nothing
+  // reported — and that is the shape that has actually been costing us:
+  // document.body, window.console, location.pathname and `a.href` were four
+  // separate hand-run log investigations, none of which this telemetry could
+  // see. The roadmap's guardrail has said "JS API / DOM property" since M7;
+  // only the global half was ever built. This is the other half.
+  //
+  // The trick is WHERE the observer sits: at the END of a prototype chain, so
+  // it is reached only after a read has missed everything real. A successful
+  // property access never touches it, so the hot path is untouched — which is
+  // what makes this safe to put behind every DOM node.
+  if (typeof g.Proxy !== 'undefined' && typeof Reflect !== 'undefined') {
+    // Probes that are machinery rather than page intent. `then` is read by
+    // promise resolution on any value that gets awaited; `splice` and `nodeType`
+    // are duck-type checks libraries make to classify an object. Reporting them
+    // would bury the real signal in noise the instrument itself generated.
+    var quiet = { then: 1, toJSON: 1, splice: 1, callee: 1, inspect: 1 };
+    function missTrap(label) {
+      // Keep Object.prototype behind the sentinel. Proxying Object.prototype
+      // itself makes the proxy's own prototype null, cutting the watched
+      // object out of Object's prototype chain (`value instanceof Object`
+      // becomes false).
+      return new Proxy(Object.create(Object.prototype), {
+        get: function (target, prop, receiver) {
+          // Symbols are internal protocol (iterator, toPrimitive, hasInstance);
+          // Object.prototype's own members are found, not missing.
+          if (typeof prop === 'string' && !(prop in target) && !quiet[prop]) {
+            report(label + prop + ' (undefined property read)');
+          }
+          return Reflect.get(target, prop, receiver);
+        }
+      });
+    }
+    function watchTail(obj, label) {
+      // Walk to the end of the chain and splice the sentinel in there, so the
+      // object's real members keep resolving exactly as before.
+      if (!obj) return;
+      var last = obj;
+      var next = Object.getPrototypeOf(last);
+      while (next && next !== Object.prototype) { last = next; next = Object.getPrototypeOf(last); }
+      if (next === Object.prototype) Object.setPrototypeOf(last, missTrap(label));
+    }
+    // One install covers every DOM node: EventTarget.prototype is the base of
+    // the Node -> Element -> HTMLElement chain, so `el.anythingMissing` lands
+    // here regardless of the node's interface.
+    if (g.EventTarget && g.EventTarget.prototype) watchTail(g.EventTarget.prototype, 'Element.');
+    watchTail(g.document, 'document.');
+    watchTail(g.location, 'location.');
+    watchTail(g.navigator, 'navigator.');
+  } else {
+    report('Proxy (property-level telemetry unavailable)');
   }
 })(globalThis);
 )JS";

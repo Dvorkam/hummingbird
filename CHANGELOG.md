@@ -2,6 +2,32 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Changed
+
+- **BREAKING — your data moves to a per-user folder, and old data is not
+  migrated.** Cookies, bookmarks, site storage and per-site identity choices now
+  live in `%LOCALAPPDATA%\Hummingbird` on Windows and `$XDG_DATA_HOME/hummingbird`
+  (or `~/.local/share/hummingbird`) on Linux; set `HB_PROFILE_DIR` to put the
+  folder elsewhere, for example for a portable copy. Existing data in
+  `assets/config` is not migrated, so **you start signed out with default
+  bookmarks**. To keep it, copy `cookies.tsv`, `bookmarks.tsv`, `identity.tsv`
+  and the `storage` folder into the new folder before first launch.
+- **Addresses are stored percent-encoded.** A bookmark saved earlier with raw
+  spaces or accented letters in its address may appear a second time if you
+  bookmark the same page again; the old entry still opens.
+
+### Fixed
+
+- **A redirect no longer passes another site's request off as the site's own.**
+  When a site redirected a link, form or image request that came from another
+  site to itself, the second request carried its `Strict` and `Lax` cookies as if
+  the site had asked itself, so a hostile page could post a form as the signed-in
+  user. The page that started the request now counts as its origin through every
+  redirect. A site that relies on a `Strict` cookie right after you arrive from
+  another site may ask you to sign in again.
+
 ## [0.9.0] - 2026-08-02
 
 Milestone 9, "The Fetcher": the page gets its own voice on the network.

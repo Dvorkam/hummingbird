@@ -15,9 +15,10 @@ enum class NetworkError {
     TlsVerificationFailed,
     CurlError,
     // The engine follows redirects itself (story 8.3.1) so it can apply cookie
-    // and method policy per hop; these are its two termination conditions.
+    // and method policy per hop. Fetch ends a chain only at 20 redirects; there
+    // is no separate "loop" error, because revisiting a URL is legitimate when
+    // a cookie changed in between (a site's cookie-check bounce).
     TooManyRedirects,
-    RedirectLoop,
     // The request ran out of its time budget (story 9.1.3). Distinct from
     // CurlError so the error page can say "timed out" rather than "could not be
     // reached", and so a fetch promise can reject with a timeout-shaped reason

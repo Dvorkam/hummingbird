@@ -23,6 +23,27 @@ class Node {
 public:
     virtual ~Node() = default;
 
+    // Is this node an Element, without paying for RTTI?
+    //
+    // `dynamic_cast<const Element*>` is the obvious spelling and it is what
+    // selector matching used, once per (element, candidate selector) pair plus
+    // once per ancestor step. Measured on a 3000-rule fixture that is 1.8
+    // million dynamic_casts in a single restyle, and on lemonde.fr a test cost
+    // ~400ns where the work in it is a couple of string compares
+    // (T-PERF-STYLE-APPLY-COST-1).
+    //
+    // A flag set at construction rather than a virtual, so the check is a load
+    // and a branch. It is NOT a general node-type enum: this exists because one
+    // hot loop asks one question, and a wider discriminator would invite
+    // callers to switch on it instead of using the type system.
+    bool is_element() const { return m_is_element; }
+
+protected:
+    // Set by Element's constructor. Protected rather than public-settable: only
+    // the type that IS an element may claim to be one.
+    bool m_is_element = false;
+
+public:
     template <NodeLike ChildT>
     void append_child(Core::ArenaPtr<ChildT> child) {
         child->m_parent = this;

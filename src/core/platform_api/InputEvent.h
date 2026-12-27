@@ -81,6 +81,8 @@ enum class Key : uint8_t {
     Insert,
     Home,
     End,
+    PageUp,
+    PageDown,
     Left,
     Right,
     Enter,
@@ -114,6 +116,11 @@ struct InputEvent {
     struct {
         Key key{Key::Unknown};
         bool repeat{false};
+        // Which physical key, as the platform numbers them; 0 when it does not say.
+        // Tells apart the many keys that `key` has no name for (Shift, Up, a letter
+        // with an accent): match a release to its press by this, never read meaning
+        // into the number.
+        std::uint16_t scancode{0};
     } key{};
 
     struct {
@@ -130,6 +137,12 @@ struct InputEvent {
     struct {
         float dx{0.0f};
         float dy{0.0f};
+        // Where the pointer was. SDL2's wheel event carries only a delta, so
+        // this is filled from the current mouse state at translation time — a
+        // wheel turn belongs to whatever is UNDER the pointer (story 10.2.1.4),
+        // and without a position it can only ever scroll the document.
+        int x{0};
+        int y{0};
     } wheel{};
 
     struct {

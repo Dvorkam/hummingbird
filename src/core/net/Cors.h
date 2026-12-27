@@ -79,6 +79,30 @@ Decision check_response(const HttpHeaders& response_headers, std::string_view or
 Decision check_preflight(const HttpHeaders& response_headers, std::string_view origin, Credentials credentials,
                          std::string_view method, const HttpHeaders& request_headers);
 
+// --- what a page may put on a request at all ----------------------------------
+//
+// These run BEFORE any CORS question is asked. A page-supplied header goes into
+// the raw request, so a value with CR or LF in it is a second header the
+// preflight never saw (`Accept: x\r\nX-Anything: y` is a safelisted Accept as
+// far as is_simple_request can tell), and a forbidden name lets a page speak
+// for the engine (Host, Cookie, Content-Length, Sec-*).
+
+// RFC 9110 §5.6.2 token — the grammar of a method and of a header name.
+bool is_http_token(std::string_view text);
+
+// Fetch "header value": no NUL, CR or LF anywhere. The transport writes each
+// field as one raw line, so these are the bytes that would end it early.
+bool is_valid_header_value(std::string_view value);
+
+// Fetch's forbidden methods (CONNECT, TRACE, TRACK), case-insensitively.
+bool is_forbidden_method(std::string_view method);
+
+// Fetch's forbidden request-header names: set by the engine, never by a page,
+// and silently dropped from a page's request (the spec ignores rather than
+// rejects them). Includes every `Proxy-` and `Sec-` name, and the
+// method-override headers when their value names a forbidden method.
+bool is_forbidden_request_header(std::string_view name, std::string_view value);
+
 // The request headers that need preflight approval: everything not safelisted.
 // Lowercased, in sorted order, so the Access-Control-Request-Headers value is
 // deterministic (which matters for the preflight cache key in 9.2.2).

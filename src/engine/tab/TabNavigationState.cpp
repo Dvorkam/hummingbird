@@ -6,15 +6,13 @@
 
 namespace Hummingbird::Engine {
 
-namespace {
-SecurityState security_state_for_url(std::string_view url) {
+SecurityState TabNavigationState::security_state_for_url(std::string_view url) {
     auto parsed = Core::parse_absolute_url(url);
     if (!parsed) return SecurityState::Unknown;
     if (parsed->scheme == "https") return SecurityState::Secure;
     if (parsed->scheme == "http") return SecurityState::InsecureHttp;
     return SecurityState::Unknown;
 }
-}  // namespace
 
 void TabNavigationState::begin_navigation(std::string normalized_url, SecurityState initial_state) {
     requested_url_ = std::move(normalized_url);
@@ -24,7 +22,12 @@ void TabNavigationState::begin_navigation(std::string normalized_url, SecuritySt
 
 void TabNavigationState::begin_navigation_from_input(std::string_view url) {
     std::string normalized = Core::normalize_input_url(url);
-    begin_navigation(std::move(normalized), security_state_for_url(requested_url_));
+    // The TARGET's scheme, read before the move. This once read
+    // `requested_url_` -- the URL being navigated AWAY from -- so leaving an
+    // https page for an http one kept the padlock until the new document
+    // committed.
+    const SecurityState initial_state = security_state_for_url(normalized);
+    begin_navigation(std::move(normalized), initial_state);
 }
 
 void TabNavigationState::update_requested_url(std::string_view effective_url) {

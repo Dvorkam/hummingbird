@@ -35,8 +35,12 @@ if ($onWindows -and -not (Get-Command cl -ErrorAction SilentlyContinue)) {
 
 # A running Hummingbird locks the exe and the link step fails half-visibly,
 # leaving a stale binary that no longer matches the sources. Fail loudly.
-$exe = Join-Path $repo "build/Release/Hummingbird.exe"
-$running = Get-Process -Name "Hummingbird" -ErrorAction SilentlyContinue
+$exe = Join-Path $repo "build/$Config/Hummingbird.exe"
+# Only THIS checkout's exe matters: another worktree's running Hummingbird does
+# not lock this file, and refusing on it blocked parallel agents' builds.
+$exeFull = [IO.Path]::GetFullPath($exe)
+$running = Get-Process -Name "Hummingbird" -ErrorAction SilentlyContinue |
+    Where-Object { $_.Path -and ([IO.Path]::GetFullPath($_.Path) -ieq $exeFull) }
 if ($running) {
     Write-Error "Hummingbird.exe is running (PID $($running.Id -join ', ')). Close it before building, or the new binary cannot be written."
     exit 1

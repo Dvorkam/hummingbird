@@ -5,12 +5,16 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <utility>
+#include <vector>
 
 #include "core/net/CookieJar.h"
+#include "core/net/HttpHeaders.h"
 #include "core/platform_api/INetwork.h"
 #include "core/platform_api/ResourceProviderFactory.h"
 #include "engine/forms/FormSubmission.h"
 #include "engine/resources/ResourceStore.h"
+#include "engine/tab/NavigationSource.h"
 #include "test_utils/HeadlessTabHarness.h"
 
 // Story 8.4.1 (T-HN-E2E-1): the CI-runnable end-to-end session test. A fixture
@@ -70,6 +74,8 @@ public:
     // The Cookie header the server saw for each path, so a test can prove a
     // request actually carried the session.
     std::map<std::string, std::string> received_cookie;
+    // Every request header the server saw, keyed "METHOD /path".
+    std::map<std::string, Hummingbird::Core::HttpHeaders> received_headers;
 
     void get(const std::string& url, std::function<void(NetworkResponse)> callback,
              const NetworkRequestOptions& options) override {
@@ -91,6 +97,7 @@ private:
                  std::function<void(NetworkResponse)> callback) {
         const std::string path = url_path(url);
         received_cookie[path] = std::string(options.headers.get("Cookie"));
+        received_headers[(is_post ? "POST " : "GET ") + path] = options.headers;
 
         NetworkResponse response;
         response.url = url;
@@ -234,4 +241,169 @@ TEST(LoginFlowHarnessTest, CommentPostIsRejectedWithoutASessionAndAcceptedWithOn
     EXPECT_TRUE(document_shows(*harness, "https://fixture.test/comment", "comment posted"));
     EXPECT_NE(net->received_cookie["/comment"].find("session=" + std::string(kToken)), std::string::npos)
         << "the authenticated comment POST carried the session cookie";
+}
+
+// Fetch Metadata through the real Tab (S073): the Tab is what knows whether a
+// navigation came from the browser's UI or from a gesture in the page, and the
+// server must be told the same thing either way — a search form submitted by
+// the user is `Sec-Fetch-User: ?1` from its own origin, not an anonymous POST.
+TEST(LoginFlowHarnessTest, TheServerIsToldWhereEachNavigationCameFrom) {
+    LoginFixtureNetwork* net = nullptr;
+    auto harness = make_harness(std::make_shared<CookieJar>(), &net);
+
+    // Address bar.
+    harness->navigate(kHome);
+    harness->tick();
+    const auto& typed = net->received_headers.at("GET /");
+    EXPECT_EQ(typed.get("Sec-Fetch-Site"), "none");
+    EXPECT_EQ(typed.get("Sec-Fetch-User"), "?1");
+    EXPECT_EQ(typed.get("Sec-Fetch-Mode"), "navigate");
+    EXPECT_EQ(typed.get("Sec-Fetch-Dest"), "document");
+    EXPECT_EQ(typed.get("Accept"), "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8");
+
+    // A link clicked in the loaded document.
+    harness->tab().navigate("https://fixture.test/login", Hummingbird::Engine::NavigationSource::Document);
+    harness->tick();
+    const auto& clicked = net->received_headers.at("GET /login");
+    EXPECT_EQ(clicked.get("Sec-Fetch-Site"), "same-origin");
+    EXPECT_EQ(clicked.get("Sec-Fetch-User"), "?1");
+
+    // The form on that page, submitted.
+    harness->tab().navigate(login_submission("acct=alice&pw=hunter2"));
+    harness->tick();
+    const auto& submitted = net->received_headers.at("POST /login");
+    EXPECT_EQ(submitted.get("Sec-Fetch-Site"), "same-origin");
+    EXPECT_EQ(submitted.get("Sec-Fetch-User"), "?1");
+    EXPECT_EQ(submitted.get("Sec-Fetch-Mode"), "navigate");
+    EXPECT_EQ(submitted.get("Origin"), "https://fixture.test");
+}
+
+// --- signing in through another site -----------------------------------------
+// The service at app.test sends the user to the identity provider at idp.test,
+// whose page sends them back: by redirect (OAuth, OpenID Connect) or by a form
+// post (SAML). The provider's page starts the way back, so all of it is
+// cross-site to the service.
+
+namespace {
+
+class FederatedLoginNetwork : public INetwork {
+public:
+    // What the service answers the SAML post with.
+    long acs_status = 302;
+    // "METHOD url [Cookie]" for each request, in order.
+    std::vector<std::string> log;
+
+    void get(const std::string& url, std::function<void(NetworkResponse)> callback,
+             const NetworkRequestOptions& options) override {
+        respond("GET", url, options, std::move(callback));
+    }
+    void post(const std::string& url, std::string_view, std::function<void(NetworkResponse)> callback,
+              const NetworkRequestOptions& options) override {
+        respond("POST", url, options, std::move(callback));
+    }
+    void shutdown() override {}
+
+private:
+    void respond(const std::string& method, const std::string& url, const NetworkRequestOptions& options,
+                 std::function<void(NetworkResponse)> callback) {
+        log.push_back(method + " " + url + " [" + std::string(options.headers.get("Cookie")) + "]");
+        NetworkResponse response;
+        response.url = url;
+        response.effective_url = url;
+        response.status = 200;
+        const auto redirect = [&](long status, const char* location) {
+            response.status = status;
+            response.headers.add("Location", location);
+        };
+        if (url == "https://idp.test/approve") {
+            redirect(302, "https://app.test/callback?code=1");
+        } else if (url == "https://app.test/callback?code=1") {
+            response.headers.add("Set-Cookie", "session=fresh; Path=/; HttpOnly; Secure; SameSite=Lax");
+            redirect(302, "/home");
+        } else if (url == "https://app.test/acs") {
+            response.headers.add("Set-Cookie", "session=fresh; Path=/; HttpOnly; Secure; SameSite=Lax");
+            redirect(acs_status, "/home");
+        } else if (url == "https://app.test/home") {
+            const bool authed = options.headers.get("Cookie").find("session=fresh") != std::string_view::npos;
+            response.body = authed ? logged_in_home() : logged_out_home();
+        } else {
+            response.body = "<html><body>sign in</body></html>";
+        }
+        if (callback) callback(std::move(response));
+    }
+};
+
+// A browser on the provider's page, holding what an earlier visit to the
+// service left behind.
+struct FederatedLogin {
+    explicit FederatedLogin(long acs_status = 302) {
+        auto jar = std::make_shared<CookieJar>();
+        const auto now = CookieClock::now();
+        jar->store_from_header("https://app.test/", "device=known; Secure; SameSite=Strict", now);
+        jar->store_from_header("https://app.test/", "state=xyz; Secure; SameSite=Lax", now);
+        auto network = std::make_unique<FederatedLoginNetwork>();
+        network->acs_status = acs_status;
+        net = network.get();
+        harness = std::make_unique<HeadlessTabHarness>(std::move(network), /*fallback=*/nullptr,
+                                                       Hummingbird::create_resource_provider(), /*decoder=*/nullptr,
+                                                       /*script_engine=*/nullptr, std::move(jar),
+                                                       /*storage=*/nullptr);
+        harness->navigate("https://idp.test/login");
+        harness->tick();
+        net->log.clear();
+    }
+
+    void post_saml_response() {
+        FormSubmission submission;
+        submission.url = "https://app.test/acs";
+        submission.method = FormSubmitMethod::Post;
+        submission.body = "SAMLResponse=abc";
+        submission.content_type = "application/x-www-form-urlencoded";
+        harness->tab().navigate(submission);
+        harness->tick();
+    }
+
+    FederatedLoginNetwork* net = nullptr;
+    std::unique_ptr<HeadlessTabHarness> harness;
+};
+
+}  // namespace
+
+TEST(LoginFlowHarnessTest, ReturningFromAnIdentityProviderByRedirectSignsIn) {
+    FederatedLogin login;
+    login.harness->tab().navigate("https://idp.test/approve", Hummingbird::Engine::NavigationSource::Document);
+    login.harness->tick();
+
+    EXPECT_EQ(login.net->log, (std::vector<std::string>{
+                                  "GET https://idp.test/approve []",
+                                  "GET https://app.test/callback?code=1 [state=xyz]",
+                                  "GET https://app.test/home [state=xyz; session=fresh]",
+                              }));
+    EXPECT_TRUE(document_shows(*login.harness, "https://idp.test/approve", "welcome alice"));
+}
+
+TEST(LoginFlowHarnessTest, ASamlPostAnsweredWithA302SignsIn) {
+    FederatedLogin login;
+    login.post_saml_response();
+
+    EXPECT_EQ(login.net->log, (std::vector<std::string>{
+                                  "POST https://app.test/acs []",
+                                  "GET https://app.test/home [state=xyz; session=fresh]",
+                              }));
+    EXPECT_TRUE(document_shows(*login.harness, "https://app.test/acs", "welcome alice"));
+}
+
+// Kept a POST, the second hop is still the provider's cross-site post: no
+// session, as in the case Lax exists to refuse.
+TEST(LoginFlowHarnessTest, ASamlPostKeptByA307OrA308CarriesNoSession) {
+    for (const long status : {307L, 308L}) {
+        FederatedLogin login(status);
+        login.post_saml_response();
+
+        EXPECT_EQ(login.net->log, (std::vector<std::string>{
+                                      "POST https://app.test/acs []",
+                                      "POST https://app.test/home []",
+                                  }))
+            << status;
+    }
 }

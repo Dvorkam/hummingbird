@@ -15,6 +15,10 @@ using CookieTime = CookieClock::time_point;
 
 enum class SameSite { None, Lax, Strict };
 
+// RFC 6265bis §5.6.1's cookie-age-limit: 400 days, the figure every shipping
+// browser uses. Expires and Max-Age are both clamped to it.
+inline constexpr std::chrono::seconds kMaxCookieAge{400LL * 24 * 60 * 60};
+
 // One stored cookie, normalized per RFC 6265 §5.3.
 struct Cookie {
     std::string name;
@@ -112,5 +116,11 @@ bool is_same_site(std::string_view request_host, std::string_view initiator_host
 
 // RFC 6265bis §5.5: whether `cookie`'s SameSite lets it ride this request.
 bool same_site_allows(const Cookie& cookie, std::string_view request_host, const CookieRequestContext& context);
+
+// Whether a response to such a request may SET `cookie` (RFC 6265bis §5.7, the
+// same-site-flag step). Wider than sending for a top-level navigation, which
+// may set any cookie; what a page embeds from another site may set only
+// SameSite=None ones.
+bool same_site_allows_setting(const Cookie& cookie, std::string_view request_host, const CookieRequestContext& context);
 
 }  // namespace Hummingbird::Core

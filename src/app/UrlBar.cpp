@@ -2,6 +2,7 @@
 
 #include <algorithm>
 
+#include "core/GraphicsTypes.h"
 #include "core/platform_api/IWindow.h"
 #include "core/platform_api/InputEvent.h"
 #include "core/utils/AssetPath.h"
@@ -25,7 +26,7 @@ UrlBar::UrlBar() : text_("https://example.dev") {
     text_.reserve(2048);
     render_text_.reserve(2049);
 
-    font_path_ = Hummingbird::Core::Utils::resolve_asset_path_string("assets/fonts/Roboto-Regular.ttf");
+    font_path_ = Hummingbird::Core::Utils::resolve_asset_path_string(Hummingbird::kDefaultSansFont);
     style_.font_path = font_path_;
     style_.font_size = kTextSize;
     style_.color = kOverlayText;

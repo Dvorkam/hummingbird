@@ -10,7 +10,8 @@ namespace {
 constexpr float kDefaultLineHeight = 16.0f;
 }
 
-void RenderBreak::layout(IGraphicsContext& /*context*/, const Rect& bounds) {
+void RenderBreak::layout_impl(IGraphicsContext& /*context*/, const LayoutInput& input) {
+    const Rect& bounds = input.bounds;
     const auto* style = get_computed_style();
     float fallback = style ? style->font_size : kDefaultLineHeight;
     float line_height = TextMetricsUtils::resolve_line_height(style, fallback);

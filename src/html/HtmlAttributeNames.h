@@ -26,6 +26,7 @@ static constexpr std::string_view NoWrap = "nowrap";
 static constexpr std::string_view Rel = "rel";
 static constexpr std::string_view Rows = "rows";
 static constexpr std::string_view Size = "size";
+static constexpr std::string_view Style = "style";
 static constexpr std::string_view Src = "src";
 static constexpr std::string_view Text = "text";
 static constexpr std::string_view Type = "type";

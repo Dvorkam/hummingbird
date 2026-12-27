@@ -9,6 +9,7 @@
 #include <utility>
 
 #include "core/utils/AssetPath.h"
+#include "core/utils/PathEncoding.h"
 #include "core/utils/StringUtils.h"
 
 namespace Hummingbird::Engine {
@@ -17,8 +18,9 @@ namespace {
 using Hummingbird::Core::Utils::trim_ascii_whitespace;
 
 void parse_csv_env(const char* name, std::unordered_set<std::string>& out) {
-    const char* raw = std::getenv(name);
-    if (!raw || !raw[0]) return;
+    // UTF-8, like the extension ids it is matched against (PathEncoding.h).
+    const std::string raw = Hummingbird::Core::Utils::environment_variable(name);
+    if (raw.empty()) return;
     std::string_view view(raw);
     size_t i = 0;
     while (i < view.size()) {
@@ -124,8 +126,9 @@ ExtensionSettings extension_settings_from_ini_file(const std::filesystem::path& 
 }
 
 std::filesystem::path default_extension_settings_ini_path() {
-    if (const char* configured = std::getenv("HB_SETTINGS_INI"); configured && configured[0]) {
-        return std::filesystem::path(configured);
+    if (const std::string configured = Hummingbird::Core::Utils::environment_variable("HB_SETTINGS_INI");
+        !configured.empty()) {
+        return Hummingbird::Core::Utils::path_from_utf8(configured);
     }
     return Hummingbird::Core::Utils::resolve_asset_path("assets/config/browser.ini");
 }
@@ -144,7 +147,7 @@ ExtensionSettings merge_extension_settings(ExtensionSettings base, const Extensi
 }
 
 std::string extension_id(const LoadedExtension& ext) {
-    auto name = ext.root_dir.filename().string();
+    auto name = Hummingbird::Core::Utils::path_to_utf8(ext.root_dir.filename());
     if (!name.empty()) return name;
     // Fallback to manifest.name for safety, but prefer stable folder IDs.
     return ext.manifest.name;
