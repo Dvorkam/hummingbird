@@ -98,6 +98,19 @@ TEST(StylesheetRelativeUrlTest, AFontFaceSourceIsRelativeToItsSheet) {
               (Urls{"https://site.test/css/fonts/probe.ttf"}));
 }
 
+// The commonest way to write one: a file beside the sheet, more CSS behind it.
+TEST(StylesheetRelativeUrlTest, ABareFileNameFollowedByMoreCssIsRelativeToItsSheet) {
+    const std::string html =
+        "<html><head><link rel='stylesheet' href='/css/main.css'></head><body><p>one</p><div>two</div></body></html>";
+    const std::string sheet = "https://site.test/css/main.css";
+    for (const char* css : {"p{background:url(bg.png);color:red}", "p{background:url(\"bg.png\") no-repeat;width:20px}",
+                            "p{background:url(bg.png)}\ndiv{color:red}"}) {
+        EXPECT_EQ(requests_of(html, {{sheet, css}}), (Urls{"https://site.test/css/bg.png"})) << css;
+    }
+    EXPECT_EQ(requests_of(html, {{sheet, "@font-face{font-family:f;src:url(f.ttf);font-weight:400} p{font-family:f}"}}),
+              (Urls{"https://site.test/css/f.ttf"}));
+}
+
 // The sheet's URL is where it was found in the end, not where it was asked for.
 TEST(StylesheetRelativeUrlTest, ARedirectedSheetIsWhereItWasRedirectedTo) {
     EXPECT_EQ(requests_of("<html><head><link rel='stylesheet' href='/css/main.css'></head>"
